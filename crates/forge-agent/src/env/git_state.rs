@@ -1,9 +1,10 @@
-//! The working tree as a handoff brief reads it: branch, `HEAD`, the dirty
-//! paths and the diff's stat.
+//! The working tree as a handoff brief reads it: the branch, `HEAD` and how
+//! much of the tree is uncommitted.
 //!
-//! Three probes rather than the diff scanner, which walks every changed file
+//! Two probes rather than the diff scanner, which walks every changed file
 //! and may ask GitHub about a pull request - a brief is written in the moment
-//! a session swaps and cannot wait on either.
+//! a session swaps and cannot wait on either. The dirty paths themselves are
+//! not printed: the brief carries the count, and `git status` lists them.
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,19 +17,18 @@ use super::git_command;
 /// more; the swap is already under way when this runs.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many dirty paths and diff lines the brief keeps. The brief is capped
-/// by the data it names, so the read is capped here rather than by a
-/// consumer.
+/// How many dirty paths the probe keeps for its count's fallback. The brief
+/// prints only the count, but the lines are what the count is taken from
+/// when the tree is small.
 const DIRTY_CAP: usize = 20;
-const DIFF_CAP: usize = 12;
 
-/// Read the three facts. A directory that is not a repository answers with
+/// Read the two facts. A directory that is not a repository answers with
 /// everything absent, which is a fact the brief states rather than an error.
 pub async fn probe(cwd: &Path) -> HandoffGitState {
     let branch = run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
     let head = run(cwd, &["rev-parse", "--short", "HEAD"]).await;
     // One probe says whether this is a repository at all: a directory that
-    // is not one answers nothing to all four, and the brief draws that.
+    // is not one answers nothing to either, and the brief draws that.
     let Some(branch) = branch else {
         return HandoffGitState::default();
     };
@@ -36,16 +36,11 @@ pub async fn probe(cwd: &Path) -> HandoffGitState {
         .await
         .map(|out| capped_lines(&out, DIRTY_CAP))
         .unwrap_or_default();
-    let (diff, _) = run(cwd, &["diff", "--stat"])
-        .await
-        .map(|out| capped_lines(&out, DIFF_CAP))
-        .unwrap_or_default();
     HandoffGitState {
         branch: Some(branch.trim().to_owned()),
         head: head.map(|out| out.trim().to_owned()),
         dirty,
         dirty_total: u32::try_from(dirty_total).unwrap_or(u32::MAX),
-        diff,
     }
 }
 

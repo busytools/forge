@@ -63,8 +63,8 @@ or headings to fill in. Whatever shape reads best, it has to carry:
 - the exact next action, anchored: the repo root or worktree it starts in, the stable ids that
   name the work (epic, board row, PR, branch), and the commit hash it is pinned to.
 
-Do not restate the branch, HEAD or any PID: when forge wrote a PART 1 it captured those at the
-swap, and a copy written earlier is the one that goes stale.
+Do not restate the branch and HEAD you are on, or any PID: a PART 1 captured at the swap is
+authoritative for the branch and HEAD, and a copy written earlier is the one that goes stale.
 
 Point at what you recorded rather than retelling it - the memory files by name, the board rows
 by id, the PR numbers, the transcript. Anything the session was expected to handle and could not
@@ -87,14 +87,13 @@ A worker writes no index line: its file is its own seat's, reached by the worker
 
 When forge hands the seat over, these steps sit on top of the ones above.
 
-**Capture the live state.** Before writing the note, list what this session started and put each
-in the note with its id and where the successor picks it up:
+**Capture the live state.** Before writing the note, account for what this session started and
+what it is handing over, so the successor knows what to resume and how:
 
 - every other live worker, from `agents__list`, by label and slot - a live worker takes
   `agents__send_message`; a failed one is the lead's to spawn again with `agents__spawn` and
   `resume_session: true`, reusing the charter `agents__list` reports; a restarting one is
-  already being healed, so wait for its next attempt; PART 1 names `agents__list` rather than
-  printing them, so the successor queries the rest;
+  already being healed, so wait for its next attempt;
 - every subagent this session dispatched, by its task and where its transcript lives - a
   subagent cannot be resumed: the swap kills it. Name the task and transcript so the successor
   re-dispatches the work; when the transcript is gone, say so - there is nothing to re-dispatch
@@ -128,7 +127,7 @@ where this one stopped; anything left out is lost when the turn ends.
 **Keep the note within the brief's limit.** Step 2's shape is the instruction; the guard against
 forge's trim is 400 words. Forge keeps at most 5,000 characters of the note and drops the tail,
 and the exact next action and the live children are written last, so a note over that limit
-loses exactly them.
+loses them first.
 
 **Exit through the tool.** Forge takes the note as you wrote it - there are no headings to fill
 in, and your Step 2 document is the note. Write it where the seat section and Step 2 say, then

@@ -2743,8 +2743,9 @@ impl Workspace {
     }
 
     /// Whether this run's boot could not load the durable board. The
-    /// in-memory set is empty while rows may be on disk, so a reader must
-    /// not report "none open" for a board it could not read.
+    /// in-memory set is empty while rows may be on disk, so `tasks__list`
+    /// refuses on this rather than answering an empty board - a successor
+    /// reads "no tasks in flight" as fact.
     pub fn durable_tasks_unavailable(&self) -> bool {
         self.tasks_load_failed.load(std::sync::atomic::Ordering::Relaxed)
     }

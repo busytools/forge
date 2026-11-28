@@ -356,9 +356,9 @@ id that names it, the decisions still governing the work and why, what
 failed, and the exact next action anchored at its repo root or worktree with
 the ids that name the work and the commit it is pinned to, so the successor
 opens what the note names rather than reading a retelling of it. The note's
-live-children line carries the session's own subagents, background commands
-and worktrees: the swap stops the first two, and no query reconstructs their
-transcripts or output.
+live-children line carries the live workers and the session's own subagents,
+background commands and worktrees: the swap stops the subagents and commands,
+and no query reconstructs their transcripts or output.
 
 **The previous conversation goes with the seat that left.** The chat clears
 on the swap rather than carrying the old turns above a seam: the successor

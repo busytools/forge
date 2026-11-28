@@ -2093,15 +2093,11 @@ provider = "anthropic"
             Err(CronListError::Unavailable),
             "a boot whose store opened but whose cron read failed must not answer as empty",
         );
-        // **The flag is the boot's own answer, and `cron__list` refuses on
-        // it.** A reader that queried the registry gets `Unavailable`, not
-        // "none scheduled".
-        assert!(ws.durable_crons_unavailable());
     }
 
     /// The board's failing arm: the store opens, but its task read fails.
-    /// The boot marks the board unavailable, so no reader reports "none
-    /// open" for a board it could not read.
+    /// The boot marks the board unavailable, and `tasks__list` refuses on it
+    /// rather than answering an empty board.
     #[test]
     fn a_failed_task_read_marks_the_board_unavailable() {
         use redb::TableDefinition;

@@ -76,11 +76,12 @@ pub(crate) async fn ground_truth(config_dir: &Path, seat: &HandoffSeat<'_>) -> G
         let config_dir = config_dir.to_path_buf();
         let session_id = seat.from.to_owned();
         let cwd = seat.cwd.to_path_buf();
-        // The read is the whole transcript; the brief needs the files and calls
-        // in it, which only a pass over the file can answer. **The session's own
-        // rows only**: a sub-agent's reads and edits are the sub-agent's work,
-        // not the predecessor's, and the brief hands the successor the
-        // predecessor's. Sidecar frames also carry no chat row.
+        // The read is the whole transcript; the predecessor's read set and this
+        // swap's cycle counts come off it, which only a pass over the file can
+        // answer. **The session's own rows only**: a sub-agent's reads and
+        // edits are the sub-agent's work, not the predecessor's, so they join
+        // neither its read set nor its turn counts. Sidecar frames also carry
+        // no chat row.
         tokio::task::spawn_blocking(move || {
             forge_agent::session_history_main_thread(
                 &config_dir,
@@ -97,9 +98,9 @@ pub(crate) async fn ground_truth(config_dir: &Path, seat: &HandoffSeat<'_>) -> G
     let messages = read.map(|history| history.messages).unwrap_or_default();
     let git = forge_agent::env::git_state::probe(seat.cwd).await;
     // **The handoff writes memory itself, so that directory is not the
-    // session's work.** Counting it in the files row would displace the
-    // project files the successor needs, and counting its reads would make
-    // the successor's re-read measurement measure the handoff's own cost.
+    // session's work.** Counting its reads would make the successor's re-read
+    // measurement measure the handoff's own cost, so those paths are dropped
+    // from the read set.
     let memory_roots = memory_roots(config_dir, seat.cwd);
     let mut truth = assemble(seat, &messages, &git, &memory_roots);
     if read_failed {
@@ -112,8 +113,8 @@ pub(crate) async fn ground_truth(config_dir: &Path, seat: &HandoffSeat<'_>) -> G
             HandoffSection {
                 label: "note".to_owned(),
                 lines: vec![
-                    "the previous session's transcript could not be read; the files this brief \
-                     would list cannot be read for that reason"
+                    "the previous session's transcript could not be read; the predecessor's \
+                     read set and this swap's cycle counts cannot be read for that reason"
                         .to_owned(),
                 ],
             },
@@ -141,9 +142,9 @@ pub(crate) fn assemble(
 /// The directories the handoff's own memory writes land in: the project's
 /// memory dir, and the environment's own where the cross-project notes live.
 ///
-/// **Both, not only the project's.** Either one in the files row would
-/// displace the project files the successor needs, and either read would
-/// measure the handoff's own cost as the predecessor's.
+/// **Both, not only the project's.** Either one read would measure the
+/// handoff's own cost as the predecessor's, so both are dropped from the
+/// read set.
 fn memory_roots(config_dir: &Path, cwd: &Path) -> Vec<PathBuf> {
     let project = forge_agent::userdata::memory::project_memory_path(config_dir, cwd);
     [project.parent().map(Path::to_path_buf), Some(config_dir.join("memory"))]
@@ -154,9 +155,9 @@ fn memory_roots(config_dir: &Path, cwd: &Path) -> Vec<PathBuf> {
 
 /// Whether `path` is inside one of the memory directories.
 ///
-/// **The handoff turn writes memory itself.** Counting those paths would
-/// displace the project files the successor needs, and counting their reads
-/// would measure the successor against the handoff's own cost.
+/// **The handoff turn writes memory itself.** Counting their reads would
+/// measure the successor against the handoff's own cost, so its paths are
+/// dropped from the read set.
 fn is_memory_path(path: &str, memory_roots: &[PathBuf]) -> bool {
     // **The same file can be spelled more than one way.** A `~/...` path and a
     // symlinked root both name the directory the memory lives in, so every
@@ -382,6 +383,31 @@ fn record_section(seat: &HandoffSeat<'_>) -> HandoffSection {
                 .to_owned(),
         ],
     }
+}
+
+/// **One line per handoff, so the brief's shape is visible in the log
+/// rather than asserted.** The bytes are what the successor pays for before
+/// its first turn; the two part counts say whether a live list has crept
+/// back in.
+fn log_brief_built(record: &HandoffRecord, bytes: usize) {
+    tracing::debug!(
+        target: "forge_workspace::handoff",
+        event_name = "handoff_brief_built",
+        slot = %record.slot.display(),
+        pair = record.pair(),
+        bytes,
+        ground_truth = record.brief.ground_truth.len(),
+        judgment = record.brief.judgment.len(),
+        "the brief the successor is given",
+    );
+}
+
+/// `log_brief_built` for the default-directives guard: the filter is what is
+/// under test, so the record has to come from this site rather than a target
+/// written in the test.
+#[cfg(any(test, feature = "testing"))]
+pub fn log_brief_built_for_test(record: &HandoffRecord, bytes: usize) {
+    log_brief_built(record, bytes);
 }
 
 /// The cycle a handoff ends: one request per assistant row that carries a
@@ -648,8 +674,14 @@ fn strip_emphasis(text: &str) -> &str {
 
 /// Keep the whole half under its ceiling. A cut is stated - the brief never
 /// silently loses the tail of what the old session wrote.
+///
+/// **The ceiling is the note's own characters.** Each line is charged its
+/// characters plus the separator before the next one, so the one-character
+/// allowance above the cap is the reply's trailing line break, which is not
+/// part of what its author wrote. A note of exactly [`JUDGMENT_CAP`]
+/// characters fits; one more cuts.
 fn cap_judgment(mut sections: Vec<HandoffSection>) -> Vec<HandoffSection> {
-    let mut budget = JUDGMENT_CAP;
+    let mut budget = JUDGMENT_CAP + 1;
     let mut kept: Vec<HandoffSection> = Vec::new();
     let mut cut = false;
     for section in sections.drain(..) {
@@ -692,10 +724,10 @@ fn cap_judgment(mut sections: Vec<HandoffSection>) -> Vec<HandoffSection> {
 
 /// The brief as the successor receives it.
 ///
-/// **Which half is authoritative is stated first.** PART 1 is read off the
-/// transcript, git and the board, so it is the half the successor trusts for
-/// facts; PART 2 is its predecessor's own account, written in whatever shape
-/// that session chose.
+/// **Which half is authoritative is stated first.** PART 1 is captured off
+/// the seat, git and the record at the swap, so it is the half the successor
+/// trusts for facts; PART 2 is its predecessor's own account, written in
+/// whatever shape that session chose.
 pub(crate) fn brief_text(pair: &str, brief: &forge_primitives::HandoffBrief) -> String {
     let mut out = format!("HANDOFF - {pair}\n");
     // **A source row is forge's sentence inside the session's half**, so both
@@ -778,14 +810,15 @@ fn judgment_contract() -> String {
          each; what you tried that failed, and what stopped it; and the exact next action, \
          anchored at the repo root or worktree it starts in, with the stable ids that name \
          the work (epic, board row, PR, branch) and the commit hash it is pinned to. It must \
-         also carry the live state this session started: every subagent by task and \
-         transcript, every running background command or monitor by command and output path, \
-         and every worktree this session created by path and branch, each with the door that \
-         continues or restarts it. The project's own state - the other live workers, the live \
-         crons and the open board rows - is queried, not printed: PART 1 names the tools, so \
-         query rather than restating those lists. Do not restate the branch, HEAD or any PID: \
-         PART 1 is captured at the swap and is authoritative for those, and a note's copy is \
-         written earlier and goes stale. Point at what you recorded instead of retelling it: \
+         also carry the live state this session started: every live worker it started, by label \
+         and slot; every subagent by task and transcript; every running background command or \
+         monitor by command and output path; and every worktree this session created by path \
+         and branch, each with the door that continues or restarts it. The live crons and the \
+         open board rows are queried, not printed: PART 1 names the tools, so query rather \
+         than restating those lists. Do not restate the branch and HEAD you are on, or any \
+         PID: PART 1 captures the branch and HEAD at the swap and is authoritative for them, and \
+         a copy written earlier is the one that goes stale. Point at what you recorded instead \
+         of retelling it: \
          the memory files by name, the rolling handoff document, the board rows by id, the PR \
          numbers, the transcript. Never write a key, token, password or personal data into \
          the note. This note is Step 2's handoff document; pass the same text to \
@@ -1375,19 +1408,6 @@ impl crate::Workspace {
             successor: None,
         };
         let text = brief_text(&record.pair(), &record.brief);
-        // **One line per handoff, so the brief's shape is visible in the log
-        // rather than asserted.** The bytes are what the successor pays for
-        // before its first turn; the two part counts say whether a live list
-        // has crept back in.
-        tracing::debug!(
-            target: "forge_workspace::handoff",
-            event_name = "handoff_brief_built",
-            slot = %record.slot.display(),
-            bytes = text.len(),
-            ground_truth = record.brief.ground_truth.len(),
-            judgment = record.brief.judgment.len(),
-            "the brief the successor is given",
-        );
         // **The seat is checked again with the build in hand.** The read and
         // the git probe take seconds, and a replacement in that stretch
         // means this successor is no longer the seat's: no row, no brief and
@@ -1402,6 +1422,7 @@ impl crate::Workspace {
             self.end_machine_turn(&request.slot);
             return;
         }
+        log_brief_built(&record, text.len());
         self.record_handoff(&record, &reads);
         // The brief is held before the swap signal and the spawn, so a
         // successor that connects immediately cannot outrun it.
@@ -1590,6 +1611,19 @@ mod tests {
         }
     }
 
+    /// The brief as the successor reads it. **A label that names a removed
+    /// list still prints**, so an absence test that joins the lines alone
+    /// cannot see one.
+    fn render_ground(ground: &GroundTruth) -> String {
+        brief_text(
+            "9cfe315c -> 4b21e0a7",
+            &forge_primitives::HandoffBrief {
+                ground_truth: ground.sections.clone(),
+                judgment: Vec::new(),
+            },
+        )
+    }
+
     /// The seat and the record are what tell the successor which session
     /// this brief belongs to, and where the rest of the truth is.
     ///
@@ -1704,7 +1738,7 @@ mod tests {
     /// **The watch and the fold count the same prompts.** The instrument used
     /// to count a person's send alone while the transcript counted every
     /// delivery, so a successor whose first turns were peer messages, cron
-    /// fires or board chases went unmeasured - 60 of 604 handoffs.
+    /// fires or board chases went unmeasured.
     #[test]
     fn a_peer_cron_or_board_prompt_is_a_successor_turn() {
         for prompt in [
@@ -1766,7 +1800,6 @@ mod tests {
             head: Some("abc".to_owned()),
             dirty: (0..20).map(|n| format!(" M file{n}.rs")).collect(),
             dirty_total: 60,
-            diff: vec![" file0.rs | 2 +".to_owned()],
         };
         assert_eq!(
             uncommitted_section(&git).lines,
@@ -1816,16 +1849,9 @@ mod tests {
             head: Some("94cab2f20".to_owned()),
             dirty: vec![" M src/handoff.rs".to_owned()],
             dirty_total: 1,
-            diff: vec![" src/handoff.rs | 10 +++++-----".to_owned()],
         };
         let ground = assemble(&seat(), &messages, &git, &[]);
-        let text = ground
-            .sections
-            .iter()
-            .flat_map(|section| &section.lines)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = render_ground(&ground);
         for gone in [
             "changed:",
             "read:",
@@ -1860,7 +1886,6 @@ mod tests {
             head: Some("abc".to_owned()),
             dirty: Vec::new(),
             dirty_total: 0,
-            diff: vec![" src/a.rs | 2 ++".to_owned()],
         };
         let ground = assemble(&seat(), &messages, &git, &[]);
         let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
@@ -1902,13 +1927,7 @@ mod tests {
     #[test]
     fn the_brief_prints_no_live_children_or_processes() {
         let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
-        let text = ground
-            .sections
-            .iter()
-            .flat_map(|section| &section.lines)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = render_ground(&ground);
         for gone in ["agents:", "background:", "monitors:", "processes:", "none running"] {
             assert!(!text.contains(gone), "the brief prints no child list, found '{gone}': {text}");
         }
@@ -1920,13 +1939,7 @@ mod tests {
     #[test]
     fn the_brief_prints_no_workers_crons_or_open_rows() {
         let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
-        let text = ground
-            .sections
-            .iter()
-            .flat_map(|section| &section.lines)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = render_ground(&ground);
         for gone in [
             "live workers:",
             "live crons:",
@@ -1958,8 +1971,7 @@ mod tests {
         );
         let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
         assert!(!labels.contains(&"board"), "the seat's board block is not a section: {labels:?}");
-        let text =
-            ground.sections.iter().flat_map(|s| &s.lines).cloned().collect::<Vec<_>>().join("\n");
+        let text = render_ground(&ground);
         assert!(!text.contains("no rows owned"), "and the empty state is not claimed: {text}");
         assert!(!text.contains("links:"), "nor the rows' links: {text}");
     }
@@ -2219,6 +2231,62 @@ fix the parser, then the client row.";
         assert!(
             huge[0].lines[0].contains("longer than the brief allows"),
             "and says what happened: {huge:?}",
+        );
+    }
+
+    /// **The cap counts characters at its exact boundary.** A note of
+    /// exactly `JUDGMENT_CAP` characters fits whole; one more cuts, and the
+    /// cut is stated. The multi-byte cases fail a `len()` refactor, which
+    /// would cut a CJK note at about a third of what its author wrote.
+    #[test]
+    fn the_cap_counts_characters_at_its_boundary_and_in_multi_byte_text() {
+        let cut_in = |sections: &[HandoffSection]| {
+            sections.iter().flat_map(|section| &section.lines).any(|line| {
+                line.contains("transcript named above")
+                    || line.contains("longer than the brief allows")
+            })
+        };
+        for (chars, fits) in
+            [(JUDGMENT_CAP - 1, true), (JUDGMENT_CAP, true), (JUDGMENT_CAP + 1, false)]
+        {
+            let sections = parse_judgment(&"a".repeat(chars));
+            assert_eq!(
+                cut_in(&sections),
+                !fits,
+                "a single-line note of {chars} characters fits only while it is at the cap",
+            );
+        }
+
+        // The line separator is the note's too: 2,500 and 2,499 characters
+        // across two lines are 5,000 characters with their one break.
+        let two = format!("{}\n{}", "a".repeat(2_500), "b".repeat(2_499));
+        assert_eq!(two.chars().count(), JUDGMENT_CAP, "premise");
+        let sections = parse_judgment(&two);
+        assert!(
+            !cut_in(&sections),
+            "a two-line note of {JUDGMENT_CAP} characters fits: {sections:?}"
+        );
+
+        // **Characters, not bytes.** 3,000 CJK characters are 9,000 bytes;
+        // a byte cap would cut this note at a third of its length.
+        let wide = "漢".repeat(3_000);
+        let sections = parse_judgment(&wide);
+        let lines: Vec<&str> =
+            sections.iter().flat_map(|section| &section.lines).map(String::as_str).collect();
+        assert!(
+            !cut_in(&sections),
+            "a 3,000-character multi-byte note is under the ceiling: {lines:?}",
+        );
+        assert_eq!(
+            lines.first().map(|line| line.chars().count()),
+            Some(3_000),
+            "the whole note survives",
+        );
+        let over = "漢".repeat(JUDGMENT_CAP + 1);
+        let sections = parse_judgment(&over);
+        assert!(
+            cut_in(&sections),
+            "a multi-byte note past the ceiling states the cut: {sections:?}"
         );
     }
 
@@ -2618,6 +2686,17 @@ fix the parser, then the client row.";
             "and says what it is: {:?}",
             ground.sections[0].lines,
         );
+        assert!(
+            ground.sections[0].lines[0].contains("read set")
+                && ground.sections[0].lines[0].contains("cycle counts"),
+            "and names the loss this brief actually takes: {:?}",
+            ground.sections[0].lines,
+        );
+        assert!(
+            !ground.sections[0].lines[0].contains("files"),
+            "the files row is no longer the loss: {:?}",
+            ground.sections[0].lines,
+        );
     }
 
     /// A re-read is a file the PREDECESSOR had read: the same file the
@@ -2705,15 +2784,16 @@ fix the parser, then the client row.";
             "the stable ids that name the work",
             "the commit hash it is pinned to",
             "It must also carry the live state this session started",
+            "every live worker it started, by label and slot",
             "every subagent by task and transcript",
             "every running background command or monitor by command and output path",
             "every worktree this session created by path and branch",
             "each with the door that continues or restarts it",
-            "is queried, not printed",
+            "The live crons and the open board rows are queried, not printed",
             "PART 1 names the tools",
             "query rather than restating those lists",
-            "Do not restate the branch, HEAD or any PID",
-            "PART 1 is captured at the swap and is authoritative for those",
+            "Do not restate the branch and HEAD you are on, or any PID",
+            "PART 1 captures the branch and HEAD at the swap and is authoritative for them",
             "Point at what you recorded instead of retelling it",
             "the memory files by name",
             "Never write a key, token, password or personal data",
@@ -2784,14 +2864,17 @@ fix the parser, then the client row.";
             ),
             ("the stable ids that name the work", "the ids that name it"),
             ("the commit hash it is pinned to", "the hash is the pin"),
-            ("Do not restate the branch, HEAD or any PID", "no restated branch, commit or PID"),
+            (
+                "Do not restate the branch and HEAD you are on, or any PID",
+                "no restated branch, commit or PID",
+            ),
             ("Redact sensitive information (API keys, passwords, PII).", "redaction"),
             ("SHIPPED / IN FLIGHT / BLOCKED", "the index token"),
             ("## Forge: hand over and exit", "the forge addition"),
             ("Capture the live state", "the live state is captured"),
             (
-                "list what this session started and put each in the note with its id",
-                "the note carries what the session started",
+                "account for what this session started and what it is handing over",
+                "the note accounts for what the session started",
             ),
             ("every other live worker, from `agents__list`, by label and slot", "workers"),
             ("a live worker takes `agents__send_message`", "a worker's resume"),
@@ -2800,7 +2883,6 @@ fix the parser, then the client row.";
                  `resume_session: true`, reusing the charter `agents__list` reports",
                 "a failed worker's resume",
             ),
-            ("PART 1 names `agents__list` rather than printing them", "the workers are a query"),
             ("a restarting one is already being healed", "a restarting worker's heal"),
             (
                 "every subagent this session dispatched, by its task and where its transcript lives",
@@ -2853,6 +2935,13 @@ fix the parser, then the client row.";
         for heading in ["Where it stood", "Pointers", "Done means"] {
             assert!(!flat.contains(heading), "the shipped skill prescribes '{heading}' again");
         }
+        // **The workers are carried in the note; only crons and rows are
+        // queries.** A workers bullet deferred to the query contradicts the
+        // contract and the study's live-children line.
+        assert!(
+            !flat.contains("`agents__list` rather than printing them"),
+            "the workers bullet defers to a query the note is meant to carry",
+        );
         // **The skill's cap and the code's cap are one number.** The asset is
         // prose and cannot interpolate the constant, so the two are pinned
         // together here rather than left to drift.

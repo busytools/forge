@@ -2413,13 +2413,16 @@ impl SessionTask {
         }
     }
 
-    /// Count the successor's prompts, and mark the tenth for measurement.
+    /// Count a delivered prompt against the successor's ten, and mark the tenth
+    /// for measurement.
     ///
     /// **Prompts, not turn boundaries.** `successor_counts` reads the
     /// transcript's user prompts, so counting boundaries here would compare
     /// ten endings against ten prompts that included forge's own brief turn.
-    /// The brief and every other forge delivery carry `PromptSource::Forge`,
-    /// so only a person's send counts.
+    /// The caller decides what is a turn with `counts_as_successor_turn`, the
+    /// same predicate the transcript fold uses: a person's send, a peer
+    /// message, a cron fire and a board chase all count; the brief, the
+    /// judgment prompt and the harness's notices do not.
     fn count_successor_prompt(&mut self) {
         let Some(watch) = self.successor.as_mut() else { return };
         watch.turns += 1;
@@ -2438,11 +2441,11 @@ impl SessionTask {
         self.measure_successor_early();
     }
 
-    /// Record what a successor reached when the seat is replaced before its
-    /// ten turns. **The reading is the one that successor produced**, and
-    /// dropping the watch at the swap threw it away; `turns` on the record
-    /// says how far it got. A successor with no turn at all writes nothing,
-    /// because zeros would read as the best possible brief.
+    /// Record the successor's measurement now: at its tenth turn, or when the
+    /// seat is replaced before then. **The reading is the one that successor
+    /// produced**, and dropping the watch at a swap threw it away; `turns` on
+    /// the record says how far it got. A successor with no turn at all writes
+    /// nothing, because zeros would read as the best possible brief.
     fn measure_successor_early(&mut self) {
         let Some(watch) = self.successor.take() else { return };
         let Some(workspace) = self.workspace.upgrade() else { return };
@@ -5638,7 +5641,8 @@ mod tests {
         assert!(!watch.measure_at_boundary, "nor is anything measured yet");
 
         // The brief's own turn ending is not one of the successor's ten: the
-        // brief is forge's own prompt, and the count is of a person's sends.
+        // brief is the machine's words, and the count is of delivered prompts
+        // that start a turn.
         task.after_turn_ended();
         assert_eq!(
             task.successor.as_ref().map(|watch| watch.turns),
@@ -5908,6 +5912,86 @@ mod tests {
         .await
         .expect("the handoff lands");
         assert_ne!(landed.to, mid, "the row names the new successor");
+    }
+
+    /// **The Connected-replacement path measures too.** A `/new`, a login or
+    /// a resume replaces the occupant without a handoff; the departing
+    /// successor's watch is the same reading, and this is the branch that
+    /// used to drop it.
+    #[tokio::test]
+    async fn a_successor_replaced_by_another_occupant_records_the_turns_it_reached() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        // **Real UUIDs**: the transcript loader refuses anything else.
+        let mid = "9cfe315c-5555-4555-8555-555555555555";
+        let next = "9cfe315c-6666-4666-8666-666666666666";
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new(mid));
+        // A replacement, not the seat's first connect.
+        task.connected_once = true;
+        workspace.seed_test_project("forge", "/tmp/handoff-replaced");
+        seed_live_worker(&workspace, &slot, mid);
+        let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
+        write_transcript(
+            dir.path(),
+            &cwd,
+            mid,
+            &["HANDOFF - pre -> mid", "take the parser", "actually, the client row first"],
+        );
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        crate::store::handoffs::put(
+            &db,
+            &forge_primitives::HandoffRecord {
+                slot: slot.clone(),
+                from: "pre-session-id".to_owned(),
+                to: mid.to_owned(),
+                reason: forge_primitives::HandoffReason::Manual,
+                fill_percent: None,
+                total_tokens: None,
+                max_tokens: None,
+                at_percent: 85,
+                brief: forge_primitives::HandoffBrief::default(),
+                transcript_path: "/tmp/pre.jsonl".to_owned(),
+                at: "2026-11-29T00:00:00Z".to_owned(),
+                cycle: forge_primitives::HandoffCycle::default(),
+                successor: None,
+            },
+            &[],
+        )
+        .expect("the record this occupant arrived by");
+        workspace.install_db_for_test(db);
+        task.successor =
+            workspace.handoff_for_successor(&slot, mid).map(|(record, predecessor_reads)| {
+                crate::handoff::SuccessorWatch {
+                    to: record.to,
+                    turns: 0,
+                    predecessor_reads,
+                    measure_at_boundary: false,
+                }
+            });
+        assert!(task.successor.is_some(), "premise: the successor watch is armed");
+
+        task.translate_event(connected_event(next, &cwd));
+        assert!(task.successor.is_none(), "the replacement takes the watch");
+
+        let measured = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some((record, _)) = workspace.handoff_for_successor(&slot, mid)
+                    && record.successor.is_some()
+                {
+                    return record;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the early measurement is written");
+        let successor = measured.successor.expect("the counts");
+        assert_eq!(successor.turns, 2, "the two prompts it ran: {successor:?}");
+        assert_eq!(successor.corrections, 1, "and the correction among them: {successor:?}");
     }
 
     /// **A prompt held by a swap draws no row while it waits.** Its row lands

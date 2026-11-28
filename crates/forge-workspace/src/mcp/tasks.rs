@@ -290,6 +290,11 @@ fn format_tasks_error(err: &TasksError) -> String {
         TasksError::TaskInAnotherProject { id, project } => {
             format!("task {id} exists in project {project}, not in your project")
         }
+        TasksError::Unavailable => "couldn't load durable tasks this run (the forge log names \
+                                     why), so this is not an empty board; rows may exist that \
+                                     this run cannot see. Ask the user to restart forge to retry \
+                                     the load."
+            .to_owned(),
     }
 }
 
@@ -959,14 +964,17 @@ impl Tool for List {
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
         let parent = args.parent.as_deref().map(TaskId::from);
-        let rows = self.facade.list_tasks(
+        let rows = match self.facade.list_tasks(
             &self.slot,
             args.owner.as_deref(),
             parent.as_ref(),
             args.status,
             args.kind,
             args.ready,
-        );
+        ) {
+            Ok(rows) => rows,
+            Err(err) => return tool_error(format_tasks_error(&err)),
+        };
         // A first orientation read has to fit (#3030), so the default is
         // the rows still in play, and each is compact. A stated `status`
         // is the caller naming exactly the rows it wants, so it overrides
@@ -2753,6 +2761,20 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
         assert!(!out.is_error, "list succeeds: {out:?}");
+    }
+
+    /// **An unreadable board is not an empty list.** The successor reads a
+    /// board it cannot see as "nothing in flight" unless the tool refuses.
+    #[tokio::test]
+    async fn list_reports_an_unavailable_board_as_an_error() {
+        let facade = Arc::new(MockTasksFacade::default());
+        *facade.list_result.lock() = Some(Err(TasksError::Unavailable));
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        assert!(out.is_error, "an unavailable board must not read as an empty one: {out:?}");
+        assert!(
+            format!("{out:?}").contains("not an empty board"),
+            "the refusal says what it is: {out:?}",
+        );
     }
 
     fn board_row(task: Task) -> crate::board::BoardRow {

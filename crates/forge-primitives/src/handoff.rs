@@ -60,7 +60,7 @@ pub struct HandoffSuccessor {
     pub corrections: u32,
 }
 
-/// The working tree as the brief reads it, from three cheap git probes.
+/// The working tree as the brief captures it, from two cheap git probes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffGitState {
     /// The current branch, `None` outside a repository.
@@ -73,12 +73,9 @@ pub struct HandoffGitState {
     #[serde(default)]
     pub dirty: Vec<String>,
     /// How many dirty paths there were before the cap, so the brief can say
-    /// what it is not showing.
+    /// the count it is not listing.
     #[serde(default)]
     pub dirty_total: u32,
-    /// `git diff --stat` lines.
-    #[serde(default)]
-    pub diff: Vec<String>,
 }
 
 /// One handoff, as the swap signal carries it and as the store keeps it for
