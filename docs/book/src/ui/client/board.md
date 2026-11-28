@@ -141,7 +141,7 @@ Where a card carries evidence, it is one summary line: the gate's own word
 (`evidence verified`, `evidence unchecked`, `evidence refused`) and either
 the bounded excerpt, which `more` expands and `less` folds back, or - when
 the project's lead vouched for an artifact the gate cannot check
-mechanically, like a sibling repository - `lead-verified:` followed by the
+mechanically, like one outside git - `lead-verified:` followed by the
 lead's own words. The marker is chrome drawn only from the row's
 `lead_verified` field, never composed into or out of the excerpt, so an
 excerpt that spells the marker proves nothing. The full line always rides

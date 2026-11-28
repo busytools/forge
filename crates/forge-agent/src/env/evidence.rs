@@ -1,11 +1,13 @@
 //! The evidence gate's check: does the artifact a completion names exist
-//! in the project's repository?
+//! in the repository it names?
 //!
 //! forge verifies the claim itself, from the repository on disk, with no
 //! network and no connector: a commit sha must be an object in the repo,
 //! and a named path must exist at that commit (or at `HEAD` when the
-//! claim names no commit). The excerpt a caller attaches is the reader's
-//! evidence and is never what is checked.
+//! claim names no commit). The caller resolves which repository - the
+//! row's project root by default, or the absolute path the claim states.
+//! The excerpt a caller attaches is the reader's evidence and is never
+//! what is checked.
 //!
 //! **Synchronous on purpose.** The check runs inside the task move that
 //! claims the completion, which is a lock-taking write rather than an
@@ -20,7 +22,7 @@ use std::process::Command;
 /// unreadable pack, a hung filesystem) must not hold the board's lock.
 const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A project's own check of a completion's artifact.
+/// A completion's own check of its artifact.
 ///
 /// A trait so a test can drive the gate's refusals without building a
 /// repository, and so the connector work can sit behind the same seam
@@ -32,8 +34,8 @@ pub trait EvidenceVerifier: Send + Sync {
     fn verify(&self, repo: &Path, commit: Option<&str>, path: Option<&str>) -> Result<(), String>;
 }
 
-/// The self-contained verifier: `git cat-file` against the project's
-/// repository.
+/// The self-contained verifier: `git cat-file` against the repository the
+/// claim names.
 pub struct GitEvidence;
 
 impl EvidenceVerifier for GitEvidence {
@@ -43,6 +45,9 @@ impl EvidenceVerifier for GitEvidence {
                 "the claim names no commit and no path, so there is nothing to check".into()
             );
         }
+        git_ok(repo, &["rev-parse", "--git-dir"]).map_err(|()| {
+            format!("the evidence repo {} is not a git repository", repo.display())
+        })?;
         if let Some(commit) = commit {
             exists(repo, &format!("{commit}^{{commit}}"))
                 .map_err(|()| format!("commit {commit} does not exist in {}", repo.display()))?;
@@ -60,13 +65,17 @@ impl EvidenceVerifier for GitEvidence {
 /// Whether `spec` names an object in the repository at `repo`, using the
 /// same cat-file form `git cat-file -e` documents.
 fn exists(repo: &Path, spec: &str) -> Result<(), ()> {
+    git_ok(repo, &["cat-file", "-e", spec])
+}
+
+/// Whether `git -C repo <args>` exits successfully. Bare repositories and
+/// linked worktrees both answer, which is what `repo` may name.
+fn git_ok(repo: &Path, args: &[&str]) -> Result<(), ()> {
     let mut child = Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(repo)
-        .arg("cat-file")
-        .arg("-e")
-        .arg(spec)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -165,12 +174,19 @@ mod tests {
         assert!(refused.contains("nothing to check"), "{refused}");
     }
 
-    /// A directory that is not a repository cannot verify anything.
+    /// A directory that is not a repository cannot verify anything, and
+    /// the refusal says so by name rather than reading as a missing
+    /// artifact.
     #[test]
-    fn a_non_repository_is_refused() {
+    fn a_non_repository_is_refused_by_name() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let refused =
-            GitEvidence.verify(dir.path(), None, Some("anything")).expect_err("not a repo");
-        assert!(refused.contains("anything"), "{refused}");
+        let refused = GitEvidence
+            .verify(dir.path(), Some("deadbeef"), Some("anything"))
+            .expect_err("not a repo");
+        assert!(
+            refused.contains(&dir.path().display().to_string()),
+            "the refusal names the repository: {refused}",
+        );
+        assert!(refused.contains("not a git repository"), "and says why: {refused}");
     }
 }

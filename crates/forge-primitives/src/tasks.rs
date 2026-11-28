@@ -426,23 +426,28 @@ pub const EVIDENCE_EXCERPT_MAX: usize = 4_000;
 ///
 /// A row that changes code, docs or a page cannot move to completed
 /// without one of the artifact forms: a commit that must exist in the
-/// project's repository, a path that must exist at that commit (or at
-/// `HEAD` when no commit is named), or the project lead's own
+/// repository the claim names, a path that must exist at that commit (or
+/// at `HEAD` when no commit is named), or the project lead's own
 /// verification for an artifact the mechanical check cannot reach (a
-/// sibling repository, a non-git artifact). The excerpt travels beside
-/// them for the reader; it is never the whole claim, because output
-/// cannot be checked.
+/// non-git artifact). The excerpt travels beside them for the reader; it
+/// is never the whole claim, because output cannot be checked.
 ///
 /// `verified_at` is stamped by the gate on the move that last verified
 /// the claim - a check of the artifact, or the project lead's word
-/// standing for one the check cannot reach. `problem` is never set on a
-/// live row: a refusal refuses the move rather than recording why, so a
-/// set value only comes from a hand-edited store. Absence is never
-/// success, and an unchecked claim reads as unknown.
+/// standing for one the check cannot reach - and `verified_repo` records
+/// the repository that check read. `problem` is never set on a live row:
+/// a refusal refuses the move rather than recording why, so a set value
+/// only comes from a hand-edited store. Absence is never success, and an
+/// unchecked claim reads as unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     #[serde(default)]
     pub commit: Option<String>,
+    /// The git repository the commit and path are checked in, as an
+    /// absolute path. `None` reads the row's own project root, which is
+    /// the default every earlier completion was checked against.
+    #[serde(default)]
+    pub repo: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     /// The project lead's own verification, in words. It is a claim form
@@ -460,6 +465,11 @@ pub struct Evidence {
     /// re-stamps it).
     #[serde(default)]
     pub verified_at: Option<SystemTime>,
+    /// The repository the last passing check read: the stated `repo`, or
+    /// the project's root when the claim named none. Absent until the
+    /// gate's check passes, like `verified_at`.
+    #[serde(default)]
+    pub verified_repo: Option<String>,
     #[serde(default)]
     pub problem: Option<String>,
 }
@@ -745,10 +755,12 @@ mod tests {
             waiting_on: None,
             evidence: Some(Evidence {
                 commit: Some("0123456789abcdef".to_owned()),
+                repo: Some("/tmp/port".to_owned()),
                 path: Some("crates/forge-primitives/src/tasks.rs".to_owned()),
                 lead_verified: None,
                 excerpt: Some("cargo nextest run: 206 passed".to_owned()),
                 verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
+                verified_repo: Some("/tmp/port".to_owned()),
                 problem: None,
             }),
             version: 3,
@@ -999,10 +1011,12 @@ mod tests {
     fn an_evidence_block_keeps_the_artifact_its_excerpt_and_its_verdict() {
         let evidence = Evidence {
             commit: Some("0123456789abcdef".to_owned()),
+            repo: Some("/tmp/port".to_owned()),
             path: Some("crates/forge-workspace/src/board.rs".to_owned()),
             lead_verified: None,
             excerpt: Some("12 tests run: 12 passed".to_owned()),
             verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
+            verified_repo: Some("/tmp/port".to_owned()),
             problem: None,
         };
         let json = serde_json::to_vec(&evidence).expect("serialize");
