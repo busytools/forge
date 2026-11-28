@@ -536,26 +536,21 @@ impl ViewSurface {
         // drew puts its id back, so a client holds one id for one prompt and
         // the live row and the page row are the same row.
         let delivered = self.workspace.delivered_log(slot);
+        let mut messages = crate::transcript::rekey_delivered(
+            crate::transcript::notices_as_blocks(read.messages),
+            &delivered,
+            crate::transcript::now_ms(),
+        );
+        // **The read half of the row's own block**, attached where the
+        // transcript is read so every path cut from it - the cold open, a page
+        // below the held window, the seed a reconnect takes - serves the same
+        // row the live frame drew.
+        self.workspace.attach_cron_blocks(slot, &mut messages);
         ConversationHistory {
-            messages: crate::transcript::rekey_delivered(
-                crate::transcript::notices_as_blocks(read.messages),
-                &delivered,
-                crate::transcript::now_ms(),
-            ),
+            messages,
             compaction_count: read.compaction_count,
             session_id: Some(session_id),
         }
-    }
-
-    /// The schedules the fired prompts in `uuids` came from, keyed by the
-    /// prompt's own id: the read half of the pairing the delivery frame
-    /// carries once.
-    pub fn cron_names(
-        &self,
-        slot: &SessionSlot,
-        uuids: &[&str],
-    ) -> std::collections::BTreeMap<String, forge_primitives::cron::CronName> {
-        self.workspace.cron_names(slot, uuids)
     }
 
     /// The rows of `slot`'s transcript that sit strictly before `below`, for a
@@ -575,13 +570,15 @@ impl ViewSurface {
         rows: usize,
     ) -> Option<forge_primitives::TranscriptSpan> {
         let (session_id, cwd) = self.transcript_place(slot, cwd_raw)?;
-        forge_workspace::transcript_rows(
+        let mut span = forge_workspace::transcript_rows(
             self.workspace.config_dir(),
             &session_id,
             &cwd,
             below,
             rows,
-        )
+        )?;
+        self.workspace.attach_cron_blocks(slot, &mut span.messages);
+        Some(span)
     }
 
     /// The session id and the working directory a transcript read for `slot`

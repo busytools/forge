@@ -281,6 +281,34 @@ impl Workspace {
         self.cron.cron_names(slot, uuids)
     }
 
+    /// Attach each fired prompt's schedule block to the user row that prompt
+    /// drew, for a read that serves the rows from a transcript.
+    ///
+    /// **One lookup for the whole read.** The ids are the rows' own prompt
+    /// ids - the same on the live path and the read's copy - so a row no fire
+    /// produced is absent from the answer and stays untouched. The live frame
+    /// carries the same block, filled from the same record.
+    pub fn attach_cron_blocks(
+        &self,
+        slot: &SessionSlot,
+        messages: &mut [forge_primitives::Message],
+    ) {
+        let mut uuids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for message in messages.iter() {
+            if let forge_primitives::Message::User { uuid: Some(uuid), .. } = message
+                && !uuid.is_empty()
+            {
+                uuids.insert(uuid.clone());
+            }
+        }
+        if uuids.is_empty() {
+            return;
+        }
+        let asked: Vec<&str> = uuids.iter().map(String::as_str).collect();
+        let names = self.cron_names(slot, &asked);
+        crate::store::cron_names::attach(messages, &names);
+    }
+
     /// Advance a fired cron and persist: a recurring cron records
     /// `last_fire` and moves `next_fire`; a run-once is removed.
     #[cfg(test)]

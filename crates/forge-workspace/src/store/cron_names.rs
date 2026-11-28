@@ -1,11 +1,10 @@
 //! The schedule each fired prompt came from, keyed by the prompt's own id.
 //!
-//! The `CronPromptAppended` frame carries the pairing once, when the fire is
-//! delivered; a row replayed from a transcript afterwards holds the prompt's
-//! prose alone. This is the read half of that pairing - written when the fire
-//! is delivered, read when a conversation page is built - so a page that
-//! reloads later titles the row as the live frame did (rule 25's read/live
-//! symmetry).
+//! **The one pairing both paths read.** Written when the fire is delivered;
+//! the live row attaches it as its `cron` block, and a row replayed from a
+//! transcript afterwards is given the same block from the same record on the
+//! read path - so a row drawn either way says which schedule fired it (rule
+//! 25's read/live symmetry).
 //!
 //! Machine-local, like the transcript it describes, and one row per fired
 //! prompt: the boot sweeps a row once it is past the retention window.
@@ -13,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use forge_primitives::Message;
 use forge_primitives::cron::CronName;
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,32 @@ pub fn prune_expired(db: &Db, now: SystemTime) -> anyhow::Result<usize> {
     Ok(expired.len())
 }
 
+/// Attach each fired prompt's block to the user row that prompt drew.
+///
+/// **The read half of the row's own block.** A transcript records a fired
+/// prompt as its raw prose, so the row replayed from it cannot say which
+/// schedule produced the words. The dispatch wrote that pairing under the
+/// prompt's own id, which is the id the row carries, so a read that serves
+/// the row puts the block back on it here - and the live frame carries the
+/// same field, filled from the same record. An id `names` does not carry
+/// leaves its row untouched, and only a user row takes a block: a reply under
+/// a prompt's id names no schedule.
+pub fn attach(messages: &mut [Message], names: &BTreeMap<String, CronName>) {
+    if names.is_empty() {
+        return;
+    }
+    for message in messages {
+        let uuid = match message {
+            Message::User { uuid: Some(uuid), .. } => uuid.as_str(),
+            _ => continue,
+        };
+        let Some(name) = names.get(uuid) else {
+            continue;
+        };
+        message.set_cron_block(name);
+    }
+}
+
 /// The schedules for the prompts in `uuids`, keyed by the prompt's id. An id
 /// this store never saw is absent from the answer rather than an error.
 pub fn for_uuids(db: &Db, uuids: &[&str]) -> anyhow::Result<BTreeMap<String, CronName>> {
@@ -164,6 +190,90 @@ mod tests {
 
     fn secs(at: SystemTime) -> u64 {
         at.duration_since(SystemTime::UNIX_EPOCH).expect("after the epoch").as_secs()
+    }
+
+    /// A user prompt row as the read serves it, under `uuid`.
+    fn user_row(uuid: Option<&str>, text: &str) -> Message {
+        let mut row =
+            Message::display_only_user(text.to_owned(), uuid.unwrap_or_default().to_owned());
+        if uuid.is_none()
+            && let Message::User { uuid: id, .. } = &mut row
+        {
+            *id = None;
+        }
+        row
+    }
+
+    /// **The read's cron block rides the row its prompt drew, and only that
+    /// row.** A fired prompt's transcript row says the raw prose alone, so
+    /// the read attaches the pairing the dispatch wrote - keyed by the id the
+    /// row carries - for a view to draw the block from (#3001).
+    #[test]
+    fn a_cron_block_rides_the_user_row_its_prompt_drew() {
+        // An assistant frame under the same id: the pairing names a prompt,
+        // and a block on a reply would make a model turn claim a schedule.
+        let echo: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "uuid": "forge_prompt_cron_1",
+            "session_id": "s",
+            "message": { "id": "m-1", "role": "assistant", "model": "m", "content": [] },
+        }))
+        .expect("an assistant frame");
+        let mut messages = vec![
+            user_row(Some("forge_prompt_you_1"), "run the checks"),
+            user_row(Some("forge_prompt_cron_1"), "summarise overnight CI"),
+            echo,
+            user_row(None, "the next thing the reader typed"),
+            user_row(Some("forge_prompt_you_2"), "a send no schedule produced"),
+        ];
+        let names = std::collections::BTreeMap::from([(
+            "forge_prompt_cron_1".to_owned(),
+            CronName { cron_id: "c1".to_owned(), description: Some("Morning summary".to_owned()) },
+        )]);
+
+        attach(&mut messages, &names);
+
+        let frames: Vec<serde_json::Value> =
+            messages.iter().map(|message| serde_json::to_value(message).expect("encode")).collect();
+        assert_eq!(
+            frames[1]["cron"],
+            serde_json::json!({"cron_id": "c1", "description": "Morning summary"}),
+            "the fired prompt's row carries its schedule",
+        );
+        assert_eq!(
+            frames[1]["message"]["content"][0]["text"], "summarise overnight CI",
+            "and the prose is the raw prompt the model received",
+        );
+        for (at, frame) in frames.iter().enumerate().filter(|(at, _)| *at != 1) {
+            assert!(
+                frame.get("cron").is_none(),
+                "row {at} names no fired prompt and draws no block",
+            );
+        }
+    }
+
+    /// **A row no pairing answers is served exactly as before.** The control
+    /// the property above needs: a non-empty store that knows nothing of
+    /// these rows leaves every byte of them alone, so the attach cannot be
+    /// what draws a block on an ordinary turn.
+    #[test]
+    fn a_row_no_pairing_names_is_served_untouched() {
+        let mut messages = vec![
+            user_row(Some("forge_prompt_you_1"), "run the checks"),
+            user_row(Some("forge_prompt_x"), "hello"),
+        ];
+        let before: Vec<serde_json::Value> =
+            messages.iter().map(|message| serde_json::to_value(message).expect("encode")).collect();
+        let names = std::collections::BTreeMap::from([(
+            "forge_prompt_other".to_owned(),
+            CronName { cron_id: "c-other".to_owned(), description: None },
+        )]);
+
+        attach(&mut messages, &names);
+
+        let after: Vec<serde_json::Value> =
+            messages.iter().map(|message| serde_json::to_value(message).expect("encode")).collect();
+        assert_eq!(after, before, "a row with no pairing is unchanged");
     }
 
     #[test]

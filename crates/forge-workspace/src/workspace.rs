@@ -15544,12 +15544,16 @@ already completed."
         );
     }
 
-    /// The cron delivery path rides the helper: a cron fired into a lead
-    /// draws its `CronPromptAppended` echo and lands, idle or mid-turn.
+    /// The cron delivery path records the fired prompt's schedule pairing,
+    /// idle or mid-turn: the row's `cron` block is read from it on the live
+    /// path, and a reload reads the same record off the transcript.
     #[test]
-    fn a_cron_fire_into_a_lead_draws_its_echo() {
+    fn a_cron_fire_into_a_lead_records_its_block() {
         let dir = tempdir().expect("tempdir");
-        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
         ws.seed_test_project("cronlead", "/tmp/cron-lead-queued");
         let cwd = project_expanded_path(&ws, "cronlead");
         ws.record_connected_session(&cwd, "lead-uuid", None);
@@ -15568,24 +15572,43 @@ already completed."
         ws.mark_session_connected_for_test(&lead_key, "lead-uuid");
         ws.enable_test_dispatch_intercept();
 
+        let fired_uuid = |ws: &Workspace, prompt: &str| {
+            ws.drain_test_dispatch_buffer()
+                .iter()
+                .find_map(|command| match command {
+                    crate::protocol::Command::PromptUnder { text, uuid, .. } if text == prompt => {
+                        Some(uuid.clone())
+                    }
+                    _ => None,
+                })
+                .expect("the fired prompt reaches the CLI under its own id")
+        };
+        let stored = |uuid: &str| {
+            crate::store::cron_names::for_uuids(
+                ws.db.lock().as_ref().expect("db installed"),
+                &[uuid],
+            )
+            .expect("read the pairing")
+        };
+
         let outcome =
             crate::spawn::deliver_cron_prompt(&ws, &test_cron("c1", "cronlead", "morning"), false);
         assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-        assert!(
-            drain_updates(&mut rx)
-                .iter()
-                .any(|u| matches!(u, SessionUpdate::CronPromptAppended { .. })),
-            "an idle cron fire draws its echo",
+        let idle = fired_uuid(&ws, "morning");
+        assert_eq!(
+            stored(&idle).get(&idle).and_then(|name| name.description.as_deref()),
+            Some("c1 summary"),
+            "an idle fire records the schedule its row will carry",
         );
 
         ws.domain_session_for(&lead_key).expect("domain").lock().turn_pending = true;
         let outcome =
             crate::spawn::deliver_cron_prompt(&ws, &test_cron("c2", "cronlead", "again"), false);
         assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
-        assert!(
-            drain_updates(&mut rx)
-                .iter()
-                .any(|u| matches!(u, SessionUpdate::CronPromptAppended { .. })),
+        let mid_turn = fired_uuid(&ws, "again");
+        assert_eq!(
+            stored(&mid_turn).get(&mid_turn).and_then(|name| name.description.as_deref()),
+            Some("c2 summary"),
             "and so does one fired mid-turn",
         );
     }

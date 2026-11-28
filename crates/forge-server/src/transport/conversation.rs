@@ -2348,12 +2348,15 @@ mod tests {
         held.insert(&a_seat(), Conversation::new(vec![a_frame("asked")], 0, 0));
 
         held.apply(
-            &SessionUpdate::CronPromptAppended {
+            &SessionUpdate::GotifyNotificationAppended {
                 key: a_seat(),
-                text: "the cron fired".to_owned(),
-                uuid: "cap-cron".to_owned(),
-                cron_id: "c1".to_owned(),
-                description: Some("Morning summary".to_owned()),
+                notification: forge_workspace::GotifyNotification {
+                    app: "ci".to_owned(),
+                    title: "the delivery arrived".to_owned(),
+                    message: "green".to_owned(),
+                    priority: 3,
+                },
+                uuid: "cap-gotify".to_owned(),
             },
             None,
         );

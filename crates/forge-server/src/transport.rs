@@ -351,10 +351,18 @@ pub mod wire;
 /// row; the two halves move together. `baselines/socket/38/` is the record a
 /// v38 server emitted.
 ///
+/// **v39 is the cron block's.** A fired prompt's schedule rides its row as a
+/// `cron` field, on the live frame and on the row a reload reads off the
+/// transcript, and the separate `cron_prompt_appended` frame and the page's
+/// `cron_names` map are gone. A v38 client knows neither the field nor the
+/// frame, so it draws a fired prompt as the reader's own text row - the block
+/// is lost, never the row - and the two halves move together.
+/// `baselines/socket/39/` is the record a v39 server emitted.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 38;
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

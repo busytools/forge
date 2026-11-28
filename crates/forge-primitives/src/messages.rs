@@ -819,6 +819,28 @@ impl Message {
         }
     }
 
+    /// Attach the cron block a fired prompt's row draws, as the top-level
+    /// `cron` field a view reads.
+    ///
+    /// **One block, one source.** The live row and the read's copy of it both
+    /// carry this field, filled from the pairing the dispatch wrote, so a row
+    /// says which schedule fired it on either path and a client keeps no
+    /// pairing of its own. Applies to a user prompt row; any other frame is
+    /// left alone.
+    pub fn set_cron_block(&mut self, name: &crate::cron::CronName) {
+        let Message::User { extras, .. } = self else {
+            return;
+        };
+        // The same shape `CronName` serialises to, so the store's value and
+        // the row's field are one thing rather than two that nearly agree.
+        let mut block = serde_json::Map::new();
+        block.insert("cron_id".to_owned(), Value::String(name.cron_id.clone()));
+        if let Some(description) = &name.description {
+            block.insert("description".to_owned(), Value::String(description.clone()));
+        }
+        extras.insert("cron".to_owned(), Value::Object(block));
+    }
+
     /// Attach `stamp` to a frame that carries none.
     ///
     /// **Each kind takes it in the slot the wire's own stamp occupies**, so a
@@ -4365,5 +4387,69 @@ mod tests_stamp {
         assert_eq!(provider, "some-new-forge");
         assert_eq!(action.as_deref(), Some("auto-merge-enabled"));
         assert_eq!(serde_json::to_value(&msg).expect("encode"), raw);
+    }
+}
+
+#[cfg(test)]
+mod tests_cron_block {
+    use serde_json::json;
+
+    use super::Message;
+    use crate::cron::CronName;
+
+    /// **The block is the store's own value, at the frame's top level.** A
+    /// view reads `frame.cron` without unwrapping the user envelope, and the
+    /// shape is what `CronName` serialises to - so the store's record and the
+    /// row's field are one thing, not two that nearly agree.
+    #[test]
+    fn a_user_row_carries_the_cron_block_the_store_holds() {
+        let name =
+            CronName { cron_id: "c-7".to_owned(), description: Some("Morning summary".to_owned()) };
+        let mut row =
+            Message::display_only_user("summarise overnight CI".to_owned(), "p-1".to_owned());
+        row.set_cron_block(&name);
+
+        let encoded = serde_json::to_value(&row).expect("encode");
+        assert_eq!(
+            encoded["cron"],
+            serde_json::to_value(&name).expect("the store's shape"),
+            "the row carries the store's block verbatim, at the top level",
+        );
+
+        // And a decode puts it back where the encode found it.
+        let decoded: Message = serde_json::from_value(encoded.clone()).expect("decode");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("re-encode"),
+            encoded,
+            "a row read back off the wire keeps its block",
+        );
+    }
+
+    /// A schedule registered without a description carries no description
+    /// key, exactly as the store writes it: the view falls back to the
+    /// prompt rather than to an empty title.
+    #[test]
+    fn a_bare_schedule_carries_no_description_key() {
+        let name = CronName { cron_id: "c-8".to_owned(), description: None };
+        let mut row = Message::display_only_user("rotate the logs".to_owned(), "p-2".to_owned());
+        row.set_cron_block(&name);
+
+        let encoded = serde_json::to_value(&row).expect("encode");
+        assert_eq!(encoded["cron"], json!({"cron_id": "c-8"}));
+    }
+
+    /// The block belongs to a user prompt row; any other frame is left as it
+    /// was, so a caller that reaches the helper with the wrong frame cannot
+    /// invent a field a view would read off a non-row.
+    #[test]
+    fn another_frame_takes_no_cron_block() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "s1",
+        });
+        let mut frame: Message = serde_json::from_value(raw.clone()).expect("decode");
+        frame.set_cron_block(&CronName { cron_id: "c-9".to_owned(), description: None });
+        assert_eq!(serde_json::to_value(&frame).expect("encode"), raw, "untouched");
     }
 }

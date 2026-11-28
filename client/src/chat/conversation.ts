@@ -31,7 +31,6 @@ import { takeReturn } from '../session/returns';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
-import { cronNames } from './cron-names.svelte';
 import { promptLifecycleFrame } from '../wire/home';
 import { echoes } from './echoes.svelte';
 import { noteArrival } from './motion';
@@ -1982,12 +1981,7 @@ export class Chat {
     }
     const data = snapshot as { header?: { session_id?: unknown }; conversation?: unknown };
     this.noteSession(data.header?.session_id);
-    const conversation = (data.conversation ?? {}) as {
-      turns?: unknown;
-      cursor?: unknown;
-      cron_names?: unknown;
-    };
-    cronNames.seed(conversation.cron_names);
+    const conversation = (data.conversation ?? {}) as { turns?: unknown; cursor?: unknown };
     const rows = pageTurns(conversation.turns);
     // **A record whose page holds nothing is an answer, and it is asked about
     // the way the subscribe's own is.** Seeding nothing here left a return to
@@ -2443,10 +2437,6 @@ export class Chat {
           this.inFlight = null;
           this.askedBefore = null;
         }
-        // The read's half of the cron pairing: rows this page carries keep
-        // their schedule's name after a reload, as they did while the
-        // delivery frames landed.
-        cronNames.seed(message.cron_names);
         this.takePage(
           message.turns,
           message.cursor,
@@ -2547,11 +2537,7 @@ export class Chat {
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
             cursor?: unknown;
-            cron_names?: unknown;
           };
-          // **Nothing of a left occupant's answer is taken**: not its queue
-          // (`armed` below), not the names its deliveries are drawn under.
-          if (sameOccupant) cronNames.seed(conversation.cron_names);
           const rows = pageTurns(conversation.turns);
           // **An older server's record names no handle at all** (#2420): its
           // page is named by a real `more`, answered from the window's floor,

@@ -323,7 +323,7 @@ census!(SessionUpdate,
         PluginsUpdateRunFinished struct, PluginsRollbackSucceeded struct,
         PluginsRollbackFailed struct, WorkerStatusChanged struct,
         PeerEnvelopeAppended struct,
-        GotifyNotificationAppended struct, CronPromptAppended struct,
+        GotifyNotificationAppended struct,
         SlackMessageAppended struct, SlackPostPending struct, SlackDraftResolved struct,
         BrowserHandOffPending struct, BrowserHandOffResolved struct,
         TerminalHandOffPending struct, TerminalHandOffResolved struct, TerminalChanged struct,
@@ -916,12 +916,7 @@ fn frames_record() -> Value {
             seq: None,
             span: 0,
         },
-        ServerMessage::Page {
-            conversation: seat.clone(),
-            turns: Vec::new(),
-            cursor: None,
-            cron_names: std::collections::BTreeMap::new(),
-        },
+        ServerMessage::Page { conversation: seat.clone(), turns: Vec::new(), cursor: None },
         ServerMessage::Reply { reply_to: 1, body: Value::Null },
         ServerMessage::Error {
             what: "what".to_owned(),
@@ -1166,7 +1161,6 @@ fn frames_record() -> Value {
                 messages: vec![json!({ "type": "user" })],
             }],
             cursor: Some("message-1".to_owned()),
-            cron_names: std::collections::BTreeMap::new(),
         }),
     );
     // **The vault's own frames.** The client reads `refresh_token` by hand to
