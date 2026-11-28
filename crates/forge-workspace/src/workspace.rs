@@ -3668,12 +3668,26 @@ impl Workspace {
                 break (project, account_key);
             }
         };
-        // The engine for this launch, from the project the guard settled on:
-        // one snapshot decides the binary, the model and the account together.
-        // A `/new`, `/resume` or handoff re-spawns on a pooled handle instead
-        // and is stamped in `stamp_respawn_overrides`; between the two, every
-        // launch carries the engine its project resolves to.
-        Self::stamp_engine_setting(Some(&project.engine), &mut settings);
+        // The engine for this launch: one snapshot from the guard settled on
+        // decides the binary, the model and the account together. A worker
+        // whose own record names an engine carries it on the role, and that
+        // outranks the config - the spawn argument beats the project's key,
+        // the project's key beats the org's, and an absent one falls through
+        // exactly as before. A `/new`, `/resume` or handoff re-spawns on a
+        // pooled handle instead and is stamped in
+        // `stamp_respawn_overrides`; between the two, every launch carries
+        // the engine this spawn resolved - the role's engine when the
+        // worker's record named one, else the project's setting.
+        let stated_engine = match role {
+            crate::protocol::SpawnRole::Lead => None,
+            crate::protocol::SpawnRole::Worker { engine, .. } => {
+                engine.map(|engine| forge_agent::client::EngineSetting {
+                    engine,
+                    scope: forge_agent::client::EngineScope::SpawnArgument,
+                })
+            }
+        };
+        Self::stamp_engine_setting(stated_engine.as_ref().or(Some(&project.engine)), &mut settings);
         // The account and model checks have passed, so this spawn is
         // committed: record the id its lead will run under, either the
         // one the store held or the one minted in
@@ -5090,18 +5104,52 @@ impl Workspace {
         self.gateway.bindings.binding_for(&org, &project, &session)
     }
 
-    /// Stamp the engine the seat's project resolves to onto a launch.
+    /// Stamp the engine the seat's launch runs on onto a launch.
     ///
-    /// **The config is the only source.** A launch settings that arrived
+    /// **A worker's own record is the first source**: a worker spawned with
+    /// its own `engine` argument keeps that engine for every re-spawn, so a
+    /// project key moved in between does not move it. Every other seat -
+    /// and every lead - resolves the config. A launch settings that arrived
     /// carrying an engine of its own is overwritten, so a spawn never runs a
-    /// binary no key names today; `default` clears the field, which is what a
-    /// launch settings that predates the key carries.
+    /// binary no key and no spawn argument names; `default` clears the
+    /// field, which is what a launch settings that predates the key carries.
     pub(crate) fn stamp_engine(
         &self,
         slot: &SessionSlot,
         launch_settings: &mut SessionLaunchSettings,
     ) {
-        let engine = self.project_for_slot(slot).map(|project| project.engine);
+        // A worker's own engine outlives the key that did not choose it:
+        // once its spawn stated one, every re-spawn of that seat - `/new`,
+        // `/resume`, a handoff - resolves it from the row, so a project key
+        // moved in between does not move the worker. A worker whose row
+        // names none, and every lead, resolve the config as always.
+        let stored_engine = if slot.is_lead() {
+            None
+        } else {
+            // The project the slot names, by org AND name: a project name is
+            // unique across orgs in one config, but the lookup still matches
+            // the pair the slot carries, the way the resume path does.
+            self.list_projects()
+                .into_iter()
+                .find(|view| view.org == slot.org() && view.name == slot.project())
+                .and_then(|view| {
+                    self.recorded_worker_engine(&view.key, slot.label()).unwrap_or_else(|error| {
+                        tracing::warn!(
+                            target: "forge_workspace::workspace",
+                            event_name = "worker_row_engine_unreadable",
+                            slot = %slot.display(),
+                            %error,
+                            "reading the worker's recorded engine failed; resolving the project's key",
+                        );
+                        None
+                    })
+                })
+        };
+        let stored = stored_engine.map(|engine| forge_agent::client::EngineSetting {
+            engine,
+            scope: forge_agent::client::EngineScope::SpawnArgument,
+        });
+        let engine = stored.or_else(|| self.project_for_slot(slot).map(|project| project.engine));
         Self::stamp_engine_setting(engine.as_ref(), launch_settings);
     }
 
@@ -5136,9 +5184,10 @@ impl Workspace {
         session_id: &str,
         launch_settings: &mut SessionLaunchSettings,
     ) {
-        // A respawn is a new session, so it starts on the engine the config
-        // names now - `/new`, `/resume` and a handoff re-spawn on a pooled
-        // handle, where the cold-spawn stamp never runs.
+        // `/new`, `/resume` and a handoff re-spawn on a pooled handle,
+        // where the cold-spawn stamp never runs, so the engine is stamped
+        // here: the worker's own record when it names one, else the config
+        // as it stands now.
         self.stamp_engine(slot, launch_settings);
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
@@ -5775,7 +5824,12 @@ impl Workspace {
             seat_state: existing.as_ref().and_then(|row| row.seat_state),
             is_git_repo: existing.as_ref().and_then(|row| row.is_git_repo),
             mcp_families: existing.as_ref().and_then(|row| row.mcp_families.clone()),
-            cwd: existing.and_then(|row| row.cwd),
+            cwd: existing.as_ref().and_then(|row| row.cwd.clone()),
+            // The worker's own engine belongs to the row, not the occupant,
+            // so re-recording an id carries it. The read above turns a
+            // store error into absence, so this carry is best-effort: on a
+            // failed read the rebuilt row loses the engine with the rest.
+            engine: existing.and_then(|row| row.engine),
         };
         if let Err(error) = crate::store::sessions::put(db, &row) {
             tracing::warn!(
@@ -6704,6 +6758,9 @@ impl Workspace {
             interactive: row.interactive.unwrap_or(false),
             mcp_families: row.mcp_families,
             cwd: row.cwd,
+            // The engine the worker's own record holds: an explicit
+            // `/resume` of a worker spawned with one lands back on it.
+            engine: row.engine,
             // **A user-driven restore is the row restore a boot re-spawn
             // does.** The row already holds the worker's cap slot and tree,
             // so the restore semantics fit: no cap check, and a failure kept
@@ -7304,6 +7361,7 @@ impl Workspace {
                     interactive,
                     mcp_families,
                     cwd,
+                    engine,
                     from_boot_respawn,
                     return_to,
                 } => {
@@ -7326,6 +7384,7 @@ impl Workspace {
                             interactive,
                             mcp_families,
                             cwd,
+                            engine,
                         },
                         spawned_by,
                         resume_existing.as_deref(),
@@ -8466,6 +8525,9 @@ impl Workspace {
                 // The row's own tree, which is what this re-spawn
                 // restores: the handler records it back verbatim.
                 cwd: worker.cwd.clone(),
+                // And the engine the row holds, for the same reason: the
+                // boot comes back on the binary the worker was spawned with.
+                engine: worker.engine,
                 from_boot_respawn: true,
                 return_to: Some(tx),
             };
@@ -9725,6 +9787,7 @@ impl Workspace {
         interactive: bool,
         tree: crate::mcp::workers::types::WorkerTree,
         mcp_families: Option<&[String]>,
+        engine: Option<forge_agent::client::Engine>,
     ) -> anyhow::Result<()> {
         let Some((org, project)) = self.project_identity_for_key(project_key) else {
             anyhow::bail!("no configured project for {}", project_key.as_str());
@@ -9773,6 +9836,10 @@ impl Workspace {
                 // from an older row: a spawn that states no tree runs in
                 // the project root, and only a resume adopts one.
                 cwd: tree.cwd,
+                // And the engine the spawn chose, carried the same way: the
+                // spawn handler resolves a resume's stored value before it
+                // gets here, so this is always the worker's engine now.
+                engine,
             },
         )
     }
@@ -9821,6 +9888,26 @@ impl Workspace {
             anyhow::bail!("the session store is unavailable this session");
         };
         Ok(crate::store::sessions::get(db, &org, &project, label)?.and_then(|row| row.mcp_families))
+    }
+
+    /// The engine the worker's row records, or `Ok(None)` when there is no
+    /// row or its spawn stated none (which keeps the project's key
+    /// answering). Same failure contract as
+    /// [`Self::recorded_worker_is_git_repo`]: an unreadable row is an
+    /// `Err`, not an absence.
+    pub(crate) fn recorded_worker_engine(
+        &self,
+        project_key: &ProjectKey,
+        label: &str,
+    ) -> anyhow::Result<Option<forge_agent::client::Engine>> {
+        let Some((org, project)) = self.project_identity_for_key(project_key) else {
+            return Ok(None);
+        };
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else {
+            anyhow::bail!("the session store is unavailable this session");
+        };
+        Ok(crate::store::sessions::get(db, &org, &project, label)?.and_then(|row| row.engine))
     }
 
     /// Delete a worker's persisted row so it never re-spawns. The row is
@@ -10049,6 +10136,9 @@ impl Workspace {
                 // And absent leaves the stored tree alone: the tree is
                 // fixed at spawn, the way the gitness is.
                 cwd: None,
+                // Nor does an update revise the worker's engine; a resume
+                // that states one is the door that changes it.
+                engine: None,
             },
         )
     }
@@ -13761,6 +13851,7 @@ path = "{}"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
             None,
+            None,
         )
         .expect("seed the stranded row");
 
@@ -14452,6 +14543,7 @@ provider = "anthropic"
                     cwd: Some(project.path().to_string_lossy().into_owned()),
                 },
                 Some(&["tasks".to_owned(), "agents".to_owned()]),
+                None,
             )
             .expect("seed the worker row");
         workspace.enable_test_dispatch_intercept();
@@ -14536,6 +14628,7 @@ provider = "anthropic"
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect("seed the worker row");
@@ -14624,6 +14717,7 @@ provider = "anthropic"
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect("seed the worker row");
@@ -14741,6 +14835,7 @@ provider = "anthropic"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
             None,
+            Some(forge_agent::client::Engine::Forge),
         )
         .expect("seed the row this test then updates");
         let stored = |ws: &Arc<Workspace>| {
@@ -14813,6 +14908,11 @@ provider = "anthropic"
                 .expect("reset succeeds"),
         );
         assert_eq!(stored(&ws).mcp_families, None, "an empty list resets to every family");
+        assert_eq!(
+            stored(&ws).engine,
+            Some(forge_agent::client::Engine::Forge),
+            "an update never revises the engine a spawn recorded",
+        );
 
         assert!(
             !ws.update_worker_row(&project, "ghost", Some("c".to_owned()), None, None, None)
@@ -15002,6 +15102,7 @@ provider = "anthropic"
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect_err("a closed store must surface a durability failure, not a silent no-op");
@@ -17431,6 +17532,7 @@ provider = "anthropic"
                 is_git_repo: None,
                 mcp_families: None,
                 cwd: None,
+                engine: None,
             },
         )
         .expect("seed the lead row a spawn writes");
@@ -17449,6 +17551,7 @@ provider = "anthropic"
                 is_git_repo: None,
                 mcp_families: None,
                 cwd: None,
+                engine: None,
             },
         )
         .expect("seed the steward's own row, as the released build leaves it");
@@ -17714,6 +17817,7 @@ provider = "anthropic"
                 is_git_repo: None,
                 mcp_families: None,
                 cwd: None,
+                engine: None,
             },
         )
         .expect("seed the row");
@@ -21394,6 +21498,7 @@ mod tag_retry_tests {
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
                 None,
+                None,
             )
             .expect("seed the row this arm must keep");
 
@@ -21592,6 +21697,7 @@ mod tag_retry_tests {
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
                 None,
+                None,
             )
             .expect("seed the worker's row");
         let session_key = SessionSlot::worker("TestOrg", "proj-x", "builder");
@@ -21656,6 +21762,7 @@ mod tag_retry_tests {
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect("seed the row the rollback judges");
@@ -22346,7 +22453,9 @@ mod worker_respawn_tests {
     /// A respawn starts on the engine the config names now. `/new`,
     /// `/resume` and a handoff re-spawn on a pooled handle, where the
     /// cold-spawn stamp never runs; a stale engine arriving on the command
-    /// is overwritten, because the config is the only source.
+    /// is overwritten, because the config is the only source - for a lead,
+    /// and for any worker whose own row names no engine. A worker that
+    /// stated one keeps it, which the sibling test below pins.
     #[test]
     fn a_respawn_launches_on_the_projects_engine() {
         use forge_agent::client::{Engine, EngineScope, EngineSetting};
@@ -22389,6 +22498,66 @@ mod worker_respawn_tests {
         );
     }
 
+    /// A worker that was spawned with its own engine keeps it on every
+    /// re-spawn, whichever engine that was. `/new`, `/resume` and a handoff
+    /// rebuild the launch from the worker's row, so a project key that
+    /// moved after the spawn does not move the worker - and an explicit
+    /// `default` on the row is as binding as `forge`.
+    #[test]
+    fn a_respawn_keeps_a_workers_recorded_engine() {
+        use forge_agent::client::{Engine, EngineScope, EngineSetting};
+
+        let cases = [
+            // (the worker's row, the project's key, the launch block, the
+            // seat's record)
+            (Engine::Forge, Engine::Default, Some(Engine::Forge), Engine::Forge),
+            (Engine::Default, Engine::Forge, None, Engine::Default),
+        ];
+        for (recorded, project_engine, launch_engine, configured) in cases {
+            let (ws, _rx) = Workspace::testing_stub();
+            let dir = tempfile::tempdir().expect("tempdir");
+            ws.install_db_for_test(
+                crate::store::Db::open(&dir.path().join("db.redb")).expect("db"),
+            );
+            ws.seed_test_project_with_engine(
+                "engine-proj",
+                "/tmp/engine-respawn-worker",
+                project_engine,
+            );
+            let project = ws.project_key_for_name("engine-proj").expect("seeded project");
+            ws.record_worker_row(
+                &project,
+                "port-hand",
+                "id-1",
+                "charter",
+                None,
+                None,
+                false,
+                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
+                Some(recorded),
+            )
+            .expect("the worker's row");
+            let worker = SessionSlot::worker("TestOrg", "engine-proj", "port-hand");
+            let domain = ws.register_domain_session(worker.clone(), None);
+
+            let mut settings = SessionLaunchSettings::default();
+            ws.stamp_respawn_overrides(&worker, "new-id", &mut settings);
+
+            assert_eq!(
+                settings.engine,
+                launch_engine
+                    .map(|engine| EngineSetting { engine, scope: EngineScope::SpawnArgument }),
+                "the worker's recorded {recorded:?} outranks the project's {project_engine:?}",
+            );
+            assert_eq!(
+                domain.lock().configured_engine,
+                Some(configured),
+                "the seat's record keeps naming the worker's own engine",
+            );
+        }
+    }
+
     /// The role a spawn carries is the role it gets, and the slot's label
     /// comes from the same value - so a worker cannot be handed a worker's
     /// tool surface AND the lead's address. A worker re-spawned by the
@@ -22403,6 +22572,7 @@ mod worker_respawn_tests {
             label: "implementer".to_owned(),
             wrote_row: true,
             mcp_families: None,
+            engine: None,
         };
 
         let slot = Workspace::slot_for_spawn(&role, &project);
@@ -22511,6 +22681,7 @@ mod worker_respawn_tests {
             is_git_repo: None,
             mcp_families: None,
             cwd: None,
+            engine: None,
         }
     }
 
@@ -22558,6 +22729,7 @@ mod worker_respawn_tests {
                     false,
                     crate::mcp::workers::types::WorkerTree { is_git_repo: is_git, cwd: None },
                     None,
+                    None,
                 )
                 .expect("seed the row this wave re-spawns");
         }
@@ -22581,6 +22753,7 @@ mod worker_respawn_tests {
                 is_git_repo: Some(true),
                 mcp_families: None,
                 cwd: None,
+                engine: None,
             },
         )
         .expect("seed the id-less row");
@@ -22996,6 +23169,7 @@ mod worker_respawn_tests {
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
                 None,
+                None,
             )
             .expect("seed the persisted worker this test re-spawns");
         workspace.enable_test_dispatch_intercept();
@@ -23041,6 +23215,7 @@ mod worker_respawn_tests {
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect("write the row this test then deletes");
@@ -23125,6 +23300,7 @@ provider = "anthropic"
             // `demo` is not a git repo, so the worker runs in the project
             // root and has no worktree the wave must find.
             crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            None,
             None,
         )
         .expect("the row the re-spawn wave resumes onto");
@@ -23221,17 +23397,23 @@ provider = "anthropic"
                     false,
                     None,
                     None,
+                    // A stated engine, so the dispatch below proves the
+                    // facade hands it on: this call is the only production
+                    // link between the tool's argument and the launch.
+                    Some(forge_agent::client::Engine::Forge),
                 )
                 .await;
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let from_boot_respawn = loop {
+        let (from_boot_respawn, engine) = loop {
             let drained = ws.drain_test_dispatch_buffer();
-            if let Some(from_boot_respawn) = drained.iter().find_map(|cmd| match cmd {
-                Command::SpawnWorker { from_boot_respawn, .. } => Some(*from_boot_respawn),
+            if let Some(found) = drained.iter().find_map(|cmd| match cmd {
+                Command::SpawnWorker { from_boot_respawn, engine, .. } => {
+                    Some((*from_boot_respawn, *engine))
+                }
                 _ => None,
             }) {
-                break from_boot_respawn;
+                break found;
             }
             assert!(
                 std::time::Instant::now() < deadline,
@@ -23241,6 +23423,11 @@ provider = "anthropic"
         };
         spawner.await.expect("facade task joins");
         assert!(!from_boot_respawn, "the MCP path is cap-governed, never boot-exempt");
+        assert_eq!(
+            engine,
+            Some(forge_agent::client::Engine::Forge),
+            "the facade hands the launch the engine the tool stated",
+        );
     }
 
     /// The MCP resume-spawn resolves the label's prior session and
@@ -23265,6 +23452,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -23311,6 +23499,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -23537,6 +23726,7 @@ provider = "anthropic"
                 true,
                 None,
                 None,
+                None,
             ),
         )
         .await
@@ -23595,6 +23785,7 @@ provider = "anthropic"
                 true,
                 None,
                 None,
+                None,
             )
             .await
             .expect_err("the label is already live");
@@ -23635,6 +23826,7 @@ provider = "anthropic"
                 None,
                 false,
                 true,
+                None,
                 None,
                 None,
             )
@@ -23750,6 +23942,7 @@ provider = "anthropic"
                     true,
                     None,
                     None,
+                    None,
                 )
                 .await
         });
@@ -23853,6 +24046,7 @@ provider = "anthropic"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
             None,
+            None,
         )
         .expect("record the worker's own row");
         ws.enable_test_dispatch_intercept();
@@ -23868,6 +24062,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -23957,6 +24152,7 @@ provider = "anthropic"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
             None,
+            None,
         )
         .expect("record proj-b's row");
 
@@ -23996,6 +24192,7 @@ provider = "anthropic"
                 true,
                 None,
                 None,
+                None,
             )
             .await
             .expect_err("a live holder refuses the resume");
@@ -24023,6 +24220,7 @@ provider = "anthropic"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
             None,
+            None,
         )
         .expect("record proj-a's row");
         let facade = crate::mcp::workers::facade::ProdWorkerFacade::from_arc(&ws);
@@ -24035,6 +24233,7 @@ provider = "anthropic"
                 None,
                 false,
                 true,
+                None,
                 None,
                 None,
             )
@@ -24140,6 +24339,7 @@ provider = "anthropic"
                     true,
                     None,
                     None,
+                    None,
                 )
                 .await
         });
@@ -24179,6 +24379,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -24284,6 +24485,7 @@ provider = "anthropic"
                             true,
                             None,
                             None,
+                            None,
                         )
                         .await
                 });
@@ -24332,6 +24534,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -24419,6 +24622,7 @@ provider = "anthropic"
                 true,
                 None,
                 None,
+                None,
             ),
         )
         .await
@@ -24499,6 +24703,7 @@ provider = "anthropic"
                         None,
                         false,
                         true,
+                        None,
                         None,
                         None,
                     ),
@@ -24601,6 +24806,7 @@ provider = "anthropic"
                         None,
                         false,
                         true,
+                        None,
                         None,
                         None,
                     ),
@@ -24787,6 +24993,7 @@ provider = "anthropic"
             false,
             crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
             None,
+            None,
         )
         .expect("seed the row that disagrees with the disk");
         ws.enable_test_dispatch_intercept();
@@ -24802,6 +25009,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -24855,6 +25063,7 @@ provider = "anthropic"
                     None,
                     false,
                     true,
+                    None,
                     None,
                     None,
                 )
@@ -24941,6 +25150,7 @@ provider = "anthropic"
                     true,
                     None,
                     None,
+                    None,
                 )
                 .await
         });
@@ -24969,6 +25179,32 @@ provider = "anthropic"
         let project = tempfile::tempdir().expect("project dir");
         let cfg = tempfile::tempdir().expect("cfg dir");
         let (ws, _key, _worktree) = git_worker_fixture(&project, &cfg, "ghost");
+        // The row exists but names no id - the state a spawn leaves before
+        // its first session, and the one this fallback meets. Only the
+        // transcript is gone, so the resume resolves nothing; the row's own
+        // engine still rides into the fresh session.
+        {
+            let db = ws.db.lock();
+            crate::store::sessions::put(
+                db.as_ref().expect("db"),
+                &crate::store::sessions::SessionRecord {
+                    org: "TestOrg".to_owned(),
+                    project: "demo".to_owned(),
+                    label: "ghost".to_owned(),
+                    session_id: None,
+                    charter: Some("charter".to_owned()),
+                    kick: None,
+                    resume_kick: None,
+                    interactive: Some(false),
+                    seat_state: None,
+                    is_git_repo: Some(true),
+                    mcp_families: None,
+                    cwd: None,
+                    engine: Some(forge_agent::client::Engine::Forge),
+                },
+            )
+            .expect("the worker's row");
+        }
         ws.enable_test_dispatch_intercept();
         let facade = crate::mcp::workers::facade::ProdWorkerFacade::from_arc(&ws);
 
@@ -24984,15 +25220,21 @@ provider = "anthropic"
                     true,
                     None,
                     None,
+                    None,
                 )
                 .await
         });
-        let Command::SpawnWorker { resume_existing, return_to, .. } =
+        let Command::SpawnWorker { resume_existing, engine, return_to, .. } =
             take_dispatched_spawn_worker(&ws).await
         else {
             panic!("expected the fallback to dispatch a SpawnWorker");
         };
         assert!(resume_existing.is_none(), "nothing to resume, so the session is fresh");
+        assert_eq!(
+            engine,
+            Some(forge_agent::client::Engine::Forge),
+            "the row survives the missing transcript, so its engine rides into the fresh spawn",
+        );
         // Answer the way `handle_spawn_worker` does for a spawn carrying
         // no `resume_existing`, which is what a fallback dispatches -
         // whatever flag the caller passed. Whether it asked to resume and
@@ -25040,6 +25282,7 @@ provider = "anthropic"
                     None,
                     false,
                     false,
+                    None,
                     None,
                     None,
                 )
@@ -25194,6 +25437,7 @@ provider = "anthropic"
                     true,
                     None,
                     None,
+                    None,
                 )
                 .await
         });
@@ -25276,6 +25520,7 @@ provider = "anthropic"
                 true,
                 None,
                 Some(other_root.to_string_lossy().into_owned()),
+                None,
             ),
         )
         .await
@@ -25311,6 +25556,7 @@ provider = "anthropic"
                     true,
                     None,
                     Some(stated),
+                    None,
                 )
                 .await
         });
