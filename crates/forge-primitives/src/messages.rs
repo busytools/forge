@@ -831,14 +831,14 @@ impl Message {
         let Message::User { extras, .. } = self else {
             return;
         };
-        // The same shape `CronName` serialises to, so the store's value and
-        // the row's field are one thing rather than two that nearly agree.
-        let mut block = serde_json::Map::new();
-        block.insert("cron_id".to_owned(), Value::String(name.cron_id.clone()));
-        if let Some(description) = &name.description {
-            block.insert("description".to_owned(), Value::String(description.clone()));
+        // The store's own value, not a second hand-built copy of its shape:
+        // a field the pairing grows reaches the row without a second edit,
+        // and the two cannot come to nearly agree. `CronName` is two plain
+        // fields, so the encode cannot fail; a frame that somehow refuses it
+        // is left without a block rather than with a made-up one.
+        if let Ok(block) = serde_json::to_value(name) {
+            extras.insert("cron".to_owned(), block);
         }
-        extras.insert("cron".to_owned(), Value::Object(block));
     }
 
     /// Attach `stamp` to a frame that carries none.
@@ -913,7 +913,7 @@ pub struct DeliveredPrompt {
     /// frames were sent under.
     pub uuid: String,
     /// The RAW prompt forge sent, which is what the transcript persists: the
-    /// display row's own prefix (a cron delivery's) is never in the file.
+    /// display row's own block is a field beside the frame, never in its text.
     pub text: String,
     /// When the row was drawn, in Unix milliseconds. A record older than the
     /// re-key's window is let go, so an orphan cannot park the queue.

@@ -354,9 +354,10 @@ pub mod wire;
 /// **v39 is the cron block's.** A fired prompt's schedule rides its row as a
 /// `cron` field, on the live frame and on the row a reload reads off the
 /// transcript, and the separate `cron_prompt_appended` frame and the page's
-/// `cron_names` map are gone. A v38 client knows neither the field nor the
-/// frame, so it draws a fired prompt as the reader's own text row - the block
-/// is lost, never the row - and the two halves move together.
+/// `cron_names` map are gone. A v38 client knows the frame the v39 server
+/// stops sending and not the row field, so it draws a fired prompt as the
+/// reader's own text row - the block is lost, never the row - and the two
+/// halves move together.
 /// `baselines/socket/39/` is the record a v39 server emitted.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the

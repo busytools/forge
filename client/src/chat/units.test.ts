@@ -1715,6 +1715,35 @@ describe('one turn folded into the units a view draws', () => {
     );
   });
 
+  it('draws an absorbed cron fire from its queued row', () => {
+    // The CLI persists a prompt it pressed into a running turn as a
+    // `queued_command` row under its own id; `source_uuid` carries the prompt
+    // forge sent, and the server attaches the block to that row. The reloaded
+    // row must draw the cron row the live frame drew.
+    const absorbed = heard(
+      [
+        {
+          type: 'queued_command',
+          prompt: 'summarise overnight CI',
+          commandMode: 'prompt',
+          source_uuid: 'p-4c1f',
+        },
+      ],
+      { uuid: 'cli-own-id', cron: { cron_id: 'c1', description: 'Morning summary' } },
+    );
+    const rows = inboundsOf(fold([absorbed])[0]);
+    expect(
+      rows.map((row) => row.kind),
+      'the queued carrier draws a cron row',
+    ).toEqual(['cron']);
+    expect(rows[0]?.title, 'titled by the schedule').toBe('Morning summary');
+    expect(rows[0]?.body, 'and the queued words stay the body').toBe('summarise overnight CI');
+
+    // A queued row no schedule produced stays the reader's own turn.
+    const own = heard([{ type: 'queued_command', prompt: 'and this one', commandMode: 'prompt' }]);
+    expect(inboundsOf(fold([own])[0]), 'no block, no cron row').toEqual([]);
+  });
+
   it('draws a row with no block as the reader turn it is', () => {
     // The control for the test above: the same words without the field are
     // nobody's delivery, so no cron row claims them - and the turn still draws.

@@ -522,7 +522,8 @@ pub(crate) fn missed_cron_text(prompt: &str, missed: bool) -> String {
 }
 
 /// Deliver a due cron's prompt into its OWNER's session as a plain user turn
-/// and push its typed update. `team_role` `None` routes to the project lead,
+/// and record the schedule pairing its row draws. `team_role` `None` routes
+/// to the project lead,
 /// `Some(label)` to that worker. A live owner gets a `Command::PromptUnder`
 /// whose row draws at the CLI's `started`; an asleep-but-existing owner is
 /// woken by dispatching `Command::SpawnProject` (which resumes the lead and,

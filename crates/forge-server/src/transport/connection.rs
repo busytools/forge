@@ -10028,7 +10028,10 @@ mod tests {
         // The byte the second row starts at: the first row and its newline.
         let below_the_second_row = format!("r:{}:a-after", cron_row.len() + 1);
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the held conversation");
+        // **No held copy is pre-inserted.** The subscribe's record seeds
+        // through `seed_from_transcript` -> `ViewSurface::conversation`, which
+        // is the production read this case exists for: a test that inserted
+        // the copy itself would pass with the production attach deleted.
         let slot = lead();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
@@ -10127,6 +10130,136 @@ mod tests {
                     )
             },
             "the below-floor page carrying the block, with the fired row in its span",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **The re-key and the attach agree on the id.** A prompt the CLI pressed
+    /// into a running turn replays under an id the CLI minted; the read
+    /// re-keys it to the prompt's own id and the attach then finds the block.
+    /// The two steps run in that order on the production seed, so a skipped
+    /// re-key or an attach ahead of it loses the row.
+    #[tokio::test]
+    async fn a_rekeyed_row_keeps_its_cron_block() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let app_support = dir.path().join("app-support");
+        std::fs::create_dir_all(&app_support).expect("app-support");
+        {
+            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
+            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
+            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
+            forge_workspace::store::cron_names::put(
+                &db,
+                "forge_prompt_cron_2",
+                &forge_primitives::cron::CronName {
+                    cron_id: "c2".to_owned(),
+                    description: Some("Nightly sweep".to_owned()),
+                },
+                std::time::SystemTime::now(),
+            )
+            .expect("write the pairing");
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        // The row the CLI persisted: its own id, the prompt's words.
+        let cli_row = r#"{"type":"user","uuid":"cli-own-id","message":{"role":"user","content":[{"type":"text","text":"the absorbed sweep"}]}}"#;
+        fleet.seed_transcript("TestOrg", "proj", "lead", &[cli_row]).expect("the CLI's own row");
+        // This process drew the prompt under its own id, so the read re-keys
+        // the row before the attach looks it up.
+        fleet
+            .workspace()
+            .seed_test_delivered_prompts(&lead(), &[("forge_prompt_cron_2", "the absorbed sweep")]);
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let slot = lead();
+        let Driven { to_server, written, driven, .. } = connection(&state);
+
+        subscribed(&to_server, &slot);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    let ServerMessage::Snapshot { subject: Subject::Session(read), data, .. } =
+                        frame
+                    else {
+                        return false;
+                    };
+                    read == &slot
+                        && data.pointer("/conversation/turns/0/messages/0/uuid")
+                            == Some(&serde_json::json!("forge_prompt_cron_2"))
+                        && data.pointer("/conversation/turns/0/messages/0/cron")
+                            == Some(&serde_json::json!({
+                                "cron_id": "c2",
+                                "description": "Nightly sweep",
+                            }))
+                })
+            },
+            "the re-keyed row carrying the block its prompt id names",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An absorbed fire's queued row carries the block too.** The CLI writes
+    /// the prompt as an `attachment`/`queued_command` row under an id it
+    /// minted, with the prompt forge sent kept in `source_uuid`, and serves it
+    /// at the `queue-operation remove` row that says the turn took it. No
+    /// re-key applies, so the attach must read `source_uuid` or this row loses
+    /// its block on every read once the delivery log no longer reaches it.
+    #[tokio::test]
+    async fn a_queued_row_carries_its_cron_block() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let app_support = dir.path().join("app-support");
+        std::fs::create_dir_all(&app_support).expect("app-support");
+        {
+            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
+            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
+            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
+            forge_workspace::store::cron_names::put(
+                &db,
+                "forge_prompt_cron_3",
+                &forge_primitives::cron::CronName {
+                    cron_id: "c3".to_owned(),
+                    description: Some("Morning summary".to_owned()),
+                },
+                std::time::SystemTime::now(),
+            )
+            .expect("write the pairing");
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let queued_row = r#"{"type":"attachment","uuid":"cli-queued-row","attachment":{"type":"queued_command","prompt":"the absorbed sweep","commandMode":"prompt","source_uuid":"forge_prompt_cron_3"}}"#;
+        let taken_row = r#"{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","timestamp":"2026-11-29T03:00:10.000Z","sessionId":"s1","content":"the absorbed sweep"}"#;
+        fleet
+            .seed_transcript("TestOrg", "proj", "lead", &[queued_row, taken_row])
+            .expect("the queued attachment row and the start that serves it");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let slot = lead();
+        let Driven { to_server, written, driven, .. } = connection(&state);
+
+        subscribed(&to_server, &slot);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    let ServerMessage::Snapshot { subject: Subject::Session(read), data, .. } =
+                        frame
+                    else {
+                        return false;
+                    };
+                    read == &slot
+                        && data.pointer("/conversation/turns/0/messages/0/cron")
+                            == Some(&serde_json::json!({
+                                "cron_id": "c3",
+                                "description": "Morning summary",
+                            }))
+                        && data.pointer("/conversation/turns/0/messages/0/message/content/0/type")
+                            == Some(&serde_json::json!("queued_command"))
+                })
+            },
+            "the queued row carrying the block its source_uuid names",
         )
         .await;
 

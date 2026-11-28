@@ -338,15 +338,7 @@ impl SessionTask {
                 history_updates,
                 compaction_count,
             } => {
-                let mut read = history_updates.unwrap_or_default();
-                // **The resumed history's fired prompts keep their blocks.** A
-                // resume reads the transcript before this task sees it, so the
-                // window handed on is given the same schedule blocks the read
-                // path attaches - the seat's first page draws what a reload
-                // would.
-                if let Some(workspace) = self.workspace.upgrade() {
-                    workspace.attach_cron_blocks(&self.key, &mut read);
-                }
+                let read = history_updates.unwrap_or_default();
                 // **The read becomes a window HERE, and the update carries
                 // it.** A resume hands over the whole transcript, and every
                 // consumer of it - the transport's copy seeded from the
@@ -373,7 +365,15 @@ impl SessionTask {
                 // The read goes before the window's second copy is taken, so
                 // the peak is the window's rather than the transcript plus it.
                 drop(read);
-                let history = window.messages().to_vec();
+                let mut history = window.messages().to_vec();
+                // **The resumed history's fired prompts keep their blocks**,
+                // attached to the window that is handed on rather than to the
+                // whole transcript: the lookup is one store read for the rows
+                // a seat actually serves, and the seat's first page draws
+                // what a reload would.
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.attach_cron_blocks(&self.key, &mut history);
+                }
                 self.compaction_count = compaction_count;
                 // The slot the task was spawned under, which the CLI's
                 // own id never moves: it names the occupant, this names
@@ -586,11 +586,10 @@ impl SessionTask {
                         for prompt in held {
                             let sender = prompt.sender.clone();
                             let first = prompt.text.lines().next().unwrap_or_default().to_owned();
-                            // **The id the hold carried, not a fresh one.** The
-                            // delivery frame and the transcript row already
-                            // share it, and a cron's pairing is stored under
-                            // it - a new id here would orphan the row's
-                            // schedule (#1815).
+                            // **The id the hold carried, not a fresh one.** The live
+                            // row and the transcript row share it, and a
+                            // cron's pairing is stored under it - a new id
+                            // here would orphan the row's schedule (#1815).
                             //
                             // `route`, not `dispatch`: this is a re-delivery of
                             // words already recorded, not a new press, so it
@@ -5278,11 +5277,12 @@ mod tests {
         );
     }
 
-    /// **The read matches on the RAW prompt.** A cron delivery's display row
-    /// draws a `[Cron]` prefix the transcript never carries, so recording the
-    /// display text would leave a record no row can match at the head of the
-    /// re-key's queue (#3073). An empty-text row is not recorded at all: it
-    /// can never be matched, and a parked record is worse than a duplicate.
+    /// **The read matches on the RAW prompt.** A cron delivery's schedule is a
+    /// block beside the row rather than text in it, so the row's prose is what
+    /// the transcript carries; recording anything else would leave a record no
+    /// row can match at the head of the re-key's queue (#3073). An empty-text
+    /// row is not recorded at all: it can never be matched, and a parked
+    /// record is worse than a duplicate.
     #[tokio::test]
     async fn a_cron_delivery_records_the_raw_prompt_for_the_read() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -11561,6 +11561,90 @@ provider = "anthropic"
         assert!(
             !saw_plain_connected,
             "a session-replacing re-spawn must not emit a fresh Connected"
+        );
+    }
+
+    /// **A resumed seat's window carries its fired prompts' blocks.** The
+    /// resume reads the transcript before this task sees it, so the window
+    /// handed on is given the pairing store's blocks - the seat's first page
+    /// then draws what a reload would. Deleting the attach leaves the row
+    /// plain and nothing else in the suite notices.
+    #[tokio::test]
+    async fn a_resumed_window_carries_its_cron_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut update_rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        crate::store::cron_names::put(
+            workspace.db.lock().as_ref().expect("db installed"),
+            "forge_prompt_resume_1",
+            &forge_primitives::cron::CronName {
+                cron_id: "c1".to_owned(),
+                description: Some("Morning summary".to_owned()),
+            },
+            std::time::SystemTime::now(),
+        )
+        .expect("seed the pairing");
+        let session_key = SessionSlot::from_str_for_test("resume-cron-uuid");
+        let domain =
+            Arc::new(parking_lot::Mutex::new(DomainSession::new(session_key.clone(), None)));
+        let (handle, _agent_cmd_rx) = Agent::testing_stub();
+        let (_cmd_tx, command_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
+        let update_tx = workspace.update_sender();
+        let mut task = SessionTask {
+            key: session_key.clone(),
+            handle: Arc::new(handle),
+            command_rx,
+            domain,
+            update_tx,
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        task.translate_event(AgentEvent::Connected {
+            session_id: session_key.display(),
+            cwd: "/tmp/resume-cron".to_owned(),
+            current_model: forge_primitives::CurrentModel {
+                resolved_id: "claude".to_owned(),
+                display_name_short: "claude".to_owned(),
+                display_name_long: "claude".to_owned(),
+                requested_id: None,
+                catalog_id: None,
+                supports_effort: false,
+                supported_effort_levels: Vec::new(),
+                supports_auto_mode: None,
+                supports_adaptive_thinking: None,
+                is_authoritative: true,
+            },
+            available_models: Vec::new(),
+            mode: None,
+            history_updates: Some(vec![forge_primitives::Message::display_only_user(
+                "summarise overnight CI".to_owned(),
+                "forge_prompt_resume_1".to_owned(),
+            )]),
+            compaction_count: 0,
+        });
+
+        let mut handed = None;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::SessionReplaced { history, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                handed = Some(history);
+            }
+        }
+        let handed = handed.expect("a session-replacing re-spawn hands its window on");
+        let frame = serde_json::to_value(&handed[0]).expect("the handed row encodes");
+        assert_eq!(
+            frame["cron"],
+            serde_json::json!({"cron_id": "c1", "description": "Morning summary"}),
+            "the resumed window's fired prompt carries its block",
         );
     }
 

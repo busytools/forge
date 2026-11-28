@@ -1177,8 +1177,8 @@ mod tests {
     #[test]
     fn a_cron_delivery_does_not_park_the_ones_after_it() {
         // The cron record is the RAW prompt, as the workspace records it; the
-        // display row's `[Cron]` prefix never reaches the file. A steering
-        // send after it still pairs.
+        // display row's schedule is a block beside the frame, never text in
+        // its message. A steering send after it still pairs.
         let log = log_of(
             0,
             vec![

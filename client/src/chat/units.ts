@@ -1582,9 +1582,10 @@ export function inbound(text: string, self: Self | null): Envelope | null {
     };
   }
 
-  // A recorded transcript's delivery row: the shape a session that ran before
-  // the block moved onto the row itself replays, and the shape an older
-  // server still sends live. It draws like any cron block.
+  // An older server's live frame: the `[Cron]` wrapper this client used to
+  // receive before the block moved onto the row itself. No transcript ever
+  // recorded it - the file holds the raw prompt - so only a live frame from
+  // a server older than v39 takes this arm.
   if (header === 'Cron') {
     return { kind: 'inbound', inbound: 'cron', title: firstLine(body), body, elevated: false };
   }
@@ -3750,6 +3751,24 @@ export function fold(
 
       if (block.type === 'queued_command') {
         const words = queuedText(block.prompt);
+        // **An absorbed cron fire draws its block from this carrier too.**
+        // The CLI records a prompt it pressed into a running turn as a
+        // `queued_command` row under its own id, with the prompt's id in
+        // `source_uuid`; the server attaches the schedule to that row, so
+        // the reloaded row draws the cron row the live frame drew instead of
+        // falling through to the reader's own turn.
+        const cron = cronBlockOf(frame);
+        if (cron !== null) {
+          pending.push({
+            tag: 'inbound',
+            kind: 'cron',
+            key: keyOf(at, frame, blockAt),
+            title: cron.description ?? firstLine(words),
+            body: words,
+            elevated: false,
+          });
+          continue;
+        }
         if (isCompletion(block, words)) {
           // **A copy the server forged draws nothing, whatever it says.** It
           // is the ending fact that already ended its call in the pass above

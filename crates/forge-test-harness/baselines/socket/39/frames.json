@@ -894,6 +894,21 @@
         "messages"
       ],
       "/turns[]/messages[]": [
+        "cron",
+        "message",
+        "type",
+        "uuid"
+      ],
+      "/turns[]/messages[]/cron": [
+        "cron_id",
+        "description"
+      ],
+      "/turns[]/messages[]/message": [
+        "content",
+        "role"
+      ],
+      "/turns[]/messages[]/message/content[]": [
+        "text",
         "type"
       ]
     },

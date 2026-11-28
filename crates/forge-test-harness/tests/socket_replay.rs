@@ -1158,7 +1158,18 @@ fn frames_record() -> Value {
             conversation: seat.clone(),
             turns: vec![TurnWire {
                 key: Some("turn-1".to_owned()),
-                messages: vec![json!({ "type": "user" })],
+                // **A fired prompt's row, block and all**: the cron schedule
+                // rides the row itself, so a rename of its keys must move the
+                // record rather than leave every gate green.
+                messages: vec![json!({
+                    "type": "user",
+                    "uuid": "p-cron",
+                    "cron": {"cron_id": "c1", "description": "Morning summary"},
+                    "message": {
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "summarise overnight CI" }],
+                    },
+                })],
             }],
             cursor: Some("message-1".to_owned()),
         }),
