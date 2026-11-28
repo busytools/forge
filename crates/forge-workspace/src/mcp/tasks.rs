@@ -432,8 +432,10 @@ impl Tool for Create {
                                     repository must hold; `path` a file that must exist at that \
                                     commit (or at HEAD when no commit is named); `repo` is the \
                                     absolute path of the git repository both are checked in - \
-                                    the project's own root when omitted - so an artifact living \
-                                    in another repository names it there; `lead_verified` is \
+                                    the project's own root when omitted, and a path inside a \
+                                    repository resolves to the repository git finds there - so \
+                                    an artifact living in another repository names it there; \
+                                    `lead_verified` is \
                                     the project lead's own verification, in words, for an \
                                     artifact the gate cannot check mechanically (a non-git \
                                     artifact) - only the lead seat may state it. `excerpt` is a \
@@ -506,10 +508,11 @@ impl Tool for Update {
          tree. A child of an epic completes when its deliverable is out - for a change, \
          delivered means the PR exists and the delivering worker's own checks ran at its \
          head; for a report or a sweep, concluded means it is handed over. **A move to \
-         `completed` needs `evidence`**: a `commit` the repository holds - the commit alone is \
-         a claim forge checks - or a `path` at that commit (at HEAD when no commit is named), \
-         checked in the repository `repo` names (the row's project root when none is named), \
-         with an `excerpt` for the reader; or `lead_verified`, the project lead's own \
+         `completed` needs `evidence`**: a `commit` the repository `repo` names holds - the \
+         commit alone is a claim forge checks - or a `path` at that commit (at HEAD when no \
+         commit is named), with an `excerpt` for the reader; `repo` is an absolute path to the \
+         git repository both are checked in, the row's project root when it names none; or \
+         `lead_verified`, the project lead's own \
          verification in words for an artifact the gate cannot check mechanically (a non-git \
          artifact), which only the lead seat may state. forge checks the \
          claim on the move: a completion with no claim at all is refused, and a commit or \
@@ -634,8 +637,10 @@ impl Tool for Update {
                                     hold), `path` (a file that must exist at that commit, or at \
                                     HEAD when no commit is named), `repo` (the absolute path of \
                                     the git repository the commit and path are checked in - the \
-                                    project's own root when omitted, so an artifact living in \
-                                    another repository names it here), `lead_verified` (the \
+                                    project's own root when omitted, and a path inside a \
+                                    repository resolves to the repository git finds there - so \
+                                    an artifact living in another repository names it here), \
+                                    `lead_verified` (the \
                                     project lead's own verification, in words, for an artifact \
                                     the gate cannot check mechanically - a non-git artifact; \
                                     only the lead seat may state it, and the mechanical check \
@@ -2869,12 +2874,12 @@ mod tests {
         row.marks.overdue = true;
         row.task.evidence = Some(forge_primitives::tasks::Evidence {
             commit: Some("abc123".to_owned()),
-            repo: None,
+            repo: Some("/tmp/port".to_owned()),
             path: None,
             lead_verified: Some("read the sibling repo; it holds".to_owned()),
             excerpt: None,
             verified_at: Some(SystemTime::UNIX_EPOCH),
-            verified_repo: None,
+            verified_repo: Some("/tmp/port".to_owned()),
             problem: None,
         });
         row.rollup = Some((2, 5));
@@ -3151,6 +3156,11 @@ mod tests {
         assert_eq!(json["id"], "t-1");
         assert_eq!(json["detail"], "why", "the brief is the detail verb's");
         assert_eq!(json["evidence"]["verified_at"], "1970-01-01T00:00:00Z");
+        assert_eq!(json["evidence"]["repo"], "/tmp/port", "the claim's scope is on the row");
+        assert_eq!(
+            json["evidence"]["verified_repo"], "/tmp/port",
+            "and the repository the check ran against",
+        );
         assert_eq!(
             json["evidence"]["lead_verified"], "read the sibling repo; it holds",
             "the detail carries the lead's verification under its own key",

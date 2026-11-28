@@ -460,7 +460,11 @@ impl std::fmt::Display for MoveError {
             Self::EvidenceUnverified(reason) => write!(
                 f,
                 "the completion's evidence did not verify: {reason}. Fix the artifact or the \
-                 evidence and move the row again"
+                 evidence and move the row again. If the artifact lives in another repository, \
+                 state it in `evidence.repo` as an absolute path; a session spawned before that \
+                 field existed carries its spawn-time tool schema and drops it, resumed or not: \
+                 have the user restart the session so it picks up the new schema, then state it \
+                 and move the row again"
             ),
             Self::EvidenceMissingLead => write!(
                 f,
@@ -1087,7 +1091,8 @@ impl Workspace {
                     if !path.is_absolute() {
                         return Err(refused(format!(
                             "the evidence repo {stated} is not an absolute path; name the \
-                             repository's absolute path, or omit `repo` to check the project's own"
+                             repository's absolute path, or omit `repo` to check the project's \
+                             own repository"
                         )));
                     }
                     path
@@ -6470,7 +6475,8 @@ mod tests {
     /// A deliverable that lives in another git repository is checked
     /// there: the claim names the repository in `repo`, the project's own
     /// repo does not hold the commit, and the verified block records
-    /// which repository the check read.
+    /// which repository the check read. A path-only claim reads it at
+    /// the repository's `HEAD`.
     ///
     /// Mutant: drop `evidence.repo` from the check and always read the
     /// project root - the project repo does not hold the foreign commit,
@@ -6486,6 +6492,19 @@ mod tests {
         let foreign_repo = dir.path().join("port");
         let foreign_commit = repo_with_commit(&foreign_repo, "port work");
         let foreign_path = foreign_repo.to_str().expect("utf8 path").to_owned();
+        // The premise the test rests on: the project's repository really
+        // does not hold the foreign commit. An inherited GIT_DIR or an
+        // alternates file would let the mutant walk through.
+        let spec = format!("{foreign_commit}^{{commit}}");
+        let lookup = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project_repo)
+            .args(["cat-file", "-e", &spec])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(!lookup.success(), "the project repo must not hold the foreign commit");
 
         ws.push_task(Task {
             evidence: Some(Evidence {
@@ -6499,6 +6518,19 @@ mod tests {
                 problem: None,
             }),
             ..sample_task("t-1", "proj")
+        });
+        ws.push_task(Task {
+            evidence: Some(Evidence {
+                commit: None,
+                repo: Some(foreign_path.clone()),
+                path: Some("done.txt".to_owned()),
+                lead_verified: None,
+                excerpt: None,
+                verified_at: None,
+                verified_repo: None,
+                problem: None,
+            }),
+            ..sample_task("t-2", "proj")
         });
 
         let done = ws
@@ -6514,6 +6546,102 @@ mod tests {
             evidence.verified_repo.as_deref(),
             Some(foreign_path.as_str()),
             "the verified block records the repository the check read",
+        );
+
+        let done = ws
+            .update_task("proj", &TaskId::from("t-2"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect("the named repository holds the path at HEAD")
+            .expect("the row is there");
+        assert_eq!(done.status, TaskStatus::Completed, "a path-only claim reads HEAD");
+    }
+
+    /// A stated repository that does not hold the artifact refuses: the
+    /// check runs rather than trusting the named path, the refusal names
+    /// both the artifact and the repository, the row stays put, and no
+    /// verification is stamped.
+    #[test]
+    fn a_stated_repository_that_lacks_the_commit_is_refused_by_name() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        let project_repo = dir.path().join("project");
+        repo_with_commit(&project_repo, "project work");
+        ws.seed_test_project("proj", project_repo.to_str().expect("utf8 path"));
+        ws.install_evidence_verifier(std::sync::Arc::new(crate::env::evidence::GitEvidence));
+        let foreign_repo = dir.path().join("port");
+        repo_with_commit(&foreign_repo, "port work");
+        let foreign_path = foreign_repo.to_str().expect("utf8 path").to_owned();
+        ws.push_task(Task {
+            evidence: Some(Evidence {
+                commit: Some("deadbeefdeadbeef".to_owned()),
+                repo: Some(foreign_path.clone()),
+                path: None,
+                lead_verified: None,
+                excerpt: None,
+                verified_at: None,
+                verified_repo: None,
+                problem: None,
+            }),
+            ..sample_task("t-1", "proj")
+        });
+
+        let refused = ws
+            .update_task("proj", &TaskId::from("t-1"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("the stated repository does not hold the commit");
+        assert!(
+            matches!(&refused, MoveError::EvidenceUnverified(reason)
+                if reason.contains("deadbeefdeadbeef") && reason.contains(&foreign_path)),
+            "the refusal names the artifact and the repository: {refused}",
+        );
+        let stored = ws.tasks_for_project("proj");
+        assert_eq!(stored[0].status, TaskStatus::Pending, "the row did not move");
+        assert_eq!(
+            stored[0].evidence.as_ref().and_then(|evidence| evidence.verified_repo.as_deref()),
+            None,
+            "a refused check stamps no repository",
+        );
+    }
+
+    /// A move the project lead's word carries reads no repository, so it
+    /// clears the repository path a prior mechanical stamp recorded.
+    #[test]
+    fn a_lead_move_clears_the_verified_repository() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-vouch-clear");
+        ws.push_task(Task {
+            evidence: Some(Evidence {
+                commit: Some("test-commit".to_owned()),
+                repo: None,
+                path: None,
+                lead_verified: Some("I read the report; it holds".to_owned()),
+                excerpt: None,
+                verified_at: Some(SystemTime::UNIX_EPOCH),
+                verified_repo: Some("/tmp/tp-prior".to_owned()),
+                problem: None,
+            }),
+            ..sample_task("t-1", "proj")
+        });
+
+        let done = ws
+            .update_task(
+                "proj",
+                &TaskId::from("t-1"),
+                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                |task| {
+                    task.status = TaskStatus::Completed;
+                },
+            )
+            .expect("the lead's word needs no artifact")
+            .expect("the row is there");
+        let evidence = done.evidence.expect("the claim rides the row");
+        assert!(evidence.verified_at.is_some(), "the lead's move is stamped");
+        assert_eq!(
+            evidence.verified_repo, None,
+            "no repository was read on the move the lead's word carried",
         );
     }
 
@@ -6590,6 +6718,13 @@ mod tests {
             matches!(&refused, MoveError::EvidenceUnverified(reason)
                 if reason.contains("port") && reason.contains("absolute")),
             "the refusal names the repository and the rule: {refused}",
+        );
+        let stored = ws.tasks_for_project("proj");
+        assert_eq!(stored[0].status, TaskStatus::Pending, "the row did not move");
+        assert_eq!(
+            stored[0].evidence.as_ref().and_then(|evidence| evidence.verified_repo.as_deref()),
+            None,
+            "a refused check stamps no repository",
         );
     }
 

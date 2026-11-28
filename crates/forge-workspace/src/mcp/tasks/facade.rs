@@ -1472,6 +1472,71 @@ mod prod_facade_tests {
         )
     }
 
+    /// The completion's repository crosses the write seam: a stated
+    /// absolute path lands on the row, and a blank one reads as no scope
+    /// at all, which is the project-root default.
+    ///
+    /// Mutant: map `repo` to `None` in `EvidenceDraft::to_evidence` - the
+    /// stated path never reaches the row and the gate silently falls back
+    /// to the project root, which this test catches.
+    #[test]
+    fn a_stated_evidence_repo_lands_on_the_row() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("port row", None, None)).expect("lead creates");
+        let repo = "/Users/vedhavyas/Projects/claude-headless-rs";
+        facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    evidence: Some(EvidenceDraft {
+                        commit: Some("df654b7a".to_owned()),
+                        repo: Some(repo.to_owned()),
+                        path: None,
+                        lead_verified: None,
+                        excerpt: None,
+                    }),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the stated scope lands");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let evidence = stored.evidence.expect("the claim rides the row");
+        assert_eq!(evidence.repo.as_deref(), Some(repo), "the stated repository lands");
+        assert_eq!(evidence.verified_repo, None, "a stated claim arrives unchecked");
+
+        facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    evidence: Some(EvidenceDraft {
+                        commit: Some("df654b7a".to_owned()),
+                        repo: Some("   ".to_owned()),
+                        path: None,
+                        lead_verified: None,
+                        excerpt: None,
+                    }),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("a blank scope lands as no scope");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(
+            stored.evidence.and_then(|evidence| evidence.repo),
+            None,
+            "blank words read as the project-root default",
+        );
+    }
+
     /// The descriptions say the user gate and the decision wait are the
     /// lead's; both doors enforce it rather than only saying so.
     #[test]

@@ -45,9 +45,8 @@ impl EvidenceVerifier for GitEvidence {
                 "the claim names no commit and no path, so there is nothing to check".into()
             );
         }
-        git_ok(repo, &["rev-parse", "--git-dir"]).map_err(|()| {
-            format!("the evidence repo {} is not a git repository", repo.display())
-        })?;
+        git_ok(repo, &["rev-parse", "--git-dir"])
+            .map_err(|()| format!("could not read {} as a git repository", repo.display()))?;
         if let Some(commit) = commit {
             exists(repo, &format!("{commit}^{{commit}}"))
                 .map_err(|()| format!("commit {commit} does not exist in {}", repo.display()))?;
@@ -175,8 +174,9 @@ mod tests {
     }
 
     /// A directory that is not a repository cannot verify anything, and
-    /// the refusal says so by name rather than reading as a missing
-    /// artifact.
+    /// the refusal names it rather than reading as a missing artifact. The
+    /// message claims only what the check established: the path could not
+    /// be read as a repository, whether absent, unreadable or not one.
     #[test]
     fn a_non_repository_is_refused_by_name() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -187,6 +187,9 @@ mod tests {
             refused.contains(&dir.path().display().to_string()),
             "the refusal names the repository: {refused}",
         );
-        assert!(refused.contains("not a git repository"), "and says why: {refused}");
+        assert!(
+            refused.contains("could not read") && refused.contains("as a git repository"),
+            "and says what failed: {refused}",
+        );
     }
 }

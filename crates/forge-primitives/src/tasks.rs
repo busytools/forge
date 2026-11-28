@@ -435,7 +435,8 @@ pub const EVIDENCE_EXCERPT_MAX: usize = 4_000;
 /// `verified_at` is stamped by the gate on the move that last verified
 /// the claim - a check of the artifact, or the project lead's word
 /// standing for one the check cannot reach - and `verified_repo` records
-/// the repository that check read. `problem` is never set on a live row:
+/// the repository the check ran against when one was read. `problem` is
+/// never set on a live row:
 /// a refusal refuses the move rather than recording why, so a set value
 /// only comes from a hand-edited store. Absence is never success, and an
 /// unchecked claim reads as unknown.
@@ -444,8 +445,10 @@ pub struct Evidence {
     #[serde(default)]
     pub commit: Option<String>,
     /// The git repository the commit and path are checked in, as an
-    /// absolute path. `None` reads the row's own project root, which is
-    /// the default every earlier completion was checked against.
+    /// absolute path. A path inside a repository resolves to the
+    /// repository git finds there, the way `git -C` reads it. `None`
+    /// reads the row's own project root, the default every earlier
+    /// completion was checked against.
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
@@ -465,9 +468,10 @@ pub struct Evidence {
     /// re-stamps it).
     #[serde(default)]
     pub verified_at: Option<SystemTime>,
-    /// The repository the last passing check read: the stated `repo`, or
-    /// the project's root when the claim named none. Absent until the
-    /// gate's check passes, like `verified_at`.
+    /// The repository path the last passing check ran against: the
+    /// stated `repo`, or the project's root when the claim named none.
+    /// Absent when no repository was read - on an unchecked claim, and on
+    /// a move the project lead's word carried.
     #[serde(default)]
     pub verified_repo: Option<String>,
     #[serde(default)]
