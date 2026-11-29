@@ -347,7 +347,7 @@
     chatRows(held.turns, (turn) => {
       if (turn.messages.length < FOLD_AT) return null;
       const units = turnFold(turn, slot, inFlight(turn), !inFlight(turn), facts);
-      const carried = turn.key === newest ? (pinned?.key ?? null) : null;
+      const carried = turn.key === newest ? carriedKey : null;
       return carried === null ? units : units.filter((unit) => unit.key !== carried);
     }),
   );
@@ -2224,6 +2224,16 @@
   );
 
   /**
+   * The key of the row the pin is drawing, or `null` when it holds none.
+   *
+   * **One expression with two readers**: the list stands the row aside before
+   * it slices a tall turn, and the turn's own copy stands aside behind the
+   * same key. Two copies of this expression drifting apart would draw the row
+   * twice or lose it.
+   */
+  const carriedKey = $derived(pinned?.key ?? null);
+
+  /**
    * What the follow pass runs on: the seat, the turn count, and every HEIGHT
    * the end of the conversation moves with.
    *
@@ -3364,7 +3374,7 @@
             {slot}
             turns={held.turns}
             {facts}
-            carried={row.turn.key === newest ? (pinned?.key ?? null) : null}
+            carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}
           />
         </div>
