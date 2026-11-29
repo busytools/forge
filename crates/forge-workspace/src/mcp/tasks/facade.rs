@@ -38,6 +38,9 @@ pub(crate) enum TasksError {
     /// cases a refusal keeps apart: a caller told only "no such task"
     /// takes a typo and another project's row for the same answer.
     TaskInAnotherProject { id: String, project: String },
+    /// This run's boot could not load the durable board, so an empty list
+    /// would claim the caller has nothing in flight.
+    Unavailable,
 }
 
 /// One link as a caller states it: the kind is derived from the target's
@@ -376,6 +379,10 @@ pub(crate) trait TasksFacade: Send + Sync {
 
     /// The caller's project's board rows, narrowed by `owner` (a label),
     /// `parent` (a task id), `status`, `kind` and `ready` when supplied.
+    ///
+    /// **A board this run could not load is `Unavailable`, never an empty
+    /// list.** The in-memory set is empty while rows may be on disk, and a
+    /// successor reads "no tasks in flight" as fact.
     fn list_tasks(
         &self,
         caller: &SessionSlot,
@@ -384,7 +391,7 @@ pub(crate) trait TasksFacade: Send + Sync {
         status: Option<TaskStatus>,
         kind: Option<forge_primitives::tasks::TaskKind>,
         ready: Option<bool>,
-    ) -> Vec<crate::board::BoardRow>;
+    ) -> Result<Vec<crate::board::BoardRow>, TasksError>;
 
     /// One row, whole: the record, its derived facts and its history; the
     /// archive's rows come back with their `archived_at` set and no
@@ -620,9 +627,15 @@ impl TasksFacade for ProdTasksFacade {
         status: Option<TaskStatus>,
         kind: Option<forge_primitives::tasks::TaskKind>,
         ready: Option<bool>,
-    ) -> Vec<crate::board::BoardRow> {
-        let Some(ws) = self.workspace.upgrade() else { return Vec::new() };
-        let Some(cx) = caller_context(&ws, caller) else { return Vec::new() };
+    ) -> Result<Vec<crate::board::BoardRow>, TasksError> {
+        let Some(ws) = self.workspace.upgrade() else { return Ok(Vec::new()) };
+        let Some(cx) = caller_context(&ws, caller) else { return Ok(Vec::new()) };
+        // **A failed boot load is not an empty board.** The cron facade
+        // refuses on its own flag; this one is the board's only reader, so
+        // the refusal lives here rather than in each caller.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         let rows =
             ws.board_rows(&cx.project_name, SystemTime::now(), crate::board::DEFAULT_STALE_SECS);
         // The filter names a row the same way an id does. An id naming
@@ -631,7 +644,7 @@ impl TasksFacade for ProdTasksFacade {
         let parent = parent.map(|stated| {
             ws.resolve_task_id(&cx.project_name, stated).unwrap_or_else(|_| stated.clone())
         });
-        narrow_rows(rows, owner, parent.as_ref(), status, kind, ready)
+        Ok(narrow_rows(rows, owner, parent.as_ref(), status, kind, ready))
     }
 
     fn get_task(
@@ -1161,6 +1174,7 @@ pub(crate) struct MockTasksFacade {
     pub created: parking_lot::Mutex<Vec<CreateCall>>,
     pub rows: parking_lot::Mutex<Vec<crate::board::BoardRow>>,
     pub listed: parking_lot::Mutex<Vec<ListCall>>,
+    pub list_result: parking_lot::Mutex<Option<Result<Vec<crate::board::BoardRow>, TasksError>>>,
     pub updated: parking_lot::Mutex<Vec<(SessionSlot, TaskId, TaskPatch)>>,
     pub update_result: parking_lot::Mutex<Option<Result<Task, TasksError>>>,
     pub deleted: parking_lot::Mutex<Vec<(SessionSlot, TaskId)>>,
@@ -1314,14 +1328,17 @@ impl TasksFacade for MockTasksFacade {
         status: Option<TaskStatus>,
         kind: Option<forge_primitives::tasks::TaskKind>,
         ready: Option<bool>,
-    ) -> Vec<crate::board::BoardRow> {
+    ) -> Result<Vec<crate::board::BoardRow>, TasksError> {
         self.listed.lock().push((
             owner.map(str::to_owned),
             parent.map(|id| id.as_str().to_owned()),
             status,
             ready,
         ));
-        narrow_rows(self.rows.lock().clone(), owner, parent, status, kind, ready)
+        if let Some(result) = self.list_result.lock().take() {
+            return result;
+        }
+        Ok(narrow_rows(self.rows.lock().clone(), owner, parent, status, kind, ready))
     }
 
     fn get_task(
@@ -2044,20 +2061,45 @@ mod prod_facade_tests {
         facade.create_task(&lead, draft("unclaimed", None, None)).expect("sibling");
 
         assert_eq!(
-            facade.list_tasks(&lead, None, None, None, None, None).len(),
+            facade
+                .list_tasks(&lead, None, None, None, None, None)
+                .expect("the board is readable")
+                .len(),
             3,
             "unfiltered is the whole project"
         );
-        let by_owner = facade.list_tasks(&lead, Some("reviewer"), None, None, None, None);
+        let by_owner =
+            facade.list_tasks(&lead, Some("reviewer"), None, None, None, None).expect("the board");
         assert_eq!(by_owner.len(), 1, "owner narrows to that label");
         assert_eq!(by_owner[0].task.subject, "mine");
-        let by_parent = facade.list_tasks(&lead, None, Some(&epic.id), None, None, None);
+        let by_parent =
+            facade.list_tasks(&lead, None, Some(&epic.id), None, None, None).expect("the board");
         assert_eq!(by_parent.len(), 1, "parent narrows to that task's children");
         assert_eq!(by_parent[0].task.subject, "mine");
         assert_eq!(
-            facade.list_tasks(&worker, Some("reviewer"), None, None, None, None).len(),
+            facade
+                .list_tasks(&worker, Some("reviewer"), None, None, None, None)
+                .expect("the board")
+                .len(),
             1,
             "a worker's list is the same project's set",
+        );
+    }
+
+    /// **A failed boot load is not an empty board.** The in-memory set is empty
+    /// while rows may be on disk, and a successor reading "no tasks in
+    /// flight" as fact is exactly what the brief no longer says for it.
+    #[test]
+    fn a_board_that_could_not_be_loaded_refuses_instead_of_listing_empty() {
+        let (ws, facade, lead, _worker) = fixture();
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert!(
+            matches!(
+                facade.list_tasks(&lead, None, None, None, None, None),
+                Err(TasksError::Unavailable)
+            ),
+            "an unreadable board is not 'nothing in flight'",
         );
     }
 
@@ -2078,7 +2120,10 @@ mod prod_facade_tests {
              at it",
         );
         assert_eq!(
-            facade.list_tasks(&lead, None, None, None, None, None).len(),
+            facade
+                .list_tasks(&lead, None, None, None, None, None)
+                .expect("the board is readable")
+                .len(),
             1,
             "the orphan is not collected under a name nothing owns",
         );
@@ -2435,7 +2480,10 @@ mod prod_facade_tests {
         assert_eq!(removed.task.subject, "c", "as it stood just before removal");
         assert_eq!(removed.descendants_removed, 2, "b and d went with it, and the count says so");
         assert_eq!(
-            facade.list_tasks(&lead, None, None, None, None, None).len(),
+            facade
+                .list_tasks(&lead, None, None, None, None, None)
+                .expect("the board is readable")
+                .len(),
             1,
             "only the sibling survives"
         );
@@ -2466,7 +2514,10 @@ mod prod_facade_tests {
         assert_eq!(removed.task.id, TaskId::from("7ed0bbbb-0000-4000-8000-000000000002"));
         assert_eq!(removed.task.subject, "add tests", "the prefix removed its own row");
         assert_eq!(
-            facade.list_tasks(&lead, None, None, None, None, None).len(),
+            facade
+                .list_tasks(&lead, None, None, None, None, None)
+                .expect("the board is readable")
+                .len(),
             1,
             "and left the other row alone",
         );
@@ -2505,7 +2556,10 @@ mod prod_facade_tests {
         };
         assert!(said.contains("gated"), "the refusal names the row: {said}");
         assert_eq!(
-            facade.list_tasks(&lead, None, None, None, None, None).len(),
+            facade
+                .list_tasks(&lead, None, None, None, None, None)
+                .expect("the board is readable")
+                .len(),
             1,
             "and the row is still there to be looked at",
         );
@@ -2594,8 +2648,9 @@ mod prod_facade_tests {
         facade.create_task(&lead, draft("child", None, Some(epic))).expect("child");
         facade.create_task(&lead, draft("sibling", None, None)).expect("sibling");
 
-        let kids =
-            facade.list_tasks(&lead, None, Some(&TaskId::from("7ed0aaaa")), None, None, None);
+        let kids = facade
+            .list_tasks(&lead, None, Some(&TaskId::from("7ed0aaaa")), None, None, None)
+            .expect("the board");
         assert_eq!(kids.len(), 1, "the prefix names the parent row: {kids:?}");
         assert_eq!(kids[0].task.subject, "child");
     }
@@ -2812,7 +2867,8 @@ mod prod_facade_tests {
         ws.seed_test_task(held);
         ws.seed_test_task(seeded_task("t-2", "free"));
 
-        let ready = facade.list_tasks(&lead, None, None, None, None, Some(true));
+        let ready =
+            facade.list_tasks(&lead, None, None, None, None, Some(true)).expect("the board");
         assert_eq!(ready.len(), 1, "only the free row is ready: {ready:?}");
         assert_eq!(ready[0].task.id, TaskId::from("t-2"));
         assert!(ready[0].marks.ready, "and it carries the mark it was filtered by");

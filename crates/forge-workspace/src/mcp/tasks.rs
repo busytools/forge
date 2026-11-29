@@ -294,6 +294,11 @@ fn format_tasks_error(err: &TasksError) -> String {
         TasksError::TaskInAnotherProject { id, project } => {
             format!("task {id} exists in project {project}, not in your project")
         }
+        TasksError::Unavailable => "couldn't load durable tasks this run (the forge log names \
+                                     why), so this is not an empty board; rows may exist that \
+                                     this run cannot see. Ask the user to restart forge to retry \
+                                     the load."
+            .to_owned(),
     }
 }
 
@@ -915,9 +920,9 @@ impl Tool for List {
          ownership is NOT part of the mark, so read `owner` too when the question is an \
          unowned row). An empty `rows` means your project has no tasks in flight (or only \
          terminal rows, which the closing line names, or archived rows, which `tasks__get` reads \
-         by id), or that your project could not be resolved, or that this run could not read its \
-         stored tasks. Any session in the \
-         project may call this."
+         by id), or that your project could not be resolved. **A board this run could not load \
+         is an error naming that**, never an empty list. Any session in the project may call \
+         this."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -976,14 +981,17 @@ impl Tool for List {
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
         let parent = args.parent.as_deref().map(TaskId::from);
-        let rows = self.facade.list_tasks(
+        let rows = match self.facade.list_tasks(
             &self.slot,
             args.owner.as_deref(),
             parent.as_ref(),
             args.status,
             args.kind,
             args.ready,
-        );
+        ) {
+            Ok(rows) => rows,
+            Err(err) => return tool_error(format_tasks_error(&err)),
+        };
         // A first orientation read has to fit (#3030), so the default is
         // the rows still in play, and each is compact. A stated `status`
         // is the caller naming exactly the rows it wants, so it overrides
@@ -2219,13 +2227,13 @@ mod tests {
         assert_eq!(json.get("owner").and_then(serde_json::Value::as_str), Some("steward"));
     }
 
-    /// An empty list has three causes, and the description names all of
-    /// them. This is load-bearing rather than a prose lock: the caller is a
-    /// model deciding whether to wait, to fix its project, or to give up,
-    /// and an empty array that reads as "nothing in flight" when the store
-    /// could not be read tells it to wait for work that will never appear.
-    /// The cron group's list description carries the same clauses and the
-    /// same test.
+    /// An empty list has two causes, and the description names both. This is
+    /// load-bearing rather than a prose lock: the caller is a model deciding
+    /// whether to wait, to fix its project, or to give up, and an empty array
+    /// that reads as "nothing in flight" when the store could not be read
+    /// tells it to wait for work that will never appear. **That cause is an
+    /// error now**, so the description says so instead of listing it as an
+    /// empty result.
     #[test]
     fn the_list_description_owns_up_to_every_empty_result() {
         let desc = List { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() }
@@ -2234,10 +2242,14 @@ mod tests {
         for clause in [
             "An empty `rows` means your project has no tasks in flight",
             "or that your project could not be resolved",
-            "or that this run could not read its stored tasks",
+            "A board this run could not load is an error naming that",
         ] {
             assert!(desc.contains(clause), "the list description owes {clause:?}: {desc}");
         }
+        assert!(
+            !desc.contains("could not read its stored tasks"),
+            "the unread board is an error now, not an empty-result cause: {desc}",
+        );
     }
 
     /// The description is the site a caller reads at the moment it picks
@@ -2770,6 +2782,20 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
         assert!(!out.is_error, "list succeeds: {out:?}");
+    }
+
+    /// **An unreadable board is not an empty list.** The successor reads a
+    /// board it cannot see as "nothing in flight" unless the tool refuses.
+    #[tokio::test]
+    async fn list_reports_an_unavailable_board_as_an_error() {
+        let facade = Arc::new(MockTasksFacade::default());
+        *facade.list_result.lock() = Some(Err(TasksError::Unavailable));
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        assert!(out.is_error, "an unavailable board must not read as an empty one: {out:?}");
+        assert!(
+            format!("{out:?}").contains("not an empty board"),
+            "the refusal says what it is: {out:?}",
+        );
     }
 
     fn board_row(task: Task) -> crate::board::BoardRow {

@@ -119,6 +119,8 @@ pub use forge_gateway::{LoadingState, Unusable, UsageFetchStatus};
 pub use domain_session::{ContextUsage, DomainSession, McpServers, TurnLiveness, liveness_of};
 pub use error::WorkspaceError;
 pub use forge_dictate::normalize::{Context, Structure, Styling};
+#[cfg(any(test, feature = "testing"))]
+pub use handoff::log_brief_built_for_test;
 pub use handoff::{
     ShippedSkill, SkillInstall, install_skill, shipped_skills, skill_dir, skill_path,
 };

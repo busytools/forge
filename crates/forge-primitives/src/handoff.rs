@@ -49,7 +49,8 @@ pub struct HandoffCycle {
 /// (a compaction firing first).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffSuccessor {
-    /// Turns counted before the measurement settled.
+    /// The turns counted when the measurement settled: the ten it is
+    /// measured over, or fewer when the successor was swapped out early.
     pub turns: u32,
     /// Files the successor read that its predecessor had already read.
     pub reread_files: u32,
@@ -59,7 +60,7 @@ pub struct HandoffSuccessor {
     pub corrections: u32,
 }
 
-/// The working tree as the brief reads it, from three cheap git probes.
+/// The working tree as the brief captures it, from three cheap git commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffGitState {
     /// The current branch, `None` outside a repository.
@@ -68,16 +69,19 @@ pub struct HandoffGitState {
     /// `HEAD` in short form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// `git status --porcelain` lines, capped.
+    /// The branch probe could not run at all (missing git, a timeout). **Not
+    /// the same as a directory that is not a repository**, which git itself
+    /// answered: that reads as `branch: not a git repository`, this as
+    /// `not read`.
     #[serde(default)]
-    pub dirty: Vec<String>,
-    /// How many dirty paths there were before the cap, so the brief can say
-    /// what it is not showing.
+    pub branch_unreadable: bool,
+    /// How many paths `git status --porcelain` named. The paths themselves
+    /// are not carried: a successor lists them with `git status`.
     #[serde(default)]
     pub dirty_total: u32,
-    /// `git diff --stat` lines.
+    /// The status probe could not run: `uncommitted: not read`, never `none`.
     #[serde(default)]
-    pub diff: Vec<String>,
+    pub dirty_unreadable: bool,
 }
 
 /// One handoff, as the swap signal carries it and as the store keeps it for
@@ -107,7 +111,8 @@ pub struct HandoffRecord {
     pub at: String,
     #[serde(default)]
     pub cycle: HandoffCycle,
-    /// Absent until the successor has run its first ten turns.
+    /// Absent until the successor's first turns are measured: its ten, or the
+    /// ones it reached before it was swapped out early - `turns` says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub successor: Option<HandoffSuccessor>,
 }

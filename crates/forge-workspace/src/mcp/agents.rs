@@ -155,10 +155,11 @@ impl Tool for Handoff {
          work. **This is the exit, never the entry**: a handoff starts at `/handoff` or at the \
          automatic trigger (fill or compaction), and this call is the handoff skill's last act. \
          \
-         forge writes the ground truth itself - the seat, the working directory, the branch, the \
-         role, the files and the dirty list, the board rows, what is still running and the \
-         transcript path - and the note you pass becomes the judgment half of the brief, \
-         delivered as the new session's first turn and drawn as its handoff procedure row. \
+         forge writes the ground truth itself - the seat, the working directory, the branch and \
+         HEAD at the swap, the role, how much of the tree is uncommitted, and the transcript \
+         path; the live state (the board, the workers, the crons and the files) is queried, not \
+         printed - and the note you pass becomes the judgment half of the brief, delivered as \
+         the new session's first turn and drawn as its handoff procedure row. \
          The chat opens fresh with that row: the previous conversation goes with the seat that \
          left. The swap happens after the current turn ends, never in the middle of it, on the \
          same order `/new` uses. \
@@ -1372,6 +1373,28 @@ mod tests {
             for heading in ["five headings", "Where it stood", "Pointers", "Done means"] {
                 assert!(!text.contains(heading), "the tool prescribes '{heading}' again: {text}");
             }
+        }
+    }
+
+    /// **The exit tool describes the brief this cut actually writes.** It is
+    /// the text a session reads at the exit call, and the old one named the
+    /// files, dirty list, board rows and still-running lists PART 1 no longer
+    /// carries.
+    #[test]
+    fn the_handoff_tool_describes_the_capture_facts_and_the_queries() {
+        let host = host();
+        let tool = Handoff { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
+        let text = tool.description();
+        for clause in [
+            "the branch and HEAD at the swap",
+            "how much of the tree is uncommitted",
+            "the transcript path",
+            "queried, not printed",
+        ] {
+            assert!(text.contains(clause), "the exit tool drops '{clause}': {text}");
+        }
+        for gone in ["the files and the dirty list", "the board rows, what is still running"] {
+            assert!(!text.contains(gone), "the exit tool still names '{gone}': {text}");
         }
     }
 

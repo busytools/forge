@@ -1,9 +1,11 @@
-//! The working tree as a handoff brief reads it: branch, `HEAD`, the dirty
-//! paths and the diff's stat.
+//! The working tree as a handoff brief reads it: the branch, `HEAD` and how
+//! much of the tree is uncommitted.
 //!
-//! Three probes rather than the diff scanner, which walks every changed file
-//! and may ask GitHub about a pull request - a brief is written in the moment
-//! a session swaps and cannot wait on either.
+//! Three cheap git commands rather than the diff scanner, which walks every
+//! changed file and may ask GitHub about a pull request - a brief is written
+//! in the moment a session swaps and cannot wait on either. The dirty paths
+//! themselves are not printed: the brief carries the count, and `git status`
+//! lists them.
 
 use std::path::Path;
 use std::time::Duration;
@@ -12,93 +14,143 @@ use forge_primitives::HandoffGitState;
 
 use super::git_command;
 
-/// Each probe's own budget. A wedged git costs the brief that probe and no
+/// Each command's own budget. A wedged git costs the brief that fact and no
 /// more; the swap is already under way when this runs.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many dirty paths and diff lines the brief keeps. The brief is capped
-/// by the data it names, so the read is capped here rather than by a
-/// consumer.
-const DIRTY_CAP: usize = 20;
-const DIFF_CAP: usize = 12;
+/// One git command's answer.
+enum Probe {
+    /// It ran and exited zero: its output, possibly empty.
+    Out(String),
+    /// It ran and exited non-zero: git's own stderr.
+    Refused(String),
+    /// It could not run at all: missing, killed, timed out. **Not an
+    /// answer**, so the brief says "not read" rather than inventing one.
+    Unread,
+}
 
-/// Read the three facts. A directory that is not a repository answers with
-/// everything absent, which is a fact the brief states rather than an error.
+/// Read the facts. Only git's own "not a git repository" refusal is the
+/// non-repository fact the brief states; every other answer belongs to a
+/// repository the probe could not read, which is "not read".
 pub async fn probe(cwd: &Path) -> HandoffGitState {
     let branch = run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
     let head = run(cwd, &["rev-parse", "--short", "HEAD"]).await;
-    // One probe says whether this is a repository at all: a directory that
-    // is not one answers nothing to all four, and the brief draws that.
-    let Some(branch) = branch else {
-        return HandoffGitState::default();
+    let branch = match branch {
+        Probe::Out(out) => Some(out.trim().to_owned()).filter(|branch| !branch.is_empty()),
+        // **Only this refusal is the non-repository fact.** A commit-less
+        // repo, a safe.directory refusal or any other refusal is a
+        // repository the probe could not read, and the brief must not call
+        // it "not a git repository".
+        Probe::Refused(stderr) if stderr.contains("not a git repository") => {
+            return HandoffGitState::default();
+        }
+        Probe::Refused(_) | Probe::Unread => {
+            return HandoffGitState {
+                branch_unreadable: true,
+                dirty_unreadable: true,
+                ..HandoffGitState::default()
+            };
+        }
     };
-    let (dirty, dirty_total) = run(cwd, &["status", "--porcelain"])
-        .await
-        .map(|out| capped_lines(&out, DIRTY_CAP))
-        .unwrap_or_default();
-    let (diff, _) = run(cwd, &["diff", "--stat"])
-        .await
-        .map(|out| capped_lines(&out, DIFF_CAP))
-        .unwrap_or_default();
+    let (dirty_total, dirty_unreadable) = match run(cwd, &["status", "--porcelain"]).await {
+        Probe::Out(out) => (u32::try_from(count_lines(&out)).unwrap_or(u32::MAX), false),
+        Probe::Refused(_) | Probe::Unread => (0, true),
+    };
     HandoffGitState {
-        branch: Some(branch.trim().to_owned()),
-        head: head.map(|out| out.trim().to_owned()),
-        dirty,
-        dirty_total: u32::try_from(dirty_total).unwrap_or(u32::MAX),
-        diff,
+        branch,
+        head: match head {
+            Probe::Out(out) => Some(out.trim().to_owned()).filter(|head| !head.is_empty()),
+            Probe::Refused(_) | Probe::Unread => None,
+        },
+        dirty_total,
+        dirty_unreadable,
+        ..HandoffGitState::default()
     }
 }
 
-/// One git line of output, or `None` when it failed, timed out or was empty.
-async fn run(cwd: &Path, args: &[&str]) -> Option<String> {
+/// One git command, with the probe's own budget.
+async fn run(cwd: &Path, args: &[&str]) -> Probe {
     let mut command = git_command::tokio_git_command(cwd);
     command.arg("-C").arg(cwd).args(args).kill_on_drop(true);
-    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output()).await.ok()?.ok()?;
+    // **A stable refusal message.** The one refusal the brief may state is
+    // recognised by its words, so the probe asks for git's own C locale
+    // rather than a machine's translation.
+    command.env("LC_ALL", "C");
+    let ran = tokio::time::timeout(PROBE_TIMEOUT, command.output()).await;
+    let Ok(Ok(output)) = ran else {
+        return Probe::Unread;
+    };
     if !output.status.success() {
-        return None;
+        return Probe::Refused(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    (!text.trim().is_empty()).then_some(text)
+    Probe::Out(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The last `cap` non-blank lines, and how many there were in all: the part
-/// of a long list that says what the successor will meet, and the count the
-/// brief states so the cap is not read as the whole.
-fn capped_lines(output: &str, cap: usize) -> (Vec<String>, usize) {
-    let lines: Vec<String> = output
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
-        .collect();
-    let total = lines.len();
-    let keep = total.saturating_sub(cap);
-    (lines.into_iter().skip(keep).collect(), total)
+/// How many rows `git status --porcelain` printed.
+fn count_lines(output: &str) -> usize {
+    output.lines().filter(|line| !line.trim().is_empty()).count()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::capped_lines;
+    use super::{count_lines, probe};
 
-    /// A long list keeps its newest end, which is where the work in flight
-    /// is; the cap is a property of the brief rather than of git. The total
-    /// rides along so the brief can say what it is not showing.
+    /// The count is the status rows, not the blank lines around them.
     #[test]
-    fn a_long_list_keeps_its_newest_lines_and_its_total() {
-        let output = (0..30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-        let (kept, total) = capped_lines(&output, 12);
-        assert_eq!(kept.len(), 12, "the cap is the cap");
-        assert_eq!(total, 30, "and the total is the uncapped count");
-        assert_eq!(kept.first().map(String::as_str), Some("line 18"), "the newest end");
-        assert_eq!(kept.last().map(String::as_str), Some("line 29"), "through the last line");
+    fn the_count_is_the_status_rows_not_the_blank_lines() {
+        assert_eq!(count_lines(""), 0, "an empty status is no paths");
+        assert_eq!(count_lines("a\n\n  \nb\n"), 2, "blank and whitespace rows are not paths");
+        assert_eq!(count_lines("a\nb\nc\n"), 3, "every row is one path");
     }
 
-    /// Blank lines are not rows a brief draws, and a list shorter than the
-    /// cap is carried whole.
-    #[test]
-    fn blank_lines_are_dropped_and_a_short_list_is_whole() {
-        let (kept, total) = capped_lines("a\n\n  \nb\n", 5);
-        assert_eq!(kept, vec!["a".to_owned(), "b".to_owned()]);
-        assert_eq!(total, 2, "the total counts rows, not blank lines");
+    /// **A git that cannot run is not an answer.** Driven through the probe
+    /// and the same seam the diff tests use, so regressing the Unread arm to
+    /// the non-repository default fails here rather than only in a renderer
+    /// fixture that builds the state by hand.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_git_that_cannot_run_is_unread_not_an_answer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("no-such-git");
+        crate::env::git_command::point_git_at(dir.path(), &missing);
+        let state = probe(dir.path()).await;
+        crate::env::git_command::clear_git_point(dir.path());
+
+        assert!(
+            state.branch_unreadable,
+            "a git that cannot run is unread, not a repository answer",
+        );
+        assert!(state.dirty_unreadable, "and the tree is unread with it");
+    }
+
+    /// **A commit-less repository is a repository the probe could not read.**
+    /// git refuses `HEAD` before the first commit, and that refusal is not
+    /// "not a git repository".
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_commit_less_repository_is_unread_not_a_non_repository() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["init", "-q"])
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "the fixture repository is initialised");
+
+        let state = probe(dir.path()).await;
+
+        assert!(
+            state.branch_unreadable,
+            "a repository with no commits has no branch to read, and must not read as no repository",
+        );
+    }
+
+    /// A directory git answers as outside a repository keeps that fact: the
+    /// one refusal the brief may state.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_plain_directory_is_the_non_repository_fact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = probe(dir.path()).await;
+        assert!(!state.branch_unreadable, "git answered: not a repository");
+        assert!(!state.dirty_unreadable);
     }
 }

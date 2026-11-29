@@ -122,6 +122,10 @@ impl LoggingRuntime {
 /// `forge_workspace::drive` carries the drive's nudge record, which is a
 /// `debug` and would otherwise land nowhere: without the directive the
 /// subsystem reports nothing at all between a failure and its recovery.
+///
+/// `forge_workspace::handoff` carries one `debug` line per handoff naming
+/// the brief's size and its two part counts, which is how the brief's shape
+/// is observed rather than asserted.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
@@ -132,6 +136,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     agent.catalog_scan=debug,\
     forge_agent::userdata::catalog::scan=debug,\
     forge_workspace::output_tail=debug,\
+    forge_workspace::handoff=debug,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
     forge_workspace::work=debug,\
@@ -679,6 +684,59 @@ mod tests {
         assert!(
             caught.contains("slack sweep still throttled"),
             "the demoted record must land under the default directives: {caught}",
+        );
+    }
+
+    /// **The handoff's brief-size line is the shape instrument.** It is a
+    /// `debug`, so the default directives are the only thing that keeps it
+    /// readable; driven through the site, not a target written here.
+    #[test]
+    fn the_handoff_brief_line_emits_under_the_default_directives() {
+        let record = forge_primitives::HandoffRecord {
+            slot: forge_primitives::SessionSlot::lead("Busytools", "forge"),
+            from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
+            to: "4b21e0a7-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
+            reason: forge_primitives::HandoffReason::Manual,
+            fill_percent: None,
+            total_tokens: None,
+            max_tokens: None,
+            at_percent: 85,
+            brief: forge_primitives::HandoffBrief {
+                ground_truth: vec![forge_primitives::HandoffSection {
+                    label: "seat".to_owned(),
+                    lines: vec!["Busytools/forge/lead".to_owned()],
+                }],
+                judgment: vec![forge_primitives::HandoffSection {
+                    label: "note".to_owned(),
+                    lines: vec!["the cut is half in".to_owned()],
+                }],
+            },
+            transcript_path: "/tmp/old.jsonl".to_owned(),
+            at: "2026-11-29T00:00:00Z".to_owned(),
+            cycle: forge_primitives::HandoffCycle::default(),
+            successor: None,
+        };
+        let caught = emitted_under_defaults(|| {
+            forge_workspace::log_brief_built_for_test(&record, 3_680);
+        });
+
+        assert!(
+            caught.contains("handoff_brief_built"),
+            "the handoff's own line must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("forge_workspace::handoff"),
+            "and carry the target its directive names: {caught}",
+        );
+        for field in ["\"bytes\":3680", "\"ground_truth\":1", "\"judgment\":1"] {
+            assert!(
+                caught.contains(field),
+                "the line carries {field}, so the brief's shape is visible: {caught}",
+            );
+        }
+        assert!(
+            caught.contains("\"pair\":\"9cfe315c -> 4b21e0a7\""),
+            "and names the swap it belongs to: {caught}",
         );
     }
 
