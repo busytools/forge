@@ -854,7 +854,10 @@ always. What it asks, and on what clock, is a constant in the code:
   pass it. The estimate is what arms the chase for a row that has one;
   this is the fallback for rows that have none. **A wait parked by design
   carries neither mark and draws no stall ask**; un-parking restores both
-  from its age again.
+  from its age again. **A dependency wait whose chain of `waiting.on`
+  ends on a wait on the user asks nobody, however many links deep**: the
+  blocker is a question only the person can answer, so neither the
+  dependency ask nor the stopped-project summary names it, parked or not.
 - **An in-progress row past its estimate asks its owner once** and is
   parked waiting on the owner; a restated estimate (a different duration)
   arms the nudge again once the row is back in progress; a wait that
