@@ -2378,7 +2378,7 @@ pub(crate) async fn encode_subject_timed(
     let mut timings = OpenTimings::default();
     match subject {
         Subject::Home => Ok((serde_json::to_value(home(state, surface).await)?, timings)),
-        Subject::Board => Ok((serde_json::to_value(board(state))?, timings)),
+        Subject::Board => Ok((serde_json::to_value(board(state)?)?, timings)),
         Subject::Archived => Ok((serde_json::to_value(archived(surface))?, timings)),
         Subject::Session(slot) => {
             let at = std::time::Instant::now();
@@ -2586,8 +2586,18 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
 /// No filesystem read and no seat hold: the rows, schedules and connector
 /// sets are the workspace's own state, which is what makes a board read
 /// cheap next to the home read it left (#2517).
-fn board(state: &TransportState) -> BoardWire {
+fn board(state: &TransportState) -> anyhow::Result<BoardWire> {
     let surface = &state.surface;
+    // **A failed boot load is not an empty board.** The in-memory set is
+    // missing every on-disk row, so this read would draw a healthy empty
+    // board over a live one. The read refuses, and the client draws its
+    // existing failed state.
+    if surface.durable_tasks_unavailable() {
+        anyhow::bail!(
+            "the board could not be read at boot: its durable table is unavailable, so this \
+             read would draw a healthy empty board over a live one"
+        );
+    }
     let roster = surface.roster();
     let now = SystemTime::now();
     let mut projects = Vec::with_capacity(roster.projects.len());
@@ -2604,7 +2614,7 @@ fn board(state: &TransportState) -> BoardWire {
             attention: attention(state, &project.name, now),
         });
     }
-    BoardWire { projects }
+    Ok(BoardWire { projects })
 }
 
 /// How many of the window's unasked agent actions the audit sample draws.
@@ -5945,6 +5955,59 @@ mod tests {
             .hold_conversation(&state, "TestOrg", "proj", "lead")
             .expect("the fixture's conversation is held");
         state
+    }
+
+    /// **A board that could not load its durable table refuses its read.**
+    /// The in-memory set is empty while the rows are on disk; drawing a
+    /// healthy empty board would tell the page there is no work when there
+    /// is.
+    #[test]
+    fn a_board_that_could_not_load_refuses_its_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge).expect("forge/");
+        std::fs::write(
+            forge.join("forge.toml"),
+            r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/board-fixture"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        // A file where the app-support base must be a directory, so the boot
+        // opens no DB and the board's table is never read.
+        std::fs::write(dir.path().join("app-support"), b"not a directory")
+            .expect("block the app-support base");
+        let workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(dir.path().to_owned())
+                .expect("workspace boots"),
+        );
+        assert!(
+            workspace.durable_tasks_unavailable(),
+            "a boot with no store has not read the board",
+        );
+        let state = TransportState {
+            surface: Arc::new(ViewSurface::new(workspace)),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let read = board(&state);
+        assert!(read.is_err(), "a board that could not load must refuse its read");
     }
 
     /// The substrings a fixture must not pin: the directory the fleet

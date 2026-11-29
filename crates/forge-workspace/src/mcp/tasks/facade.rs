@@ -38,8 +38,9 @@ pub(crate) enum TasksError {
     /// cases a refusal keeps apart: a caller told only "no such task"
     /// takes a typo and another project's row for the same answer.
     TaskInAnotherProject { id: String, project: String },
-    /// This run's boot could not load the durable board, so an empty list
-    /// would claim the caller has nothing in flight.
+    /// This run's boot could not load the durable board. A read would claim
+    /// the caller has nothing in flight, and a write would land on a set
+    /// missing every on-disk row.
     Unavailable,
 }
 
@@ -499,6 +500,11 @@ impl TasksFacade for ProdTasksFacade {
     fn create_task(&self, caller: &SessionSlot, draft: TaskDraft) -> Result<Task, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a fresh board.** Writing a row into a
+        // set missing every on-disk row would duplicate one already there.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         let now = SystemTime::now();
         let estimate = match draft.estimate.as_deref() {
             Some(words) => Some(
@@ -628,8 +634,12 @@ impl TasksFacade for ProdTasksFacade {
         kind: Option<forge_primitives::tasks::TaskKind>,
         ready: Option<bool>,
     ) -> Result<Vec<crate::board::BoardRow>, TasksError> {
-        let Some(ws) = self.workspace.upgrade() else { return Ok(Vec::new()) };
-        let Some(cx) = caller_context(&ws, caller) else { return Ok(Vec::new()) };
+        // **A vanished workspace and an unresolvable caller are errors, not
+        // empty boards.** Every sibling verb answers UnknownCallerProject;
+        // this one used to answer an empty list, which reads as a healthy
+        // board with no rows.
+        let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
+        let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
         // **A failed boot load is not an empty board.** The cron facade
         // refuses on its own flag; this one is the board's only reader, so
         // the refusal lives here rather than in each caller.
@@ -654,6 +664,13 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<crate::board::BoardRow, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row that does not exist.** The board's
+        // in-memory set is missing every on-disk row, so resolving an id here
+        // would answer "no such task" for a row that is there. The refusal is
+        // the same one `list_tasks` gives, by name.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         let rows =
             ws.board_rows(&cx.project_name, SystemTime::now(), crate::board::DEFAULT_STALE_SECS);
         let live = match ws.resolve_task_id(&cx.project_name, id) {
@@ -710,6 +727,12 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<Task, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to update.** The set is missing
+        // every on-disk row, so an update would land on a row that is not
+        // there, or on the wrong one.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         // The gate is the lead's to mint here as well: an update is the
         // other door creation has, and the descriptions promise one rule.
         if patch.verify == Some(Verify::User) && caller.label() != crate::LEAD_LABEL {
@@ -796,6 +819,12 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<RemovedTaskTree, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to remove.** The set is missing
+        // every on-disk row, so a delete would remove nothing or the wrong
+        // tree.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         // The stated id resolves before anything is removed: the cascade
         // also collects orphans pointing at the id, so "something was
         // removed" would be true for an id that never existed.
@@ -820,6 +849,12 @@ impl TasksFacade for ProdTasksFacade {
     fn claim_task(&self, caller: &SessionSlot, id: &str, version: u64) -> Result<Task, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to claim.** The set is missing
+        // every on-disk row, so a claim would answer "no such task" for a
+        // row that is there.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         let stated = TaskId::from(id);
         match ws.claim_task_at_version(&cx.project_name, caller, &stated, Some(version)) {
             Ok(task) => Ok(task),
@@ -847,6 +882,12 @@ impl TasksFacade for ProdTasksFacade {
         const MAX_CLASS: usize = 64;
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to wait on.** The set is missing
+        // every on-disk row, so a wait would answer "no such task" for a row
+        // that is there.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         // **An ask on the person is the lead's to raise.** The
         // instructions and the wait description both say so; a worker's
         // ask goes through its lead, which owns what the user is shown.
@@ -1013,6 +1054,12 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<Task, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to answer.** The set is missing
+        // every on-disk row, so an answer would land on a row that is not
+        // there.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         // **One door, one value for the kind**: a decision's choice, a
         // clarification's text, an exception's disposition. A teaching's
         // text doubles as the lesson the policy note is written from.
@@ -1066,6 +1113,11 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<PolicyNote, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a policy store to write.** The same
+        // unreadable store is what the note would land in.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         if caller.label() != crate::LEAD_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead writes a policy note; hand the lesson to your lead"
@@ -1102,6 +1154,12 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<Task, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed boot load is not a row to attest.** The set is missing
+        // every on-disk row, so an attestation would answer "no such task"
+        // for a row that is there.
+        if ws.durable_tasks_unavailable() {
+            return Err(TasksError::Unavailable);
+        }
         match ws.attest_task_at_version(&cx.project_name, id, caller, approval, Some(version)) {
             Ok(Some(task)) => Ok(task),
             Ok(None) => Err(missing_task_error(&ws, &cx.project_name, id)),
@@ -2100,6 +2158,65 @@ mod prod_facade_tests {
                 Err(TasksError::Unavailable)
             ),
             "an unreadable board is not 'nothing in flight'",
+        );
+    }
+
+    /// **A failed boot load is not "no such task".** `get_task` reads the
+    /// same in-memory set the list reads, so a row on disk whose set never
+    /// loaded must refuse by name rather than answer not-found for a live
+    /// row.
+    #[test]
+    fn get_task_on_an_unreadable_board_refuses_instead_of_answering_not_found() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.get_task(&lead, &row.id),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not 'no task with that id'",
+        );
+    }
+
+    /// **A failed boot load is not a fresh board.** A create would write a
+    /// row into a set missing every on-disk row, which is how a duplicate
+    /// epic happens. The write door refuses by name.
+    #[test]
+    fn create_on_an_unreadable_board_refuses_instead_of_duplicating() {
+        let (ws, facade, lead, _worker) = fixture();
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.create_task(&lead, draft("a duplicate epic", None, None)),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a fresh one",
+        );
+    }
+
+    /// **A vanished workspace and an unresolvable caller are errors, not
+    /// empty boards.** Every sibling verb answers `UnknownCallerProject`;
+    /// the list used to answer an empty list, which reads as a healthy board
+    /// with no rows.
+    #[test]
+    fn list_refuses_a_vanished_workspace_and_an_unresolvable_caller() {
+        let (ws, facade, lead, _worker) = fixture();
+        assert_eq!(
+            facade.list_tasks(
+                &SessionSlot::lead("OtherOrg", "otherproj"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            Err(TasksError::UnknownCallerProject),
+            "an unresolvable caller is not an empty board",
+        );
+        drop(ws);
+        assert_eq!(
+            facade.list_tasks(&lead, None, None, None, None, None),
+            Err(TasksError::UnknownCallerProject),
+            "a vanished workspace is not an empty board",
         );
     }
 
