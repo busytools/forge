@@ -5,8 +5,8 @@
 #
 # Usage: check_serial.sh <just> <justfile> <steps> [label]
 #
-# The machine-wide lock is not this script's: `check` and `check-serial` both
-# run through `check_lock.py run`, so the kernel holds one lock for either.
+# `check` and `check-serial` both run without a lock since 2026-11-29, so a
+# serial gate may run beside another.
 #
 # Fail-fast and exit-code preserving: the failing step's own status is what
 # this script exits with, and the verdict names the failing step and the
