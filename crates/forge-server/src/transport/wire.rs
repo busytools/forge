@@ -2573,7 +2573,10 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     // door; only their task-derived values are unknown.
     let fleet = surface.fleet();
     let fleet_refused = surface.durable_tasks_unavailable().then(|| {
-        format!("{BOARD_UNAVAILABLE}, so these counts would read as an empty queue over a live one")
+        format!(
+            "{BOARD_UNAVAILABLE}, so these counts, waits and misses would read as none over a \
+             live board"
+        )
     });
 
     HomeWire {
