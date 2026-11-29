@@ -197,6 +197,13 @@
   .phone .settings-setting.edit .toggle, .phone .settings-setting.edit .list-x,
   .phone .settings-setting.edit .list-add { min-height: 44px; }
   .phone .settings-chips { justify-content: flex-start; }
+  /* A thumb, not a cursor: the client gives every button, input, select,
+     textarea and disclosure summary 44px at the phone breakpoint and under
+     `pointer: coarse` (web.css). The phone frame mirrors it, so the card
+     doors and the save bar's buttons are as reachable as the editor's
+     controls. */
+  .phone button, .phone input, .phone select, .phone textarea,
+  .phone details > summary { min-height: 44px; }
 
   /* ---------- the projects pane: the engine rows ---------- */
   .projects-demo { margin-top: 44px; }
