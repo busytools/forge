@@ -335,13 +335,21 @@
    *
    * The fold handed here is the turn's own (`turnFold`), so a turn the list
    * has taken apart is folded once per frame rather than once per item.
+   *
+   * **The pin's row is stood aside BEFORE the slice, never after it.** Taken
+   * after, a part whose only unit was that row renders with nothing in it and
+   * still seats `.turn`'s 24px floor: an empty band at the foot for as long as
+   * a long turn is being written. Filtering first is what keeps the list from
+   * ever being handed an item that draws nothing. `Turn` stands the same row
+   * aside for a turn drawn whole, where the item keeps its other units.
    */
   const rows = $derived(
-    chatRows(held.turns, (turn) =>
-      turn.messages.length < FOLD_AT
-        ? null
-        : turnFold(turn, slot, inFlight(turn), !inFlight(turn), facts),
-    ),
+    chatRows(held.turns, (turn) => {
+      if (turn.messages.length < FOLD_AT) return null;
+      const units = turnFold(turn, slot, inFlight(turn), !inFlight(turn), facts);
+      const carried = turn.key === newest ? (pinned?.key ?? null) : null;
+      return carried === null ? units : units.filter((unit) => unit.key !== carried);
+    }),
   );
   /**
    * The row keys each turn has already shown, by the row's own `data-k`, and
