@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { VList, type VListHandle } from 'virtua/svelte';
   import { heldReserve, sizes } from './row-sizes';
 
@@ -31,7 +32,15 @@
   import { conversationsFor, places, type Place } from './conversations';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { pinnedRow } from './pinnedRow.svelte';
-  import { chatRows, firstRowOf, rowOfCall, rowOfKey, SPLIT_AT, type ChatRow } from './rows';
+  import {
+    chatRows,
+    drawnRows as unitRows,
+    firstRowOf,
+    rowOfCall,
+    rowOfKey,
+    SPLIT_AT,
+    type ChatRow,
+  } from './rows';
   import Turn from './Turn.svelte';
   import { turnOfDispatch } from './dispatch-jump';
   import { callRow, reachableIds, reveal, subagents } from './subagents.svelte';
@@ -351,6 +360,119 @@
       return carried === null ? units : units.filter((unit) => unit.key !== carried);
     }),
   );
+  /**
+   * A turn's crossing from one row to parts, held while those parts measure.
+   *
+   * **A list sizes an item from its own estimate until the item reports**, and
+   * the estimate the column gives it is a short turn's height - so on the
+   * frame a turn becomes parts, each part is reserved at a fraction of what it
+   * draws and the conversation's height falls by the difference. A reader at
+   * the foot is clamped up with it and glided back as the parts report
+   * (#d6c8dfb3: a 121-row turn crossing at 2,539px fell 477px).
+   *
+   * **The whole row's measured height is the one true number the crossing
+   * has**, and the parts draw its rows: each is seeded in proportion to the
+   * rows it draws, so their first report leaves the height where the reader
+   * left it. The parts are mounted for the frames that takes, because a part
+   * outside the list's window reports nothing and keeps the estimate.
+   */
+  interface SplitSeed {
+    /** The turn whose row became parts. */
+    turn: string;
+    /** What each of its parts reserves, by the item's key. */
+    px: SvelteMap<string, number>;
+  }
+  let splitSeed = $state<SplitSeed | null>(null);
+  /** The turns that were already parts at the last pass. */
+  let splitTurns = new Set<string>();
+  /** How many frames a seed holds for: long enough for every part to report. */
+  const SEED_FRAMES = 2;
+  /** The frame the seed's expiry is waiting on, held so one schedule stands. */
+  let seedFrame: number | null = null;
+
+  $effect(() => {
+    const slices: Record<string, ChatRow<HeldTurn>[]> = {};
+    for (const row of rows) {
+      if (row.part === null) continue;
+      (slices[row.turn.key] ??= []).push(row);
+    }
+    const turns = Object.keys(slices);
+    const fresh = turns.filter((turn) => !splitTurns.has(turn));
+    splitTurns = new Set(turns);
+    if (fresh.length === 0) return;
+    // **Only where the reader is at the foot.** A split anywhere else is an
+    // estimate correcting above the reader, which the list's own anchoring
+    // already holds - and mounting every part outside a window that is
+    // nowhere near them would be the cost the split exists to remove.
+    if (!untrack(() => pinning())) return;
+    for (const turn of fresh) {
+      const total = untrack(() => rowSizes.sizeOf(turn));
+      const slice = slices[turn] ?? [];
+      if (total === undefined || slice.length === 0) continue;
+      splitSeed = { turn, px: seedOf(total, slice) };
+      armSeedExpiry();
+      break;
+    }
+  });
+
+  /**
+   * What each part reserves: the whole row's height in proportion to the rows
+   * the part draws.
+   *
+   * **Rows rather than parts**, because a part's share of the turn is what it
+   * draws - a tail of four rows is not owed a full slice's height.
+   */
+  function seedOf(total: number, slice: readonly ChatRow<HeldTurn>[]): SvelteMap<string, number> {
+    const counts = slice.map((row) =>
+      row.part === null ? 0 : row.part.units.reduce((rows, unit) => rows + unitRows(unit), 0),
+    );
+    const rowsAll = counts.reduce((rows, at) => rows + at, 0);
+    const seed = new SvelteMap<string, number>();
+    if (rowsAll === 0) return seed;
+    for (const [at, row] of slice.entries()) {
+      seed.set(row.key, Math.round((total * (counts[at] ?? 0)) / rowsAll));
+    }
+    return seed;
+  }
+
+  /** Let the seed go once the parts have had their frames to report. */
+  function armSeedExpiry(): void {
+    if (seedFrame !== null) cancelAnimationFrame(seedFrame);
+    let left = SEED_FRAMES;
+    const step = (): void => {
+      seedFrame = null;
+      left -= 1;
+      if (left > 0) {
+        seedFrame = requestAnimationFrame(step);
+        return;
+      }
+      splitSeed = null;
+    };
+    seedFrame = requestAnimationFrame(step);
+  }
+  $effect(() => () => {
+    if (seedFrame !== null) cancelAnimationFrame(seedFrame);
+  });
+
+  /** What a part's wrapper reserves while a crossing is held, if anything. */
+  function seedPx(row: ChatRow<HeldTurn>): string | undefined {
+    const seed = splitSeed;
+    if (seed === null || seed.turn !== row.turn.key) return undefined;
+    const px = seed.px.get(row.key);
+    return px === undefined || px <= 0 ? undefined : `${px}px`;
+  }
+
+  /**
+   * The items the list mounts whatever its window says, while a crossing's
+   * parts report: every part of the seeded turn.
+   */
+  const mountedForSeed = $derived.by((): readonly number[] | undefined => {
+    const seed = splitSeed;
+    if (seed === null) return undefined;
+    const out: number[] = [];
+    for (const [at, row] of rows.entries()) if (row.turn.key === seed.turn) out.push(at);
+    return out;
+  });
   /**
    * The row keys each turn has already shown, by the row's own `data-k`, and
    * the turns seen at all.
@@ -3333,6 +3455,7 @@
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
+      keepMounted={mountedForSeed ?? []}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
@@ -3364,7 +3487,9 @@
           class:last={row.part?.last === true}
           data-t={row.turn.key}
           data-tend={row.part === null || row.part.last ? '' : undefined}
-          style:min-height={row.turn.held ? heldReserve(rowSizes.sizeOf(row.turn.key)) : undefined}
+          style:min-height={row.turn.held
+            ? heldReserve(rowSizes.sizeOf(row.turn.key))
+            : seedPx(row)}
           {@attach (node: HTMLElement) =>
             measureTurn(node, row.turn.key, row.part === null || row.part.last)}
         >

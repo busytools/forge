@@ -6,6 +6,7 @@
     boxes,
     element,
     gate,
+    keptMounted,
     layout,
     list,
     moves,
@@ -26,6 +27,7 @@
   let {
     data = [],
     shift = false,
+    keepMounted,
     itemSize,
     getKey,
     itemProps,
@@ -35,6 +37,8 @@
   }: {
     data?: unknown[];
     shift?: boolean;
+    /** The items the column keeps mounted outside the window, recorded below. */
+    keepMounted?: readonly number[];
     /** The seed the column gives unmeasured rows, landed where a test can read it. */
     itemSize?: number;
     /**
@@ -131,6 +135,15 @@
     const length = data.length;
     if (records.at(-1)?.length === length) return;
     records.push({ length, shift });
+  });
+
+  // The items the column wants kept mounted, as it hands them over: a test
+  // reads what a crossing asked for here. Compared by content, because the
+  // column hands a fresh array every time it renders.
+  $effect.pre(() => {
+    const key = JSON.stringify(keepMounted ?? null);
+    if (keptMounted.at(-1) === key) return;
+    keptMounted.push(key);
   });
 
   /**
