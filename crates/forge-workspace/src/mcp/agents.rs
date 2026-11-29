@@ -624,6 +624,8 @@ struct SpawnArgs {
     mcp_families: Option<Vec<String>>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    engine: Option<String>,
 }
 
 /// Validate and canonicalise a spawn or update `mcp_families` argument:
@@ -726,13 +728,30 @@ impl Tool for Spawn {
          lands back in it. A path inside a project declared in \
          forge.toml is refused - that project is driven by its own \
          agent, so message it instead. Omit `cwd` and the worker runs \
-         in your project exactly as before. This tool errors if called \
+         in your project exactly as before. PICK THE ENGINE FOR THIS ONE \
+         WORKER WITH `engine`: `forge` runs the experimental \
+         `claude-headless` port (it must be installed on PATH), and \
+         `default` runs the `claude` CLI. A stated value beats the \
+         project's `engine` in forge.toml, which beats its org's, and \
+         omitting the argument falls through to them exactly as before on \
+         a fresh spawn; a resume of a worker whose row records an engine \
+         takes that instead. The choice is stored on the worker, so its \
+         restart and heal, and a `resume_session` while its row still \
+         exists, come back on the same engine even if the project's key \
+         changes meanwhile; a resume that states one revises it. A despawn \
+         deletes that row, so a spawn after a despawn states the engine \
+         again or takes the project's key. A machine with no \
+         `claude-headless` fails this spawn with an error naming the \
+         argument, never falling back to `claude`. This tool errors if \
+         called \
          from a worker session; only the project lead may spawn."
     }
 
     fn input_schema(&self) -> serde_json::Value {
         let families: Vec<&str> =
             crate::mcp::McpFamily::ALL.iter().map(|family| family.as_str()).collect();
+        let engines: Vec<&str> =
+            forge_agent::client::Engine::ALL.iter().map(|engine| engine.as_stored()).collect();
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -769,6 +788,11 @@ impl Tool for Spawn {
                     "type": "string",
                     "description": "Optional tree for this worker, when it should run somewhere other than your project's own directory - a sibling repo you are driving, for instance. Absolute or `~`-prefixed; a bare relative path is refused. A subdirectory of a repo resolves to the repo root. A path inside a project declared in forge.toml is refused when it is another project's: that project is driven by its own agent, so message it instead. Recorded on the worker's row, so the resume after a forge restart lands back in the same tree, and a resume may state that same tree again. State a DIFFERENT tree on a `resume_session` and it is refused, because a conversation is found by the tree it ran in - move a worker between trees by despawning it and spawning fresh. Omit `cwd` and the worker runs in your project exactly as before.",
                 },
+                "engine": {
+                    "type": "string",
+                    "enum": engines,
+                    "description": "Optional engine for THIS worker only. `default` is the `claude` CLI; `forge` is the experimental `claude-headless` port, which must be installed on PATH. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else `default`; a resume of a worker whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the worker: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A machine without `claude-headless` fails the spawn with an error naming this argument, never falling back to `claude`.",
+                },
             },
             "required": ["label", "charter"],
             "additionalProperties": false,
@@ -791,6 +815,23 @@ impl Tool for Spawn {
             Ok(families) => families,
             Err(message) => return tool_error(message),
         };
+        // A value outside the two engines is refused here, by name: a
+        // typo must never quietly fall through to the project's key, which
+        // is the one thing the argument exists to override.
+        let engine = match args.engine.as_deref() {
+            None => None,
+            Some(value) => match forge_agent::client::Engine::from_stored(value) {
+                Some(engine) => Some(engine),
+                None => {
+                    return tool_error(format!(
+                        "engine must be one of {}; got '{value}'. Omit it to leave the choice \
+                         to the worker's record on a resume, or to the project's `engine` key \
+                         (else its org's) on a fresh spawn.",
+                        forge_agent::client::Engine::ACCEPTED,
+                    ));
+                }
+            },
+        };
         let label = args.label.clone();
         match self
             .facade
@@ -804,6 +845,7 @@ impl Tool for Spawn {
                 args.resume_session,
                 mcp_families,
                 args.cwd,
+                engine,
             )
             .await
         {
@@ -1440,6 +1482,50 @@ mod tests {
             required.iter().any(|v| v == "charter"),
             "charter is required - there is no file to fall back to"
         );
+        // The engine argument is shipped text a lead reads at the call:
+        // its precedence, its two values and its optionality are pinned,
+        // so neither the prose nor the schema can drift from the resolver.
+        assert!(
+            tool.description().contains(
+                "A stated value beats the project's `engine` in forge.toml, which beats its \
+                 org's"
+            ),
+            "the description states the engine precedence: {}",
+            tool.description(),
+        );
+        assert!(
+            tool.description().contains("experimental")
+                && tool.description().contains("claude-headless"),
+            "the port is marked experimental where the argument is described: {}",
+            tool.description(),
+        );
+        let engines: Vec<&str> = schema["properties"]["engine"]["enum"]
+            .as_array()
+            .expect("the engine enum is advertised")
+            .iter()
+            .map(|value| value.as_str().expect("an engine name is a string"))
+            .collect();
+        assert_eq!(engines, ["default", "forge"], "the schema advertises the two engines");
+        assert!(
+            !required.iter().any(|value| value == "engine"),
+            "the engine stays optional: omitting it falls through to the config",
+        );
+        // The promise's two bounds, in both shipped surfaces: a resume
+        // keeps the engine only while the row exists, and a despawn deletes
+        // that row. An unscoped "a resume keeps it" is a promise the
+        // despawn-then-resume flow cannot keep.
+        let engine_text = schema["properties"]["engine"]["description"]
+            .as_str()
+            .expect("the engine argument carries a description")
+            .to_lowercase();
+        for text in [tool.description().to_lowercase(), engine_text] {
+            for needed in ["a `resume_session` while its row still exists", "a despawn deletes"] {
+                assert!(
+                    text.contains(needed),
+                    "the engine promise is scoped with {needed}: {text}",
+                );
+            }
+        }
         // The empty-list default is a FRESH SPAWN's: a resume adopts the
         // stored selection, so the unconditional wording promises a reset
         // the spawn does not perform.
@@ -2552,6 +2638,65 @@ mod tests {
             None,
             "no cwd means the project's own path",
         );
+    }
+
+    /// The engine argument reaches the facade as the parsed choice: a
+    /// stated value wins for this one worker, and an absent argument is
+    /// `None` so the config keeps answering exactly as before. `default`
+    /// is stated as a value, not dropped, because a worker told to run the
+    /// CLI must stay on it after its project moves.
+    #[tokio::test]
+    async fn spawn_passes_the_stated_engine_and_omits_an_absent_one() {
+        use forge_agent::client::Engine;
+
+        let host = host();
+        *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        let tool = spawn_tool(&host);
+
+        for (stated, expected) in [
+            (Some("forge"), Some(Engine::Forge)),
+            (Some("default"), Some(Engine::Default)),
+            (None, None),
+        ] {
+            let mut value = serde_json::json!({"label": "reviewer", "charter": "c"});
+            if let Some(stated) = stated {
+                value["engine"] = serde_json::json!(stated);
+            }
+            let output = tool.call(ToolInput { value }).await;
+            assert!(!output.is_error, "{stated:?}: {:?}", output.blocks);
+            let calls = host.workers.spawn_calls.lock();
+            assert_eq!(
+                calls.last().expect("the call was recorded").9,
+                expected,
+                "{stated:?} must reach the facade as {expected:?}",
+            );
+        }
+    }
+
+    /// An engine outside the two values is refused before anything is
+    /// dispatched, and the refusal names the value and the accepted set -
+    /// never a quiet fallback to `claude`.
+    #[tokio::test]
+    async fn spawn_refuses_an_unknown_engine_by_name() {
+        let host = host();
+        let tool = spawn_tool(&host);
+
+        let output = tool
+            .call(ToolInput {
+                value: serde_json::json!({
+                    "label": "reviewer",
+                    "charter": "c",
+                    "engine": "claude",
+                }),
+            })
+            .await;
+
+        assert!(output.is_error, "an unknown engine must refuse");
+        let text = text_of(&output);
+        for needed in ["claude", "default", "forge"] {
+            assert!(text.contains(needed), "the refusal names {needed}: {text}");
+        }
+        assert!(host.workers.spawn_calls.lock().is_empty(), "nothing is dispatched");
     }
 
     /// The spawn argument reaches the facade in canonical wire order,

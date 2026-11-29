@@ -74,6 +74,10 @@ impl TaskLinkDraft {
 pub(crate) struct EvidenceDraft {
     #[serde(default)]
     pub commit: Option<String>,
+    /// The repository the commit and path are checked in, as an absolute
+    /// path. Absent reads the row's project root.
+    #[serde(default)]
+    pub repo: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     /// The project lead's own verification, in words. Bound like the
@@ -101,6 +105,7 @@ impl EvidenceDraft {
         };
         Evidence {
             commit: named(&self.commit),
+            repo: named(&self.repo),
             path: named(&self.path),
             lead_verified: named(&self.lead_verified)
                 .map(|words| Evidence::bounded_excerpt(&words)),
@@ -111,6 +116,7 @@ impl EvidenceDraft {
                 .filter(|value| !value.is_empty())
                 .map(Evidence::bounded_excerpt),
             verified_at: None,
+            verified_repo: None,
             problem: None,
         }
     }
@@ -1423,10 +1429,12 @@ mod prod_facade_tests {
             links: Vec::new(),
             evidence: Some(Evidence {
                 commit: Some("test-commit".to_owned()),
+                repo: None,
                 path: None,
                 lead_verified: None,
                 excerpt: None,
                 verified_at: None,
+                verified_repo: None,
                 problem: None,
             }),
             version: 0,
@@ -1456,6 +1464,7 @@ mod prod_facade_tests {
             // different rule.
             evidence: Some(EvidenceDraft {
                 commit: Some("test-commit".to_owned()),
+                repo: None,
                 path: None,
                 lead_verified: None,
                 excerpt: None,
@@ -1478,6 +1487,71 @@ mod prod_facade_tests {
             SessionSlot::lead("TestOrg", "myproj"),
             SessionSlot::worker("TestOrg", "myproj", "reviewer"),
         )
+    }
+
+    /// The completion's repository crosses the write seam: a stated
+    /// absolute path lands on the row, and a blank one reads as no scope
+    /// at all, which is the project-root default.
+    ///
+    /// Mutant: map `repo` to `None` in `EvidenceDraft::to_evidence` - the
+    /// stated path never reaches the row and the gate silently falls back
+    /// to the project root, which this test catches.
+    #[test]
+    fn a_stated_evidence_repo_lands_on_the_row() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("port row", None, None)).expect("lead creates");
+        let repo = "/Users/vedhavyas/Projects/claude-headless-rs";
+        facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    evidence: Some(EvidenceDraft {
+                        commit: Some("df654b7a".to_owned()),
+                        repo: Some(repo.to_owned()),
+                        path: None,
+                        lead_verified: None,
+                        excerpt: None,
+                    }),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the stated scope lands");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let evidence = stored.evidence.expect("the claim rides the row");
+        assert_eq!(evidence.repo.as_deref(), Some(repo), "the stated repository lands");
+        assert_eq!(evidence.verified_repo, None, "a stated claim arrives unchecked");
+
+        facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    evidence: Some(EvidenceDraft {
+                        commit: Some("df654b7a".to_owned()),
+                        repo: Some("   ".to_owned()),
+                        path: None,
+                        lead_verified: None,
+                        excerpt: None,
+                    }),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("a blank scope lands as no scope");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(
+            stored.evidence.and_then(|evidence| evidence.repo),
+            None,
+            "blank words read as the project-root default",
+        );
     }
 
     /// The descriptions say the user gate and the decision wait are the
@@ -1546,6 +1620,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
                         commit: None,
+                        repo: None,
                         path: None,
                         lead_verified: Some("the port rows pass, trust me".to_owned()),
                         excerpt: None,
@@ -1577,6 +1652,7 @@ mod prod_facade_tests {
                     status: Some(TaskStatus::Completed),
                     evidence: Some(EvidenceDraft {
                         commit: None,
+                        repo: None,
                         path: None,
                         lead_verified: Some("the port rows pass".to_owned()),
                         excerpt: None,
@@ -1604,6 +1680,7 @@ mod prod_facade_tests {
                     verify: Some(Verify::User),
                     evidence: Some(EvidenceDraft {
                         commit: None,
+                        repo: None,
                         path: None,
                         lead_verified: Some(long),
                         excerpt: None,
@@ -1649,6 +1726,7 @@ mod prod_facade_tests {
                     version: Some(row.version),
                     evidence: Some(EvidenceDraft {
                         commit: None,
+                        repo: None,
                         path: None,
                         lead_verified: Some(quote.to_owned()),
                         excerpt: None,
@@ -1678,6 +1756,7 @@ mod prod_facade_tests {
                     version: Some(plain.version),
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,
@@ -1706,6 +1785,7 @@ mod prod_facade_tests {
                 TaskDraft {
                     evidence: Some(EvidenceDraft {
                         commit: None,
+                        repo: None,
                         path: None,
                         lead_verified: Some(quote.to_owned()),
                         excerpt: None,
@@ -1722,6 +1802,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,
@@ -1756,6 +1837,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,
@@ -1777,6 +1859,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,
@@ -1802,6 +1885,7 @@ mod prod_facade_tests {
                 TaskDraft {
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: Some("   ".to_owned()),
                         excerpt: None,
@@ -1823,6 +1907,7 @@ mod prod_facade_tests {
                 TaskPatch {
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: Some("  \t ".to_owned()),
                         excerpt: None,
@@ -2586,6 +2671,7 @@ mod prod_facade_tests {
                     verify: Some(forge_primitives::tasks::Verify::User),
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,
@@ -2641,6 +2727,7 @@ mod prod_facade_tests {
                     verify: Some(forge_primitives::tasks::Verify::User),
                     evidence: Some(EvidenceDraft {
                         commit: Some("test-commit".to_owned()),
+                        repo: None,
                         path: None,
                         lead_verified: None,
                         excerpt: None,

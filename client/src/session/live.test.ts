@@ -28,7 +28,6 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
-import { cronNames } from '../chat/cron-names.svelte';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
 import { list, setMeasured } from '../chat/testing/records';
@@ -2498,12 +2497,12 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
-   * **A fired cron's schedule is on the frame and on no field of the record.**
-   * The row's prose carries the prompt alone, so the pump keeps the pairing
-   * the frame states - and it has to do so where the record's own early return
-   * cannot skip it, since this update is one the record ignores.
+   * **A delivery's typed update touches no field of the record.** The row is
+   * drawn from the CLI's own frame, which carries whatever the row needs, so
+   * the pump hands the record through untouched rather than inventing state
+   * for a delivery the record has nothing to say about.
    */
-  it('keeps the schedule a fired cron named, which no record field carries', () => {
+  it('leaves the record alone for a delivery drawn elsewhere', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(LEAD));
@@ -2511,19 +2510,21 @@ describe('the record a page holds over an update stream', () => {
 
     page.land(
       updateOf({
-        cron_prompt_appended: {
+        gotify_notification_appended: {
           key: LEAD,
-          text: 'summarise overnight CI',
-          uuid: 'p-cron-1',
-          cron_id: 'c1',
-          description: 'Morning summary',
+          notification: {
+            app: 'ci',
+            title: 'deploy finished',
+            message: 'green',
+            priority: 3,
+          },
+          uuid: 'cap-gotify',
         },
       }),
     );
     paint();
 
-    expect(cronNames.nameFor('p-cron-1'), 'the frame named its schedule').toBe('Morning summary');
-    expect(page.read().wire, 'and the record itself is untouched by it').toBe(before);
+    expect(page.read().wire, 'the record itself is untouched by it').toBe(before);
     page.stop();
   });
 

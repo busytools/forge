@@ -1087,9 +1087,9 @@ pub(crate) struct HeldPrompt {
     pub attachments: Vec<forge_primitives::ImageAttachment>,
     pub source: crate::protocol::PromptSource,
     /// The id the prompt was dispatched under. The successor dispatches under
-    /// the same id, because the delivery frame and the transcript row already
-    /// share it - a fresh one at drain leaves a cron row with nothing to pair
-    /// its schedule to (#1815).
+    /// the same id, because the transcript row and the live row share it, and
+    /// a cron's schedule pairing is stored under it - a fresh one at drain
+    /// leaves the row with no block (#1815).
     pub uuid: String,
     /// The seat that sent it, when a peer message has one: a handoff that
     /// never reaches a successor answers that sender, the way the parked

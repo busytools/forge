@@ -112,10 +112,10 @@ fn wake_default() -> bool {
 
 /// The schedule a fired prompt came from, keyed by the prompt's own id.
 ///
-/// **The delivery frame carries this pairing once**, and a row drawn after a
-/// reload has nothing else to title itself from: the prose is the prompt and
-/// never the schedule. So the fire is remembered under the prompt's id, and a
-/// conversation read attaches the pair to the rows it serves.
+/// **The row itself carries this pairing on both paths**: the live frame
+/// attaches it as its `cron` field, and a conversation read attaches the same
+/// record to the row it replays - the prose is the prompt and never the
+/// schedule, so the fire is remembered under the prompt's id at dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CronName {
     /// The entry that fired.

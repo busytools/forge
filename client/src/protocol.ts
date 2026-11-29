@@ -25,7 +25,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 38;
+export const PROTOCOL_VERSION = 39;
 
 /**
  * The release this client was built from, baked in by the build.
@@ -581,12 +581,6 @@ export type ServerMessage =
       conversation: SessionSlot;
       turns: unknown[];
       cursor: string | null;
-      /**
-       * The schedules the fired prompts in these turns came from, keyed by the
-       * prompt's own id. Absent on a server too old to carry the pair, and
-       * omitted by this one when the page holds no fired row.
-       */
-      cron_names?: Record<string, { cron_id: string; description?: string | null }>;
       reconciled?: boolean;
     }
   /**

@@ -365,7 +365,15 @@ impl SessionTask {
                 // The read goes before the window's second copy is taken, so
                 // the peak is the window's rather than the transcript plus it.
                 drop(read);
-                let history = window.messages().to_vec();
+                let mut history = window.messages().to_vec();
+                // **The resumed history's fired prompts keep their blocks**,
+                // attached to the window that is handed on rather than to the
+                // whole transcript: the lookup is one store read for the rows
+                // a seat actually serves, and the seat's first page draws
+                // what a reload would.
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.attach_cron_blocks(&self.key, &mut history);
+                }
                 self.compaction_count = compaction_count;
                 // The slot the task was spawned under, which the CLI's
                 // own id never moves: it names the occupant, this names
@@ -580,11 +588,10 @@ impl SessionTask {
                         for prompt in held {
                             let sender = prompt.sender.clone();
                             let first = prompt.text.lines().next().unwrap_or_default().to_owned();
-                            // **The id the hold carried, not a fresh one.** The
-                            // delivery frame and the transcript row already
-                            // share it, and a cron's pairing is stored under
-                            // it - a new id here would orphan the row's
-                            // schedule (#1815).
+                            // **The id the hold carried, not a fresh one.** The live
+                            // row and the transcript row share it, and a
+                            // cron's pairing is stored under it - a new id
+                            // here would orphan the row's schedule (#1815).
                             //
                             // `route`, not `dispatch`: this is a re-delivery of
                             // words already recorded, not a new press, so it
@@ -1378,11 +1385,12 @@ impl SessionTask {
     /// prompt was recorded. An occupant that dies or is replaced draws the
     /// queued rows on the connect or the failure frame instead.
     ///
-    /// **A cron's row carries the `[Cron]` wrapper**, the same one the typed
-    /// update's row used to: the live fold reads the row back as a cron block
-    /// and the client titles it from the schedule pairing. The prompt the
-    /// model received stays the raw text; the CLI's transcript records that
-    /// raw text, so a row read back off disk carries no wrapper.
+    /// **A cron's row carries its schedule as data**, the `cron` block the
+    /// dispatch recorded: the live frame and the row a reload reads back off
+    /// the transcript carry the same field, filled from the one pairing
+    /// record, so a view draws both paths the same way. The prompt the model
+    /// received stays the raw text, and so does the row's prose - the block
+    /// is the only carrier of the schedule.
     fn emit_prompt_row(
         &self,
         text: &str,
@@ -1390,33 +1398,39 @@ impl SessionTask {
         uuid: &str,
         source: PromptSource,
     ) {
-        // **The record takes the RAW prompt, the row takes the display.** The
-        // transcript persists what forge sent, so a cron delivery's row in the
-        // file says `run the sweep` and never the `[Cron]` prefix this row
-        // draws - recording the display text would park the read's queue at a
+        // **The record takes the RAW prompt.** The transcript persists what
+        // forge sent, so a cron delivery's row in the file says `run the
+        // sweep`; recording display text would park the read's queue at a
         // record no row can match (#3073).
         self.domain.lock().record_delivered_prompt(uuid, text);
-        let text = match source {
-            PromptSource::Cron => format!("[Cron]\n\n{text}"),
-            PromptSource::You
-            | PromptSource::Gotify
-            | PromptSource::Slack
-            | PromptSource::Peer
-            | PromptSource::Board
-            | PromptSource::Forge => text.to_owned(),
-        };
         let images = forge_primitives::display_blocks(attachments);
         let mut framed = forge_primitives::Message::display_only_user_with_blocks(
-            text.clone(),
+            text.to_owned(),
             images,
             uuid.to_owned(),
         );
+        if source == PromptSource::Cron {
+            self.attach_cron_block(&mut framed);
+        }
         framed.stamp_if_absent(&crate::install::rfc3339_now());
         self.emit(SessionUpdate::ChatAppended {
             key: self.key.clone(),
             msg: framed,
             source: Some(source),
         });
+    }
+
+    /// Put the fired prompt's schedule block on its row, read from the same
+    /// pairing record the read path attaches it from.
+    ///
+    /// Best-effort: a seat whose workspace has gone, or a store that lost the
+    /// fire, draws the prompt without the block - the fallback it had before
+    /// the pairing existed.
+    fn attach_cron_block(&self, framed: &mut forge_primitives::Message) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        workspace.attach_cron_blocks(&self.key, std::slice::from_mut(framed));
     }
 
     /// Settle the prompts still in the queue when the occupant went.
@@ -2763,10 +2777,8 @@ impl SessionTask {
         for cron in pending {
             let text = crate::spawn::missed_cron_text(&cron.text, cron.missed);
             let uuid = cron.uuid;
-            crate::spawn::push_cron_prompt_into_chat(
-                workspace,
+            workspace.remember_cron_name(
                 &self.key,
-                &text,
                 &uuid,
                 &cron.cron_id,
                 cron.description.as_deref(),
@@ -4371,6 +4383,7 @@ mod tests {
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
                 None,
+                None,
             )
             .expect("seed the row the rollback judges");
 
@@ -5264,11 +5277,12 @@ mod tests {
         );
     }
 
-    /// **The read matches on the RAW prompt.** A cron delivery's display row
-    /// draws a `[Cron]` prefix the transcript never carries, so recording the
-    /// display text would leave a record no row can match at the head of the
-    /// re-key's queue (#3073). An empty-text row is not recorded at all: it
-    /// can never be matched, and a parked record is worse than a duplicate.
+    /// **The read matches on the RAW prompt.** A cron delivery's schedule is a
+    /// block beside the row rather than text in it, so the row's prose is what
+    /// the transcript carries; recording anything else would leave a record no
+    /// row can match at the head of the re-key's queue (#3073). An empty-text
+    /// row is not recorded at all: it can never be matched, and a parked
+    /// record is worse than a duplicate.
     #[tokio::test]
     async fn a_cron_delivery_records_the_raw_prompt_for_the_read() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -9792,6 +9806,7 @@ provider = "anthropic"
                     is_git_repo: None,
                     mcp_families: None,
                     cwd: None,
+                    engine: None,
                 },
             )
             .expect("seed the row");
@@ -11252,13 +11267,18 @@ provider = "anthropic"
     }
 
     /// First-Connected drains the session slot's buffered cron prompts:
-    /// each dispatches a plain `Command::PromptUnder` and pushes its
-    /// `CronPromptAppended`, whose row draws at the CLI's `started` once the
-    /// session connects (mirrors the gotify drain). Reproduce-first: the
-    /// update is absent until the drain calls `push_cron_prompt_into_chat`.
+    /// each dispatches a plain `Command::PromptUnder` and records its
+    /// schedule pairing under the prompt's id, which the row draws its
+    /// `cron` block from at the CLI's `started`. The bucket is the only
+    /// place that identity survives an asleep fire.
     #[tokio::test]
-    async fn first_connected_drains_pending_cron_prompts_and_echoes_block() {
-        let (workspace, mut update_rx) = crate::Workspace::testing_stub();
+    async fn first_connected_drains_pending_cron_prompts_and_records_their_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _update_rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         // The slot production derives for the seeded project, and the
         // bucket the drain reads.
@@ -11290,32 +11310,31 @@ provider = "anthropic"
 
         // The buffered cron prompt is dispatched as a plain user turn.
         let buffered = workspace.drain_test_dispatch_buffer();
-        assert!(
-            buffered.iter().any(|c| matches!(
-                c, crate::protocol::Command::Prompt { text, .. }
-                    | crate::protocol::Command::PromptUnder { text, .. }
-                    if text == "morning reminder"
-            )),
-            "the buffered cron prompt is dispatched on first-Connected",
-        );
+        let uuid = buffered
+            .iter()
+            .find_map(|c| match c {
+                crate::protocol::Command::PromptUnder { text, uuid, .. }
+                    if text == "morning reminder" =>
+                {
+                    Some(uuid.clone())
+                }
+                _ => None,
+            })
+            .expect("the buffered cron prompt is dispatched on first-Connected");
 
-        // AND an echo lands so the drained prompt shows a cron block, naming
-        // the entry the parked fire came from - the bucket is the only place
-        // that identity survives an asleep fire.
-        let mut echoed = None;
-        while let Ok(frame) = update_rx.try_recv() {
-            if let SessionUpdate::CronPromptAppended { key, text, cron_id, description, .. } =
-                std::sync::Arc::unwrap_or_clone(frame.update)
-                && key == session_key
-                && text == "morning reminder"
-            {
-                echoed = Some((cron_id, description));
-            }
-        }
-        let (cron_id, description) =
-            echoed.expect("an asleep-fired cron echoes a CronPromptAppended on drain");
-        assert_eq!(cron_id, "c1", "the drained echo names the entry that fired");
-        assert_eq!(description.as_deref(), Some("c1 summary"), "and its description");
+        // **And its schedule is recorded under that id.** The drained prompt
+        // draws its block from this record, and a reload reads the same
+        // record off the transcript.
+        let stored = crate::store::cron_names::for_uuids(
+            workspace.db.lock().as_ref().expect("db installed"),
+            &[uuid.as_str()],
+        )
+        .expect("read the pairing");
+        assert_eq!(
+            stored.get(uuid.as_str()).and_then(|name| name.description.as_deref()),
+            Some("c1 summary"),
+            "the drained fire's schedule is kept under the prompt's own id",
+        );
 
         assert!(
             workspace.take_parked_for_slot(&session_key).cron.is_empty(),
@@ -11380,23 +11399,27 @@ provider = "anthropic"
         assert_eq!(lead_bucket[0].text, "lead work");
     }
 
-    /// Every echo in a multi-fire bucket names its OWN entry: the bucket
-    /// holds one entry per due cron, so an identity read once for the
-    /// bucket - the shape the loop's surrounding arguments invite - would
-    /// print the first schedule on every row. Sorted rather than
-    /// positional, so this does not pin drain order.
+    /// Every drained fire in a multi-fire bucket records its OWN entry's
+    /// identity: the bucket holds one entry per due cron, so a pairing read
+    /// once for the bucket - the shape the loop's surrounding arguments
+    /// invite - would put the first schedule on every row.
     #[tokio::test]
-    async fn a_drain_names_each_entry_in_a_multi_fire_bucket() {
-        let (workspace, mut update_rx) = crate::Workspace::testing_stub();
+    async fn a_drain_records_each_entrys_own_block_in_a_multi_fire_bucket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _update_rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         let session_key = SessionSlot::lead("TestOrg", "cron-drain");
         let parked_ids = [
             workspace.park_cron(&session_key, &test_cron("c1", "morning reminder"), false),
             workspace.park_cron(&session_key, &test_cron("c2", "worker digest"), true),
         ];
-        // A once-off registered without a description: the reply's own
-        // contract says the key is null then, and the row falls back to the
-        // prompt's first line.
+        // A once-off registered without a description: the block carries no
+        // description key then, and the row falls back to the prompt's first
+        // line.
         let mut bare = test_cron("c3", "check the queue");
         bare.description = None;
         let mut parked_ids = parked_ids.to_vec();
@@ -11424,30 +11447,6 @@ provider = "anthropic"
         workspace.enable_test_dispatch_intercept();
         task.translate_event(connected_event(&session_key.display(), "/tmp/cron-drain"));
 
-        let mut heard: Vec<(String, String, Option<String>)> = Vec::new();
-        while let Ok(frame) = update_rx.try_recv() {
-            if let SessionUpdate::CronPromptAppended { key, text, cron_id, description, .. } =
-                std::sync::Arc::unwrap_or_clone(frame.update)
-                && key == session_key
-            {
-                heard.push((text, cron_id, description));
-            }
-        }
-        heard.sort();
-        assert_eq!(
-            heard,
-            vec![
-                (
-                    "[missed cron] worker digest".to_owned(),
-                    "c2".to_owned(),
-                    Some("c2 summary".to_owned())
-                ),
-                ("check the queue".to_owned(), "c3".to_owned(), None),
-                ("morning reminder".to_owned(), "c1".to_owned(), Some("c1 summary".to_owned())),
-            ],
-            "each echo carries its own entry's identity, and a missing description stays null",
-        );
-
         // **The id the fire was parked under is the id it is dispatched
         // under.** A sleeping owner's drain used to mint a fresh id, so the
         // queue row and the chat row were two identities for one message.
@@ -11460,6 +11459,29 @@ provider = "anthropic"
             })
             .collect();
         assert_eq!(dispatched, parked_ids, "the drain keeps each fire's parked id");
+
+        let asked: Vec<&str> = parked_ids.iter().map(String::as_str).collect();
+        let stored = crate::store::cron_names::for_uuids(
+            workspace.db.lock().as_ref().expect("db installed"),
+            &asked,
+        )
+        .expect("read the pairings");
+        let heard: Vec<(String, Option<String>)> = parked_ids
+            .iter()
+            .map(|uuid| {
+                let name = stored.get(uuid).expect("every drained fire keeps its pairing");
+                (name.cron_id.clone(), name.description.clone())
+            })
+            .collect();
+        assert_eq!(
+            heard,
+            vec![
+                ("c1".to_owned(), Some("c1 summary".to_owned())),
+                ("c2".to_owned(), Some("c2 summary".to_owned())),
+                ("c3".to_owned(), None),
+            ],
+            "each fire carries its own entry's identity, and a missing description stays absent",
+        );
     }
 
     /// **A resumed connect hands the WINDOW on, not the read.**
@@ -11996,6 +12018,90 @@ provider = "anthropic"
         assert!(
             !saw_plain_connected,
             "a session-replacing re-spawn must not emit a fresh Connected"
+        );
+    }
+
+    /// **A resumed seat's window carries its fired prompts' blocks.** The
+    /// resume reads the transcript before this task sees it, so the window
+    /// handed on is given the pairing store's blocks - the seat's first page
+    /// then draws what a reload would. Deleting the attach leaves the row
+    /// plain and nothing else in the suite notices.
+    #[tokio::test]
+    async fn a_resumed_window_carries_its_cron_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut update_rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        crate::store::cron_names::put(
+            workspace.db.lock().as_ref().expect("db installed"),
+            "forge_prompt_resume_1",
+            &forge_primitives::cron::CronName {
+                cron_id: "c1".to_owned(),
+                description: Some("Morning summary".to_owned()),
+            },
+            std::time::SystemTime::now(),
+        )
+        .expect("seed the pairing");
+        let session_key = SessionSlot::from_str_for_test("resume-cron-uuid");
+        let domain =
+            Arc::new(parking_lot::Mutex::new(DomainSession::new(session_key.clone(), None)));
+        let (handle, _agent_cmd_rx) = Agent::testing_stub();
+        let (_cmd_tx, command_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
+        let update_tx = workspace.update_sender();
+        let mut task = SessionTask {
+            key: session_key.clone(),
+            handle: Arc::new(handle),
+            command_rx,
+            domain,
+            update_tx,
+            connected_once: true,
+            workspace: Arc::downgrade(&workspace),
+            compaction_count: 0,
+            successor: None,
+            teardown_done: None,
+        };
+
+        task.translate_event(AgentEvent::Connected {
+            session_id: session_key.display(),
+            cwd: "/tmp/resume-cron".to_owned(),
+            current_model: forge_primitives::CurrentModel {
+                resolved_id: "claude".to_owned(),
+                display_name_short: "claude".to_owned(),
+                display_name_long: "claude".to_owned(),
+                requested_id: None,
+                catalog_id: None,
+                supports_effort: false,
+                supported_effort_levels: Vec::new(),
+                supports_auto_mode: None,
+                supports_adaptive_thinking: None,
+                is_authoritative: true,
+            },
+            available_models: Vec::new(),
+            mode: None,
+            history_updates: Some(vec![forge_primitives::Message::display_only_user(
+                "summarise overnight CI".to_owned(),
+                "forge_prompt_resume_1".to_owned(),
+            )]),
+            compaction_count: 0,
+        });
+
+        let mut handed = None;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::SessionReplaced { history, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                handed = Some(history);
+            }
+        }
+        let handed = handed.expect("a session-replacing re-spawn hands its window on");
+        let frame = serde_json::to_value(&handed[0]).expect("the handed row encodes");
+        assert_eq!(
+            frame["cron"],
+            serde_json::json!({"cron_id": "c1", "description": "Morning summary"}),
+            "the resumed window's fired prompt carries its block",
         );
     }
 
@@ -13181,6 +13287,7 @@ provider = "anthropic"
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
                 None,
+                None,
             )
             .expect("seed the worker's row");
 
@@ -13664,13 +13771,28 @@ provider = "anthropic"
     /// same place a person's send does: the queue announced the words while
     /// they waited, and the row arrives at the frame that says the CLI took
     /// the prompt - inside the running turn when the CLI absorbs it there.
-    /// A cron's row carries the `[Cron]` wrapper the fold reads its envelope
-    /// back from, which no other source needs.
+    /// A cron's row carries its schedule as the `cron` block the dispatch
+    /// recorded, and its prose stays the raw prompt like every other source.
     #[tokio::test]
     async fn every_delivery_source_draws_its_row_at_started() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        // The fired cron's pairing is a store write the delivery made before
+        // this row, so the live attach reads the same record the read path
+        // would.
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        crate::store::cron_names::put(
+            &db,
+            "cron-1",
+            &forge_primitives::cron::CronName {
+                cron_id: "c1".to_owned(),
+                description: Some("Morning summary".to_owned()),
+            },
+            std::time::SystemTime::now(),
+        )
+        .expect("seed the pairing");
+        workspace.install_db_for_test(db);
         let slot = SessionSlot::worker("TestOrg", "forge", "delivery-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("delivery-session"));
@@ -13717,18 +13839,20 @@ provider = "anthropic"
             );
             let row = announced.iter().find_map(|update| match update {
                 SessionUpdate::ChatAppended { msg, source: Some(from), .. } => {
-                    let forge_primitives::Message::User { uuid: Some(id), message, .. } = msg
-                    else {
+                    let forge_primitives::Message::User { uuid: Some(id), .. } = msg else {
                         return None;
                     };
-                    (id == uuid).then(|| (*from, message.clone()))
+                    (id == uuid).then(|| (*from, msg.clone()))
                 }
                 _ => None,
             });
-            let Some((from, message)) = row else {
+            let Some((from, frame)) = row else {
                 panic!("{source:?} draws its row at the CLI's started: {announced:?}");
             };
             assert_eq!(from, source, "the row says who delivered the words");
+            let forge_primitives::Message::User { message, .. } = &frame else {
+                panic!("a prompt row is a user frame");
+            };
             let carried = message
                 .content
                 .iter()
@@ -13737,12 +13861,30 @@ provider = "anthropic"
                     _ => None,
                 })
                 .expect("the row carries the words the model received");
-            let expected = if source == crate::protocol::PromptSource::Cron {
-                format!("[Cron]\n\n{text}")
+            assert_eq!(carried, text, "carrying the raw prompt, as the model received it");
+            let encoded = serde_json::to_value(&frame).expect("the row encodes");
+            if source == crate::protocol::PromptSource::Cron {
+                assert_eq!(
+                    encoded["cron"],
+                    serde_json::json!({"cron_id": "c1", "description": "Morning summary"}),
+                    "the cron row carries the block the dispatch recorded",
+                );
+                // **The read's copy is the same row.** Stripped of the live
+                // field and put through the read's own attach, the row comes
+                // back byte-identical - one record, one block, both paths.
+                let mut read_copy = frame.clone();
+                if let forge_primitives::Message::User { extras, .. } = &mut read_copy {
+                    extras.remove("cron");
+                }
+                workspace.attach_cron_blocks(&slot, std::slice::from_mut(&mut read_copy));
+                assert_eq!(
+                    serde_json::to_value(&read_copy).expect("the read copy encodes"),
+                    encoded,
+                    "the read's attach puts the same block on the same row",
+                );
             } else {
-                text.to_owned()
-            };
-            assert_eq!(carried, expected, "carrying what the delivery's row draws");
+                assert!(encoded.get("cron").is_none(), "{source:?} draws no cron block: {encoded}");
+            }
         }
     }
 
@@ -15046,6 +15188,7 @@ mod connected_hook_tests {
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
                 None,
+                None,
             )
             .expect("seed the worker row");
         dir
@@ -15143,6 +15286,7 @@ mod connected_hook_tests {
                 None,
                 false,
                 crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                None,
                 None,
             )
             .expect("seed the worker row");

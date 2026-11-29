@@ -40,7 +40,6 @@
  */
 
 import { changeNoun } from './change';
-import { cronNames } from './cron-names.svelte';
 import { taskStatus, type CallStatus } from './families';
 import { addJoinFrame, isDispatched, seedJoin, settleStops } from './join';
 import {
@@ -854,6 +853,8 @@ interface Frame {
   type?: unknown;
   subtype?: unknown;
   uuid?: unknown;
+  /** The schedule a fired prompt's row came from, as the read and the live frame carry it. */
+  cron?: unknown;
   compact_metadata?: unknown;
   parent_tool_use_id?: unknown;
   hookCount?: unknown;
@@ -1581,6 +1582,10 @@ export function inbound(text: string, self: Self | null): Envelope | null {
     };
   }
 
+  // An older server's live frame: the `[Cron]` wrapper this client used to
+  // receive before the block moved onto the row itself. No transcript ever
+  // recorded it - the file holds the raw prompt - so only a live frame from
+  // a server older than v39 takes this arm.
   if (header === 'Cron') {
     return { kind: 'inbound', inbound: 'cron', title: firstLine(body), body, elevated: false };
   }
@@ -1590,6 +1595,25 @@ export function inbound(text: string, self: Self | null): Envelope | null {
   }
 
   return null;
+}
+
+/**
+ * The schedule block a user frame carries, when a fired prompt drew it.
+ *
+ * **The row's own data, on both paths.** The live frame and the row a reload
+ * replays carry the same `cron` field, filled from the pairing the dispatch
+ * recorded, so the client draws the block from the row and keeps no pairing
+ * of its own. A frame no schedule produced carries no field.
+ */
+function cronBlockOf(frame: Frame): { cron_id: string; description: string | null } | null {
+  const held = obj(frame['cron']);
+  const id = held['cron_id'];
+  if (typeof id !== 'string' || id === '') return null;
+  const description = held['description'];
+  return {
+    cron_id: id,
+    description: typeof description === 'string' && description.trim() !== '' ? description : null,
+  };
 }
 
 /** How one message-sending tool's input names its target and its body. */
@@ -3554,6 +3578,23 @@ export function fold(
             });
             continue;
           }
+          // **A cron fire carries its block on the row.** The read replays the
+          // prompt from a transcript with the schedule attached, and the live
+          // frame carries the same field, so both paths draw the same row -
+          // the block is the only carrier of the schedule, and the client
+          // keeps no pairing of its own.
+          const cron = cronBlockOf(frame);
+          if (cron !== null) {
+            pending.push({
+              tag: 'inbound',
+              kind: 'cron',
+              key: keyOf(at, frame, blockAt),
+              title: cron.description ?? firstLine(stripped),
+              body: stripped,
+              elevated: false,
+            });
+            continue;
+          }
           const envelope = inbound(stripped, self);
           if (envelope !== null) {
             if (envelope.kind === 'peer') {
@@ -3569,20 +3610,14 @@ export function fold(
                 },
               });
             } else if (envelope.kind === 'inbound') {
-              // A delivery by cron, Slack, Gotify or voice joins the work as
-              // a row of its own kind, the way a family's calls do - one shape
-              // for every row, so a new external kind is a row and a glyph.
-              //
-              // A cron fire is titled by the SCHEDULE: the prose carries the
-              // prompt alone, and the pairing arrives either on the delivery
-              // frame while it lands or on the conversation read after a
-              // reload, which seeds the same store.
-              const named = envelope.inbound === 'cron' ? cronNames.nameFor(frame.uuid) : null;
+              // A delivery by Slack, Gotify or voice joins the work as a row
+              // of its own kind, the way a family's calls do - one shape for
+              // every row, so a new external kind is a row and a glyph.
               pending.push({
                 tag: 'inbound',
                 kind: envelope.inbound,
                 key: keyOf(at, frame, blockAt),
-                title: named ?? envelope.title,
+                title: envelope.title,
                 body: envelope.body,
                 elevated: envelope.elevated,
               });
@@ -3716,6 +3751,24 @@ export function fold(
 
       if (block.type === 'queued_command') {
         const words = queuedText(block.prompt);
+        // **An absorbed cron fire draws its block from this carrier too.**
+        // The CLI records a prompt it pressed into a running turn as a
+        // `queued_command` row under its own id, with the prompt's id in
+        // `source_uuid`; the server attaches the schedule to that row, so
+        // the reloaded row draws the cron row the live frame drew instead of
+        // falling through to the reader's own turn.
+        const cron = cronBlockOf(frame);
+        if (cron !== null) {
+          pending.push({
+            tag: 'inbound',
+            kind: 'cron',
+            key: keyOf(at, frame, blockAt),
+            title: cron.description ?? firstLine(words),
+            body: words,
+            elevated: false,
+          });
+          continue;
+        }
         if (isCompletion(block, words)) {
           // **A copy the server forged draws nothing, whatever it says.** It
           // is the ending fact that already ended its call in the pass above

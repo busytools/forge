@@ -827,6 +827,15 @@ pub enum Command {
         /// spawn written before the key existed.
         #[serde(default)]
         cwd: Option<String>,
+        /// The engine this spawn itself stated: `agents__spawn`'s `engine`
+        /// argument. It outranks the project's key and the org's for this
+        /// worker, and the handler records it on the worker's row so a
+        /// resume, heal or restart comes back on the same binary.
+        /// `None` leaves the choice to the handler: a resume or boot
+        /// re-spawn reads the worker's row, and a fresh spawn falls through
+        /// to the config's resolved setting.
+        #[serde(default)]
+        engine: Option<forge_agent::client::Engine>,
         /// True only for boot/reconnect re-spawns of persisted
         /// workers, which bypass the project's worker cap:
         /// they restore state the user already had, and their reply is
@@ -1547,6 +1556,17 @@ pub enum SpawnRole {
         /// because the server is built inside `get_agent_handle_at_key`,
         /// which reads no store of its own.
         mcp_families: Option<Vec<String>>,
+        /// The engine this worker's launch runs on when its own record
+        /// named one: the `agents__spawn` argument, or what its row
+        /// recorded. `None` falls through to the project's resolved
+        /// setting, which is what an older worker does. Carried here for
+        /// the same reason as `mcp_families`: the launch is stamped inside
+        /// `get_agent_handle_at_key`, after the config's project is settled.
+        /// The value and not an `EngineSetting`: the scope is the spawn
+        /// argument by construction, and a carried `EngineSetting` would
+        /// widen this enum past the error variant's size lint.
+        #[serde(default)]
+        engine: Option<forge_agent::client::Engine>,
     },
 }
 
@@ -2212,25 +2232,6 @@ pub enum SessionUpdate {
         /// row carries - see `PeerEnvelopeAppended`.
         uuid: String,
     },
-    /// A due cron fired into `key`. Carries the fired prompt text and the
-    /// schedule pairing beside the row the session task draws at the CLI's
-    /// `started` (mirrors GotifyNotificationAppended); no row is drawn from
-    /// this update, and the pairing is what titles that row. The session's LLM
-    /// receives the same text via a separate `Command::PromptUnder`.
-    CronPromptAppended {
-        key: SessionSlot,
-        text: String,
-        /// The id the delivered prompt was dispatched under, which the drawn
-        /// row carries - see `PeerEnvelopeAppended`.
-        uuid: String,
-        /// The cron entry that fired, so a view can name the schedule the
-        /// prompt came from - the entry is gone from the store by the time
-        /// a run-once fire is drawn.
-        cron_id: String,
-        /// The entry's human summary; `None` when none was registered, and
-        /// the row falls back to the prompt's first line.
-        description: Option<String>,
-    },
     /// A matched Slack message arrived at `key`. Carries the prose rather than
     /// the typed message: the prose builder is `pub(crate)` to
     /// forge-workspace, so a typed message would force a view to rebuild the
@@ -2654,7 +2655,6 @@ impl SessionUpdate {
             | Self::BackgroundTasksChanged { key, .. }
             | Self::PeerEnvelopeAppended { key, .. }
             | Self::GotifyNotificationAppended { key, .. }
-            | Self::CronPromptAppended { key, .. }
             | Self::SlackMessageAppended { key, .. } => Some(key),
             Self::ServiceStatus { .. }
             | Self::CatalogLoaded
@@ -2925,9 +2925,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("app", &notification.app)
                 .field("priority", &notification.priority)
                 .finish_non_exhaustive(),
-            Self::CronPromptAppended { key, .. } => {
-                f.debug_struct("CronPromptAppended").field("key", key).finish_non_exhaustive()
-            }
             Self::SlackMessageAppended { key, .. } => {
                 f.debug_struct("SlackMessageAppended").field("key", key).finish_non_exhaustive()
             }
