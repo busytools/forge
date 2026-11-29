@@ -12,6 +12,15 @@ use forge_workspace::board::{BoardDelta, BoardRow, FleetRow};
 use crate::surface::ViewSurface;
 
 impl ViewSurface {
+    /// Whether the boot could not read the board's durable table.
+    ///
+    /// **A failed boot is not an empty board.** The board wire read asks
+    /// this first; a read that answered rows from the in-memory set would
+    /// draw a healthy empty board over a live one.
+    pub(crate) fn durable_tasks_unavailable(&self) -> bool {
+        self.workspace.durable_tasks_unavailable()
+    }
+
     /// `project`'s live rows, with their derived facts.
     ///
     /// Terminal rows are not here: a finished row is history, and the bulk

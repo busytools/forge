@@ -292,7 +292,19 @@ fn spawn_project_inner(
     };
 
     apply_lead_charter(&mut launch_settings);
-    append_policy_notes(&mut launch_settings, &workspace.policy_notes_for_project(project_name));
+    // **A failed policy read does not stop the spawn.** The lead still needs
+    // its charter and delegation rules; the notes are additive, so a read
+    // failure logs and the lead starts without them rather than not at all.
+    match workspace.policy_notes_for_project(project_name) {
+        Ok(notes) => append_policy_notes(&mut launch_settings, &notes),
+        Err(error) => tracing::warn!(
+            target: "forge_workspace::spawn",
+            event_name = "policy_notes_unavailable_at_spawn",
+            project = project_name,
+            %error,
+            "a lead's policy notes could not be read; spawning without them",
+        ),
+    }
 
     // The id this lead will run under, resolved before the spawn so the
     // bucket announced here is the bucket the child connects under.

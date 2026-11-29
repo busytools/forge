@@ -5222,10 +5222,20 @@ impl Workspace {
         // back a lead with neither its mission nor its delegation rules.
         if matches!(kind, crate::mcp::SessionKind::Lead) {
             crate::spawn::apply_lead_charter(launch_settings);
-            crate::spawn::append_policy_notes(
-                launch_settings,
-                &self.policy_notes_for_project(slot.project()),
-            );
+            // **A failed policy read does not stop the spawn.** The lead
+            // still needs its charter and delegation rules; the notes are
+            // additive, so a read failure logs and the lead starts without
+            // them rather than failing to start at all.
+            match self.policy_notes_for_project(slot.project()) {
+                Ok(notes) => crate::spawn::append_policy_notes(launch_settings, &notes),
+                Err(error) => tracing::warn!(
+                    target: "forge_workspace::workspace",
+                    event_name = "policy_notes_unavailable_at_spawn",
+                    project = slot.project(),
+                    %error,
+                    "a lead's policy notes could not be read; spawning without them",
+                ),
+            }
             Self::apply_lead_delegation(launch_settings, kind);
         }
         let (registration, replaced) = {
