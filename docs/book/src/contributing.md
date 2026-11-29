@@ -7,6 +7,10 @@ pointers.
 
 ## The gate
 
+The gate for a pull request is CI: push the branch and watch the run. The
+two commands below are the same step set run locally, if you want the
+answer before you push:
+
 ```bash
 just check
 just check-feature-configs
@@ -32,9 +36,10 @@ clippy on a macOS runner, which lints the `cfg(target_os = "macos")` arms
 a Linux run compiles out; `just check` covers them only when it runs on
 macOS.
 
-The gate is two commands: `just check`, and `just check-feature-configs`,
-which compiles the configuration `install.sh` builds. Both green before
-you open a pull request. `just check` runs its four independent groups
+`just check-feature-configs` compiles the configuration `install.sh`
+builds, which `just check`'s `--all-features` run never exercises; CI's
+`install config: check and installed binary` job covers it on every pull
+request. `just check` runs its four independent groups
 concurrently - the fast checks, the Rust workspace, the client web steps
 and the shell crate's steps - capped by `FORGE_CHECK_JOBS` (default 4; set
 it lower on a smaller machine). Every group runs to its own first failure,
@@ -50,8 +55,8 @@ build normally.
 For a review round, `just check-delta <crate>...` runs the fast slice on
 the crates a change touches: their rustfmt check, the Unicode gate, both
 clippy feature sets and nextest, plus the client's steps or the shell
-crate's clippy and tests when `client` or `client-tauri` is named. It does
-not replace the gate; the final head runs the full two commands.
+crate's clippy and tests when `client` or `client-tauri` is named. It is a
+slice, not the gate: CI runs the full step set on the final head.
 
 CI runs each build and test job in `ci.yml` only for the paths it serves,
 and one job, `ci-required`, always runs, depends on every job in that

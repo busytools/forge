@@ -49,31 +49,41 @@ client gates
 are `just client-tauri-check`, `just client-android-check` and `just
 web-image-check`.
 
-The gate is two commands, not one. Get `just check` green before you open
-a pull request, and `just check-feature-configs` too. `just check` runs its
-four independent groups concurrently - the fast checks, the Rust workspace,
-the client web steps and the shell crate's steps - capped by
-`FORGE_CHECK_JOBS` (default 4; set it lower on a smaller machine). Every
-group runs to its own first failure, a failing group's log tail is printed,
-and the verdict names the first failing step; each run's per-step logs stay
-in their own `target/check-logs/run.XXXXXX/` directory, printed as
-`logs: ...` before the verdict. `just check-serial` is the same gate one step at a
-time, for debugging. When `sccache` is on `PATH`, the recipes export
-`RUSTC_WRAPPER=sccache` so compiled objects are shared across worktrees and
-branches; without it they build normally.
+The gate for a pull request is CI: its jobs run the same step set, plus
+`install config: check and installed binary`. Push the branch and watch the
+run. No worker runs `just check`, `just check-serial`, `just check-delta`
+or `just check-feature-configs` - the recipes take no machine-wide lock any
+more (removed 2026-11-29, so several may run beside each other, with the one
+exception below), but a worker running the full gate would only duplicate CI
+while it waits. A maintainer may run them. `just check` runs its four independent groups
+concurrently - the fast checks, the Rust workspace, the client web steps
+and the shell crate's steps - capped by `FORGE_CHECK_JOBS` (default 4; set
+it lower on a smaller machine). Every group runs to its own first failure,
+a failing group's log tail is printed, and the verdict names the first
+failing step; each run's per-step logs stay in their own
+`target/check-logs/run.XXXXXX/` directory, printed as `logs: ...` before
+the verdict. `just check-serial` is the same gate one step at a time, for
+debugging. The CEF live tests are excluded from `test-all` locally - they
+boot real browser hosts, and two local runs would boot them into each
+other - and CI runs them in its `client shell and browser host (macOS)`
+job, on a runner of its own (they are macOS-only, so the ubuntu `cargo
+nextest` job cannot run them). A `just check-delta forge-browser` slice
+still boots them, so that one runs alone. When
+`sccache` is on `PATH`, the recipes export `RUSTC_WRAPPER=sccache` so
+compiled objects are shared across worktrees and branches; without it they
+build normally.
 `just check-feature-configs` compiles the two server configurations nothing
 else builds - the release one `just install` and `install.sh` produce, with
 the test-only features off, the host executable included, and `testing`
 on its own. `just check` runs with `--all-features`, which turns every
 feature on regardless and so never catches what that configuration leaves
-out. `just check` alone decides both stacks, so its verdict line names the
-first failing step whichever side it is on.
+out. CI's `install config` job covers that configuration for a PR.
 
 For a review round, `just check-delta <crate>...` runs the fast slice on
 the crates a change touches: their rustfmt check, the Unicode gate, both
 clippy feature sets and nextest, plus the client's steps or the shell
-crate's clippy and tests when `client` or `client-tauri` is named. It does
-not replace the gate; the final head runs the full two commands.
+crate's clippy and tests when `client` or `client-tauri` is named. It is a
+slice, not the gate: CI runs the full step set on the final head.
 
 CI runs each build and test job in `ci.yml` only for the paths it serves,
 and one job, `ci-required`, always runs, depends on every job in that
@@ -96,17 +106,13 @@ or `just client-tauri-bundle` (plus the bundles), and the first is the one
 to run before handing over a change there.
 
 The last line it prints is its verdict: `[OK] check: ...`,
-`[ERROR] check: <step> failed`, `[ERROR] check: group reported nothing
-(<group>)` when a group died without a report, or
-`[ERROR] check: the gate lock was not acquired`, with `(held by pid N)`
-when a gate on the machine held the lock past the wait bound and no pid
-when the lock itself could not be taken. The prefix names the recipe:
+`[ERROR] check: <step> failed`, or `[ERROR] check: group reported nothing
+(<group>)` when a group died without a report. The prefix names the recipe:
 `check:`, `check-serial:` or `check-delta:`. A failing
 group stops at its own first failure; the other groups still run; every
 failing group's log tail is printed before the verdict; and when a step
 fails, the verdict names it and the later steps in its group that did not
-run. The lock verdict is the one with no step behind it: it arrives before
-any step runs. Read that line rather
+run. Read that line rather
 than a pipeline's exit status: piping `just check` through `tail` reports
 tail's status, not the recipe's.
 

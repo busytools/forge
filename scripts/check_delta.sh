@@ -5,9 +5,9 @@
 #
 # Usage: check_delta.sh <just> <justfile> <packages> [label]
 #
-# The machine-wide lock is not this script's: `check-delta` runs through
-# `check_lock.py run`, because the browser live tests are not ignored and a
-# slice that names forge-browser boots real CEF hosts.
+# No machine-wide lock (removed 2026-11-29): local gates run in parallel. A
+# slice that names forge-browser boots real CEF hosts, so run a browser slice
+# alone locally; the browser live tests belong to CI's nextest job.
 #
 # Ends on `[OK] check-delta: ...` or `[ERROR] check-delta: <step> failed` as
 # its last line.
