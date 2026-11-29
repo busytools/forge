@@ -1962,25 +1962,20 @@ impl Workspace {
     }
 
     /// `project`'s settled policy notes, by class.
+    ///
+    /// A store that cannot be reached is an error, not an empty set: an
+    /// empty set reads as "this project has no policy", a claim the caller
+    /// cannot make when the store did not answer. The spawn path logs and
+    /// continues without notes; the `tasks__policy` read surfaces the error.
     pub(crate) fn policy_notes_for_project(
         &self,
         project_name: &str,
-    ) -> Vec<crate::store::policy::PolicyNote> {
+    ) -> anyhow::Result<Vec<crate::store::policy::PolicyNote>> {
         let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else { return Vec::new() };
-        match crate::store::policy::list_for_project(db, project_name) {
-            Ok(notes) => notes,
-            Err(error) => {
-                tracing::error!(
-                    target: "forge_workspace::tasks",
-                    event_name = "policy_read_failed",
-                    project = %project_name,
-                    %error,
-                    "reading a project's policy notes failed; the set reads as empty",
-                );
-                Vec::new()
-            }
-        }
+        let Some(db) = guard.as_ref() else {
+            anyhow::bail!("the policy store is unavailable this run");
+        };
+        crate::store::policy::list_for_project(db, project_name)
     }
 
     /// Move a row in its queue: `Top` above everything, `Up` and `Down`
@@ -4246,7 +4241,7 @@ mod tests {
             Some(lesson),
             "the lesson is persisted on the row, not only in the policy note",
         );
-        let notes = ws.policy_notes_for_project("proj");
+        let notes = ws.policy_notes_for_project("proj").expect("the policy store reads");
         assert_eq!(notes.len(), 1, "the lesson is a project policy note: {notes:?}");
         assert_eq!(notes[0].class, "ci-flake");
         assert_eq!(notes[0].text, lesson);

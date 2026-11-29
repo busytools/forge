@@ -6008,6 +6008,56 @@ provider = "anthropic"
         };
         let read = board(&state);
         assert!(read.is_err(), "a board that could not load must refuse its read");
+
+        // **The clearing half.** A guard that never clears would refuse a
+        // board that reads perfectly, so the same read must succeed when
+        // the boot did load the table. A second workspace with a real
+        // app-support directory opens the store and clears the flag.
+        let readable_dir = tempfile::tempdir().expect("tempdir");
+        let readable_forge = readable_dir.path().join("forge");
+        std::fs::create_dir_all(&readable_forge).expect("forge/");
+        std::fs::write(
+            readable_forge.join("forge.toml"),
+            r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/board-fixture"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        let readable_workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(readable_dir.path().to_owned())
+                .expect("workspace boots"),
+        );
+        assert!(
+            !readable_workspace.durable_tasks_unavailable(),
+            "a boot with a store has read the board",
+        );
+        let readable_state = TransportState {
+            surface: Arc::new(ViewSurface::new(readable_workspace)),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let readable = board(&readable_state);
+        assert!(
+            readable.is_ok(),
+            "a board that loaded must read, not refuse: {:?}",
+            readable.err(),
+        );
     }
 
     /// The substrings a fixture must not pin: the directory the fleet

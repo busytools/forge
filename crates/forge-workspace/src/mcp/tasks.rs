@@ -1733,14 +1733,16 @@ impl Tool for Policy {
             })
         };
         match (args.class.as_deref(), args.text.as_deref()) {
-            (None, None) => {
-                let notes: Vec<serde_json::Value> =
-                    self.facade.policy_notes(&self.slot).iter().map(note_json).collect();
-                match serde_json::to_string_pretty(&serde_json::json!({ "notes": notes })) {
-                    Ok(json) => ToolOutput::text(json),
-                    Err(err) => tool_error(format!("response serialization failed: {err}")),
+            (None, None) => match self.facade.policy_notes(&self.slot) {
+                Ok(notes) => {
+                    let notes: Vec<serde_json::Value> = notes.iter().map(note_json).collect();
+                    match serde_json::to_string_pretty(&serde_json::json!({ "notes": notes })) {
+                        Ok(json) => ToolOutput::text(json),
+                        Err(err) => tool_error(format!("response serialization failed: {err}")),
+                    }
                 }
-            }
+                Err(err) => tool_error(format_tasks_error(&err)),
+            },
             (Some(class), Some(text)) => match self.facade.add_policy_note(&self.slot, class, text)
             {
                 Ok(note) => match serde_json::to_string_pretty(&note_json(&note)) {

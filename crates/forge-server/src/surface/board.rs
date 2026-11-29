@@ -14,10 +14,10 @@ use crate::surface::ViewSurface;
 impl ViewSurface {
     /// Whether the boot could not read the board's durable table.
     ///
-    /// **A failed boot is not an empty board.** Every door that reads the
-    /// board asks this first; a read that answered rows from the in-memory
-    /// set would draw a healthy empty board over a live one.
-    pub fn durable_tasks_unavailable(&self) -> bool {
+    /// **A failed boot is not an empty board.** The board wire read asks
+    /// this first; a read that answered rows from the in-memory set would
+    /// draw a healthy empty board over a live one.
+    pub(crate) fn durable_tasks_unavailable(&self) -> bool {
         self.workspace.durable_tasks_unavailable()
     }
 

@@ -462,7 +462,12 @@ pub(crate) trait TasksFacade: Send + Sync {
     ) -> Result<Task, TasksError>;
 
     /// The caller's project's settled policy notes. Backs `tasks__policy`.
-    fn policy_notes(&self, caller: &SessionSlot) -> Vec<PolicyNote>;
+    ///
+    /// A read that cannot name its caller or reach the store is an error,
+    /// never an empty set: `{"notes": []}` reads as "this project has no
+    /// policy", which is a claim the caller cannot make when the store did
+    /// not answer.
+    fn policy_notes(&self, caller: &SessionSlot) -> Result<Vec<PolicyNote>, TasksError>;
 
     /// Add a policy note directly - the lead's own write, beside the one a
     /// teaching answer lands.
@@ -1099,10 +1104,21 @@ impl TasksFacade for ProdTasksFacade {
         }
     }
 
-    fn policy_notes(&self, caller: &SessionSlot) -> Vec<PolicyNote> {
-        let Some(ws) = self.workspace.upgrade() else { return Vec::new() };
-        let Some(cx) = caller_context(&ws, caller) else { return Vec::new() };
-        ws.policy_notes_for_project(&cx.project_name)
+    fn policy_notes(&self, caller: &SessionSlot) -> Result<Vec<PolicyNote>, TasksError> {
+        // **A vanished workspace and an unresolvable caller are errors, not
+        // an empty policy set.** Every sibling read answers
+        // `UnknownCallerProject`; an empty set here would read as "this
+        // project has no policy", which is a claim neither case can make.
+        let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
+        let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
+        // **A failed policy read is not an empty set.** The store's own
+        // refusal carries the reason, mirroring the archive's checked read.
+        ws.policy_notes_for_project(&cx.project_name).map_err(|error| {
+            TasksError::Refused(format!(
+                "the policy store could not be read ({error}), so the set may be there; \
+                 the read is retryable"
+            ))
+        })
     }
 
     fn add_policy_note(
@@ -1113,11 +1129,12 @@ impl TasksFacade for ProdTasksFacade {
     ) -> Result<PolicyNote, TasksError> {
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
-        // **A failed boot load is not a policy store to write.** The same
-        // unreadable store is what the note would land in.
-        if ws.durable_tasks_unavailable() {
-            return Err(TasksError::Unavailable);
-        }
+        // **Policy notes are their own store.** The tasks table's boot
+        // failure says nothing about the policy table, so this door does not
+        // read `durable_tasks_unavailable`: a tasks-store failure must not
+        // refuse a policy write that would succeed. The write's own failure
+        // (the store unavailable, or the write refused) is what this door
+        // reports, below.
         if caller.label() != crate::LEAD_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead writes a policy note; hand the lesson to your lead"
@@ -1342,8 +1359,8 @@ impl TasksFacade for MockTasksFacade {
         self.answer_result.lock().clone().unwrap_or_else(|| Ok(mock_task(caller)))
     }
 
-    fn policy_notes(&self, _caller: &SessionSlot) -> Vec<PolicyNote> {
-        Vec::new()
+    fn policy_notes(&self, _caller: &SessionSlot) -> Result<Vec<PolicyNote>, TasksError> {
+        Ok(Vec::new())
     }
 
     fn add_policy_note(
@@ -2190,6 +2207,122 @@ mod prod_facade_tests {
             facade.create_task(&lead, draft("a duplicate epic", None, None)),
             Err(TasksError::Unavailable),
             "an unreadable board is not a fresh one",
+        );
+    }
+
+    /// **Every write door refuses on an unreadable board.** The set is
+    /// empty while rows may be on disk, so a write would land on a row that
+    /// is not there or create a duplicate. One test per door, so a deleted
+    /// guard fails its own test.
+    #[test]
+    fn update_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.update_task(
+                &lead,
+                &row.id,
+                TaskPatch { status: Some(TaskStatus::Completed), ..TaskPatch::default() },
+            ),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to update",
+        );
+    }
+
+    #[test]
+    fn delete_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.delete_task(&lead, &row.id, row.version),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to remove",
+        );
+    }
+
+    #[test]
+    fn claim_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.claim_task(&lead, row.id.as_str(), row.version),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to claim",
+        );
+    }
+
+    #[test]
+    fn wait_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.wait_task(&lead, &row.id, WaitingKind::Resource, None, None, None, row.version,),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to wait on",
+        );
+    }
+
+    #[test]
+    fn answer_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.answer_task(&lead, &row.id, Some("yes"), None, None, None, None, row.version,),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to answer",
+        );
+    }
+
+    #[test]
+    fn attest_on_an_unreadable_board_refuses() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("live row", None, None)).expect("the row");
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert_eq!(
+            facade.attest_task(&lead, &row.id, "approved", row.version),
+            Err(TasksError::Unavailable),
+            "an unreadable board is not a row to attest",
+        );
+    }
+
+    /// **A policy write is not the tasks store's.** The policy table is its
+    /// own store, so a tasks-store boot failure must not refuse a policy
+    /// write that would succeed. The write's own failure is what refuses it.
+    #[test]
+    fn a_policy_write_survives_an_unreadable_tasks_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, facade, lead, _worker) = fixture();
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
+        ws.attach_store_for_test(db);
+        ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+
+        assert!(
+            facade.add_policy_note(&lead, "test-class", "a lesson").is_ok(),
+            "a tasks-store failure is not a policy-store failure",
+        );
+    }
+
+    /// **A policy read refuses on an unreadable store.** The read used to
+    /// answer `Vec::new()`, drawing a healthy empty set over a store that
+    /// never answered.
+    #[test]
+    fn policy_notes_refuses_when_the_store_is_unavailable() {
+        let (_ws, facade, lead, _worker) = fixture();
+        // The stub's db is None: the policy store cannot answer.
+        assert!(
+            matches!(facade.policy_notes(&lead), Err(TasksError::Refused(_))),
+            "an unreadable policy store is not an empty set",
         );
     }
 
