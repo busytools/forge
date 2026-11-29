@@ -1,8 +1,8 @@
 // A foreground call that outlives the CLI's task threshold opens a task, and
 // its `task_notification` carries the call's own description as the summary.
 // The call row already draws that description and is already settled by the
-// task fact, so the notice is the same words twice while nothing else has been
-// drawn since the call (#3088).
+// task fact, so the notice is the same words twice while the call's row is
+// still in the run (#3088).
 import { describe, expect, it } from 'vitest';
 
 import { fold, type Unit, type WorkRow } from './units';
@@ -16,6 +16,23 @@ const call = (id: string, description: string, command = 'sleep 4; echo slow'): 
     role: 'assistant',
     model: 'claude-opus-5',
     content: [{ type: 'tool_use', id, name: 'Bash', input: { command, description } }],
+  },
+});
+
+/** One assistant frame carrying several calls, as a message calling twice does. */
+const calls = (list: { id: string; description: string }[]): unknown => ({
+  type: 'assistant',
+  uuid: `a-${list.map((one) => one.id).join('-')}`,
+  message: {
+    id: `m-${list.map((one) => one.id).join('-')}`,
+    role: 'assistant',
+    model: 'claude-opus-5',
+    content: list.map((one) => ({
+      type: 'tool_use',
+      id: one.id,
+      name: 'Bash',
+      input: { command: 'sleep 4; echo slow', description: one.description },
+    })),
   },
 });
 
@@ -90,7 +107,7 @@ describe('a foreground call ending with its task notification', () => {
     expect(noticesOf(units)).toEqual([]);
   });
 
-  it('keeps the notice when other rows landed after the call', () => {
+  it('keeps the notice once the run has flushed past the call', () => {
     const units = fold([
       call('t1', 'Slow probe'),
       said('Working on the rest'),
@@ -118,15 +135,54 @@ describe('a foreground call ending with its task notification', () => {
   });
 
   it('matches the call by id, not by the shared description', () => {
-    // The ending names the FIRST call while the second is the run's newest
-    // row: the first call's row is not the tail, so the notice draws.
-    const held = fold([call('t1', 'probe'), call('t2', 'probe'), notified('t1', 'probe')]);
-    expect(noticesOf(held)).toEqual(['probe']);
+    // Two calls in one run share a description; the ending names the FIRST
+    // while the second is the run's newest row. The first call's own row is
+    // in the run and already says the words, so no notice draws - position
+    // in the run is not what decides.
+    const first = fold([call('t1', 'probe'), call('t2', 'probe'), notified('t1', 'probe')]);
+    expect(noticesOf(first)).toEqual([]);
+    expect(callsOf(first).map((row) => row.leaf.id)).toEqual(['t1', 't2']);
 
     // The ending names the newest call: its own row carries the words.
-    const folded = fold([call('t1', 'probe'), call('t2', 'probe'), notified('t2', 'probe')]);
-    expect(noticesOf(folded)).toEqual([]);
-    expect(callsOf(folded).map((row) => row.leaf.id)).toEqual(['t1', 't2']);
+    const second = fold([call('t1', 'probe'), call('t2', 'probe'), notified('t2', 'probe')]);
+    expect(noticesOf(second)).toEqual([]);
+    expect(callsOf(second).map((row) => row.leaf.id)).toEqual(['t1', 't2']);
+  });
+
+  it('draws no notice when two calls in one message carry different names', () => {
+    // The shape the report shows: one assistant message calling twice, the
+    // ending naming the first. The second call's row is the run's newest, so
+    // a tail check misses the first and draws its words a second time.
+    const units = fold([
+      calls([
+        { id: 't1', description: 'Get PR head SHAs' },
+        { id: 't2', description: 'Get mergeability' },
+      ]),
+      notified('t1', 'Get PR head SHAs'),
+    ]);
+    expect(noticesOf(units)).toEqual([]);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual([
+      'Get PR head SHAs',
+      'Get mergeability',
+    ]);
+  });
+
+  it("keeps an ending whose summary is another call's title", () => {
+    // The ending names the second call but says the first call's words: the
+    // row the id names does not carry them, so the notice draws. A match on
+    // any row's title rather than the named row would swallow it.
+    const units = fold([
+      calls([
+        { id: 't1', description: 'Get PR head SHAs' },
+        { id: 't2', description: 'Get mergeability' },
+      ]),
+      notified('t2', 'Get PR head SHAs'),
+    ]);
+    expect(noticesOf(units)).toEqual(['Get PR head SHAs']);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual([
+      'Get PR head SHAs',
+      'Get mergeability',
+    ]);
   });
 
   it('keeps a quick call at one row, with no task frames at all', () => {
