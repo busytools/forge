@@ -549,9 +549,12 @@ mod tests {
             links: Vec::new(),
             evidence: Some(Evidence {
                 commit: Some("test-commit".to_owned()),
+                repo: None,
                 path: None,
+                lead_verified: None,
                 excerpt: None,
                 verified_at: None,
+                verified_repo: None,
                 problem: None,
             }),
             version: 0,

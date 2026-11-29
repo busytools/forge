@@ -426,26 +426,64 @@ pub const EVIDENCE_EXCERPT_MAX: usize = 4_000;
 ///
 /// A row that changes code, docs or a page cannot move to completed
 /// without one of the artifact forms: a commit that must exist in the
-/// project's repository, or a path that must exist at that commit (or at
-/// `HEAD` when no commit is named). The excerpt travels beside them for
-/// the reader; it is never the whole claim, because output cannot be
-/// checked.
+/// repository the claim names, a path that must exist at that commit (or
+/// at `HEAD` when no commit is named), or the project lead's own
+/// verification for an artifact the mechanical check cannot reach (a
+/// non-git artifact). The excerpt travels beside them for the reader; it
+/// is never the whole claim, because output cannot be checked.
 ///
-/// `verified_at` is stamped by the gate on the move that checks the
-/// artifact, and `problem` carries why the last check failed - absence is
-/// never success, and an unchecked claim reads as unknown.
+/// `verified_at` is stamped by the gate on the move that last verified
+/// the claim - a check of the artifact, or the project lead's word
+/// standing for one the check cannot reach - and `verified_repo` records
+/// the repository the check ran against when one was read. `problem` is
+/// never set on a live row:
+/// a refusal refuses the move rather than recording why, so a set value
+/// only comes from a hand-edited store. Absence is never success, and an
+/// unchecked claim reads as unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     #[serde(default)]
     pub commit: Option<String>,
+    /// The git repository the commit and path are checked in, as an
+    /// absolute path. A path inside a repository resolves to the
+    /// repository git finds there, the way `git -C` reads it. `None`
+    /// reads the row's own project root, the default every earlier
+    /// completion was checked against.
+    #[serde(default)]
+    pub repo: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// The project lead's own verification, in words. It is a claim form
+    /// of its own: when present and non-empty, the mechanical check is
+    /// skipped and only the project's lead seat (or the user's own
+    /// approve) may move the row with it. A worker cannot vouch for its
+    /// own artifact.
+    #[serde(default)]
+    pub lead_verified: Option<String>,
     #[serde(default)]
     pub excerpt: Option<String>,
+    /// When the claim last verified: the gate's check of the artifact,
+    /// or a move that accepted the project lead's word for one the check
+    /// cannot reach (the quote rides `lead_verified`; a later approve
+    /// re-stamps it).
     #[serde(default)]
     pub verified_at: Option<SystemTime>,
+    /// The repository path the last passing check ran against: the
+    /// stated `repo`, or the project's root when the claim named none.
+    /// Absent when no repository was read - on an unchecked claim, and on
+    /// a move the project lead's word carried.
+    #[serde(default)]
+    pub verified_repo: Option<String>,
     #[serde(default)]
     pub problem: Option<String>,
+}
+
+/// The lead's verification as a claim: trimmed, with blank words read as
+/// no claim at all. Every seam reads the field through this - the write
+/// doors, the gate, the read boundary and the client - so a blank stored
+/// value cannot drift between them.
+pub fn lead_verification(words: Option<&str>) -> Option<&str> {
+    words.map(str::trim).filter(|words| !words.is_empty())
 }
 
 impl Evidence {
@@ -721,9 +759,12 @@ mod tests {
             waiting_on: None,
             evidence: Some(Evidence {
                 commit: Some("0123456789abcdef".to_owned()),
+                repo: Some("/tmp/port".to_owned()),
                 path: Some("crates/forge-primitives/src/tasks.rs".to_owned()),
+                lead_verified: None,
                 excerpt: Some("cargo nextest run: 206 passed".to_owned()),
                 verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
+                verified_repo: Some("/tmp/port".to_owned()),
                 problem: None,
             }),
             version: 3,
@@ -974,14 +1015,38 @@ mod tests {
     fn an_evidence_block_keeps_the_artifact_its_excerpt_and_its_verdict() {
         let evidence = Evidence {
             commit: Some("0123456789abcdef".to_owned()),
+            repo: Some("/tmp/port".to_owned()),
             path: Some("crates/forge-workspace/src/board.rs".to_owned()),
+            lead_verified: None,
             excerpt: Some("12 tests run: 12 passed".to_owned()),
             verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
+            verified_repo: Some("/tmp/port".to_owned()),
             problem: None,
         };
         let json = serde_json::to_vec(&evidence).expect("serialize");
         let back: Evidence = serde_json::from_slice(&json).expect("deserialize");
         assert_eq!(back, evidence, "every part of the claim survives the store");
+
+        // The field is additive: a block stored before it existed reads
+        // with no lead verification rather than failing the load.
+        let older: Evidence = serde_json::from_slice(
+            br#"{"commit":"0123456789abcdef","path":null,"excerpt":null,
+                "verified_at":null,"problem":null}"#,
+        )
+        .expect("a block written before the field existed still reads");
+        assert_eq!(older.lead_verified, None, "absence is no lead verification");
+
+        // The field's own key: a reader of the wire finds the lead's word
+        // under `lead_verified`, not folded into the excerpt.
+        let vouched = Evidence {
+            lead_verified: Some("read the sibling repo at this sha".to_owned()),
+            ..evidence.clone()
+        };
+        let json = serde_json::to_value(&vouched).expect("serialize");
+        assert_eq!(
+            json["lead_verified"], "read the sibling repo at this sha",
+            "the lead's verification crosses the wire under its own key",
+        );
 
         let unchecked = Evidence { verified_at: None, problem: None, ..evidence.clone() };
         let back: Evidence =
