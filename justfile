@@ -1235,9 +1235,10 @@ check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests;r
 # want any machine-wide state lockups... make sure that they can run
 # parallelly"). Two gates on one machine may run at once: the one collision the
 # lock existed for - two runs booting CEF hosts into each other - is removed by
-# `test-all` excluding the `cef-live` binaries locally, because CI's nextest
-# job runs them on a runner of its own. CI is the full gate for a PR; the local
-# recipes are for a maintainer, and nobody queues on a lock to use them.
+# `test-all` excluding the `cef-live` binaries locally, because CI's `client
+# shell and browser host (macOS)` job runs them on a runner of its own. CI is
+# the full gate for a PR; the local recipes are for a maintainer, and nobody
+# queues on a lock to use them.
 #
 # The full gate, four groups at once; `FORGE_CHECK_JOBS` caps how many.
 [no-exit-message]

@@ -7,7 +7,8 @@
 #
 # No machine-wide lock (removed 2026-11-29): local gates run in parallel. A
 # slice that names forge-browser boots real CEF hosts, so run a browser slice
-# alone locally; the browser live tests belong to CI's nextest job.
+# alone locally; the browser live tests belong to CI's `client shell and
+# browser host (macOS)` job.
 #
 # Ends on `[OK] check-delta: ...` or `[ERROR] check-delta: <step> failed` as
 # its last line.
