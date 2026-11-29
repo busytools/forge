@@ -153,6 +153,14 @@ happening to it, and nothing about it is the reader's to act on.
 - **Nothing configured**: no projects at all draws the empty state, naming
   `forge.toml` and the `[[orgs.projects]]` entry that would add one. A page
   that drew an empty list here would read as broken rather than as unset.
+- **A fleet whose task counts could not be read**: the board's durable table
+  failed to load at boot, so the in-memory set the counts derive from may
+  hold none of the rows on disk. The server's own refusal draws above the
+  fleet, and the header's task total and each row's `queue` read `?`, because
+  a zero over a live queue is the one thing this page must not draw. The rows
+  themselves stay - name, mark, tree, age, seats and both doors - since only
+  their task-derived cells are unknown; everything else the read answers is
+  drawn as usual.
 - **An update available**: the header names the published version when npm
   has one strictly newer than the installed CLI. Both sides have to resolve
   for it to appear at all, so a probe that answered one of them draws

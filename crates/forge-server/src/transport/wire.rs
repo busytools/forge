@@ -104,6 +104,27 @@ pub struct HomeWire {
     /// misses (a stalled queue, a worker holding no row). A project's own
     /// rows ride [`ProjectBoardWire::rows`]; this is the glance.
     pub fleet: Vec<forge_workspace::board::FleetRow>,
+    /// Why the fleet's task-derived values could not be read, or `None`
+    /// when they could.
+    ///
+    /// **A failed boot is not an empty queue.** When the durable task store
+    /// could not be read at boot the in-memory set may hold none of the
+    /// rows on disk, so every count in [`Self::fleet`] would read as zero
+    /// over a live decision queue. The server's own words ride here and the
+    /// home draws them above the rows, the same refusal the board's own
+    /// read draws (rule 25, #3118).
+    ///
+    /// **The rows still ride [`Self::fleet`]**: their seat facts and the
+    /// home's doors do not depend on the task set, and a page that dropped
+    /// them would be a dead end over a broken count. Only the values derived
+    /// from tasks are unknown, and the refusal is what says so.
+    ///
+    /// **Omitted when `None`, unlike the home's other nullable fields**: the
+    /// omission is what keeps a healthy read byte-identical to the recorded
+    /// v39 socket contract, and absence already reads as "the fleet was
+    /// read" on every client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_refused: Option<String>,
     /// The seats whose last turn finished while no client was showing them.
     ///
     /// A view draws a mark per row from this, and it is the fact a
@@ -2544,8 +2565,20 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
         agent_rows.push(row);
     }
 
+    // **A failed boot load is not an empty queue.** The fleet's counts
+    // derive from the in-memory set, which may hold none of the rows on disk
+    // when the boot could not read the durable table - so the read carries
+    // the refusal beside the rows, and the home draws the server's own words
+    // above them (rule 25, #3118). The rows keep every seat fact and every
+    // door; only their task-derived values are unknown.
+    let fleet = surface.fleet();
+    let fleet_refused = surface.durable_tasks_unavailable().then(|| {
+        format!("{BOARD_UNAVAILABLE}, so these counts would read as an empty queue over a live one")
+    });
+
     HomeWire {
-        fleet: surface.fleet(),
+        fleet,
+        fleet_refused,
         accounts,
         connectors: ConnectorsWire {
             gotify: GotifyWire { connected: connectors.gotify.connected },
@@ -2588,6 +2621,15 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     }
 }
 
+/// The first sentence every read draws when the boot could not load the
+/// durable board.
+///
+/// **One cause, one opening.** The board's own read and the home's fleet
+/// counts refuse on the same flag, and a reader meeting both should read
+/// one fact rather than two - so the tail differs and this half does not.
+const BOARD_UNAVAILABLE: &str =
+    "the board could not be read at boot: its durable table is unavailable";
+
 /// The board's record, from the reads a board-scoped view makes.
 ///
 /// No filesystem read and no seat hold: the rows, schedules and connector
@@ -2601,8 +2643,7 @@ fn board(state: &TransportState) -> anyhow::Result<BoardWire> {
     // existing failed state.
     if surface.durable_tasks_unavailable() {
         anyhow::bail!(
-            "the board could not be read at boot: its durable table is unavailable, so this \
-             read would draw a healthy empty board over a live one"
+            "{BOARD_UNAVAILABLE}, so this read would draw a healthy empty board over a live one"
         );
     }
     let roster = surface.roster();
@@ -3410,6 +3451,16 @@ pub struct HomePatch {
     pub agents: Option<Vec<PatchEntry<SessionSlot, AgentWire>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet: Option<Vec<PatchEntry<String, FleetRow>>>,
+    /// **Its clear arm cannot cross today, and that is not a defect**: the
+    /// boot flag this refusal is read from never moves during a run, so no
+    /// patch can carry the refused-to-healthy transition. The field is here
+    /// to satisfy the record/patch correspondence guard below. A clear would
+    /// still not cross with a `skip_serializing_if` dropped here, either:
+    /// every patch is diffed against [`HomeWire::fleet_refused`], which
+    /// omits itself when it is `None`, so there is no null for `home_patch`
+    /// to see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_refused: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unseen: Option<Vec<SessionSlot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3866,6 +3917,7 @@ mod patches {
             projects,
             agents,
             fleet,
+            fleet_refused,
             unseen,
             accounts,
             connectors,
@@ -3905,6 +3957,7 @@ mod patches {
                     .map(|row| PatchEntry::Set { id: row.project.clone(), record: row })
                     .collect(),
             ),
+            fleet_refused: Some(fleet_refused),
             unseen: Some(unseen),
             accounts: Some(accounts),
             connectors: Some(connectors),
@@ -6065,6 +6118,173 @@ provider = "anthropic"
             "a board that loaded must read, not refuse: {:?}",
             readable.err(),
         );
+    }
+
+    /// **A home whose boot could not read the durable board carries the
+    /// refusal, not zero counts.** The fleet's counts derive from the
+    /// in-memory set, which may hold none of the rows on disk, so the home
+    /// would draw a live decision queue as an idle one (#3118's flag; rule
+    /// 25). The rest of the read still answers - the projects, the seats and
+    /// the fleet's own rows - because the refusal is the counts', not the
+    /// page's.
+    #[tokio::test]
+    async fn a_home_that_could_not_load_its_tasks_carries_the_refusal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge).expect("forge/");
+        std::fs::write(
+            forge.join("forge.toml"),
+            r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/home-fixture"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        // A file where the app-support base must be a directory, so the boot
+        // opens no DB and the board's table is never read.
+        std::fs::write(dir.path().join("app-support"), b"not a directory")
+            .expect("block the app-support base");
+        let workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(dir.path().to_owned())
+                .expect("workspace boots"),
+        );
+        assert!(
+            workspace.durable_tasks_unavailable(),
+            "a boot with no store has not read the board",
+        );
+        let state = TransportState {
+            surface: Arc::new(ViewSurface::new(workspace)),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let read = home(&state, &state.surface).await;
+        let refusal = read
+            .fleet_refused
+            .as_deref()
+            .expect("a home that could not load its tasks drew a healthy fleet");
+        assert!(
+            refusal.starts_with(BOARD_UNAVAILABLE),
+            "the fleet's refusal does not open with the board's own words: {refusal}",
+        );
+        assert!(
+            read.fleet.iter().any(|row| row.project == "proj"),
+            "the refused fleet dropped its rows: the home lost its project doors",
+        );
+        assert!(
+            read.projects.iter().any(|row| row.project.name == "proj"),
+            "the fleet's refusal took the rest of the home with it",
+        );
+        // **The refusal crosses under its own key, not only in the typed
+        // field.** A rename would pass every assertion above and restore the
+        // zero-count bug on the page.
+        let wired = serde_json::to_value(&read).expect("the home encodes");
+        assert!(
+            wired["fleet_refused"].as_str().is_some_and(|why| !why.is_empty()),
+            "the refusal did not reach the wire: {wired}",
+        );
+
+        // **The clearing half.** A guard that never clears would refuse a
+        // home whose store read perfectly, so the same read must carry the
+        // counts when the boot did load the table. A second workspace with
+        // a real app-support directory opens the store and clears the flag.
+        let readable_dir = tempfile::tempdir().expect("tempdir");
+        let readable_forge = readable_dir.path().join("forge");
+        std::fs::create_dir_all(&readable_forge).expect("forge/");
+        std::fs::write(
+            readable_forge.join("forge.toml"),
+            r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/home-fixture"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        let readable_workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(readable_dir.path().to_owned())
+                .expect("workspace boots"),
+        );
+        assert!(
+            !readable_workspace.durable_tasks_unavailable(),
+            "a boot with a store has read the board",
+        );
+        // One ready unowned row, so the clearing half pins the counts
+        // themselves rather than only the absence of a refusal.
+        readable_workspace.seed_test_task(forge_primitives::tasks::Task {
+            id: forge_primitives::tasks::TaskId::from("t-1"),
+            project_name: "proj".to_owned(),
+            subject: "a ready row".to_owned(),
+            active_form: None,
+            detail: None,
+            status: forge_primitives::tasks::TaskStatus::Pending,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner: None,
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: None,
+            version: 0,
+            archived_at: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+        });
+        let readable_state = TransportState {
+            surface: Arc::new(ViewSurface::new(readable_workspace)),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let readable = home(&readable_state, &readable_state.surface).await;
+        assert!(
+            readable.fleet_refused.is_none(),
+            "a home that loaded drew a refusal: {:?}",
+            readable.fleet_refused,
+        );
+        // And the key is ABSENT, not null: the healthy read stays
+        // byte-identical to the recorded socket contract.
+        let wired = serde_json::to_value(&readable).expect("the home encodes");
+        assert!(
+            wired.get("fleet_refused").is_none(),
+            "a healthy home carried a refusal key: {wired}",
+        );
+        let row =
+            readable.fleet.iter().find(|row| row.project == "proj").expect("the project's row");
+        assert_eq!(row.queue, 1, "the ready unowned row is the queue");
+        assert_eq!(row.rows, 1, "and the project's row count");
     }
 
     /// The substrings a fixture must not pin: the directory the fleet

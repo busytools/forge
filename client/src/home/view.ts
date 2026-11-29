@@ -145,9 +145,11 @@ interface Header {
   /**
    * Every project's tasks added up, which is the fleet's total: each fleet row
    * carries its project's own count, so the sum is the server's - not a count
-   * of what happens to be on screen.
+   * of what happens to be on screen. **`null` when the fleet could not be
+   * read**: a `0` there is the same lie the refused fleet section exists to
+   * stop, drawn one line higher.
    */
-  tasks: number;
+  tasks: number | null;
   projects: number;
   installed: string | null;
   /** The version to name when npm has a newer one than the installed CLI. */
@@ -173,6 +175,13 @@ interface HomeView {
    * beside it.
    */
   fleet: FleetViewRow[];
+  /**
+   * Why the fleet's task-derived values could not be read, in the server's
+   * own words, or `null` when they could. The page draws this above the
+   * rows, which still ride the snapshot with every seat fact and door: only
+   * the counts are unknown, so the rows are not withdrawn with them.
+   */
+  fleetRefused: string | null;
 }
 
 /** One fleet row, as the home draws it. */
@@ -1169,15 +1178,17 @@ export function projectRows(
 
 /** Read the snapshot into the shape the markup wants. */
 export function homeView(wire: HomeWire, address: string): HomeView {
+  const fleetRefused = wire.fleet_refused ?? null;
   return {
     upstream: wire.service_status,
     fleet: fleetRows(wire),
+    fleetRefused,
     header: {
       // A failed seat is not up: a crashed lead keeps its roster row until
       // a reader is shown it, and counting it would name an agent that is
       // not running.
       liveAgents: wire.agents.filter((agent) => agent.lifecycle !== 'Failed').length,
-      tasks: wire.fleet.reduce((total, row) => total + row.rows, 0),
+      tasks: fleetRefused === null ? wire.fleet.reduce((total, row) => total + row.rows, 0) : null,
       projects: wire.projects.length,
       installed: wire.cli_version?.installed ?? null,
       update: availableVersion(

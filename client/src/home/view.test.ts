@@ -793,6 +793,27 @@ describe('the fleet the snapshot describes', () => {
   });
 
   /**
+   * **A refused fleet totals nothing, and says why - but keeps its rows.**
+   * The header's task count sums the fleet's rows, and the server sends them
+   * with the refusal; a sum over them would draw `0 tasks` over a live
+   * queue, so the total is unknown, never zero, while the rows still carry
+   * the seat facts and doors the page navigates by.
+   */
+  it('reads a refused fleet as an unknown total, keeping its rows', () => {
+    const refused: HomeWire = {
+      ...homeWire,
+      fleet_refused: 'the board could not be read at boot: its durable table is unavailable',
+    };
+    const view = homeView(refused, '');
+    expect(view.fleetRefused, "the server's words reach the page").toBe(
+      'the board could not be read at boot: its durable table is unavailable',
+    );
+    expect(view.header.tasks, 'a refused fleet totalled zero').toBeNull();
+    expect(view.fleet.length, 'the refused fleet dropped its rows').toBe(homeWire.fleet.length);
+    expect(homeView(homeWire, '').fleetRefused, 'a read fleet drew a refusal').toBeNull();
+  });
+
+  /**
    * A row's `where` is its OWN tree, a worker's included.
    *
    * `ProjectWire.work` is one read built from the lead's seat, so drawing it
@@ -1486,6 +1507,22 @@ describe('what a row says', () => {
     const unknown = { ...FLEET, agents: [{ ...FLEET_AGENT, lifecycle: 'Resting' as never }] };
     const lead = rowsOf(homeFrom(unknown)).lead;
     expect(lead?.state).toEqual({ kind: 'lifecycle', lifecycle: 'Idle' });
+  });
+
+  /**
+   * **The fleet's refusal narrows where it enters.** The page draws the
+   * server's words, so a string survives unchanged; an empty string is no
+   * refusal, and a shape this client cannot read reads as a fleet that was
+   * read rather than as a blank the page cannot word.
+   */
+  it("narrows the fleet's refusal as the snapshot is read", () => {
+    const words = 'the board could not be read at boot: its durable table is unavailable';
+    expect(homeFrom({ ...FLEET, fleet_refused: words }).fleet_refused).toBe(words);
+    expect(homeFrom({ ...FLEET, fleet_refused: '' }).fleet_refused).toBeNull();
+    expect(
+      homeFrom({ ...FLEET, fleet_refused: 7 } as unknown as HomeWire).fleet_refused,
+      'a non-string refusal reached the page',
+    ).toBeNull();
   });
 
   /**

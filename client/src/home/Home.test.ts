@@ -198,6 +198,46 @@ describe('the home page as it draws', () => {
     expect(body).not.toContain('fleet-row');
   });
 
+  /**
+   * **A fleet the server could not read draws the refusal above its rows,
+   * not instead of them.** The durable task store failed at boot, so the
+   * in-memory set the counts derive from may be empty while rows are on
+   * disk; drawing those counts as zero would say every queue is idle (rule
+   * 25). The rows and their doors are not task-derived and stay, with the
+   * one task-derived cell each draws reading unknown; the header's total
+   * does the same.
+   */
+  it('draws the refusal above the fleet when its task counts could not be read', () => {
+    const words =
+      'the board could not be read at boot: its durable table is unavailable, so these counts would read as an empty queue over a live one';
+    const body = draw({ wire: { ...homeWire, fleet_refused: words } });
+    expect(body, "the server's own words are drawn").toContain(words);
+    expect(body.indexOf(words), 'the refusal is not drawn above the fleet').toBeLessThan(
+      body.indexOf('fleet-row'),
+    );
+    expect(body, 'a refused fleet drew the no-projects copy').not.toContain('No projects yet');
+    // **The rows are the home's only way into a project**, so they stay:
+    // the row, its name and its board door all draw under the refusal.
+    expect(body, 'the refused fleet dropped its project row').toContain('>proj</a>');
+    expect(body, 'the refused fleet dropped the board door').toContain(
+      'href="/board/TestOrg/proj"',
+    );
+    expect(body, 'the refused fleet drew a zero queue').not.toContain('queue 0');
+    expect(body, 'the task-derived queue did not read unknown').toContain('queue ?');
+    expect(body, 'the header counted tasks it could not read').toContain('>?</span>');
+    expect(body, 'the unknown total is not announced as a question mark').toContain(
+      '<span class="sr">unknown</span> tasks',
+    );
+
+    // And a fleet that was read draws none of it: the refusal means what it
+    // says only if a readable one carries its counts.
+    expect(draw(), 'a read fleet drew a refusal').not.toContain('could not be read');
+    expect(draw(), 'a read fleet drew an unknown total').not.toContain('>?</span>');
+    expect(draw(), 'a read fleet drew an unknown queue').not.toContain('queue ?');
+    expect(draw(), 'the header carries the counted total').toContain('>0</span> tasks');
+    expect(draw(), 'the row carries its queue').toContain('queue 0');
+  });
+
   it('draws every project the snapshot holds as its own fleet row', () => {
     const body = draw();
     expect(body).toContain('class="fleet-row"');
