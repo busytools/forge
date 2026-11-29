@@ -44,7 +44,6 @@ script-tests:
     python3 scripts/test_quit_running_client.py
     python3 scripts/test_require_main.py
     python3 scripts/test_check_groups.py
-    python3 scripts/test_check_lock.py
     python3 scripts/test_ui_word_count.py
     python3 scripts/test_check_client_wasm.py
     python3 scripts/test_browser_stack_patch.py
@@ -85,12 +84,17 @@ test:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-sdk
 
 # Mirrors CI's `cargo nextest run --workspace --all-features` so feature-
-# gated test mods that CI runs aren't silently skipped locally.
+# gated test mods that CI runs aren't silently skipped locally, EXCEPT the
+# `cef-live` binaries: they boot real CEF hosts, and two local runs would boot
+# them into each other. They are excluded here and run in CI's nextest job,
+# where every run gets its own runner. That exclusion is what lets local gates
+# run in parallel with no machine-wide lock (removed 2026-11-29).
 # `RUSTFLAGS=-D warnings` mirrors CI's workflow-level env (#257).
 #
 # Run tests across the whole workspace (includes forge-test-harness replay).
 test-all:
-    RUSTFLAGS="-D warnings" cargo nextest run --workspace --all-features
+    RUSTFLAGS="-D warnings" cargo nextest run --workspace --all-features \
+        -E 'not (binary(veto_live) or binary(input_live) or binary(frame_roundtrip) or binary(record_live) or binary(audio_live) or binary(download_live) or binary(file_live) or binary(click_live) or binary(host_bundle) or binary(reap_live) or binary(tabs_live) or binary(popup_live) or binary(browser_service) or binary(browser_custom_live) or binary(surface_parity_live) or binary(autofill_live) or binary(webauthn_live) or binary(host_log_live) or binary(opener_bridge_live) or binary(dialog_live) or binary(focus_live))'
     # One built binary must start beside the staged transcribe libraries: a
     # stage the loader rejects would otherwise surface as dozens of unrelated
     # headless-test failures. The staging is dyld's, so it is macOS-only. The
@@ -1227,12 +1231,13 @@ check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests;r
 # `just`, which a caller who invoked it by absolute path does not have on
 # PATH.
 #
-# The recipe holds a machine-wide `flock` for its whole duration, through
-# `scripts/check_lock.py`: two gates on one machine queue rather than booting
-# CEF hosts into each other, which is the collision `.config/nextest.toml`
-# documents (one run serialises only its own hosts). The wait prints one line
-# naming the holder and is bounded; the kernel releases the lock when the
-# holder dies, so there is no stale lock to reclaim.
+# The recipe takes NO machine-wide lock (removed 2026-11-29, Ved: "I don't
+# want any machine-wide state lockups... make sure that they can run
+# parallelly"). Two gates on one machine may run at once: the one collision the
+# lock existed for - two runs booting CEF hosts into each other - is removed by
+# `test-all` excluding the `cef-live` binaries locally, because CI's nextest
+# job runs them on a runner of its own. CI is the full gate for a PR; the local
+# recipes are for a maintainer, and nobody queues on a lock to use them.
 #
 # The full gate, four groups at once; `FORGE_CHECK_JOBS` caps how many.
 [no-exit-message]
@@ -1242,7 +1247,7 @@ check:
 
     root="$(cd "$(dirname "{{justfile()}}")" && pwd)"
     export CHECK_LOG_ROOT="$root/target/check-logs"
-    exec "$root/scripts/check_lock.py" run -- "$root/scripts/check_groups.sh" \
+    exec "$root/scripts/check_groups.sh" \
         "{{just_executable()}}" "{{justfile()}}" \
         "{{check_steps}}" "{{check_groups}}"
 
@@ -1250,9 +1255,8 @@ check:
 # four groups concurrently; this is the recipe for debugging a step or
 # running on a machine that should not carry them together.
 #
-# It holds the same machine-wide lock `check` does, through the same
-# `check_lock.py run`, so the two queue against each other rather than
-# collide. The step loop is `scripts/check_serial.sh`.
+# It takes no lock; it may run beside another gate. The step loop is
+# `scripts/check_serial.sh`.
 #
 # Fail-fast and exit-code preserving: the failing step's own status is what
 # this recipe exits with, and the verdict names the failing step and the
@@ -1265,7 +1269,7 @@ check-serial:
     set -uo pipefail
 
     root="$(cd "$(dirname "{{justfile()}}")" && pwd)"
-    exec "$root/scripts/check_lock.py" run --label check-serial -- "$root/scripts/check_serial.sh" \
+    exec "$root/scripts/check_serial.sh" \
         "{{just_executable()}}" "{{justfile()}}" "{{check_steps}}" "check-serial"
 
 # A fast slice of the gate for one review round, on the packages a change
@@ -1284,15 +1288,13 @@ check-serial:
 #   just check-delta client
 #   just check-delta client-tauri
 #
-# It holds the same machine-wide lock `check` does: most of the browser live
-# tests are not ignored (`reap_live` is), so a slice naming forge-browser can
-# boot real CEF hosts beside an in-flight `just check`. The recipe is only the
-# wrapper; the slice is `scripts/check_delta.sh`.
+# It takes no lock. A slice naming forge-browser boots real CEF hosts, and two
+# such slices on one machine can collide - CI's nextest job is where the
+# browser live tests belong; locally, run a browser slice alone. The recipe is
+# only the wrapper; the slice is `scripts/check_delta.sh`.
 #
-# Ends on `[OK] check-delta: ...`, `[ERROR] check-delta: <step> failed`, or
-# `[ERROR] check-delta: the gate lock was not acquired` when the lock itself
-# cannot be taken, `(held by pid N)` when another gate holds it past the wait
-# bound, as its last line.
+# Ends on `[OK] check-delta: ...` or `[ERROR] check-delta: <step> failed` as
+# its last line.
 #
 # Delta gate for one review round; the final head runs the full `just check`.
 [no-exit-message]
@@ -1301,7 +1303,7 @@ check-delta *packages:
     set -uo pipefail
 
     root="$(cd "$(dirname "{{justfile()}}")" && pwd)"
-    exec "$root/scripts/check_lock.py" run --label check-delta -- "$root/scripts/check_delta.sh" \
+    exec "$root/scripts/check_delta.sh" \
         "{{just_executable()}}" "{{justfile()}}" "{{packages}}" "check-delta"
 
 # Deliberately not a bare `gh run watch`. Piping it masks the exit code
