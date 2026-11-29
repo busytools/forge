@@ -93,10 +93,7 @@ fn the_local_test_all_exclusion_matches_the_cef_live_group() {
         .expect("the cef-live override is present");
     let justfile =
         std::fs::read_to_string(manifest.join("../../justfile")).expect("read the justfile");
-    let recipe = justfile
-        .split("\ntest-all:")
-        .nth(1)
-        .expect("the test-all recipe is present");
+    let recipe = justfile.split("\ntest-all:").nth(1).expect("the test-all recipe is present");
     // A recipe's body is the indented lines after its header; the next line at
     // column zero ends it.
     let body: String = recipe
