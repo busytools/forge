@@ -11039,24 +11039,35 @@ mod lead_charter_tests {
 
     /// The standard worker mission is the sentence every fresh install's
     /// lead copies into a worker's charter, so the gate rule rides there:
-    /// the worker runs the project's own targeted checks while iterating,
-    /// pushes, and CI is the full gate for the pull request. A
-    /// machine-wide full gate run from every worktree serialized a
-    /// five-worker fleet on one lock for hours, so the old instruction - a
-    /// full check/test command before handover - is pinned out rather than
-    /// left to be reworded back in.
+    /// the worker runs the project's own targeted checks while iterating
+    /// and CI is the full gate for the pull request; a project with no CI
+    /// runs its full local gate once before hand-over instead, and the
+    /// merge step names which gate green means. The old instruction - a
+    /// full check/test command before handover - and the deleted lock's
+    /// own word, "machine-wide", are pinned out so neither comes back.
     #[test]
     fn the_charter_sends_a_worker_to_targeted_checks_and_ci() {
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
-                "run the project's own targeted checks while iterating - never the whole \
-                 machine-wide gate, because CI is the full gate for the pull request"
+                "never the project's full local gate where the project has CI (CI is the full \
+                 gate), and that full local gate once before hand-over where the project has no CI"
             ),
-            "the worker mission names targeted checks and CI as the gate: {DEFAULT_LEAD_CHARTER}",
+            "the worker mission names targeted checks, CI as the gate and the no-CI \
+             exception: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "Merge** on green - CI where the project has CI, else that full local gate"
+            ),
+            "the merge step names which gate green means: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
             !DEFAULT_LEAD_CHARTER.contains("full check/test command"),
-            "the machine-wide full gate instruction must not come back",
+            "the full local gate instruction must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("machine-wide"),
+            "'machine-wide' names the deleted lock, not the rule",
         );
     }
 

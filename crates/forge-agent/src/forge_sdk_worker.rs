@@ -210,9 +210,10 @@ feedback. Both may carry a note, and the note reaches you with the answer.\n\
 \n\
 The review gate is not the worker's to run: do your own checks - the \
 project's own targeted ones, its formatter, its linter and the tests \
-covering your change, never a machine-wide full-suite gate - then push \
-and hand the PR over and stop. CI is the full gate for the pull \
-request. \
+covering your change - then push and hand the PR over and stop. Never \
+the project's full local gate where the project has CI: CI is the full \
+gate there. A project with no CI is the exception: run the full local \
+gate once before hand-over. \
 Do not spawn reviewers or run a review pass \
 over your own work; the lead runs the review gate, and a second one from \
 you is the same review bought twice. The lead reads every PR \
@@ -4420,10 +4421,10 @@ mod tests {
     /// reads this block, so the role is named where it matters; pinned
     /// with the hand-over stop and the SHA anchor, because the paragraph
     /// reads as "review your own work carefully" without them. The checks
-    /// it sends the worker to are the project's own targeted ones and CI
-    /// is the full gate for the pull request - a machine-wide full-suite
-    /// run from every worker's tree serialized a whole fleet on one lock,
-    /// so that instruction is pinned out as well as the new one pinned in.
+    /// it sends the worker to are the project's own targeted ones, CI is
+    /// the full gate where the project has one, and a project with no CI
+    /// runs its full local gate once - the deleted lock's word,
+    /// "machine-wide", is pinned out with the old instruction.
     #[test]
     fn the_conduct_block_carries_the_worker_review_gate_rule() {
         assert!(
@@ -4434,20 +4435,32 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "the project's own targeted ones, its formatter, its linter and the tests \
-                 covering your change, never a machine-wide full-suite gate - then push and \
-                 hand the PR over and stop"
+                 covering your change - then push and hand the PR over and stop"
             ),
             "the worker's own targeted checks and where its job ends are pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("CI is the full gate for the pull request"),
-            "CI as the pull request's gate is pinned",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "Never the project's full local gate where the project has CI: CI is the full \
+                 gate there"
+            ),
+            "the worker is kept off the full local gate where CI gates the PR",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A project with no CI is the exception: run the full local gate once before \
+                 hand-over"
+            ),
+            "the no-CI exception is stated",
         );
         assert!(
             !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("the project's tests and its check command"),
-            "the machine-wide full gate instruction must not come back",
+            "the old full-gate instruction must not come back",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("machine-wide"),
+            "'machine-wide' names the deleted lock, not the rule",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
