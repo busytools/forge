@@ -142,7 +142,7 @@ pub(crate) fn row_prompt_id(message: &Message) -> Option<&str> {
 /// **The read half of the row's own block.** A transcript records a fired
 /// prompt as its raw prose, so the row replayed from it cannot say which
 /// schedule produced the words. The dispatch wrote that pairing under the
-/// prompt's own id, which is the id the row names (see [`row_prompt_id`]), so
+/// prompt's own id, which is the id the row names (see `row_prompt_id`), so
 /// a read that serves the row puts the block back on it here - and the live
 /// frame carries the same field, filled from the same record. An id `names`
 /// does not carry leaves its row untouched, and only a user row takes a
