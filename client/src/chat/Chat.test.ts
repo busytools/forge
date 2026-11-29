@@ -1217,6 +1217,33 @@ describe('the chat column as it draws', () => {
     ).toHaveLength(0);
   });
 
+  it("stands the pin's row aside before a turn is taken apart", async () => {
+    // **The band between the last chat row and the composer.** A turn taller
+    // than the split is drawn as parts, and its report row is the last unit
+    // the fold makes: while that row is in the pin, the turn's own copy stands
+    // aside - and a part whose ONLY unit was that row draws nothing and still
+    // seats `.turn`'s 24px floor. The list has to be handed no such item: the
+    // band is exactly that floor, sitting at the foot for as long as a long
+    // turn is being written.
+    const server = stub();
+    draw({}, server);
+    server.answer([]);
+    server.send(appended(typed('run the batch')));
+    // A run of calls long enough to take the turn apart, and long enough that
+    // its last slice ends before the report row: the row gets a part alone.
+    for (let at = 0; at < 121; at += 1) server.send(appended(toolCall(`tu-${at}`, 'Bash')));
+    await painted();
+
+    expect(pinnedRow.of(PIN), 'precondition: the running row is pinned').not.toBeNull();
+    const items = [...document.querySelectorAll<HTMLElement>('.conv > .turn')];
+    expect(items.length, 'precondition: the turn is taken apart').toBeGreaterThan(1);
+    const empty = items.filter((item) => {
+      const turn = item.querySelector<HTMLElement>('[data-t]');
+      return turn !== null && turn.childElementCount === 0;
+    });
+    expect(empty, 'no item is seated with nothing to draw').toHaveLength(0);
+  });
+
   it('pins the row for a turn the seat says is running, not only one the frames built', () => {
     // A turn the client reached mid-flight has its row from a page, so `live`
     // is false there and the core's own answer is the only carrier - the state

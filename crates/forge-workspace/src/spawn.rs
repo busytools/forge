@@ -11037,6 +11037,41 @@ mod lead_charter_tests {
         );
     }
 
+    /// The standard worker mission is the sentence every fresh install's
+    /// lead copies into a worker's charter, so the gate rule rides there:
+    /// the worker runs the project's own targeted checks while iterating
+    /// and CI is the full gate for the pull request; a project with no CI
+    /// runs its full local gate once before hand-over instead, and the
+    /// merge step names which gate green means. The old instruction - a
+    /// full check/test command before handover - and the deleted lock's
+    /// own word, "machine-wide", are pinned out so neither comes back.
+    #[test]
+    fn the_charter_sends_a_worker_to_targeted_checks_and_ci() {
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "never the project's full local gate where the project has CI (CI is the full \
+                 gate), and run that full local gate once before hand-over where the project has \
+                 no CI"
+            ),
+            "the worker mission names targeted checks, CI as the gate and the no-CI \
+             exception: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "Merge** on green - CI where the project has CI, else that full local gate"
+            ),
+            "the merge step names which gate green means: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("full check/test command"),
+            "the full local gate instruction must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("machine-wide"),
+            "'machine-wide' names the deleted lock, not the rule",
+        );
+    }
+
     /// A plan, spec or design the lead writes for the USER's own review
     /// reaches them as a document, not as a path in chat. Pinned on the
     /// plan step, which is the moment the file is written - a lead reads
