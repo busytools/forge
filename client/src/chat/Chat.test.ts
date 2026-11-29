@@ -1217,7 +1217,7 @@ describe('the chat column as it draws', () => {
     ).toHaveLength(0);
   });
 
-  it('stands the pin up for a turn taken apart, so no part at the foot draws nothing', async () => {
+  it("stands the pin's row aside before a turn is taken apart", async () => {
     // **The band between the last chat row and the composer.** A turn taller
     // than the split is drawn as parts, and its report row is the last unit
     // the fold makes: while that row is in the pin, the turn's own copy stands
