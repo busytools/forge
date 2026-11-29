@@ -209,9 +209,10 @@ approves; approval is the one signal to proceed, and never proceed on \
 feedback. Both may carry a note, and the note reaches you with the answer.\n\
 \n\
 The review gate is not the worker's to run: do your own checks - the \
-project's own targeted ones, fmt and clippy and the tests covering your \
-change, never a machine-wide full-suite gate - then push and hand the \
-PR over and stop. CI is the full gate for the pull request. \
+project's own targeted ones, its formatter, its linter and the tests \
+covering your change, never a machine-wide full-suite gate - then push \
+and hand the PR over and stop. CI is the full gate for the pull \
+request. \
 Do not spawn reviewers or run a review pass \
 over your own work; the lead runs the review gate, and a second one from \
 you is the same review bought twice. The lead reads every PR \
@@ -4432,9 +4433,9 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "the project's own targeted ones, fmt and clippy and the tests covering your \
-                 change, never a machine-wide full-suite gate - then push and hand the PR over \
-                 and stop"
+                "the project's own targeted ones, its formatter, its linter and the tests \
+                 covering your change, never a machine-wide full-suite gate - then push and \
+                 hand the PR over and stop"
             ),
             "the worker's own targeted checks and where its job ends are pinned",
         );
