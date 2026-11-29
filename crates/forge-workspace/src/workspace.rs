@@ -5231,6 +5231,7 @@ impl Workspace {
                 Err(error) => tracing::warn!(
                     target: "forge_workspace::workspace",
                     event_name = "policy_notes_unavailable_at_spawn",
+                    project = slot.project(),
                     %error,
                     "a lead's policy notes could not be read; spawning without them",
                 ),

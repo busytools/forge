@@ -2327,6 +2327,26 @@ mod prod_facade_tests {
     }
 
     /// **A vanished workspace and an unresolvable caller are errors, not
+    /// empty policy sets.** Every sibling read answers `UnknownCallerProject`;
+    /// the read used to answer `Vec::new()`, which reads as "this project
+    /// has no policy".
+    #[test]
+    fn policy_notes_refuses_a_vanished_workspace_and_an_unresolvable_caller() {
+        let (ws, facade, lead, _worker) = fixture();
+        assert_eq!(
+            facade.policy_notes(&SessionSlot::lead("OtherOrg", "otherproj")),
+            Err(TasksError::UnknownCallerProject),
+            "an unresolvable caller is not an empty policy set",
+        );
+        drop(ws);
+        assert_eq!(
+            facade.policy_notes(&lead),
+            Err(TasksError::UnknownCallerProject),
+            "a vanished workspace is not an empty policy set",
+        );
+    }
+
+    /// **A vanished workspace and an unresolvable caller are errors, not
     /// empty boards.** Every sibling verb answers `UnknownCallerProject`;
     /// the list used to answer an empty list, which reads as a healthy board
     /// with no rows.
