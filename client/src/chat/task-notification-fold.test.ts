@@ -201,6 +201,22 @@ describe('a foreground call ending with its task notification', () => {
     expect(callsOf(units).map((row) => row.leaf.title)).toEqual(['First probe', 'Second probe']);
   });
 
+  it('suppresses a repeated id that names the first call, not the newest', () => {
+    // The ending names the earlier of two calls sharing an id, while the
+    // later same-id row is the run's newest. A findLast on the id alone
+    // answers with the newer row, whose title differs, and draws the notice
+    // again even though the first row already says the words.
+    const units = fold([
+      calls([
+        { id: 't1', description: 'First probe' },
+        { id: 't1', description: 'Second probe' },
+      ]),
+      notified('t1', 'First probe'),
+    ]);
+    expect(noticesOf(units)).toEqual([]);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual(['First probe', 'Second probe']);
+  });
+
   it('keeps a repeated id ending whose summary matches no call title', () => {
     const units = fold([
       calls([
