@@ -74,3 +74,57 @@ fn host_booting_test_binaries_join_the_cef_live_group() {
         );
     }
 }
+
+/// **The local exclusion is a second copy of this list, and drift is silent.**
+/// `test-all` skips the host-booting binaries with its own `-E` filter, so two
+/// local runs can go at once without booting hosts into each other (the
+/// machine-wide lock is gone). A binary that joins the nextest group but not
+/// the justfile's filter boots locally beside another run, which is the exact
+/// collision the exclusion exists to prevent; comparing the two lists here
+/// makes that drift fail a test rather than a gate.
+#[test]
+fn the_local_test_all_exclusion_matches_the_cef_live_group() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config = std::fs::read_to_string(manifest.join("../../.config/nextest.toml"))
+        .expect("read the nextest config");
+    let group = config
+        .split("[[profile.default.overrides]]")
+        .find(|block| block.contains("test-group = 'cef-live'"))
+        .expect("the cef-live override is present");
+    let justfile =
+        std::fs::read_to_string(manifest.join("../../justfile")).expect("read the justfile");
+    let recipe = justfile.split("\ntest-all:").nth(1).expect("the test-all recipe is present");
+    // A recipe's body is the indented lines after its header; the next line at
+    // column zero ends it.
+    let body: String = recipe
+        .lines()
+        .take_while(|line| line.trim().is_empty() || line.starts_with(char::is_whitespace))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let binaries = |text: &str| -> Vec<String> {
+        let mut names = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("binary(") {
+            rest = &rest[at + "binary(".len()..];
+            let Some(end) = rest.find(')') else { break };
+            names.push(rest[..end].to_owned());
+            rest = &rest[end..];
+        }
+        names.sort();
+        names
+    };
+
+    let grouped = binaries(group);
+    let excluded = binaries(&body);
+    assert!(
+        !excluded.is_empty(),
+        "test-all must carry the -E exclusion; the scan found none in its body: {body}"
+    );
+    assert_eq!(
+        excluded, grouped,
+        "test-all's local exclusion and the cef-live group must name the same \
+         binaries: one in a list but not the other either boots a host locally \
+         beside another run, or never runs in the group it needs"
+    );
+}
