@@ -355,6 +355,12 @@ pub struct AgentWire {
     /// somewhere other than its project's directory: the fact the row's
     /// where cell says. `None` for a seat in its project's own tree.
     pub tree: Option<String>,
+    /// The engine the seat's last launch resolved - `default` for the CLI,
+    /// `forge` for the certified port - and `None` while the seat holds no
+    /// launch record. The rail marks a row running a non-default engine from
+    /// this value and nothing else; absence reads as no chip, which is the
+    /// row the client drew before the field existed.
+    pub engine: Option<forge_workspace::Engine>,
     /// The same tree's STATE - branch, changed count, gate - `None` for a
     /// seat forge holds no directory for.
     ///
@@ -380,6 +386,7 @@ impl From<&AgentRow> for AgentWire {
             failed_turn: row.failed_turn,
             died: row.died,
             tree: row.tree.clone(),
+            engine: row.engine,
             work: None,
         }
     }
@@ -6260,6 +6267,47 @@ mod tests {
         assert_eq!(row["lifecycle"], serde_json::json!("Restarting"), "the state the row draws");
         assert_eq!(row["heal_attempt"], serde_json::json!(1), "the attempt it names");
         assert_eq!(row["heal_attempts"], serde_json::json!(3), "the cap the row's 'of 3' reads");
+    }
+
+    /// A seat's resolved engine crosses the home on its row, which is what
+    /// the rail's chip is drawn from. Catches a wire that spells `AgentRow`'s
+    /// fields out and drops this one: the row would draw no chip on a seat
+    /// that runs the port, with nothing saying why.
+    #[tokio::test]
+    async fn a_home_agents_row_carries_its_engine() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let lead = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        fleet
+            .workspace()
+            .domain_session_for(&lead)
+            .expect("the started lead holds a session")
+            .lock()
+            .configured_engine = Some(forge_workspace::Engine::Forge);
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+
+        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let row = encoded["agents"]
+            .as_array()
+            .expect("agents is a list")
+            .iter()
+            .find(|row| row["slot"]["label"] == "lead")
+            .expect("the started project's lead is a row");
+
+        assert_eq!(
+            row["engine"],
+            serde_json::json!("forge"),
+            "the row states the engine its launch resolved: {row}"
+        );
     }
 
     /// **The home carries the fleet glance and the board carries the board**

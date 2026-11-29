@@ -6107,6 +6107,15 @@ impl Workspace {
         self.domain_session_for(key).is_some_and(|d| d.lock().conn.is_some())
     }
 
+    /// The engine the seat's last launch resolved: `default` for the `claude`
+    /// CLI, `forge` for the certified port, and `None` while the seat holds no
+    /// launch record. **The seat's own launch, never the project's configured
+    /// engine**: a seat nothing has started has no engine to name, and a view
+    /// that guessed from the config would mark a row that is not running one.
+    pub fn configured_engine(&self, key: &SessionSlot) -> Option<forge_agent::client::Engine> {
+        self.domain_session_for(key).and_then(|domain| domain.lock().configured_engine)
+    }
+
     /// Apply a `/dictate` override edit to the session's `DomainSession`
     /// and echo the full set back. An unknown session is refused the same
     /// way the per-session commands are: there is nothing to edit.

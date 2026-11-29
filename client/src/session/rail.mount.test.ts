@@ -122,6 +122,73 @@ describe('the rail on a failed project row', () => {
   });
 });
 
+/**
+ * The fixture's lead and one worker, each on the engine given.
+ *
+ * `engine` is the value the seat's last launch resolved, which the server
+ * carries on the agent row; `null` is a seat holding no launch record.
+ */
+function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire {
+  const template = homeWire.agents[0];
+  if (template === undefined) throw new Error('the fixture holds no agent');
+  const seat = (slot: SessionSlot, label: string, engine: AgentRow['engine']): AgentRow => ({
+    ...template,
+    slot,
+    label,
+    lifecycle: 'Idle',
+    pending: null,
+    died: false,
+    failed_turn: null,
+    engine,
+  });
+  return { ...homeWire, agents: [seat(LEAD, 'lead', lead), seat(WORKER, 'w1', worker)] };
+}
+
+/** The engine chips the rail drew, as their visible words. */
+function chips(): { text: string; title: string | null }[] {
+  return [...document.querySelectorAll<HTMLElement>('.rail .eng')].map((chip) => ({
+    text: chip.textContent?.trim() ?? '',
+    title: chip.getAttribute('title'),
+  }));
+}
+
+describe('the rail on a seat running the forge engine', () => {
+  it('marks the lead and the worker with the engine word', () => {
+    app = mount(Rail, {
+      target: document.body,
+      props: {
+        home: engines('forge', 'forge'),
+        current: ELSEWHERE,
+        now: NOW,
+        connection: recording(),
+      },
+    });
+    flushSync();
+
+    expect(chips(), 'the chip does not carry the engine word itself').toEqual([
+      { text: 'forge', title: 'the forge engine' },
+      { text: 'forge', title: 'the forge engine' },
+    ]);
+  });
+
+  /** The default engine is the row exactly as it draws today, and a seat
+   *  holding no launch record is not guessed at from its project. */
+  it('draws nothing on default rows or on a seat with no engine', () => {
+    app = mount(Rail, {
+      target: document.body,
+      props: {
+        home: engines('default', null),
+        current: ELSEWHERE,
+        now: NOW,
+        connection: recording(),
+      },
+    });
+    flushSync();
+
+    expect(chips(), 'a default row or an unlaunched seat drew a chip').toEqual([]);
+  });
+});
+
 /** A wait at a second, as the wire carries it. */
 const at = (secs: number) => ({ secs_since_epoch: secs, nanos_since_epoch: 0 });
 

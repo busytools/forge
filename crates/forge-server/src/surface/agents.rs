@@ -54,6 +54,12 @@ pub struct AgentRow {
     /// in its project's tree, and for one this cannot place - so a row
     /// drawn with one can name the tree beside its project's siblings.
     pub tree: Option<String>,
+    /// The engine the seat's last launch resolved, from the same record the
+    /// session header states it from: `default` or `forge`, and `None` while
+    /// the seat holds no launch record. **Never the project's configured
+    /// engine** - the rail draws its chip from this value alone, so a seat
+    /// nothing has started cannot read as running one.
+    pub engine: Option<forge_workspace::Engine>,
 }
 
 /// `path` with the home directory written as `~`, the way a project's
@@ -178,6 +184,7 @@ fn row_for(
             .or_else(|| workspace.spawn_failure(&slot))
             .or_else(|| workspace.death_reason(&slot)),
         tree: workspace.worker_tree_for_session(&slot).map(|root| short_path(&root)),
+        engine: workspace.configured_engine(&slot),
         lifecycle,
         label,
         slot,
@@ -279,6 +286,58 @@ mod tests {
         assert_eq!(rows[1].label, "probe-a", "then each worker under its own label");
         assert_eq!(rows[1].slot, SessionSlot::worker("TestOrg", "forge", "probe-a"));
         assert_eq!(agents.all().len(), 2, "all() carries every row for_project answers");
+    }
+
+    /// **The row carries the engine its own launch resolved**, the same
+    /// value the session header states - and never the project's configured
+    /// engine. A seat nothing has launched on names none, so the rail draws
+    /// no chip for it however the project is configured.
+    #[test]
+    fn a_seat_row_carries_the_engine_its_own_launch_resolved() {
+        use forge_workspace::Engine;
+
+        let (workspace, dir) = crate::surface::testing::workspace();
+        let root = dir.path().join("engine-proj");
+        std::fs::create_dir_all(&root).expect("the project's tree");
+        workspace.seed_test_project_with_engine(
+            "engine-proj",
+            &root.to_string_lossy(),
+            Engine::Forge,
+        );
+        let surface = ViewSurface::new(Arc::clone(&workspace));
+        let project =
+            surface.roster().project_named("engine-proj").expect("seeded project").key.clone();
+        let lead = SessionSlot::lead("TestOrg", "engine-proj");
+        let cli = SessionSlot::worker("TestOrg", "engine-proj", "cli-hand");
+        let unlaunched = SessionSlot::worker("TestOrg", "engine-proj", "never-ran");
+
+        workspace.register_domain_session(lead.clone(), None).lock().configured_engine =
+            Some(Engine::Forge);
+        workspace.seed_test_worker_row(&project, "cli-hand");
+        workspace.register_domain_session(cli.clone(), None).lock().configured_engine =
+            Some(Engine::Default);
+        workspace.seed_test_worker_row(&project, "never-ran");
+
+        let agents = surface.agents();
+        let rows = agents.for_project(&project);
+        let engine_of = |slot: &SessionSlot| {
+            rows.iter()
+                .find(|row| &row.slot == slot)
+                .unwrap_or_else(|| panic!("no row for {}", slot.display()))
+                .engine
+        };
+
+        assert_eq!(engine_of(&lead), Some(Engine::Forge), "the lead runs the port it launched on");
+        assert_eq!(
+            engine_of(&cli),
+            Some(Engine::Default),
+            "a row states its own launch's engine, not its project's",
+        );
+        assert_eq!(
+            engine_of(&unlaunched),
+            None,
+            "a seat nothing has launched on names no engine, though its project configures forge",
+        );
     }
 
     /// A project nobody has started is drawn by the home as a dormant row

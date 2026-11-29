@@ -36,7 +36,7 @@ import type {
   WireTime,
   WorkState,
 } from '../wire/home';
-import type { DictateFailure, DictateModelState, SessionSlot } from '../wire/types';
+import type { DictateFailure, DictateModelState, EngineName, SessionSlot } from '../wire/types';
 
 /** How loud a band card is. */
 export type Tone = 'ready' | 'warn' | 'bad' | 'off';
@@ -121,6 +121,13 @@ export interface Row {
    * session that failed to spawn.
    */
   failedTurn: WireTime | null;
+  /**
+   * The engine the seat's last launch resolved, or `null` while the seat
+   * holds no launch record. The rail marks a row running a non-default
+   * engine and draws nothing otherwise, so a default seat reads exactly as
+   * it did before the mark existed.
+   */
+  engine: EngineName | null;
 }
 
 /** One project's rows: the lead, and its workers under it. */
@@ -1056,6 +1063,7 @@ function rowOf(
         : null,
     lastActivity: agent.last_activity,
     failedTurn: agent.failed_turn,
+    engine: agent.engine,
   };
 }
 
@@ -1096,6 +1104,7 @@ function dormantRow(wire: ProjectWire, lastRan: WireTime | null, waits: Attentio
     heal: null,
     lastActivity: lastRan,
     failedTurn: null,
+    engine: null,
   };
 }
 

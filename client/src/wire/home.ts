@@ -20,6 +20,7 @@ import {
   narrow,
   type DictateFailure,
   type DictateModelState,
+  type EngineName,
   type SessionSlot,
 } from './types';
 
@@ -507,6 +508,14 @@ export interface AgentRow {
    * parked) from one that should be started again.
    */
   died: boolean;
+  /**
+   * The engine the seat's last launch resolved: `default` for the `claude`
+   * CLI, `forge` for the certified port, and `null` while the seat holds no
+   * launch record - nothing has started it, or a failed launch left none.
+   * **Never the project's configured engine**: the row states what actually
+   * runs on the seat, and the rail draws its chip only from this.
+   */
+  engine: EngineName | null;
   /**
    * The seat's own tree, home-shortened ("~/Projects/nazar"), when the
    * worker runs somewhere other than its project's directory - a worker a
@@ -1138,6 +1147,17 @@ function waitingFrom(raw: unknown): WaitingWire | null {
 }
 
 /**
+ * The engine a row states, narrowed where it enters.
+ *
+ * Unstated - a server that predates the field - and a word this client is
+ * older than both read as no engine, which draws no chip: the same row a
+ * seat holding no launch record gets, and never a guess.
+ */
+function engineFrom(engine: unknown): EngineName | null {
+  return engine === 'default' || engine === 'forge' ? engine : null;
+}
+
+/**
  * The snapshot as the types above describe it, with a value outside the
  * shipped set turned into a known one.
  *
@@ -1182,6 +1202,9 @@ export function homeFrom(data: HomeWire): HomeWire {
       // Same shape: a server that never states the death must read as no
       // death, not as one nobody has been shown.
       died: agent.died === true,
+      // Unstated reads as no engine, which draws no chip - the row a seat
+      // with no launch record already gets.
+      engine: engineFrom(agent.engine),
       // And the tree: unstated or blank reads as no tree, never as a name.
       tree: typeof agent.tree === 'string' && agent.tree !== '' ? agent.tree : null,
       // The gate inside the seat's tree, which is the one member of it that is

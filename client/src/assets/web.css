@@ -1848,6 +1848,15 @@ details.gfold[open] > summary .arw { color: var(--accent); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pr .org { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim);
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The engine a seat runs, marked only when it is NOT the default: a small tag
+   after the name on the project's row and on the worker's. Its text is the
+   engine's own word and its title names the engine, so the state never rests
+   on colour alone; a default row, and a seat holding no launch record, draw
+   nothing at all. */
+.rail .eng { font-family: var(--mono); font-size: 11px; line-height: 1.4;
+  letter-spacing: .02em; padding: 0 5px; border-radius: 5px; flex: none;
+  color: var(--violet); border: 1px solid rgba(183,154,224,.45);
+  background: rgba(183,154,224,.12); }
 .pr .age { margin-left: auto; font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); }
 .pr .x, .wk .x { margin-left: auto; flex: none; color: var(--muted);
   background: none; border: 0; display: flex; align-items: center;

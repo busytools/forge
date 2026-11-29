@@ -327,6 +327,7 @@ function agent(
     reason: null,
     failed_turn: failedTurn,
     died,
+    engine: null,
     tree: null,
     work,
   };
@@ -380,6 +381,7 @@ const LEAD_ROW: Row = {
   heal: null,
   lastActivity: null,
   failedTurn: null,
+  engine: null,
 };
 
 /**

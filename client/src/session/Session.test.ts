@@ -229,6 +229,7 @@ describe('the session shell as it draws', () => {
       reason: null,
       failed_turn: null,
       died: false,
+      engine: null,
       tree: null,
       work: null,
       ...over,
