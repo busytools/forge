@@ -185,6 +185,50 @@ describe('a foreground call ending with its task notification', () => {
     ]);
   });
 
+  it('suppresses a repeated id that names the second call, not the first', () => {
+    // An engine can repeat a tool_use id. The ending carries the second
+    // call's title, and that call's own row is in the run, so the notice is
+    // the same words twice. A find on the id alone answers with the first
+    // row, whose title differs, and draws the notice again.
+    const units = fold([
+      calls([
+        { id: 't1', description: 'First probe' },
+        { id: 't1', description: 'Second probe' },
+      ]),
+      notified('t1', 'Second probe'),
+    ]);
+    expect(noticesOf(units)).toEqual([]);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual(['First probe', 'Second probe']);
+  });
+
+  it('suppresses a repeated id that names the first call, not the newest', () => {
+    // The ending names the earlier of two calls sharing an id, while the
+    // later same-id row is the run's newest. A findLast on the id alone
+    // answers with the newer row, whose title differs, and draws the notice
+    // again even though the first row already says the words.
+    const units = fold([
+      calls([
+        { id: 't1', description: 'First probe' },
+        { id: 't1', description: 'Second probe' },
+      ]),
+      notified('t1', 'First probe'),
+    ]);
+    expect(noticesOf(units)).toEqual([]);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual(['First probe', 'Second probe']);
+  });
+
+  it('keeps a repeated id ending whose summary matches no call title', () => {
+    const units = fold([
+      calls([
+        { id: 't1', description: 'First probe' },
+        { id: 't1', description: 'Second probe' },
+      ]),
+      notified('t1', 'Something neither row says'),
+    ]);
+    expect(noticesOf(units)).toEqual(['Something neither row says']);
+    expect(callsOf(units).map((row) => row.leaf.title)).toEqual(['First probe', 'Second probe']);
+  });
+
   it('keeps a quick call at one row, with no task frames at all', () => {
     const units = fold([call('t1', 'Quick probe', 'echo quick'), answered('t1')]);
     const calls = callsOf(units);
