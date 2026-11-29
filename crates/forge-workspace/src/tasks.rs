@@ -250,6 +250,42 @@ pub(crate) fn parked_on_user(task: &Task) -> bool {
     wait.kind == Some(WaitingKind::User)
 }
 
+/// Whether `task`'s wait chain ends at a wait on the user. A dependency
+/// wait is followed through `waiting.on` to the row it names, however
+/// deep, and the chain ends on the user when one of its rows is a wait on
+/// the user - parked or not, because a deferral is still the user's to
+/// answer. A row that is not waiting ends the chain without one, and so
+/// does a cycle, a missing row, or a wait of another kind.
+///
+/// The drive's blocked-on-lead claim and the chase's dependency rung both
+/// read this: an agent is never sent to end something only the person can
+/// end, and the claim's chain is the whole reason.
+pub(crate) fn chain_waits_on_user<'a>(
+    task: &'a Task,
+    find: impl Fn(&TaskId) -> Option<&'a Task>,
+) -> bool {
+    let mut seen: Vec<&TaskId> = Vec::new();
+    let mut current = task;
+    loop {
+        if current.status != TaskStatus::Waiting {
+            return false;
+        }
+        if parked_on_user(current) {
+            return true;
+        }
+        if seen.contains(&&current.id) {
+            return false;
+        }
+        seen.push(&current.id);
+        let Some(wait) = current.waiting_on.as_ref() else { return false };
+        if wait.kind != Some(WaitingKind::Dependency) {
+            return false;
+        }
+        let Some(next) = wait.on.as_ref().and_then(&find) else { return false };
+        current = next;
+    }
+}
+
 /// The words a refusal names a wait by: its kind, and the row it waits on
 /// when the wait names one.
 fn wait_words(wait: Option<&Waiting>) -> String {

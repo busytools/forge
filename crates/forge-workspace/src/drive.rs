@@ -187,6 +187,12 @@ impl Workspace {
                 && let Some(blocker) = tasks.iter().find(|blocker| blocker.id == *blocker_id)
                 && blocker.owner.as_ref() == Some(lead)
                 && !blocker.status.is_terminal()
+                // A chain that ends on the user is not the lead's to end:
+                // the blocker is a question, or waits on one, and the
+                // answer is the person's to give.
+                && !crate::tasks::chain_waits_on_user(blocker, |id| {
+                    tasks.iter().find(|candidate| candidate.id == *id)
+                })
             {
                 claims.blocked_on_lead.push((task.subject.clone(), blocker.subject.clone()));
             }
@@ -805,6 +811,130 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0);
         assert!(deliver.seen.lock().is_empty(), "no nudge for a wait on the user");
+    }
+
+    /// A row waiting on the user, held by the lead: `parked` is the lead's
+    /// own deferral of the ask.
+    fn waiting_on_user(ws: &Workspace, id: &str, parked: bool) {
+        let mut row = task(id, TaskStatus::Waiting, Some(lead()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            on: None,
+            verification: false,
+            parked,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+    }
+
+    /// A row waiting on another row, `on`.
+    fn waiting_on_row(ws: &Workspace, id: &str, owner: Option<SessionSlot>, on: &str) {
+        let mut row = task(id, TaskStatus::Waiting, owner);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: Some(TaskId::from(on)),
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+    }
+
+    /// **A dependency wait onto a wait on the user is not a cause either.**
+    /// The drive reads the blocker as the lead's to end, but a question the
+    /// user has not answered is not the lead's to end - so the project stays
+    /// quiet.
+    #[test]
+    fn a_dependency_wait_on_a_user_wait_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        waiting_on_user(&ws, "t-user", false);
+        waiting_on_row(&ws, "t-dep", None, "t-user");
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "the lead cannot answer the user's question");
+    }
+
+    /// The same when the lead has parked the user wait by design: a
+    /// deferral is still the user's to answer, never the lead's.
+    #[test]
+    fn a_dependency_wait_on_a_parked_user_wait_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        waiting_on_user(&ws, "t-user", true);
+        waiting_on_row(&ws, "t-dep", None, "t-user");
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "a parked ask is still the user's");
+    }
+
+    /// **The chain is walked to its end.** A row waiting on a row that
+    /// waits on the user is the same claim one step out: no link in it is
+    /// the lead's to end.
+    #[test]
+    fn a_two_deep_dependency_chain_onto_a_user_wait_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        waiting_on_user(&ws, "t-user", false);
+        waiting_on_row(&ws, "t-mid", Some(lead()), "t-user");
+        waiting_on_row(&ws, "t-dep", None, "t-mid");
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
+    }
+
+    /// A user wait under an open epic, with the epic held by a live worker:
+    /// the rollup does not turn the person's question into the lead's work.
+    #[test]
+    fn a_user_wait_under_an_open_epic_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let epic = task(
+            "t-epic",
+            TaskStatus::InProgress,
+            Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")),
+        );
+        ws.seed_test_task(epic);
+        let mut child = task("t-user", TaskStatus::Waiting, Some(lead()));
+        child.parent = Some(TaskId::from("t-epic"));
+        child.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(child);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "an epic's rollup is not a claim on the lead");
     }
 
     #[test]

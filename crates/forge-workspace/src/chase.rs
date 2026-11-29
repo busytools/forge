@@ -397,6 +397,12 @@ pub(crate) fn crossings(
             && let Some(blocker_id) = wait.and_then(|wait| wait.on.as_ref())
             && let Some(blocker) = rows.iter().find(|held| held.task.id == *blocker_id)
             && !blocker.task.status.is_terminal()
+            // A chain that ends on the user is not the blocker owner's to
+            // end: the blocker is a question, or waits on one, and the
+            // answer is the person's to give.
+            && !crate::tasks::chain_waits_on_user(&blocker.task, |id| {
+                rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
+            })
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
         {
             out.push(Crossing {
@@ -2073,6 +2079,93 @@ mod tests {
             "no rung is logged for a wait on the user: {:?}",
             ws.chases_for_project(PROJECT),
         );
+    }
+
+    /// A row waiting on the user, held by the lead: `parked` is the lead's
+    /// own deferral of the ask.
+    fn user_wait_for_lead(ws: &Workspace, id: &str, parked: bool) {
+        let mut row = task(id, TaskStatus::Waiting);
+        row.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("which shape".to_owned()),
+            on: None,
+            verification: false,
+            parked,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        row.updated_at = epoch(0);
+        ws.seed_test_task(row);
+    }
+
+    /// A row waiting on another row, `on`.
+    fn dependency_wait_on(ws: &Workspace, id: &str, owner: Option<SessionSlot>, on: &str) {
+        let mut row = task(id, TaskStatus::Waiting);
+        row.owner = owner;
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: Some(TaskId::from(on)),
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        row.updated_at = epoch(0);
+        ws.seed_test_task(row);
+    }
+
+    /// **A dependency wait onto a wait on the user is never chased.** The
+    /// chase goes to the blocker's owner to end it, but the blocker is a
+    /// question the user has not answered - the chain ends on the user,
+    /// parked or not.
+    #[test]
+    fn a_dependency_wait_on_a_user_wait_is_never_chased() {
+        for parked in [false, true] {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _lead_rx = live_lead(&ws);
+            user_wait_for_lead(&ws, "t-user", parked);
+            dependency_wait_on(&ws, "t-dep", None, "t-user");
+            let deliver = Recording::default();
+
+            assert_eq!(
+                sweep(&ws, &deliver, WINDOW + 1),
+                0,
+                "parked={parked}: {:?}",
+                deliver.seen.lock(),
+            );
+            assert!(
+                deliver.seen.lock().is_empty(),
+                "no agent is asked to end the user's wait (parked={parked})",
+            );
+        }
+    }
+
+    /// **The chain is walked to its end.** A row waiting on a row that
+    /// waits on the user is the same claim one step out, so neither link
+    /// draws a chase.
+    #[test]
+    fn a_two_deep_dependency_chain_onto_a_user_wait_is_never_chased() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        user_wait_for_lead(&ws, "t-user", false);
+        dependency_wait_on(&ws, "t-mid", Some(SessionSlot::lead("TestOrg", PROJECT)), "t-user");
+        dependency_wait_on(&ws, "t-dep", None, "t-mid");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
     }
 
     /// The estimate crossing asks the owner once, ever - a later sweep
