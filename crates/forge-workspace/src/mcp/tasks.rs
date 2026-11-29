@@ -2229,6 +2229,10 @@ mod tests {
         ] {
             assert!(desc.contains(clause), "the list description owes {clause:?}: {desc}");
         }
+        assert!(
+            !desc.contains("could not read its stored tasks"),
+            "the unread board is an error now, not an empty-result cause: {desc}",
+        );
     }
 
     /// The description is the site a caller reads at the moment it picks

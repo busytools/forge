@@ -2368,6 +2368,16 @@ fix the parser, then the client row.";
             parse_judgment(&heavy),
         );
 
+        // **The indent counts too.** 2,490 and 2,499 characters on two lines
+        // are 4,997 with the label and breaks; the four spaces before the
+        // second line take it past the ceiling.
+        let indented = format!("{}\n{}", "a".repeat(2_490), "b".repeat(2_499));
+        assert!(
+            cut_in(&parse_judgment(&indented)),
+            "the second line's indent counts: {:?}",
+            parse_judgment(&indented),
+        );
+
         // **Characters, not bytes.** 4,993 CJK characters are 14,979 bytes;
         // a byte cap would cut this note well below its rendered length.
         let wide = "漢".repeat(JUDGMENT_CAP - 8);
@@ -3050,7 +3060,8 @@ fix the parser, then the client row.";
         // queries.** A workers bullet deferred to the query contradicts the
         // contract and the study's live-children line.
         assert!(
-            !flat.contains("`agents__list` rather than printing them"),
+            !flat.contains("`agents__list` rather than printing them")
+                && !flat.contains("successor queries the rest"),
             "the workers bullet defers to a query the note is meant to carry",
         );
         // **The skill's cap and the code's cap are one number.** The asset is
