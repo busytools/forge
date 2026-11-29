@@ -197,6 +197,16 @@
   .phone .settings-setting.edit .toggle, .phone .settings-setting.edit .list-x,
   .phone .settings-setting.edit .list-add { min-height: 44px; }
   .phone .settings-chips { justify-content: flex-start; }
+  /* A thumb, not a cursor: the client gives every button, input, select,
+     textarea and disclosure summary 44px at the phone breakpoint and under
+     `pointer: coarse` (web.css). The phone frame mirrors it, so the card
+     doors and the save bar's buttons are as reachable as the editor's
+     controls. */
+  .phone button, .phone input, .phone select, .phone textarea,
+  .phone details > summary { min-height: 44px; }
+
+  /* ---------- the projects pane: the engine rows ---------- */
+  .projects-demo { margin-top: 44px; }
 
   /* ---------- the editor ---------- */
   .editor-demo { margin-top: 44px; }
@@ -363,6 +373,189 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <div class="projects-demo">
+    <header class="top pagetop">
+      <span class="brand">
+        <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+        <span class="word">forge</span>
+      </span>
+      <span class="title">
+        <span class="t">settings</span>
+        <span class="s">the effective config, as loaded</span>
+      </span>
+      <span class="settings-meta">
+        <span class="versions">
+          <span class="build"><span class="k">server</span> <b>v1.1.34</b></span> &middot;
+          <span class="build"><span class="k">socket</span> <b>v25</b></span> &middot;
+          <span class="build"><span class="k">claude</span> <b>v2.1.280</b></span>
+        </span>
+        <span class="totals"><span class="n">270</span> keys &middot;
+          <span class="n">13</span> areas &middot;
+          <code>~/.claude/forge/forge.toml</code></span>
+      </span>
+      <a class="back" href="#">&larr; home</a>
+      <button class="settings-mode">edit</button>
+    </header>
+
+    <div class="settings-split">
+      <nav class="settings-rail" aria-label="config areas">
+        <button class="settings-rail-item"><span class="settings-rail-name">accounts</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">31</span></button>
+        <button class="settings-rail-item on" aria-pressed="true"><span class="settings-rail-name">projects</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">166</span></button>
+        <button class="settings-rail-item"><span class="settings-rail-name">connectors</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="restart"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="not_read_yet"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">19</span></button>
+        <button class="settings-rail-item"><span class="settings-rail-name">server</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="restart"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">14</span></button>
+      </nav>
+      <section class="settings-pane">
+        <header class="settings-pane-head">
+          <h2 class="t">projects</h2>
+          <span class="settings-pane-note">orgs, their projects, and every org and project setting - an engine set to forge runs the certified claude-headless binary, which must be installed on this machine's PATH</span>
+          <span class="settings-pane-summary">166 keys / 15 projects</span>
+        </header>
+        <div class="settings-pane-body">
+          <div class="settings-card" role="group" aria-labelledby="card-projects-acme">
+            <header class="settings-card-head">
+              <h3 id="card-projects-acme">Acme.Corp</h3>
+              <span class="settings-card-count">5 keys</span>
+              <span class="settings-card-grow"></span>
+            </header>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">Acme.Corp</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.accounts">accounts</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value"><span class="settings-chips"><code>Subspace</code></span></span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.fallback_accounts">fallback_accounts</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value settings-dim">none</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.browser_profile">browser_profile</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">forge</span></div>
+          </div>
+
+          <div class="settings-card" role="group" aria-labelledby="card-projects-api">
+            <header class="settings-card-head">
+              <h3 id="card-projects-api">Acme.Corp / api.v2</h3>
+              <span class="settings-card-count">9 keys</span>
+              <span class="settings-card-grow"></span>
+            </header>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">api.v2</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.path">path</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">~/Projects/api</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.model">model</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">claude-opus-5-5</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.permission_mode">permission_mode</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.connector">connector</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">not set</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.max_workers">max_workers</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">2</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.document_roots">document_roots</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value settings-dim">none</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.browser_profile">browser_profile</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value settings-dim">not set &middot; inherits forge</span></div>
+          </div>
+
+          <div class="settings-card" role="group" aria-labelledby="card-projects-web">
+            <header class="settings-card-head">
+              <h3 id="card-projects-web">Acme.Corp / web</h3>
+              <span class="settings-card-count">9 keys</span>
+              <span class="settings-card-grow"></span>
+            </header>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">web</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.path">path</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">~/Projects/web</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.model">model</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">claude-opus-5-5</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.permission_mode">permission_mode</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.connector">connector</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">not set</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.max_workers">max_workers</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">2</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.document_roots">document_roots</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value settings-dim">none</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.browser_profile">browser_profile</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.web.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+          </div>
+
+          <div class="settings-card" role="group" aria-labelledby="card-projects-studio">
+            <header class="settings-card-head">
+              <h3 id="card-projects-studio">Studio</h3>
+              <span class="settings-card-count">5 keys</span>
+              <span class="settings-card-grow"></span>
+            </header>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">Studio</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.accounts">accounts</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value"><span class="settings-chips"><code>Subspace</code></span></span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.fallback_accounts">fallback_accounts</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value settings-dim">none</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.browser_profile">browser_profile</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value settings-dim">not set &middot; inherits default</span></div>
+          </div>
+
+          <div class="settings-card" role="group" aria-labelledby="card-projects-docs">
+            <header class="settings-card-head">
+              <h3 id="card-projects-docs">Studio / docs</h3>
+              <span class="settings-card-count">9 keys</span>
+              <span class="settings-card-grow"></span>
+            </header>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">docs</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.path">path</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">~/Projects/docs</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.model">model</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">claude-opus-5-5</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.permission_mode">permission_mode</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.connector">connector</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value">not set</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.max_workers">max_workers</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">2</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.document_roots">document_roots</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span></span><span class="settings-setting-value settings-dim">none</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.browser_profile">browser_profile</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value">default</span></div>
+            <div class="settings-setting"><span class="settings-setting-label"><code title="orgs.Studio.projects.docs.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value settings-dim">not set &middot; inherits default</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="phone">
+    <header class="top pagetop">
+      <a class="back" href="#">&larr; home</a>
+      <span class="brand">
+        <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+        <span class="word">forge</span>
+      </span>
+      <span class="settings-meta">
+        <span class="versions"><span class="build"><span class="k">server</span> <b>v1.1.34</b></span> &middot; <span class="build"><span class="k">socket</span> <b>v25</b></span></span>
+        <span class="totals"><span class="n">270</span> keys &middot; <span class="n">13</span> areas</span>
+      </span>
+      <span class="title"><span class="t">settings</span><span class="s">the effective config, as loaded</span></span>
+      <button class="settings-mode editing">editing</button>
+    </header>
+
+    <div class="settings-split">
+      <nav class="settings-rail" aria-label="config areas">
+        <button class="settings-rail-item"><span class="settings-rail-name">accounts</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">31</span></button>
+        <button class="settings-rail-item on" aria-pressed="true"><span class="settings-rail-name">projects</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">166</span></button>
+        <button class="settings-rail-item"><span class="settings-rail-name">connectors</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="restart"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="not_read_yet"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">19</span></button>
+        <button class="settings-rail-item"><span class="settings-rail-name">server</span><span class="settings-rail-class"><span class="chip settings-class icon" data-class="live"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="next_session"><span class="settings-class-mark"></span></span> <span class="chip settings-class icon" data-class="restart"><span class="settings-class-mark"></span></span></span><span class="settings-rail-count">14</span></button>
+      </nav>
+      <section class="settings-pane">
+        <header class="settings-pane-head">
+          <h2 class="t">projects</h2>
+          <span class="settings-pane-note">orgs, their projects, and every org and project setting - an engine set to forge runs the certified claude-headless binary, which must be installed on this machine's PATH</span>
+          <span class="settings-pane-summary">166 keys / 15 projects</span>
+        </header>
+        <div class="settings-pane-body">
+          <div class="settings-card" role="group" aria-labelledby="card-edit-projects-acme">
+            <header class="settings-card-head">
+              <h3 id="card-edit-projects-acme">Acme.Corp</h3>
+              <span class="settings-card-count">5 keys</span>
+              <span class="settings-card-grow"></span>
+              <button class="settings-row-action">+ project</button>
+            </header>
+            <div class="settings-setting edit"><span class="settings-setting-label"><code title="orgs.Acme.Corp.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span><span class="settings-required">required</span></span><span class="settings-setting-value"><input data-editor="settings" value="Acme.Corp" aria-label="orgs.Acme.Corp.name" /></span></div>
+            <div class="settings-setting edit"><span class="settings-setting-label"><code title="orgs.Acme.Corp.accounts">accounts</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span><span class="settings-required">required</span></span><span class="settings-setting-value"><div class="list-editor" role="group" aria-label="accounts"><span class="list-item"><input data-editor="settings" value="Subspace" aria-label="accounts item 1" /><button class="list-x" aria-label="remove accounts item 1">&times;</button></span><button class="list-add">add</button></div></span></div>
+            <div class="settings-setting edit"><span class="settings-setting-label"><code title="orgs.Acme.Corp.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value"><select aria-label="orgs.Acme.Corp.engine"><option>not set</option><option>default</option><option selected>forge</option></select></span></div>
+          </div>
+
+          <div class="settings-card" role="group" aria-labelledby="card-edit-projects-api">
+            <header class="settings-card-head">
+              <h3 id="card-edit-projects-api">Acme.Corp / api.v2</h3>
+              <span class="settings-card-count">9 keys</span>
+              <span class="settings-card-grow"></span>
+              <button class="settings-row-action danger">remove</button>
+            </header>
+            <div class="settings-setting edit"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.name">name</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span><span class="settings-required">required</span></span><span class="settings-setting-value"><input data-editor="settings" value="api.v2" aria-label="orgs.Acme.Corp.projects.api.v2.name" /></span></div>
+            <div class="settings-setting edit"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.path">path</code><span class="chip settings-class" data-class="live"><span class="settings-class-mark"></span><span class="settings-class-word">live</span></span><span class="settings-required">required</span></span><span class="settings-setting-value"><input data-editor="settings" value="~/Projects/api" aria-label="orgs.Acme.Corp.projects.api.v2.path" /></span></div>
+            <div class="settings-setting edit dirty"><span class="settings-setting-label"><code title="orgs.Acme.Corp.projects.api.v2.engine">engine</code><span class="chip settings-class" data-class="next_session"><span class="settings-class-mark"></span><span class="settings-class-word">next session</span></span></span><span class="settings-setting-value"><select aria-label="orgs.Acme.Corp.projects.api.v2.engine"><option>not set</option><option>default</option><option selected>forge</option></select></span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="settings-savebar" role="region" aria-label="unsaved changes">
+      <span class="count">1 unsaved</span>
+      <span class="spacer"></span>
+      <button class="settings-btn ghost">discard</button>
+      <button class="settings-btn go">save</button>
+    </div>
   </div>
 
   <div class="phone">
