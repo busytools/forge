@@ -281,6 +281,15 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pr .org { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim);
     flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The engine a seat runs, marked only when it is NOT the default: a small
+     tag after the name on the project's row and on the worker's. Its text is
+     the engine's own word and its title names the engine, so the state never
+     rests on colour alone; a default row, and a seat holding no launch
+     record, draw nothing at all. */
+  .rail .eng { font-family: var(--mono); font-size: 11px; line-height: 1.4;
+    letter-spacing: .02em; padding: 0 5px; border-radius: 5px; flex: none;
+    color: var(--violet); border: 1px solid rgba(183,154,224,.45);
+    background: rgba(183,154,224,.12); }
   .pr .age { margin-left: auto; font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); }
   /* The decision-wait mark on a project row and a seat row: a glyph and a
      count, never colour alone, with the asks themselves behind it. */
@@ -1743,6 +1752,22 @@
           <div class="wk"><span class="dot off"></span>
             <span class="nm">rail-footer</span></div>
         </details>
+      </div>
+
+      <!-- A project running the forge engine: the tag after the name is the
+           engine the seat's last launch resolved, on the project's own row
+           and on each of its workers'. A default row, and a seat holding no
+           launch record, draw no tag at all. -->
+      <div class="pj">
+        <div class="pr"><span class="dot-slot"><span class="dot live"></span></span>
+          <span class="nm">wedge-watchdog</span>
+          <span class="eng" title="the forge engine">forge</span>
+          <span class="org">Busytools</span>
+          <button class="x" type="button" title="close">&#10005;</button></div>
+        <div class="wk"><span class="dot live" style="width:8px;height:8px;flex:0 0 8px"></span>
+          <span class="nm">port-hook-family</span>
+          <span class="eng" title="the forge engine">forge</span>
+          <button class="x" type="button" title="close">&#10005;</button></div>
       </div>
 
       <!-- An idle lead: the 7px orange dot, the smallest mark the rail draws,
