@@ -49,25 +49,32 @@ client gates
 are `just client-tauri-check`, `just client-android-check` and `just
 web-image-check`.
 
-The gate is two commands, not one. Get `just check` green before you open
-a pull request, and `just check-feature-configs` too. `just check` runs its
-four independent groups concurrently - the fast checks, the Rust workspace,
-the client web steps and the shell crate's steps - capped by
-`FORGE_CHECK_JOBS` (default 4; set it lower on a smaller machine). Every
-group runs to its own first failure, a failing group's log tail is printed,
-and the verdict names the first failing step; each run's per-step logs stay
-in their own `target/check-logs/run.XXXXXX/` directory, printed as
-`logs: ...` before the verdict. `just check-serial` is the same gate one step at a
-time, for debugging. When `sccache` is on `PATH`, the recipes export
-`RUSTC_WRAPPER=sccache` so compiled objects are shared across worktrees and
-branches; without it they build normally.
+The gate for a pull request is CI: its jobs run the same step set, plus
+`install config: check and installed binary`. Push the branch and watch the
+run. No worker runs `just check`, `just check-serial`, `just check-delta`
+or `just check-feature-configs` - the recipes take no machine-wide lock any
+more (removed 2026-11-29, so several may run beside each other), but a
+worker running the full gate would only duplicate CI while it waits.
+A maintainer may run them. `just check` runs its four independent groups
+concurrently - the fast checks, the Rust workspace, the client web steps
+and the shell crate's steps - capped by `FORGE_CHECK_JOBS` (default 4; set
+it lower on a smaller machine). Every group runs to its own first failure,
+a failing group's log tail is printed, and the verdict names the first
+failing step; each run's per-step logs stay in their own
+`target/check-logs/run.XXXXXX/` directory, printed as `logs: ...` before
+the verdict. `just check-serial` is the same gate one step at a time, for
+debugging. The CEF live tests are excluded from `test-all` locally - they
+boot real browser hosts, and two local runs would boot them into each
+other - and CI's nextest job runs them on a runner of its own. When
+`sccache` is on `PATH`, the recipes export `RUSTC_WRAPPER=sccache` so
+compiled objects are shared across worktrees and branches; without it they
+build normally.
 `just check-feature-configs` compiles the two server configurations nothing
 else builds - the release one `just install` and `install.sh` produce, with
 the test-only features off, the host executable included, and `testing`
 on its own. `just check` runs with `--all-features`, which turns every
 feature on regardless and so never catches what that configuration leaves
-out. `just check` alone decides both stacks, so its verdict line names the
-first failing step whichever side it is on.
+out. CI's `install config` job covers that configuration for a PR.
 
 For a review round, `just check-delta <crate>...` runs the fast slice on
 the crates a change touches: their rustfmt check, the Unicode gate, both

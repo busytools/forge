@@ -97,8 +97,8 @@ That runs four independent groups concurrently: the fast checks
 (`cargo fmt --check`, the Unicode punctuation gate, the book's client-page
 word-count gate, and the scripts' own tests, `script-tests`: the release
 manifest's, the client-dependency bootstrap's, the client-quit script's,
-the main-checkout preflight's, the check-group orchestrator's, the gate
-lock's, the book's client-page word-count test's, the client-wasm check's,
+the main-checkout preflight's, the check-group orchestrator's, the book's
+client-page word-count test's, the client-wasm check's,
 the browser-stack patch's, the browser-host focus test's, the
 client-entitlement read-back's and the updater signature read-back's), the
 Rust workspace
@@ -123,10 +123,7 @@ defaults to 4, so a machine with fewer cores sets it lower
 (`FORGE_CHECK_JOBS=2 just check`). Every group runs to its own first
 failure, each failing group's log tail is printed, and the verdict names
 the first failing step in the gate's order, so a concurrent group cannot
-hide one. The one verdict with no step behind it is the gate lock's:
-`[ERROR] check: the gate lock was not acquired (held by pid N)`, printed
-when another gate on the machine held the lock past the wait bound,
-before any step runs. Each run's per-step logs stay in their own
+hide one. Each run's per-step logs stay in their own
 `target/check-logs/run.XXXXXX/` directory, printed as `logs: ...` before
 the verdict.
 `just check-serial` is the same gate one step at a time, for debugging a
@@ -136,10 +133,15 @@ When `sccache` is on `PATH`, `just` exports `RUSTC_WRAPPER=sccache`, so
 compiled objects are shared across worktrees and branches; without it the
 recipes build normally. It is never required.
 
-The gate is two commands: run this one before opening a pull request, and
-`just check-feature-configs` with it. `just check` runs with
+The gate for a pull request is CI; run these two commands locally when you
+want the same set before pushing. No worker runs them - the recipes take no
+machine-wide lock any more (removed 2026-11-29, so two local runs may go at
+once), and the CEF live tests are excluded from `test-all` locally because
+they boot real browser hosts; CI's nextest job runs them on a runner of its
+own. `just check` runs with
 `--all-features`, so it deliberately leaves out the configuration
-`install.sh` builds; the second command is what compiles it. Beyond that
+`install.sh` builds; `just check-feature-configs` is what compiles it, and
+CI's `install config` job covers it for a PR. Beyond that
 this is CI's set with four differences: CI also runs
 `cargo check --release`, the client's production build with
 `scripts/check_client_wasm.py` (the wasm the highlighter imports, which
@@ -201,15 +203,12 @@ client built where the server has no engine answers the browser doors with
 the server's own sentence rather than a timeout.
 
 The run ends on a verdict line naming its own result: `[OK] check: ...`,
-`[ERROR] check: <step> failed`, `[ERROR] check: group reported nothing
-(<group>)` when a group died without a report, or
-`[ERROR] check: the gate lock was not acquired (held by pid N)` when
-another gate on the machine held the lock past the wait bound. A failing
+`[ERROR] check: <step> failed`, or `[ERROR] check: group reported nothing
+(<group>)` when a group died without a report. A failing
 group stops at its own first failure; the other groups still run; every
 failing group's log tail is printed before the verdict; and when a step
 fails, the verdict names it and the later steps in that group that did not
-run. The lock verdict is the one with no step behind it: it arrives before
-any step runs. That
+run. That
 line is deliberately the last one written: piping the output through
 `tail` reports tail's exit status rather than the recipe's, so a red gate
 reads green to whoever ran it unless the result travels in the text.
