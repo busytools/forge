@@ -1122,17 +1122,14 @@ impl SessionTask {
                                 state,
                                 source,
                             });
-                            // **A frame-less CLI's drawn row is its turn.**
-                            // These prompts were sent before the capability
-                            // was known; their rows are drawn here, so the
-                            // successor watch counts them here rather than
-                            // waiting for a `started` frame that will never
-                            // come. A Forge prompt's row was forged at
-                            // dispatch, not drawn here, so it is not
-                            // counted here.
-                            if prompt.source != PromptSource::Forge
-                                && handoff::counts_as_successor_turn(&prompt.text)
-                            {
+                            // **A frame-less CLI's turn is its words, whatever
+                            // the source.** These prompts were sent before
+                            // the capability was known, so their transcript
+                            // rows exist; the read path counts a row by its
+                            // words and never by its source, so this site
+                            // does the same rather than excluding a Forge
+                            // kick the successor's transcript holds.
+                            if handoff::counts_as_successor_turn(&prompt.text) {
                                 self.count_successor_prompt();
                             }
                         }
@@ -1484,7 +1481,9 @@ impl SessionTask {
         // drawn.** A CLI that reports no starts draws the row here, so the
         // successor watch counts the turn here - but only once the send
         // returns, because a prompt the CLI never took leaves no transcript row
-        // to count.
+        // to count. **By its words, not its source**: the read path counts
+        // every non-synthetic user row whose text passes
+        // `counts_as_successor_turn`, so a Forge kick is a turn here too.
         let (cmd, count_at_dispatch) = match cmd {
             Command::Prompt { key, text, attachments } => {
                 let uuid = forge_sdk::request_id::next_prompt_id();
@@ -1695,14 +1694,21 @@ impl SessionTask {
                 // **A prompt that never reaches the CLI leaves the queue.**
                 // Its card would otherwise wait on a frame no CLI will send,
                 // and its words would have no row. Kept before the move; the
-                // machinery's own prompt is left out because the row it
-                // forged at dispatch already carries the words.
+                // machinery's own prompt is left out of the row below because
+                // the row it forged at dispatch already carries the words,
+                // but its queue entry is dropped with every other source: a
+                // drained prompt is counted as a turn, so one the CLI never
+                // took must not still be in the pile.
                 let failed = match &other {
                     Command::PromptUnder { text, attachments, uuid, source, .. }
                         if *source != PromptSource::Forge =>
                     {
                         Some((text.clone(), attachments.clone(), uuid.clone(), *source))
                     }
+                    _ => None,
+                };
+                let dispatched = match &other {
+                    Command::PromptUnder { uuid, .. } => Some(uuid.clone()),
                     _ => None,
                 };
                 if let Err(err) = execute_command_via_handle(
@@ -1712,34 +1718,34 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
-                    if let Some((text, attachments, uuid, source)) = failed {
-                        let held = {
-                            let mut guard = self.domain.lock();
-                            let held = guard.queued_prompt(&uuid).is_some();
-                            guard.drop_queued_prompt(&uuid);
-                            held
-                        };
-                        if held {
-                            self.emit_prompt_row(&text, &attachments, &uuid, source);
-                            // The dispatch failed, so the prompt never
-                            // reached the CLI: its own refusal says so, and
-                            // the row above keeps the words visible.
-                            let (state, origin) = forge_not_sent(
-                                "the CLI could not be sent this prompt",
-                                "the dispatch to the agent failed",
-                            );
-                            self.record_queue_ending(
-                                &text,
-                                "the CLI could not be sent this prompt",
-                                source,
-                            );
-                            self.emit(SessionUpdate::PromptLifecycle {
-                                key: self.key.clone(),
-                                uuid,
-                                state,
-                                source: origin,
-                            });
-                        }
+                    let held = dispatched.is_some_and(|uuid| {
+                        let mut guard = self.domain.lock();
+                        let held = guard.queued_prompt(&uuid).is_some();
+                        guard.drop_queued_prompt(&uuid);
+                        held
+                    });
+                    if let Some((text, attachments, uuid, source)) = failed
+                        && held
+                    {
+                        self.emit_prompt_row(&text, &attachments, &uuid, source);
+                        // The dispatch failed, so the prompt never reached
+                        // the CLI: its own refusal says so, and the row
+                        // above keeps the words visible.
+                        let (state, origin) = forge_not_sent(
+                            "the CLI could not be sent this prompt",
+                            "the dispatch to the agent failed",
+                        );
+                        self.record_queue_ending(
+                            &text,
+                            "the CLI could not be sent this prompt",
+                            source,
+                        );
+                        self.emit(SessionUpdate::PromptLifecycle {
+                            key: self.key.clone(),
+                            uuid,
+                            state,
+                            source: origin,
+                        });
                     }
                     tracing::warn!(
                         target: "forge_workspace::session_task",
@@ -6018,6 +6024,91 @@ mod tests {
             task.successor.as_ref().map(|watch| watch.turns),
             Some(1),
             "the drain drew the row and counted the turn",
+        );
+    }
+
+    /// **A Forge prompt is a turn by its words, not its source.** The read
+    /// path counts every non-synthetic user row whose text passes the
+    /// predicate; the dispatch-time count agrees, so a Forge kick is one.
+    #[tokio::test]
+    async fn a_forge_prompt_counts_at_dispatch_by_its_words() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        task.domain.lock().lifecycle_frames = Some(false);
+        task.successor = Some(crate::handoff::SuccessorWatch {
+            to: "new-session-id".to_owned(),
+            turns: 0,
+            predecessor_reads: Vec::new(),
+            measure_at_boundary: false,
+        });
+
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "You are the worker. Build the cut.".to_owned(),
+            attachments: Vec::new(),
+            uuid: "p-kick".to_owned(),
+            source: crate::protocol::PromptSource::Forge,
+            dispatch_id: None,
+        });
+
+        assert_eq!(
+            task.successor.as_ref().map(|watch| watch.turns),
+            Some(1),
+            "a Forge kick is a transcript turn and counts at dispatch too",
+        );
+    }
+
+    /// **The same Forge prompt counts through the drain.** The two
+    /// dispatch-time sites must agree with the read path and each other, so
+    /// the drained case asserts the same one turn.
+    #[tokio::test]
+    async fn a_forge_prompt_counts_when_the_init_drain_draws_its_turn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        task.successor = Some(crate::handoff::SuccessorWatch {
+            to: "new-session-id".to_owned(),
+            turns: 0,
+            predecessor_reads: Vec::new(),
+            measure_at_boundary: false,
+        });
+
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "You are the worker. Build the cut.".to_owned(),
+            attachments: Vec::new(),
+            uuid: "p-kick-drain".to_owned(),
+            source: crate::protocol::PromptSource::Forge,
+            dispatch_id: None,
+        });
+        assert_eq!(
+            task.successor.as_ref().map(|watch| watch.turns),
+            Some(0),
+            "recorded before the capability is known",
+        );
+
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "new-session-id".to_owned(),
+            msg: forge_primitives::Message::System {
+                subtype: "init".to_owned(),
+                session_id: Some("new-session-id".to_owned()),
+                data: serde_json::json!({ "capabilities": [] }),
+            },
+        });
+
+        assert_eq!(
+            task.successor.as_ref().map(|watch| watch.turns),
+            Some(1),
+            "the drained Forge prompt is the same one turn",
         );
     }
 
