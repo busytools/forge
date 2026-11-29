@@ -178,7 +178,17 @@
            counts bright and the project total quiet, which is the server's
            markup too. -->
       <span class="n">{view.header.liveAgents}</span> agents {'\u{b7}'}
-      <span class="n">{view.header.tasks}</span> tasks {'\u{b7}'}
+      {#if view.header.tasks === null}
+        <!-- **A total the server could not read draws as unknown, never as
+             zero**, and says so to a screen reader rather than announcing a
+             question mark: the same refusal the fleet section carries. -->
+        <span class="n" title="the task count could not be read" aria-hidden="true">?</span><span
+          class="sr">unknown</span
+        >
+        tasks {'\u{b7}'}
+      {:else}
+        <span class="n">{view.header.tasks}</span> tasks {'\u{b7}'}
+      {/if}
       {view.header.projects} projects
     </div>
   </header>
@@ -201,7 +211,17 @@
     {/each}
   </section>
 
-  {#if fleet.length === 0}
+  {#if view.fleetRefused !== null}
+    <!-- **A refused count is its own state, not an empty fleet.** The durable
+         task store could not be read at boot, so the rows' counts would read
+         as zero over a live queue; the server's own words are what says so
+         (rule 25). The rows below keep every seat fact and every door -
+         only their task-derived values are unknown. -->
+    <div class="empty">
+      <p class="t">The task counts could not be read</p>
+      <p class="d">{view.fleetRefused}</p>
+    </div>
+  {:else if fleet.length === 0}
     <div class="empty">
       <Brand name={mark} />
       <p class="t">No projects yet</p>
@@ -211,7 +231,9 @@
         entry pointing at a repository, and it appears here.
       </p>
     </div>
-  {:else}
+  {/if}
+
+  {#if fleet.length > 0}
     {#snippet fleetRow(row: FleetViewRow)}
       <!-- The age's tooltip lives on the row itself: the stretched link
            covers the age cell, so a title on it never shows. -->
@@ -252,7 +274,9 @@
           {/each}
         </span>
         <span class="fleet-counts">
-          {row.live} of {row.slots ?? '?'} slots {'\u{b7}'} queue {row.queue}
+          {row.live} of {row.slots ?? '?'} slots {'\u{b7}'} queue {view.fleetRefused !== null
+            ? '?'
+            : row.queue}
         </span>
         <span class="fleet-misses">
           {#each row.misses as miss (miss.label)}

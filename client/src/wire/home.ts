@@ -744,6 +744,19 @@ export interface HomeWire {
   /** One row per project for the fleet page: the counts and the misses. */
   fleet: FleetRow[];
   /**
+   * Why the fleet's counts could not be read, in the server's own words, or
+   * `null` when they were.
+   *
+   * **A failed boot is not an empty queue.** When the durable task store
+   * could not be read, the server's fleet rows still ride (their seat facts
+   * and doors do not depend on tasks) and this refusal says their
+   * task-derived values are unknown: the home draws it above the rows rather
+   * than replacing them, because "No projects yet" would read as a forge
+   * with nothing to do. Absent on a server that predates the field, which
+   * reads as a fleet that was read.
+   */
+  fleet_refused?: string | null;
+  /**
    * The seats whose last turn finished while no client was showing them.
    * Nothing in the records can reconstruct this, so it is the one thing a
    * late subscriber cannot draw for itself.
@@ -1224,6 +1237,13 @@ export function homeFrom(data: HomeWire): HomeWire {
     // The renderer calls `some` on this one, so a page handed no list reads
     // as no unseen marks rather than throwing inside a draw.
     unseen: Array.isArray(data.unseen) ? data.unseen : [],
+    // A server that could not read the task store states why, and its words
+    // are what the page draws in the fleet's place. Absent is a fleet that
+    // was read, which is what every server before the field meant.
+    fleet_refused:
+      typeof data.fleet_refused === 'string' && data.fleet_refused !== ''
+        ? data.fleet_refused
+        : null,
     // The misses are the one member here that is a union of shapes rather
     // than a union of literals, so they are narrowed by `missFrom` rather
     // than by `narrow` - and a shape this client is older than survives as

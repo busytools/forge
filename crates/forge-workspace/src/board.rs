@@ -457,11 +457,20 @@ impl Workspace {
                             .unwrap_or(t.created_at),
                     })
                     .collect();
+                // **A failed boot names no task-derived miss.** Both kinds
+                // below are read from the in-memory task set, which holds
+                // none of the rows on disk when the boot could not read the
+                // durable table - so a live worker would be named as holding
+                // no row over a board that may be full, and the home would
+                // tell a reader to feed or despawn it. The home carries the
+                // refusal beside the row instead (#3118's flag; rule 25).
                 let mut misses = Vec::new();
-                if queue > 0 && live_workers < slots {
-                    misses.push(Miss::StalledQueue);
+                if !self.durable_tasks_unavailable() {
+                    if queue > 0 && live_workers < slots {
+                        misses.push(Miss::StalledQueue);
+                    }
+                    misses.extend(self.unaccounted(&name).into_iter().map(Miss::UnaccountedWorker));
                 }
-                misses.extend(self.unaccounted(&name).into_iter().map(Miss::UnaccountedWorker));
                 FleetRow {
                     project: name,
                     live_workers,
@@ -1438,5 +1447,55 @@ mod tests {
             row.misses.contains(&Miss::UnaccountedWorker("w-1".to_owned())),
             "and the worker holding nothing is named",
         );
+    }
+
+    /// **A boot that could not read the board names no task-derived miss.**
+    /// The live-worker registry is in memory and outlives the failed store
+    /// read, so a worker spawned after such a boot is live while the task set
+    /// is empty - and an unguarded `fleet_rows` would tell the home to feed or
+    /// despawn a worker that holds a row on disk (#3118's flag; rule 25).
+    #[test]
+    fn a_refused_boot_names_no_live_worker_as_holding_no_row() {
+        let dir = tempdir().expect("tempdir");
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge).expect("forge/");
+        std::fs::write(
+            forge.join("forge.toml"),
+            r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/tp-board"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        // A file where the app-support base must be a directory, so the boot
+        // opens no DB and the task table is never read.
+        std::fs::write(dir.path().join("app-support"), b"not a directory")
+            .expect("block the app-support base");
+        let ws = Workspace::new_for_test(dir.path().to_owned()).expect("workspace boots");
+        assert!(ws.durable_tasks_unavailable(), "a boot with no store has not read the board");
+        live_worker(&ws, "w1");
+
+        let fleet = ws.fleet_rows();
+        let row = fleet.iter().find(|row| row.project == PROJECT).expect("the project's row");
+        assert!(
+            row.misses.is_empty(),
+            "a refused boot named a miss against an unreadable task set: {row:?}",
+        );
+        assert_eq!(row.live_workers, 1, "the seat facts still ride the row");
+
+        // The clearing control is `a_stalled_queue_is_a_miss_on_the_fleet`: a
+        // board that WAS read still names the same worker, so this guard means
+        // "unknown", not "never a miss".
     }
 }
