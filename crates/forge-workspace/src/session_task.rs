@@ -1173,10 +1173,23 @@ impl SessionTask {
                     // dispatch. Read before the advance, because `started` is
                     // a settled state and the entry leaves the pile as its row
                     // arrives.
-                    let started_row = (state == "started")
+                    let started_queued = (state == "started")
                         .then(|| self.domain.lock().queued_prompt(command_uuid).cloned())
-                        .flatten()
-                        .filter(|prompt| prompt.source != PromptSource::Forge);
+                        .flatten();
+                    let started_row = started_queued
+                        .as_ref()
+                        .filter(|prompt| prompt.source != PromptSource::Forge)
+                        .cloned();
+                    // **A successor turn starts here, not at dispatch.** A
+                    // prompt queued into a running turn is accepted by the
+                    // transport earlier and the CLI starts it later; counting
+                    // the dispatch let the watch reach ten on nine turns,
+                    // measuring a short transcript and calling it an early
+                    // swap. The fold counts transcript rows, so the watch
+                    // counts the CLI's start.
+                    let started_turn = started_queued
+                        .as_ref()
+                        .is_some_and(|prompt| handoff::counts_as_successor_turn(&prompt.text));
                     // The row a refusal is about, read before the advance takes
                     // it out of the pile: its words and sender are what a page
                     // attaching after the live frame needs for the ending.
@@ -1184,6 +1197,9 @@ impl SessionTask {
                         .then(|| self.domain.lock().queued_prompt(command_uuid).cloned())
                         .flatten();
                     let known = { self.domain.lock().advance_queued_prompt(command_uuid, state) };
+                    if started_turn {
+                        self.count_successor_prompt();
+                    }
                     // **A judgment prompt the CLI settles without running
                     // ends the handoff**, for the same reason a reader's
                     // cancel does: no turn will ever finish it.
@@ -1494,6 +1510,14 @@ impl SessionTask {
                 if !recorded && source != PromptSource::Forge {
                     self.emit_prompt_row(&text, &attachments, &uuid, source);
                 }
+                // **A CLI that reports no start cannot be waited on.** The
+                // successor watch counts the CLI's `started` frames, and this
+                // client sends none: its row is drawn at dispatch, so the
+                // turn is counted here, which is where the transcript will
+                // hold it.
+                if !recorded && handoff::counts_as_successor_turn(&text) {
+                    self.count_successor_prompt();
+                }
                 Command::PromptUnder { key, text, attachments, uuid, source, dispatch_id }
             }
             other => other,
@@ -1652,16 +1676,6 @@ impl SessionTask {
                 {
                     workspace.stamp_respawn_overrides(&self.key, respawn_id, launch_settings);
                 }
-                // **A delivered prompt is a successor turn by its words, not by
-                // its source.** The transcript fold counts every non-machine
-                // prompt - a peer message, a cron fire, a board chase - so
-                // the watch counts the same set; counting a person's send
-                // alone left a successor delivered to by machinery
-                // unmeasured.
-                let counts_for_successor = matches!(
-                    &other,
-                    Command::PromptUnder { text, .. } if handoff::counts_as_successor_turn(text)
-                );
                 // **A prompt that never reaches the CLI leaves the queue.**
                 // Its card would otherwise wait on a frame no CLI will send,
                 // and its words would have no row. Kept before the move; the
@@ -1726,8 +1740,6 @@ impl SessionTask {
                         class: None,
                         terminal_reason: None,
                     });
-                } else if counts_for_successor {
-                    self.count_successor_prompt();
                 }
             }
         }
@@ -2413,16 +2425,17 @@ impl SessionTask {
         }
     }
 
-    /// Count a delivered prompt against the successor's ten, and mark the tenth
-    /// for measurement.
+    /// Count a prompt the CLI has started against the successor's ten, and mark
+    /// the tenth for measurement.
     ///
-    /// **Prompts, not turn boundaries.** `successor_counts` reads the
-    /// transcript's user prompts, so counting boundaries here would compare
-    /// ten endings against ten prompts that included forge's own brief turn.
-    /// The caller decides what is a turn with `counts_as_successor_turn`, the
-    /// same predicate the transcript fold uses: a person's send, a peer
-    /// message, a cron fire and a board chase all count; the brief, the
-    /// judgment prompt and the harness's notices do not.
+    /// **Prompts, not dispatches.** A prompt queued into a running turn is
+    /// accepted earlier and started later; the transcript row appears at the
+    /// start, so the watch counts it there. `successor_counts` reads those
+    /// rows, and the caller decides what is a turn with
+    /// `counts_as_successor_turn`, the same predicate the fold uses: a
+    /// person's send, a peer message, a cron fire and a board chase all
+    /// count; the brief, the judgment prompt and the harness's notices do
+    /// not.
     fn count_successor_prompt(&mut self) {
         let Some(watch) = self.successor.as_mut() else { return };
         watch.turns += 1;
@@ -2431,8 +2444,8 @@ impl SessionTask {
         }
     }
 
-    /// Measure the successor once its tenth prompt's turn has ended, when
-    /// the transcript holds all ten.
+    /// Measure the successor at the first turn end after its tenth prompt has
+    /// started, when the transcript holds all ten rows.
     fn measure_successor_at_boundary(&mut self) {
         let due = self.successor.as_ref().is_some_and(|watch| watch.measure_at_boundary);
         if !due {
@@ -4577,6 +4590,28 @@ mod tests {
         );
     }
 
+    /// A sink a test's JSON log lands in, so it can read the line a production
+    /// site emitted.
+    #[derive(Clone, Default)]
+    struct LogSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the sink").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogSink {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("the sink").clone()).expect("the log is utf-8")
+        }
+    }
+
     /// A live worker row for `slot`, so the seat's cwd resolves to the seeded
     /// project the way a production spawn's does. A handoff derives the
     /// transcript path from that cwd.
@@ -4651,6 +4686,19 @@ mod tests {
         let cwd = workspace.cwd_for_session(&slot).expect("the seat's cwd resolves");
         write_transcript(dir.path(), &cwd, session, &["do the thing"]);
 
+        // **The production build is the log site.** Capture its own line so
+        // deleting the call cannot leave the directive test passing against a
+        // helper nothing runs.
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter("forge_workspace::handoff=debug")
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _logged = tracing::subscriber::set_default(subscriber);
+
         task.execute_command(Command::Handoff { key: slot.clone(), brief: None });
         task.domain.lock().handoff.judgment = Some("Now: the cut is half in.".to_owned());
         task.after_turn_ended();
@@ -4724,6 +4772,21 @@ mod tests {
         assert!(
             workspace.handoff_for_successor(&slot, &record.to).is_some(),
             "and the record is written, so the successor is measurable",
+        );
+
+        // **The brief-size line comes from this build, with its payload.** A
+        // test that drove the helper alone would keep passing if the
+        // production call were deleted.
+        let logged = sink.text();
+        assert!(
+            logged.contains("handoff_brief_built"),
+            "the production build logs its brief: {logged}",
+        );
+        let pair = format!("{} -> {}", &session[..8], &record.to[..8]);
+        assert!(logged.contains(&pair), "and names the pair it belongs to: {logged}");
+        assert!(
+            logged.contains(&format!("\"bytes\":{}", pending.text.len())),
+            "with the bytes the successor is given: {logged}",
         );
     }
 
@@ -5719,35 +5782,69 @@ mod tests {
             measure_at_boundary: false,
         });
 
-        for _ in 0..(crate::handoff::SUCCESSOR_TURNS - 1) {
+        // **A queued dispatch is not a turn.** A prompt accepted while another
+        // turn runs counts when the CLI starts it, so the ninth and tenth
+        // counts below cannot be read as dispatches.
+        task.execute_command(Command::PromptUnder {
+            key: SessionSlot::worker("TestOrg", "forge", "handoff-cut"),
+            text: "and then this".to_owned(),
+            attachments: Vec::new(),
+            uuid: "queued-1".to_owned(),
+            source: crate::protocol::PromptSource::You,
+            dispatch_id: None,
+        });
+        assert_eq!(
+            task.successor.as_ref().map(|watch| watch.turns),
+            Some(0),
+            "a queued dispatch counts nothing",
+        );
+        task.translate_event(lifecycle_frame("old-session-id", "queued-1", "started"));
+
+        for _ in 1..(crate::handoff::SUCCESSOR_TURNS - 1) {
             task.count_successor_prompt();
         }
         assert_eq!(
             task.successor.as_ref().map(|watch| watch.turns),
             Some(crate::handoff::SUCCESSOR_TURNS - 1),
-            "nine prompts are counted and the watch is still open",
+            "nine started turns are counted and the watch is still open",
         );
         assert!(
             task.successor.as_ref().is_some_and(|watch| !watch.measure_at_boundary),
-            "nine prompts do not measure anything",
+            "nine turns do not measure anything",
         );
 
         task.count_successor_prompt();
         assert!(
             task.successor.as_ref().is_some_and(|watch| watch.measure_at_boundary),
-            "the tenth prompt arms the measurement",
+            "the tenth turn arms the measurement",
         );
         assert!(task.successor.is_some(), "but it waits for that prompt's turn to end");
         task.after_turn_ended();
         assert!(task.successor.is_none(), "the tenth turn closes the measurement");
     }
 
-    /// **The watch counts the prompts the transcript fold counts.** A person's
-    /// send, a peer message, a cron fire and a board chase all start a turn;
-    /// the brief and the judgment prompt do not. Counting only a person's send
-    /// left every successor delivered to by machinery unmeasured.
+    /// A `CommandLifecycle` frame for `uuid` in `state`, as the CLI sends it.
+    fn lifecycle_frame(session: &str, uuid: &str, state: &str) -> AgentEvent {
+        AgentEvent::SdkMessage {
+            session_id: session.to_owned(),
+            msg: forge_primitives::Message::CommandLifecycle {
+                command_uuid: uuid.to_owned(),
+                state: state.to_owned(),
+                uuid: format!("lc-{uuid}-{state}"),
+                session_id: session.to_owned(),
+                extras: forge_primitives::messages::Extras::new(),
+            },
+        }
+    }
+
+    /// **The watch counts the prompts the transcript fold counts, at the
+    /// moment the CLI starts them.** A person's send, a peer message, a cron
+    /// fire and a board chase all start a turn; the brief and the judgment
+    /// prompt do not. A dispatch alone is not a turn: it can wait behind a
+    /// running one, and counting it made the watch reach ten on nine
+    /// transcript turns.
     #[tokio::test]
-    async fn every_delivered_prompt_counts_toward_the_successor() {
+    async fn every_delivered_prompt_counts_when_the_cli_starts_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
@@ -5761,54 +5858,59 @@ mod tests {
             predecessor_reads: Vec::new(),
             measure_at_boundary: false,
         });
+        let turns = |task: &SessionTask| task.successor.as_ref().map(|watch| watch.turns);
 
-        task.execute_command(Command::Prompt {
-            key: slot.clone(),
-            text: "do the thing".to_owned(),
-            attachments: Vec::new(),
-        });
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(1),
-            "a person's prompt is one of the ten",
-        );
-
-        for (source, text) in [
+        let mut counted = 0_u32;
+        for (uuid, source, text) in [
+            ("p-you", crate::protocol::PromptSource::You, "do the thing"),
             (
+                "p-peer",
                 crate::protocol::PromptSource::Peer,
                 "[Message id=m-1 from agent 'forge/steward' (org 'Busytools')]\n\nstatus?",
             ),
-            (crate::protocol::PromptSource::Cron, "run the nightly sweep"),
-            (crate::protocol::PromptSource::Board, "a row you own has gone ready"),
+            ("p-cron", crate::protocol::PromptSource::Cron, "run the nightly sweep"),
+            ("p-board", crate::protocol::PromptSource::Board, "a row you own has gone ready"),
         ] {
             task.execute_command(Command::PromptUnder {
                 key: slot.clone(),
                 text: text.to_owned(),
                 attachments: Vec::new(),
-                uuid: forge_sdk::request_id::next_forged_prompt_id(),
+                uuid: uuid.to_owned(),
                 source,
                 dispatch_id: None,
             });
+            assert_eq!(turns(&task), Some(counted), "{uuid} dispatched is not a started turn");
+            task.translate_event(lifecycle_frame("new-session-id", uuid, "queued"));
+            assert_eq!(turns(&task), Some(counted), "{uuid} queued is not a started turn");
+            task.translate_event(lifecycle_frame("new-session-id", uuid, "started"));
+            counted += 1;
+            assert_eq!(turns(&task), Some(counted), "{uuid}'s CLI start is counted");
         }
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(4),
-            "a peer, a cron and a board chase each counted",
-        );
+        assert_eq!(turns(&task), Some(4), "each CLI start is one of the ten, whatever the source");
 
         task.execute_command(Command::PromptUnder {
             key: slot.clone(),
             text: "HANDOFF - old -> new".to_owned(),
             attachments: Vec::new(),
-            uuid: forge_sdk::request_id::next_forged_prompt_id(),
+            uuid: "p-brief".to_owned(),
             source: crate::protocol::PromptSource::Forge,
             dispatch_id: None,
         });
-        assert_eq!(
-            task.successor.as_ref().map(|watch| watch.turns),
-            Some(4),
-            "the brief itself is not one of them",
-        );
+        task.translate_event(lifecycle_frame("new-session-id", "p-brief", "started"));
+        assert_eq!(turns(&task), Some(4), "the brief itself is not one of them");
+
+        // **A CLI that reports no starts cannot be waited on.** Its row is
+        // drawn at dispatch, so the turn is counted there instead.
+        task.domain.lock().lifecycle_frames = Some(false);
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "and this one".to_owned(),
+            attachments: Vec::new(),
+            uuid: "p-no-frames".to_owned(),
+            source: crate::protocol::PromptSource::You,
+            dispatch_id: None,
+        });
+        assert_eq!(turns(&task), Some(5), "a frame-less CLI counts at dispatch");
     }
 
     /// **A successor swapped out early still reports.** The watch is the only

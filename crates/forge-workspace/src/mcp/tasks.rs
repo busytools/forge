@@ -903,9 +903,9 @@ impl Tool for List {
          ownership is NOT part of the mark, so read `owner` too when the question is an \
          unowned row). An empty `rows` means your project has no tasks in flight (or only \
          terminal rows, which the closing line names, or archived rows, which `tasks__get` reads \
-         by id), or that your project could not be resolved, or that this run could not read its \
-         stored tasks. Any session in the \
-         project may call this."
+         by id), or that your project could not be resolved. **A board this run could not load \
+         is an error naming that**, never an empty list. Any session in the project may call \
+         this."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -2210,13 +2210,13 @@ mod tests {
         assert_eq!(json.get("owner").and_then(serde_json::Value::as_str), Some("steward"));
     }
 
-    /// An empty list has three causes, and the description names all of
-    /// them. This is load-bearing rather than a prose lock: the caller is a
-    /// model deciding whether to wait, to fix its project, or to give up,
-    /// and an empty array that reads as "nothing in flight" when the store
-    /// could not be read tells it to wait for work that will never appear.
-    /// The cron group's list description carries the same clauses and the
-    /// same test.
+    /// An empty list has two causes, and the description names both. This is
+    /// load-bearing rather than a prose lock: the caller is a model deciding
+    /// whether to wait, to fix its project, or to give up, and an empty array
+    /// that reads as "nothing in flight" when the store could not be read
+    /// tells it to wait for work that will never appear. **That cause is an
+    /// error now**, so the description says so instead of listing it as an
+    /// empty result.
     #[test]
     fn the_list_description_owns_up_to_every_empty_result() {
         let desc = List { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() }
@@ -2225,7 +2225,7 @@ mod tests {
         for clause in [
             "An empty `rows` means your project has no tasks in flight",
             "or that your project could not be resolved",
-            "or that this run could not read its stored tasks",
+            "A board this run could not load is an error naming that",
         ] {
             assert!(desc.contains(clause), "the list description owes {clause:?}: {desc}");
         }

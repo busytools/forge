@@ -60,7 +60,7 @@ pub struct HandoffSuccessor {
     pub corrections: u32,
 }
 
-/// The working tree as the brief captures it, from two cheap git probes.
+/// The working tree as the brief captures it, from three cheap git commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffGitState {
     /// The current branch, `None` outside a repository.
@@ -69,13 +69,19 @@ pub struct HandoffGitState {
     /// `HEAD` in short form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// `git status --porcelain` lines, capped.
+    /// The branch probe could not run at all (missing git, a timeout). **Not
+    /// the same as a directory that is not a repository**, which git itself
+    /// answered: that reads as `branch: not a git repository`, this as
+    /// `not read`.
     #[serde(default)]
-    pub dirty: Vec<String>,
-    /// How many dirty paths there were before the cap, so the brief can say
-    /// the count it is not listing.
+    pub branch_unreadable: bool,
+    /// How many paths `git status --porcelain` named. The paths themselves
+    /// are not carried: a successor lists them with `git status`.
     #[serde(default)]
     pub dirty_total: u32,
+    /// The status probe could not run: `uncommitted: not read`, never `none`.
+    #[serde(default)]
+    pub dirty_unreadable: bool,
 }
 
 /// One handoff, as the swap signal carries it and as the store keeps it for

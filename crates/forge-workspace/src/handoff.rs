@@ -21,10 +21,10 @@ use forge_primitives::{
 use crate::SessionSlot;
 use crate::protocol::{Command, NoticeSeverity, SessionUpdate};
 
-/// The judgment half's ceiling. The contract and the shipped skill both name
-/// it: the cap drops the tail, and the next action and live children are
-/// written last, so a note over this loses exactly the two things the
-/// successor needs first.
+/// The judgment half's ceiling, in the characters it renders with. The
+/// contract and the shipped skill both name it: the cap drops the tail, and
+/// the next action and live children are written last, so a note over this
+/// loses them first.
 const JUDGMENT_CAP: usize = 5_000;
 
 /// What the seat is, so the brief can say which charter it belongs to
@@ -325,10 +325,17 @@ fn states_a_correction(text: &str) -> bool {
 fn seat_sections(seat: &HandoffSeat<'_>, git: &HandoffGitState) -> Vec<HandoffSection> {
     let mut sections =
         vec![fact("seat", seat.slot.display()), fact("cwd", seat.cwd.display().to_string())];
-    sections.push(match (git.branch.as_deref(), git.head.as_deref()) {
-        (Some(branch), Some(head)) => fact("branch", format!("{branch} @ {head}")),
-        (Some(branch), None) => fact("branch", branch.to_owned()),
-        (None, _) => fact("branch", "not a git repository".to_owned()),
+    sections.push(if let Some(branch) = git.branch.as_deref() {
+        match git.head.as_deref() {
+            Some(head) => fact("branch", format!("{branch} @ {head}")),
+            None => fact("branch", branch.to_owned()),
+        }
+    } else if git.branch_unreadable {
+        // **Not the same as an answer.** A probe that never ran must not be
+        // read as "this is not a repository".
+        fact("branch", "not read - the git probe could not run".to_owned())
+    } else {
+        fact("branch", "not a git repository".to_owned())
     });
     sections
 }
@@ -352,12 +359,21 @@ fn role_section(role: &Role) -> HandoffSection {
 /// the paths**: `git status` lists them, and a path list captured at the swap
 /// is the same live list the rest of this half refuses to print.
 fn uncommitted_section(git: &HandoffGitState) -> HandoffSection {
-    let total = if git.dirty_total > 0 {
-        usize::try_from(git.dirty_total).unwrap_or(usize::MAX)
-    } else {
-        git.dirty.len()
-    };
-    fact("uncommitted", if total == 0 { "none".to_owned() } else { format!("{total} paths") })
+    if git.dirty_unreadable {
+        // **A probe that did not run is not a clean tree.** The capture line
+        // below says these facts are the state at the swap, so "none" here
+        // would be a claim the probe never made.
+        return fact("uncommitted", "not read - the status probe could not run".to_owned());
+    }
+    let total = usize::try_from(git.dirty_total).unwrap_or(usize::MAX);
+    fact(
+        "uncommitted",
+        match total {
+            0 => "none".to_owned(),
+            1 => "1 path".to_owned(),
+            _ => format!("{total} paths"),
+        },
+    )
 }
 
 /// What the facts above are: read once, at the swap. **A successor must not
@@ -675,19 +691,24 @@ fn strip_emphasis(text: &str) -> &str {
 /// Keep the whole half under its ceiling. A cut is stated - the brief never
 /// silently loses the tail of what the old session wrote.
 ///
-/// **The ceiling is the note's own characters.** Each line is charged its
-/// characters plus the separator before the next one, so the one-character
-/// allowance above the cap is the reply's trailing line break, which is not
-/// part of what its author wrote. A note of exactly [`JUDGMENT_CAP`]
-/// characters fits; one more cuts.
+/// **The ceiling is the characters the half renders with.** The section's
+/// label, its colon, the indent on every later line and every line break all
+/// count against [`JUDGMENT_CAP`], so a heading-heavy note cannot slip past
+/// it on its bodies alone.
 fn cap_judgment(mut sections: Vec<HandoffSection>) -> Vec<HandoffSection> {
-    let mut budget = JUDGMENT_CAP + 1;
+    let mut budget = JUDGMENT_CAP;
     let mut kept: Vec<HandoffSection> = Vec::new();
     let mut cut = false;
     for section in sections.drain(..) {
         let mut lines = Vec::new();
         for line in section.lines {
-            let cost = line.chars().count() + 1;
+            let cost = if lines.is_empty() {
+                // `label: line`, then the line break.
+                section.label.chars().count() + 2 + line.chars().count() + 1
+            } else {
+                // Every later line is indented four spaces.
+                4 + line.chars().count() + 1
+            };
             if cost > budget {
                 cut = true;
                 break;
@@ -824,8 +845,9 @@ fn judgment_contract() -> String {
          the note. This note is Step 2's handoff document; pass the same text to \
          `agents__handoff` as `brief`. The shape above is the primary instruction; as the \
          guard against the trim, keep it under 400 words. Forge keeps at most \
-         {JUDGMENT_CAP} characters and drops the tail, and the next action and live \
-         children are written last, so a note over the limit loses them first."
+         {JUDGMENT_CAP} characters of the note as it renders and drops the tail, and the \
+         next action and live children are written last, so a note over the limit loses them \
+         first."
     )
 }
 
@@ -1699,6 +1721,36 @@ mod tests {
         );
     }
 
+    /// **The capture caveat and the transcript pointer are shipped text.** A
+    /// rewording that flips either changes what the successor trusts: the
+    /// caveat is what stops the branch being read as a promise, and the
+    /// pointer is the only address of everything the brief does not carry.
+    #[test]
+    fn the_capture_caveat_and_the_transcript_pointer_are_pinned() {
+        let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
+        let captured = ground
+            .sections
+            .iter()
+            .find(|section| section.label == "PART 1 captured at the swap")
+            .expect("the capture caveat");
+        assert_eq!(
+            captured.lines,
+            vec![
+                "the branch and HEAD above are the state at this moment, not a promise about now"
+                    .to_owned()
+            ],
+        );
+        let record =
+            ground.sections.iter().find(|section| section.label == "record").expect("the record");
+        assert!(
+            record.lines.contains(
+                &"anything this brief does not carry is in that transcript, not guessed".to_owned()
+            ),
+            "the transcript pointer is the address of everything else: {:?}",
+            record.lines,
+        );
+    }
+
     /// **Forge's own prompts are not the person's.** A forged row reads back
     /// as a user turn, so without the filter the judgment prompt and the brief
     /// this session arrived by would count as its own turns.
@@ -1798,19 +1850,61 @@ mod tests {
         let git = HandoffGitState {
             branch: Some("main".to_owned()),
             head: Some("abc".to_owned()),
-            dirty: (0..20).map(|n| format!(" M file{n}.rs")).collect(),
             dirty_total: 60,
+            ..HandoffGitState::default()
         };
         assert_eq!(
             uncommitted_section(&git).lines,
             vec!["60 paths".to_owned()],
-            "the tree's own count, not the probe's kept lines",
+            "the tree's own count",
         );
+        let one = HandoffGitState { dirty_total: 1, ..HandoffGitState::default() };
+        assert_eq!(uncommitted_section(&one).lines, vec!["1 path".to_owned()], "one is singular");
         assert_eq!(
             uncommitted_section(&HandoffGitState::default()).lines,
             vec!["none".to_owned()],
             "a clean tree says none",
         );
+        let unread = HandoffGitState { dirty_unreadable: true, ..HandoffGitState::default() };
+        assert_eq!(
+            uncommitted_section(&unread).lines,
+            vec!["not read - the status probe could not run".to_owned()],
+            "a probe that did not run is not a clean tree",
+        );
+    }
+
+    /// **A probe that could not run is not an answer.** The capture line
+    /// right below these facts says they are the state at the swap, so a
+    /// timeout must read as "not read", never as "not a git repository" or a
+    /// clean tree.
+    #[test]
+    fn a_git_probe_that_could_not_run_is_not_read() {
+        let unread = HandoffGitState {
+            branch_unreadable: true,
+            dirty_unreadable: true,
+            ..HandoffGitState::default()
+        };
+        let ground = assemble(&seat(), &[], &unread, &[]);
+        let branch =
+            ground.sections.iter().find(|section| section.label == "branch").expect("branch");
+        assert_eq!(
+            branch.lines,
+            vec!["not read - the git probe could not run".to_owned()],
+            "a probe that did not run is stated, not answered",
+        );
+        let uncommitted = ground
+            .sections
+            .iter()
+            .find(|section| section.label == "uncommitted")
+            .expect("uncommitted");
+        assert_eq!(uncommitted.lines, vec!["not read - the status probe could not run".to_owned()],);
+
+        // **A directory git answered as outside a repository keeps its own
+        // fact.** That refusal is an answer, not a failed probe.
+        let outside = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
+        let branch =
+            outside.sections.iter().find(|section| section.label == "branch").expect("branch");
+        assert_eq!(branch.lines, vec!["not a git repository".to_owned()]);
     }
 
     /// **A sub-agent's calls are the instance's, not the session's.** A
@@ -1847,8 +1941,8 @@ mod tests {
         let git = HandoffGitState {
             branch: Some("worktree-handoff-cut".to_owned()),
             head: Some("94cab2f20".to_owned()),
-            dirty: vec![" M src/handoff.rs".to_owned()],
             dirty_total: 1,
+            ..HandoffGitState::default()
         };
         let ground = assemble(&seat(), &messages, &git, &[]);
         let text = render_ground(&ground);
@@ -1865,7 +1959,7 @@ mod tests {
         }
         let uncommitted =
             ground.sections.iter().find(|section| section.label == "uncommitted").expect("the row");
-        assert_eq!(uncommitted.lines, vec!["1 paths".to_owned()], "the count stays");
+        assert_eq!(uncommitted.lines, vec!["1 path".to_owned()], "the count stays");
     }
 
     /// **PART 1 is the capture facts and nothing else, in order.** A live
@@ -1884,8 +1978,8 @@ mod tests {
         let git = HandoffGitState {
             branch: Some("main".to_owned()),
             head: Some("abc".to_owned()),
-            dirty: Vec::new(),
             dirty_total: 0,
+            ..HandoffGitState::default()
         };
         let ground = assemble(&seat(), &messages, &git, &[]);
         let labels: Vec<&str> = ground.sections.iter().map(|s| s.label.as_str()).collect();
@@ -2246,47 +2340,54 @@ fix the parser, then the client row.";
                     || line.contains("longer than the brief allows")
             })
         };
-        for (chars, fits) in
-            [(JUDGMENT_CAP - 1, true), (JUDGMENT_CAP, true), (JUDGMENT_CAP + 1, false)]
-        {
-            let sections = parse_judgment(&"a".repeat(chars));
+        // **A heading-less note renders as `note: body`, then its break.** Its
+        // six characters of label and colon and one break are charged too, so
+        // a body of 4,993 characters renders at exactly the ceiling.
+        let rendered = |body: usize| "note: ".chars().count() + body + 1;
+        for (body, fits) in [
+            (JUDGMENT_CAP - 8, true),  // 4,999 rendered
+            (JUDGMENT_CAP - 7, true),  // 5,000 rendered, at the ceiling
+            (JUDGMENT_CAP - 6, false), // 5,001 rendered
+        ] {
             assert_eq!(
-                cut_in(&sections),
+                cut_in(&parse_judgment(&"a".repeat(body))),
                 !fits,
-                "a single-line note of {chars} characters fits only while it is at the cap",
+                "a note rendering {} characters fits only up to the ceiling",
+                rendered(body),
             );
         }
 
-        // The line separator is the note's too: 2,500 and 2,499 characters
-        // across two lines are 5,000 characters with their one break.
-        let two = format!("{}\n{}", "a".repeat(2_500), "b".repeat(2_499));
-        assert_eq!(two.chars().count(), JUDGMENT_CAP, "premise");
-        let sections = parse_judgment(&two);
+        // **The labels count too.** These bodies and breaks are 4,982
+        // characters; the two headings add 25 more and take it past the
+        // ceiling, which a bodies-only cap would have let through.
+        let heavy =
+            format!("## Where things stand\n{}\n## Next\n{}", "a".repeat(2_490), "b".repeat(2_490));
         assert!(
-            !cut_in(&sections),
-            "a two-line note of {JUDGMENT_CAP} characters fits: {sections:?}"
+            cut_in(&parse_judgment(&heavy)),
+            "heading labels count against the cap: {:?}",
+            parse_judgment(&heavy),
         );
 
-        // **Characters, not bytes.** 3,000 CJK characters are 9,000 bytes;
-        // a byte cap would cut this note at a third of its length.
-        let wide = "漢".repeat(3_000);
+        // **Characters, not bytes.** 4,993 CJK characters are 14,979 bytes;
+        // a byte cap would cut this note well below its rendered length.
+        let wide = "漢".repeat(JUDGMENT_CAP - 8);
         let sections = parse_judgment(&wide);
         let lines: Vec<&str> =
             sections.iter().flat_map(|section| &section.lines).map(String::as_str).collect();
         assert!(
             !cut_in(&sections),
-            "a 3,000-character multi-byte note is under the ceiling: {lines:?}",
+            "a multi-byte note at the character ceiling is not cut: {lines:?}",
         );
         assert_eq!(
             lines.first().map(|line| line.chars().count()),
-            Some(3_000),
+            Some(JUDGMENT_CAP - 8),
             "the whole note survives",
         );
-        let over = "漢".repeat(JUDGMENT_CAP + 1);
-        let sections = parse_judgment(&over);
+        let over = "漢".repeat(JUDGMENT_CAP - 6);
         assert!(
-            cut_in(&sections),
-            "a multi-byte note past the ceiling states the cut: {sections:?}"
+            cut_in(&parse_judgment(&over)),
+            "one character past the rendered ceiling states the cut: {:?}",
+            parse_judgment(&over),
         );
     }
 
@@ -2801,7 +2902,9 @@ fix the parser, then the client row.";
             assert!(prompt.contains(clause), "the contract drops '{clause}'");
         }
         assert!(
-            prompt.contains(&format!("keeps at most {JUDGMENT_CAP} characters")),
+            prompt.contains(&format!(
+                "keeps at most {JUDGMENT_CAP} characters of the note as it renders"
+            )),
             "the contract names the cap it is cut at, from the constant itself",
         );
         assert!(
@@ -2868,6 +2971,11 @@ fix the parser, then the client row.";
                 "Do not restate the branch and HEAD you are on, or any PID",
                 "no restated branch, commit or PID",
             ),
+            (
+                "a PART 1 captured at the swap is authoritative for the branch and HEAD",
+                "the caveat says what the capture governs",
+            ),
+            ("a note over that limit loses them first", "the guard says what the cut costs"),
             ("Redact sensitive information (API keys, passwords, PII).", "redaction"),
             ("SHIPPED / IN FLIGHT / BLOCKED", "the index token"),
             ("## Forge: hand over and exit", "the forge addition"),
@@ -2894,14 +3002,18 @@ fix the parser, then the client row.";
                  output goes",
                 "background commands",
             ),
-            ("every live cron, from `cron__list`, by id and next fire", "crons"),
-            ("PART 1 names `cron__list` rather than printing them", "the crons are a query"),
             (
-                "every open board row this session owns or is still running, from `tasks__list`, \
-                 by id and owner",
-                "board rows",
+                "the live crons, from `cron__list` - check the schedule so you know what is \
+                 running and point at it",
+                "crons are a query",
             ),
-            ("a reserved row is the user's pick", "a reserved row's door"),
+            (
+                "the open board rows this session owns or is still running, from `tasks__list` \
+                 - check the board so you know what is open and point at it",
+                "board rows are a query",
+            ),
+            ("do not restate the list", "the lists are not restated"),
+            ("A reserved row is the user's pick", "a reserved row's door"),
             ("a waiting one names what it waits on", "a waiting row's kind"),
             ("an unowned pending row takes `tasks__claim`", "a pending row's claim door"),
             (
@@ -2919,10 +3031,9 @@ fix the parser, then the client row.";
             ("Verify before you wait", "the successor checks liveness"),
             ("before the successor waits on any worker the note names", "the liveness check"),
             ("Leave nothing unfinished unrecorded", "unfinished work is named, not dropped"),
-            ("PART 1 names `tasks__list` rather than printing them", "the rows are a query"),
             ("the guard against forge's trim is 400 words", "the word target stays as the guard"),
             (
-                "keeps at most 5,000 characters of the note and drops the tail",
+                "keeps at most 5,000 characters of the note as it renders and drops the tail",
                 "the cap is stated where the note is written",
             ),
             ("pass the same text to `agents__handoff` as `brief`", "the exit call"),

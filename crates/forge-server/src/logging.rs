@@ -701,7 +701,16 @@ mod tests {
             total_tokens: None,
             max_tokens: None,
             at_percent: 85,
-            brief: forge_primitives::HandoffBrief::default(),
+            brief: forge_primitives::HandoffBrief {
+                ground_truth: vec![forge_primitives::HandoffSection {
+                    label: "seat".to_owned(),
+                    lines: vec!["Busytools/forge/lead".to_owned()],
+                }],
+                judgment: vec![forge_primitives::HandoffSection {
+                    label: "note".to_owned(),
+                    lines: vec!["the cut is half in".to_owned()],
+                }],
+            },
             transcript_path: "/tmp/old.jsonl".to_owned(),
             at: "2026-11-29T00:00:00Z".to_owned(),
             cycle: forge_primitives::HandoffCycle::default(),
@@ -718,6 +727,16 @@ mod tests {
         assert!(
             caught.contains("forge_workspace::handoff"),
             "and carry the target its directive names: {caught}",
+        );
+        for field in ["\"bytes\":3680", "\"ground_truth\":1", "\"judgment\":1"] {
+            assert!(
+                caught.contains(field),
+                "the line carries {field}, so the brief's shape is visible: {caught}",
+            );
+        }
+        assert!(
+            caught.contains("\"pair\":\"9cfe315c -> 4b21e0a7\""),
+            "and names the swap it belongs to: {caught}",
         );
     }
 

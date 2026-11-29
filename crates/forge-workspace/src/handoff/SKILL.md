@@ -100,13 +100,13 @@ what it is handing over, so the successor knows what to resume and how:
   from;
 - every running background command or monitor, by the command and where its output goes - the
   swap stops it too, so name where it got to and how to restart it;
-- every live cron, from `cron__list`, by id and next fire - each fires on its own; PART 1
-  names `cron__list` rather than printing them, so the successor queries the rest;
-- every open board row this session owns or is still running, from `tasks__list`, by id and
-  owner - a reserved row is the user's pick; a row the successor owns is its to continue, and a
-  waiting one names what it waits on; an unowned pending row takes `tasks__claim`; an unowned
-  row past pending is taken with `tasks__update`; a row another seat holds is that seat's to
-  move; PART 1 names `tasks__list` rather than printing them, so the successor queries the rest;
+- the live crons, from `cron__list` - check the schedule so you know what is running and point
+  at it; do not restate the list. Each fires on its own;
+- the open board rows this session owns or is still running, from `tasks__list` - check the
+  board so you know what is open and point at it; do not restate the list. A reserved row is
+  the user's pick; a row the successor owns is its to continue, and a waiting one names what it
+  waits on; an unowned pending row takes `tasks__claim`; an unowned row past pending is taken
+  with `tasks__update`; a row another seat holds is that seat's to move;
 - every worktree this session created, from `git worktree list`, by path and branch - a worker
   successor cannot enter one, so name the path to read from or the move the successor can make.
 
@@ -125,9 +125,9 @@ open - with the reason it stopped and where its context lives. The next session 
 where this one stopped; anything left out is lost when the turn ends.
 
 **Keep the note within the brief's limit.** Step 2's shape is the instruction; the guard against
-forge's trim is 400 words. Forge keeps at most 5,000 characters of the note and drops the tail,
-and the exact next action and the live children are written last, so a note over that limit
-loses them first.
+forge's trim is 400 words. Forge keeps at most 5,000 characters of the note as it renders and
+drops the tail, and the exact next action and the live children are written last, so a note
+over that limit loses them first.
 
 **Exit through the tool.** Forge takes the note as you wrote it - there are no headings to fill
 in, and your Step 2 document is the note. Write it where the seat section and Step 2 say, then
