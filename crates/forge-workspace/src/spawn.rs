@@ -11037,6 +11037,29 @@ mod lead_charter_tests {
         );
     }
 
+    /// The standard worker mission is the sentence every fresh install's
+    /// lead copies into a worker's charter, so the gate rule rides there:
+    /// the worker runs the project's own targeted checks while iterating,
+    /// pushes, and CI is the full gate for the pull request. A
+    /// machine-wide full gate run from every worktree serialized a
+    /// five-worker fleet on one lock for hours, so the old instruction - a
+    /// full check/test command before handover - is pinned out rather than
+    /// left to be reworded back in.
+    #[test]
+    fn the_charter_sends_a_worker_to_targeted_checks_and_ci() {
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "run the project's own targeted checks while iterating - never the whole \
+                 machine-wide gate, because CI is the full gate for the pull request"
+            ),
+            "the worker mission names targeted checks and CI as the gate: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("full check/test command"),
+            "the machine-wide full gate instruction must not come back",
+        );
+    }
+
     /// A plan, spec or design the lead writes for the USER's own review
     /// reaches them as a document, not as a path in chat. Pinned on the
     /// plan step, which is the moment the file is written - a lead reads

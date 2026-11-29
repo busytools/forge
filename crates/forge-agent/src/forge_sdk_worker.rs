@@ -209,9 +209,11 @@ approves; approval is the one signal to proceed, and never proceed on \
 feedback. Both may carry a note, and the note reaches you with the answer.\n\
 \n\
 The review gate is not the worker's to run: do your own checks - the \
-project's tests and its check command - then hand the PR over and \
-stop. Do not spawn reviewers or run a review pass \
-over your own work; the lead runs the gate, and a second one from \
+project's own targeted ones, fmt and clippy and the tests covering your \
+change, never a machine-wide full-suite gate - then push and hand the \
+PR over and stop. CI is the full gate for the pull request. \
+Do not spawn reviewers or run a review pass \
+over your own work; the lead runs the review gate, and a second one from \
 you is the same review bought twice. The lead reads every PR \
 substantively, and the approval anchors to the SHA it read. A child of \
 an epic completes when its deliverable is out - for a change, delivered \
@@ -4416,7 +4418,11 @@ mod tests {
     /// pass on its own PR is the same review bought twice. Every session
     /// reads this block, so the role is named where it matters; pinned
     /// with the hand-over stop and the SHA anchor, because the paragraph
-    /// reads as "review your own work carefully" without them.
+    /// reads as "review your own work carefully" without them. The checks
+    /// it sends the worker to are the project's own targeted ones and CI
+    /// is the full gate for the pull request - a machine-wide full-suite
+    /// run from every worker's tree serialized a whole fleet on one lock,
+    /// so that instruction is pinned out as well as the new one pinned in.
     #[test]
     fn the_conduct_block_carries_the_worker_review_gate_rule() {
         assert!(
@@ -4426,9 +4432,21 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "the project's tests and its check command - then hand the PR over and stop"
+                "the project's own targeted ones, fmt and clippy and the tests covering your \
+                 change, never a machine-wide full-suite gate - then push and hand the PR over \
+                 and stop"
             ),
-            "the worker's own checks and where its job ends are pinned",
+            "the worker's own targeted checks and where its job ends are pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("CI is the full gate for the pull request"),
+            "CI as the pull request's gate is pinned",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("the project's tests and its check command"),
+            "the machine-wide full gate instruction must not come back",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
