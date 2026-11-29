@@ -502,8 +502,9 @@ impl<'a> SessionId<'a> {
 /// The failure a spawn whose engine's binary is absent owes the reader.
 ///
 /// The SDK reports `CliNotFound` naming the binary and stops there. A
-/// `forge` engine is a `forge.toml` choice, so the failure names the key
-/// that made it and the project or org it belongs to - the machine is a
+/// `forge` engine comes from a `forge.toml` key, a worker's recorded
+/// engine or a spawn argument, so the failure names what chose it - the
+/// key with its project or org, or the spawn argument - the machine is a
 /// per-machine difference the setting cannot show - and it never falls
 /// back to `claude`. Any other failure passes through untouched.
 fn engine_spawn_error(
@@ -1663,10 +1664,11 @@ fn build_options_with_callback(
         b = b.extra_arg(flag.clone(), value.clone());
     }
 
-    // The engine the launch's `forge.toml` key resolves to, org or project.
-    // `default` leaves the SDK's own `claude`; `forge` runs the certified
-    // `claude-headless` port by name, so a machine without it fails the
-    // spawn (named in `engine_spawn_error`) rather than falling back.
+    // The engine the launch resolved: a spawn argument, a worker's recorded
+    // engine, or the `forge.toml` key (org or project). `default` leaves the
+    // SDK's own `claude`; `forge` runs the certified `claude-headless` port
+    // by name, so a machine without it fails the spawn (named in
+    // `engine_spawn_error`) rather than falling back.
     if let Some(engine) = &launch_settings.engine
         && let Some(binary) = engine.engine.binary()
     {

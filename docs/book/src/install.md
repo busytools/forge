@@ -9,9 +9,11 @@
   repository, so there is nothing to select by hand.
 - **The `claude` CLI.** forge spawns it; it does not bundle it or talk
   to the Anthropic API on its own.
-- **The `claude-headless` binary, only on a machine whose config sets an
-  `engine` to `"forge"`.** That engine spawns the certified port instead of
-  the `claude` CLI, so the binary must be on `PATH`: copy the certified
+- **The `claude-headless` binary, only on a machine that will run the
+  `forge` engine.** That engine - chosen by a project's or org's `engine`
+  key, or by one `agents__spawn` call's `engine` argument - spawns the
+  certified port instead of the `claude` CLI, so the binary must be on
+  `PATH`: copy the certified
   artifact into any directory on `PATH` **under the exact name
   `claude-headless`** and `chmod +x` it. The artifact comes from the port's
   own build (the reference build is `claude-headless-2d6c1e9`); forge does
@@ -22,9 +24,9 @@
   answer `--version` at or above the `2.0.0` floor the SDK checks before
   every spawn, so a port older than that fails the version check with its
   own error rather than the engine's. Without it,
-  a spawn on that engine fails with an error naming the binary, the key and
-  its project or org rather than falling back to `claude`; every other
-  engine runs without it.
+  a spawn on that engine fails with an error naming the binary and what
+  chose it - the config key and its project or org, or the spawn argument -
+  rather than falling back to `claude`; every other engine runs without it.
 - **`cargo-nextest`**, for the test suite. `just check` uses it rather
   than `cargo test`.
 - **`mdbook`**, for the book. CI pins `0.5.4`; rule 11's workflow

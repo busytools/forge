@@ -63,7 +63,7 @@ An array of tables. At least one is required, or the load fails with
 | `accounts`          | array of strings | yes      | Each entry must match an `[[accounts]]` `display_name`.             |
 | `fallback_accounts` | array of strings | no       | Accounts the walk reaches after the pinned ones. Absent means none. |
 | `browser_profile`   | string           | no       | The browser profile the org's projects drive unless they override it. Absent is `default`. |
-| `engine`            | string           | no       | The engine every project in the org launches on unless it overrides it: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). See [The engine](#the-engine). Absent is `default`. |
+| `engine`            | string           | no       | The engine every project in the org launches on unless a project overrides it, a worker's own record names one, or the spawn states one: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). See [The engine](#the-engine). Absent is `default`. |
 | `slack`             | table            | no       | Written as `[orgs.slack]` with `workspace = "<label>"`: the `[[slack]]` every project in the org acts in. A project's own binding overrides it. Absent means no project in the org has one unless it binds its own. |
 | `projects`          | array of tables  | yes      | Written as `[[orgs.projects]]`. An org with none fails the load.    |
 
@@ -136,18 +136,21 @@ or the project level. Two values:
 - `"forge"` - the certified `claude-headless` port, resolved by name on
   `PATH`.
 
-The key resolves at spawn: the project's own `engine`, else its org's, else
+The key resolves at spawn: a worker's own `engine` argument (see the
+`agents__spawn` tool; a lead states it to try the port on one worker)
+beats the project's own `engine`, which beats its org's, which beats
 `default`. Both levels accept both values, so a project sets `"default"`
 under an org set to `"forge"` to run the `claude` CLI. An unknown value at
 either level fails the load, naming the org or project, the value and the
-accepted values (`default`, `forge`).
+accepted values (`default`, `forge`); an unknown value in the spawn
+argument is refused by name at the call.
 
 The setting is portable across a synced `forge.toml`; the binary it names is
 a per-machine artifact, installed on `PATH` like the `claude` CLI (see
-[Install and build](./install.md)). A machine whose key asks for `forge`
-and whose `PATH` has no `claude-headless` **fails that spawn rather than
-falling back to `claude`**, and the failure names the binary, the setting
-and the project or org it belongs to:
+[Install and build](./install.md)). A machine whose key - or whose spawn
+argument - asks for `forge` and whose `PATH` has no `claude-headless`
+**fails that spawn rather than falling back to `claude`**, and the failure
+names the binary and the setting or argument that chose it:
 
 ```
 engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'default'.
@@ -155,8 +158,14 @@ engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has 
 
 The engine applies to the next session: a running session keeps the binary
 it started on, and its next `/new`, `/resume` or handoff starts on the
-engine the config names then. Rollback is setting the key back to
-`default`.
+engine the config names then. A worker spawned with an `engine` argument is
+the exception: its choice is recorded on the worker's row, so its restart,
+heal, `/new`, `/resume` and a `resume_session` while that row still exists
+come back on that engine even if the project's key changes meanwhile. A
+despawn deletes the row, so spawning the label again after one states the
+engine anew or takes the project's key. Rollback is setting the key back to
+`default`, or despawning the worker and spawning it again with
+`engine = "default"` - a live label cannot be spawned twice.
 
 ## `[[accounts]]`
 
@@ -340,7 +349,7 @@ quietly applying nothing.
 | `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree, so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
-| `engine`          | string  | the org's | The engine this project's sessions launch on: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). Absent keeps the org's, and an unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
+| `engine`          | string  | the org's | The engine this project's sessions launch on unless a worker's own record names one or the spawn states one: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). Absent keeps the org's, and an unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
 | `slack`           | table   | the org's | Written as `[orgs.projects.slack]` with `workspace = "<label>"`: the `[[slack]]` this project's sessions act in. Absent keeps the org's binding. |
 
 `permission_mode` stamps a permission mode onto every session the
@@ -1167,9 +1176,9 @@ accepts has no class.
 | Table or key | Takes effect |
 | --- | --- |
 | `[[orgs]]` - `name`, `accounts`, `fallback_accounts`, `browser_profile`; `[orgs.slack] workspace`, `[orgs.projects.slack] workspace` | Live. The roster, pins and the next tool call read the new values. A Slack binding to a label already in `[[slack]]` applies to the next tool call. |
-| `[[orgs]]` - `engine` | Next session. The next spawn of any project in the org reads it; a project's own `engine` overrides it. |
+| `[[orgs]]` - `engine` | Next session. The next spawn of any project in the org reads it unless a project's own `engine` overrides it, a worker's row records one, or the spawn states one. |
 | `[[orgs.projects]]` - `name`, `path` | Live. The roster re-reads them; a removed project leaves it, and sessions already running keep running. |
-| `[[orgs.projects]]` - `model`, `permission_mode`, `max_workers`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. A project added by an edit starts when you open it; an edit does not start anything by itself. |
+| `[[orgs.projects]]` - `model`, `permission_mode`, `max_workers`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. For `engine`, a worker's own recorded engine or a spawn's `engine` argument outranks the key. A project added by an edit starts when you open it; an edit does not start anything by itself. |
 | `[[orgs.projects]]` - `document_roots` | Live. The next document read or hand-off consults the reloaded list. |
 | `[[orgs.projects]]` - `connector` | Live. The next sweep refreshes the project's links through it, or stops asking for any when it is removed. |
 | `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: sessions bound to it keep working, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. |
