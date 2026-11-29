@@ -154,10 +154,10 @@ function chips(): { text: string; title: string | null }[] {
 
 describe('the rail on a seat running the forge engine', () => {
   /**
-   * The chip's guard has two halves - the project row skips `null`, the
-   * worker row skips `default` - so a pair that leaves either half
-   * unexercised stays green when the guard is dropped. The table covers
-   * every engine on both rows, and the absent engine on each.
+   * The chip's guard has two halves - each row skips both `null` and
+   * `default` - so a pair that leaves either half unexercised stays green
+   * when the guard is dropped. The table covers every engine on both rows,
+   * and the absent engine on each.
    */
   const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
     { lead: 'forge', worker: 'forge', drawn: ['forge', 'forge'] },
