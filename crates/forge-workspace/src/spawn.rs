@@ -11050,7 +11050,8 @@ mod lead_charter_tests {
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
                 "never the project's full local gate where the project has CI (CI is the full \
-                 gate), and that full local gate once before hand-over where the project has no CI"
+                 gate), and run that full local gate once before hand-over where the project has \
+                 no CI"
             ),
             "the worker mission names targeted checks, CI as the gate and the no-CI \
              exception: {DEFAULT_LEAD_CHARTER}",
