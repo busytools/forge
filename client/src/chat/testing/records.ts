@@ -76,6 +76,7 @@ export const layout = { reads: 0 };
 
 export function clear(): void {
   records.length = 0;
+  keptMounted.length = 0;
   pins.length = 0;
   moves.length = 0;
   layout.reads = 0;

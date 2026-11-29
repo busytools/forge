@@ -1,6 +1,5 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import { VList, type VListHandle } from 'virtua/svelte';
   import { heldReserve, sizes } from './row-sizes';
 
@@ -34,7 +33,7 @@
   import { pinnedRow } from './pinnedRow.svelte';
   import {
     chatRows,
-    drawnRows as unitRows,
+    drawnRows,
     firstRowOf,
     rowOfCall,
     rowOfKey,
@@ -372,23 +371,28 @@
    *
    * **The whole row's measured height is the one true number the crossing
    * has**, and the parts draw its rows: each is seeded in proportion to the
-   * rows it draws, so their first report leaves the height where the reader
-   * left it. The parts are mounted for the frames that takes, because a part
-   * outside the list's window reports nothing and keeps the estimate.
+   * rows it draws, so the parts' first reports leave the height at or above
+   * where the reader left it - a floor can only raise a part, never lower one.
+   * The parts are mounted for the frames that takes, because a part outside
+   * the list's window reports nothing and keeps the estimate.
    */
   interface SplitSeed {
     /** The turn whose row became parts. */
     turn: string;
     /** What each of its parts reserves, by the item's key. */
-    px: SvelteMap<string, number>;
+    px: Record<string, number>;
   }
   let splitSeed = $state<SplitSeed | null>(null);
   /** The turns that were already parts at the last pass. */
   let splitTurns = new Set<string>();
-  /** How many frames a seed holds for: long enough for every part to report. */
+  /** How many frames a seed holds for before it starts asking whether to let go. */
   const SEED_FRAMES = 2;
+  /** The most frames a seed waits for parts that have not reported yet. */
+  const SEED_TRIES = 8;
   /** The frame the seed's expiry is waiting on, held so one schedule stands. */
   let seedFrame: number | null = null;
+  /** An empty mount list with an identity of its own, for an idle list. */
+  const NO_MOUNTED: readonly number[] = [];
 
   $effect(() => {
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
@@ -405,6 +409,8 @@
     // already holds - and mounting every part outside a window that is
     // nowhere near them would be the cost the split exists to remove.
     if (!untrack(() => pinning())) return;
+    // **One crossing at a time**: only the newest turn grows, so only it can
+    // become parts on a pass, and a second seed would replace the first.
     for (const turn of fresh) {
       const total = untrack(() => rowSizes.sizeOf(turn));
       const slice = slices[turn] ?? [];
@@ -420,29 +426,62 @@
    * the part draws.
    *
    * **Rows rather than parts**, because a part's share of the turn is what it
-   * draws - a tail of four rows is not owed a full slice's height.
+   * draws - a tail of one row is not owed a full slice's height.
    */
-  function seedOf(total: number, slice: readonly ChatRow<HeldTurn>[]): SvelteMap<string, number> {
+  function seedOf(total: number, slice: readonly ChatRow<HeldTurn>[]): Record<string, number> {
     const counts = slice.map((row) =>
-      row.part === null ? 0 : row.part.units.reduce((rows, unit) => rows + unitRows(unit), 0),
+      row.part === null ? 0 : row.part.units.reduce((sum, unit) => sum + drawnRows(unit), 0),
     );
-    const rowsAll = counts.reduce((rows, at) => rows + at, 0);
-    const seed = new SvelteMap<string, number>();
+    const rowsAll = counts.reduce((sum, at) => sum + at, 0);
+    const seed: Record<string, number> = {};
     if (rowsAll === 0) return seed;
     for (const [at, row] of slice.entries()) {
-      seed.set(row.key, Math.round((total * (counts[at] ?? 0)) / rowsAll));
+      seed[row.key] = Math.round((total * (counts[at] ?? 0)) / rowsAll);
     }
     return seed;
   }
 
-  /** Let the seed go once the parts have had their frames to report. */
+  /**
+   * Whether every part of the seeded turn has a size of its own.
+   *
+   * **The one that never reported is the estimate the seed exists to
+   * replace**: the list keeps `-1` for it, and letting the seed go hands that
+   * part back to a short turn's height.
+   */
+  function everyPartReported(seed: SplitSeed): boolean {
+    if (list === null) return false;
+    const sizes = list.getCache()[0];
+    let at = 0;
+    for (const row of rows) {
+      if (row.turn.key === seed.turn && (sizes[at] ?? -1) === -1) return false;
+      at += 1;
+    }
+    return true;
+  }
+
+  /**
+   * Let the seed go once the parts have had their frames to report.
+   *
+   * **A report that has not arrived is not the seed's to lose**: dropping the
+   * floors while a part is still unmeasured hands it back to the estimate,
+   * which is the fall the seed was armed against. So the seed waits for the
+   * reports, bounded so a part the list never draws cannot hold it forever.
+   */
   function armSeedExpiry(): void {
     if (seedFrame !== null) cancelAnimationFrame(seedFrame);
     let left = SEED_FRAMES;
+    let tries = 0;
     const step = (): void => {
       seedFrame = null;
+      const seed = splitSeed;
+      if (seed === null) return;
       left -= 1;
+      tries += 1;
       if (left > 0) {
+        seedFrame = requestAnimationFrame(step);
+        return;
+      }
+      if (!everyPartReported(seed) && tries < SEED_TRIES) {
         seedFrame = requestAnimationFrame(step);
         return;
       }
@@ -458,7 +497,7 @@
   function seedPx(row: ChatRow<HeldTurn>): string | undefined {
     const seed = splitSeed;
     if (seed === null || seed.turn !== row.turn.key) return undefined;
-    const px = seed.px.get(row.key);
+    const px = seed.px[row.key];
     return px === undefined || px <= 0 ? undefined : `${px}px`;
   }
 
@@ -466,9 +505,9 @@
    * The items the list mounts whatever its window says, while a crossing's
    * parts report: every part of the seeded turn.
    */
-  const mountedForSeed = $derived.by((): readonly number[] | undefined => {
+  const mountedForSeed = $derived.by((): readonly number[] => {
     const seed = splitSeed;
-    if (seed === null) return undefined;
+    if (seed === null) return NO_MOUNTED;
     const out: number[] = [];
     for (const [at, row] of rows.entries()) if (row.turn.key === seed.turn) out.push(at);
     return out;
@@ -1237,7 +1276,7 @@
   }
 
   /** The drawn rows' boxes, measured one at a time as the scan asks for them. */
-  function* drawnRows(): Generator<RowBox> {
+  function* drawnBoxes(): Generator<RowBox> {
     if (viewport === null) return;
     for (const row of viewport.querySelectorAll('[data-k]')) {
       const box = row.getBoundingClientRect();
@@ -1272,7 +1311,7 @@
     // the list's window: every drawn row then sits below the top edge, and
     // the first of them is no place at all (`heldRow` carries the rule).
     const landed = heldRow(
-      drawnRows(),
+      drawnBoxes(),
       viewport.getBoundingClientRect().top,
       viewport.clientHeight,
     );
@@ -1336,7 +1375,7 @@
       tries += 1;
       const view = viewport;
       if (view === null) return;
-      const at = heldRow(drawnRows(), view.getBoundingClientRect().top, view.clientHeight);
+      const at = heldRow(drawnBoxes(), view.getBoundingClientRect().top, view.clientHeight);
       if (at === null) {
         pending = null;
       } else if (
@@ -3455,7 +3494,7 @@
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
-      keepMounted={mountedForSeed ?? []}
+      keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua

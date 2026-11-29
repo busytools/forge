@@ -265,11 +265,28 @@
         get: () => boxes.items[at]?.height ?? 0,
       });
       // The item's own report: any measured entry the test delivers marks it
-      // measured, as the real list's observer does.
-      const observer = new ResizeObserver(() => measured.add(key));
+      // measured, as the real list's observer does - and its height is what
+      // `getCache` hands back, which is how a test says a report landed.
+      const observer = new ResizeObserver((entries) => {
+        measured.add(key);
+        const height = entries[0]?.contentRect.height;
+        if (height !== undefined && height > 0) reportedSizes[at] = height;
+      });
       observer.observe(node);
       return () => observer.disconnect();
     };
+  }
+
+  /**
+   * What each item has reported, by index, as the real list's cache keeps it.
+   *
+   * `-1` is a slot the list has not measured, which is the one a seed must not
+   * hand back to the estimate.
+   */
+  const reportedSizes: number[] = [];
+
+  export function getCache(): [number[], number] {
+    return [data.map((_, at) => reportedSizes[at] ?? -1), itemSize ?? 120];
   }
 
   /** Where the list is scrolled to, which a test drives the reader with. */
