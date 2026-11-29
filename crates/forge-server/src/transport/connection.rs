@@ -3182,14 +3182,12 @@ where
                 for anchor in anchors {
                     match rows_below_floor(state, &seat, &cwd, anchor, turns).await {
                         BelowFloor::Page(page) => {
-                            let cron_names = cron_names_off_loop(state, &seat, &page.turns).await;
                             return send(
                                 socket,
                                 ServerMessage::Page {
                                     conversation,
                                     turns: page.turns,
                                     cursor: page.cursor,
-                                    cron_names,
                                 },
                             );
                         }
@@ -3220,12 +3218,7 @@ where
                 }
                 return send(
                     socket,
-                    ServerMessage::Page {
-                        conversation,
-                        turns: Vec::new(),
-                        cursor: None,
-                        cron_names: std::collections::BTreeMap::new(),
-                    },
+                    ServerMessage::Page { conversation, turns: Vec::new(), cursor: None },
                 );
             }
             let opening = before.clone();
@@ -3295,15 +3288,9 @@ where
                     );
                 }
             };
-            let cron_names = cron_names_off_loop(state, &seat, &page.turns).await;
             send(
                 socket,
-                ServerMessage::Page {
-                    conversation,
-                    turns: page.turns,
-                    cursor: page.cursor,
-                    cron_names,
-                },
+                ServerMessage::Page { conversation, turns: page.turns, cursor: page.cursor },
             )
         }
         // One stretch of a seat's own stream, for a client that read a gap in
@@ -5157,35 +5144,6 @@ fn row_cursor_of(offset: u64, row: &str) -> String {
 /// the file refuses costs it one bounded search, so the count stays small.
 const BOUNDARY_TRIES: usize = 8;
 
-/// The cron pairings a page's rows need, read off the connection loop.
-///
-/// The store lookup is a disk read, and the two `more` answers would
-/// otherwise pay it inline while other seats' frames queue behind them; the
-/// record path already computes it in its own blocking task.
-async fn cron_names_off_loop(
-    state: &TransportState,
-    seat: &SessionSlot,
-    turns: &[crate::transport::wire::TurnWire],
-) -> std::collections::BTreeMap<String, forge_primitives::cron::CronName> {
-    let surface = Arc::clone(&state.surface);
-    let named = seat.clone();
-    let seat = seat.clone();
-    let turns = turns.to_vec();
-    tokio::task::spawn_blocking(move || {
-        crate::transport::wire::cron_names_of(&surface, &seat, &turns)
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::warn!(
-            event_name = "cron_names_lookup_failed",
-            slot = %named.display(),
-            %error,
-            "the page's cron pairings could not be read; its rows fall back to the prompt"
-        );
-        std::collections::BTreeMap::new()
-    })
-}
-
 /// The rows a walk below the window may start from, the walk's own stop
 /// first and the rest of the window behind it.
 ///
@@ -5410,6 +5368,7 @@ fn dispatch_answering(
             interactive,
             mcp_families,
             cwd,
+            engine,
             from_boot_respawn,
             ..
         } => {
@@ -5425,6 +5384,7 @@ fn dispatch_answering(
                 interactive,
                 mcp_families,
                 cwd,
+                engine,
                 from_boot_respawn,
                 return_to: Some(tx),
             };
@@ -10027,13 +9987,14 @@ mod tests {
         SessionSlot::lead("TestOrg", "proj")
     }
 
-    /// **The conversation read carries the cron pairing, not just the frame.**
-    /// A fired prompt's row is replayed from a transcript after a reload,
-    /// where the delivery frame is long gone. Both reads that serve it - the
-    /// subscribe's record and a `more` page - must carry the schedule, or the
-    /// reloaded row falls back to the prompt's first line (#1815).
+    /// **A reloaded cron row carries its block, not just the prompt.** A
+    /// fired prompt's row is replayed from a transcript after a reload, where
+    /// the delivery frame is long gone - so the row itself carries the
+    /// schedule the dispatch recorded, and every read that serves it says so:
+    /// the subscribe's record, a `more` page cut from the window, and a page
+    /// below the window's floor cut from the file (#3001).
     #[tokio::test]
-    async fn a_seat_read_carries_the_cron_pairing_its_rows_came_from() {
+    async fn a_seat_read_carries_the_cron_block_its_row_drew() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         // The pairing is written before the fleet opens the store, as a fire
         // would have left it while this seat ran.
@@ -10059,8 +10020,9 @@ mod tests {
             .expect("the fleet builds");
         // Two rows, so a walk can ask BELOW the second and get a page whose
         // span holds the fired prompt: the below-floor answer is its own read
-        // site and carries the pairing too.
-        let cron_row = r#"{"type":"user","uuid":"p-cron","message":{"role":"user","content":[{"type":"text","text":"[Cron]\n\nsummarise overnight CI"}]}}"#;
+        // site and carries the block too. The prose is the RAW prompt, which
+        // is what the transcript records.
+        let cron_row = r#"{"type":"user","uuid":"p-cron","message":{"role":"user","content":[{"type":"text","text":"summarise overnight CI"}]}}"#;
         let after_row = r#"{"type":"assistant","uuid":"a-after","message":{"id":"m-after","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"done"}]}}"#;
         fleet
             .seed_transcript("TestOrg", "proj", "lead", &[cron_row, after_row])
@@ -10068,7 +10030,10 @@ mod tests {
         // The byte the second row starts at: the first row and its newline.
         let below_the_second_row = format!("r:{}:a-after", cron_row.len() + 1);
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the held conversation");
+        // **No held copy is pre-inserted.** The subscribe's record seeds
+        // through `seed_from_transcript` -> `ViewSurface::conversation`, which
+        // is the production read this case exists for: a test that inserted
+        // the copy itself would pass with the production attach deleted.
         let slot = lead();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
@@ -10082,13 +10047,18 @@ mod tests {
                         return false;
                     };
                     read == &slot
+                        && data.pointer("/conversation/turns/0/messages/0/cron")
+                            == Some(&serde_json::json!({
+                                "cron_id": "c1",
+                                "description": "Morning summary",
+                            }))
                         && data
-                            .pointer("/conversation/cron_names/p-cron/description")
+                            .pointer("/conversation/turns/0/messages/0/message/content/0/text")
                             .and_then(serde_json::Value::as_str)
-                            == Some("Morning summary")
+                            == Some("summarise overnight CI")
                 })
             },
-            "the record carrying its cron pairing",
+            "the record carrying the block on its fired prompt's row",
         )
         .await;
 
@@ -10108,21 +10078,26 @@ mod tests {
                 written.lock().expect("the frame log").iter().any(|frame| {
                     matches!(
                         frame,
-                        ServerMessage::Page { cron_names, .. }
-                            if cron_names
-                                .get("p-cron")
-                                .and_then(|name| name.description.as_deref())
-                                == Some("Morning summary")
+                        ServerMessage::Page { turns, .. }
+                            if turns.iter().flat_map(|turn| turn.messages.iter()).any(|frame| {
+                                frame.get("uuid").and_then(serde_json::Value::as_str)
+                                    == Some("p-cron")
+                                    && frame.get("cron")
+                                        == Some(&serde_json::json!({
+                                            "cron_id": "c1",
+                                            "description": "Morning summary",
+                                        }))
+                            })
                     )
                 })
             },
-            "the page carrying its cron pairing",
+            "the page carrying the block on its fired prompt's row",
         )
         .await;
 
         // **The below-floor answer is its own read site.** A walk past the
-        // held window is cut from the transcript, and it must carry the
-        // pairing the same way (#1815).
+        // held window is cut from the transcript, and the block rides that
+        // row the same way (#3001).
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::More {
@@ -10144,18 +10119,149 @@ mod tests {
                 pages.len() >= 2
                     && matches!(
                         pages.last(),
-                        Some(ServerMessage::Page { turns, cron_names, .. })
-                            if cron_names
-                                .get("p-cron")
-                                .and_then(|name| name.description.as_deref())
-                                == Some("Morning summary")
-                                && turns.iter().flat_map(|turn| turn.messages.iter()).any(|frame| {
-                                    frame.get("uuid").and_then(serde_json::Value::as_str)
-                                        == Some("p-cron")
-                                })
+                        Some(ServerMessage::Page { turns, .. })
+                            if turns.iter().flat_map(|turn| turn.messages.iter()).any(|frame| {
+                                frame.get("uuid").and_then(serde_json::Value::as_str)
+                                    == Some("p-cron")
+                                    && frame.get("cron")
+                                        == Some(&serde_json::json!({
+                                            "cron_id": "c1",
+                                            "description": "Morning summary",
+                                        }))
+                            })
                     )
             },
-            "the below-floor page carrying its cron pairing, with the fired row in its span",
+            "the below-floor page carrying the block, with the fired row in its span",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **The re-key and the attach agree on the id.** A prompt the CLI pressed
+    /// into a running turn replays under an id the CLI minted; the read
+    /// re-keys it to the prompt's own id and the attach then finds the block.
+    /// The two steps run in that order on the production seed, so a skipped
+    /// re-key or an attach ahead of it loses the row.
+    #[tokio::test]
+    async fn a_rekeyed_row_keeps_its_cron_block() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let app_support = dir.path().join("app-support");
+        std::fs::create_dir_all(&app_support).expect("app-support");
+        {
+            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
+            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
+            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
+            forge_workspace::store::cron_names::put(
+                &db,
+                "forge_prompt_cron_2",
+                &forge_primitives::cron::CronName {
+                    cron_id: "c2".to_owned(),
+                    description: Some("Nightly sweep".to_owned()),
+                },
+                std::time::SystemTime::now(),
+            )
+            .expect("write the pairing");
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        // The row the CLI persisted: its own id, the prompt's words.
+        let cli_row = r#"{"type":"user","uuid":"cli-own-id","message":{"role":"user","content":[{"type":"text","text":"the absorbed sweep"}]}}"#;
+        fleet.seed_transcript("TestOrg", "proj", "lead", &[cli_row]).expect("the CLI's own row");
+        // This process drew the prompt under its own id, so the read re-keys
+        // the row before the attach looks it up.
+        fleet
+            .workspace()
+            .seed_test_delivered_prompts(&lead(), &[("forge_prompt_cron_2", "the absorbed sweep")]);
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let slot = lead();
+        let Driven { to_server, written, driven, .. } = connection(&state);
+
+        subscribed(&to_server, &slot);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    let ServerMessage::Snapshot { subject: Subject::Session(read), data, .. } =
+                        frame
+                    else {
+                        return false;
+                    };
+                    read == &slot
+                        && data.pointer("/conversation/turns/0/messages/0/uuid")
+                            == Some(&serde_json::json!("forge_prompt_cron_2"))
+                        && data.pointer("/conversation/turns/0/messages/0/cron")
+                            == Some(&serde_json::json!({
+                                "cron_id": "c2",
+                                "description": "Nightly sweep",
+                            }))
+                })
+            },
+            "the re-keyed row carrying the block its prompt id names",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An absorbed fire's queued row carries the block too.** The CLI writes
+    /// the prompt as an `attachment`/`queued_command` row under an id it
+    /// minted, with the prompt forge sent kept in `source_uuid`, and serves it
+    /// at the `queue-operation remove` row that says the turn took it. No
+    /// re-key applies, so the attach must read `source_uuid` or this row loses
+    /// its block on every read once the delivery log no longer reaches it.
+    #[tokio::test]
+    async fn a_queued_row_carries_its_cron_block() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let app_support = dir.path().join("app-support");
+        std::fs::create_dir_all(&app_support).expect("app-support");
+        {
+            let db_path = forge_workspace::store::path_for(&app_support, dir.path());
+            std::fs::create_dir_all(db_path.parent().expect("stores/")).expect("stores/");
+            let db = forge_workspace::store::Db::open(&db_path).expect("open db");
+            forge_workspace::store::cron_names::put(
+                &db,
+                "forge_prompt_cron_3",
+                &forge_primitives::cron::CronName {
+                    cron_id: "c3".to_owned(),
+                    description: Some("Morning summary".to_owned()),
+                },
+                std::time::SystemTime::now(),
+            )
+            .expect("write the pairing");
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let queued_row = r#"{"type":"attachment","uuid":"cli-queued-row","attachment":{"type":"queued_command","prompt":"the absorbed sweep","commandMode":"prompt","source_uuid":"forge_prompt_cron_3"}}"#;
+        let taken_row = r#"{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","timestamp":"2026-11-29T03:00:10.000Z","sessionId":"s1","content":"the absorbed sweep"}"#;
+        fleet
+            .seed_transcript("TestOrg", "proj", "lead", &[queued_row, taken_row])
+            .expect("the queued attachment row and the start that serves it");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let slot = lead();
+        let Driven { to_server, written, driven, .. } = connection(&state);
+
+        subscribed(&to_server, &slot);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    let ServerMessage::Snapshot { subject: Subject::Session(read), data, .. } =
+                        frame
+                    else {
+                        return false;
+                    };
+                    read == &slot
+                        && data.pointer("/conversation/turns/0/messages/0/cron")
+                            == Some(&serde_json::json!({
+                                "cron_id": "c3",
+                                "description": "Morning summary",
+                            }))
+                        && data.pointer("/conversation/turns/0/messages/0/message/content/0/type")
+                            == Some(&serde_json::json!("queued_command"))
+                })
+            },
+            "the queued row carrying the block its source_uuid names",
         )
         .await;
 

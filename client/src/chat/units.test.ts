@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { cronNames } from './cron-names.svelte';
 import { familyOf } from './families';
 import { runningMs } from './report';
 import {
@@ -1688,32 +1687,70 @@ describe('one turn folded into the units a view draws', () => {
     expect(rows[0]?.elevated, 'a note is not elevated').toBe(false);
   });
 
-  it('names a fired cron by its schedule when the delivery frame said which', () => {
-    // The prose carries the prompt and never the schedule, so the name comes
-    // from the pairing: the delivery frame while it lands, or the conversation
-    // read after a reload, which seeds the same store. Here the frame stands
-    // in, joined by the prompt's own id, which both carry.
-    const fired = heard([text('[Cron]\n\nsummarise overnight CI')], { uuid: 'p-77aa' });
-    cronNames.remember('p-77aa', 'Morning summary');
-    const named = inboundsOf(fold([fired])[0])[0];
-
-    expect(named?.title, 'the schedule, not the prompt').toBe('Morning summary');
-    expect(named?.body, 'and the whole prompt stays the body').toBe('summarise overnight CI');
-
-    const unknown = heard([text('[Cron]\n\nsweep the queue')], { uuid: 'p-9901' });
+  it('draws a cron row from the block the row carries', () => {
+    // The read serves a fired prompt's raw prose with the dispatch's block on
+    // the row, and the live frame carries the same field - so both paths draw
+    // the schedule from the row, and the client keeps no pairing of its own.
+    const fired = heard([text('summarise overnight CI')], {
+      uuid: 'p-77aa',
+      cron: { cron_id: 'c1', description: 'Morning summary' },
+    });
+    const rows = inboundsOf(fold([fired])[0]);
     expect(
-      inboundsOf(fold([unknown])[0])[0]?.title,
-      'a fire whose frame was never seen falls back to the prompt first line',
-    ).toBe('sweep the queue');
+      rows.map((row) => row.kind),
+      'the row is a delivery, not a turn',
+    ).toEqual(['cron']);
+    expect(rows[0]?.title, 'the schedule, not the prompt').toBe('Morning summary');
+    expect(rows[0]?.body, 'and the whole prompt stays the body').toBe('summarise overnight CI');
 
-    // A schedule registered with no description keeps the fallback too: the
-    // frame names nothing, and a row titled with nothing is worse than the
-    // prompt it is already showing.
-    const bare = heard([text('[Cron]\n\nrotate the logs')], { uuid: 'p-3377' });
-    cronNames.remember('p-3377', '');
+    // A schedule registered with no description keeps the fallback: the block
+    // names nothing, and a row titled with nothing is worse than the prompt it
+    // is already showing.
+    const bare = heard([text('rotate the logs')], {
+      uuid: 'p-3377',
+      cron: { cron_id: 'c2' },
+    });
     expect(inboundsOf(fold([bare])[0])[0]?.title, 'an empty description is not a name').toBe(
       'rotate the logs',
     );
+  });
+
+  it('draws an absorbed cron fire from its queued row', () => {
+    // The CLI persists a prompt it pressed into a running turn as a
+    // `queued_command` row under its own id; `source_uuid` carries the prompt
+    // forge sent, and the server attaches the block to that row. The reloaded
+    // row must draw the cron row the live frame drew.
+    const absorbed = heard(
+      [
+        {
+          type: 'queued_command',
+          prompt: 'summarise overnight CI',
+          commandMode: 'prompt',
+          source_uuid: 'p-4c1f',
+        },
+      ],
+      { uuid: 'cli-own-id', cron: { cron_id: 'c1', description: 'Morning summary' } },
+    );
+    const rows = inboundsOf(fold([absorbed])[0]);
+    expect(
+      rows.map((row) => row.kind),
+      'the queued carrier draws a cron row',
+    ).toEqual(['cron']);
+    expect(rows[0]?.title, 'titled by the schedule').toBe('Morning summary');
+    expect(rows[0]?.body, 'and the queued words stay the body').toBe('summarise overnight CI');
+
+    // A queued row no schedule produced stays the reader's own turn.
+    const own = heard([{ type: 'queued_command', prompt: 'and this one', commandMode: 'prompt' }]);
+    expect(inboundsOf(fold([own])[0]), 'no block, no cron row').toEqual([]);
+  });
+
+  it('draws a row with no block as the reader turn it is', () => {
+    // The control for the test above: the same words without the field are
+    // nobody's delivery, so no cron row claims them - and the turn still draws.
+    const plain = heard([text('summarise overnight CI')]);
+    const units = fold([plain]);
+    expect(kinds(units), "the reader's own row draws as theirs").toEqual(['user']);
+    expect(inboundsOf(units[0]), 'and is not claimed as a cron row').toEqual([]);
   });
 
   it('reads a Slack id the way the server reads one', () => {

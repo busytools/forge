@@ -58,9 +58,10 @@ pub struct SessionLaunchSettings {
     /// the previous generation's Agent.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub env_overrides: HashMap<String, String>,
-    /// The engine this launch runs on, when a `forge.toml` key asked for
-    /// one. Absent means `default` - the `claude` CLI - so a launch
-    /// settings that predates the key spawns exactly as it always did.
+    /// The engine this launch runs on, when a `forge.toml` key, a worker's
+    /// recorded engine or a spawn argument asked for one. Absent means
+    /// `default` - the `claude` CLI - so a launch settings that predates
+    /// the key spawns exactly as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSetting>,
 }
@@ -129,8 +130,8 @@ impl Engine {
     }
 }
 
-/// The `forge.toml` scope whose `engine` key chose an engine, kept so a
-/// missing binary can name the key a person has to fix.
+/// What chose an engine, kept so a missing binary can name it: one of the
+/// `forge.toml` `engine` keys, or the `agents__spawn` argument.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum EngineScope {
@@ -140,6 +141,10 @@ pub enum EngineScope {
     Org { org: String },
     /// The project's own `engine` key.
     Project { org: String, project: String },
+    /// The `agents__spawn` `engine` argument. It outranks both config keys
+    /// for the one worker it spawned, and that worker's recorded engine
+    /// keeps choosing for every later launch of it.
+    SpawnArgument,
 }
 
 impl EngineScope {
@@ -149,6 +154,7 @@ impl EngineScope {
             Self::Default => "engine".to_owned(),
             Self::Org { org } => format!("orgs.{org}.engine"),
             Self::Project { org, project } => format!("orgs.{org}.projects.{project}.engine"),
+            Self::SpawnArgument => "agents__spawn engine".to_owned(),
         }
     }
 
@@ -158,6 +164,7 @@ impl EngineScope {
             Self::Default => "the default".to_owned(),
             Self::Org { org } => format!("org '{org}'"),
             Self::Project { org, project } => format!("project '{project}' of org '{org}'"),
+            Self::SpawnArgument => "the agents__spawn engine argument".to_owned(),
         }
     }
 }
@@ -182,13 +189,26 @@ impl EngineSetting {
     pub fn project_own(&self) -> Option<Engine> {
         match self.scope {
             EngineScope::Project { .. } => Some(self.engine),
-            EngineScope::Default | EngineScope::Org { .. } => None,
+            EngineScope::Default | EngineScope::Org { .. } | EngineScope::SpawnArgument => None,
         }
     }
 
     /// The failure sentence a missing `forge` binary owes the reader: the
-    /// binary, the setting that asked for it, and no fallback.
+    /// binary, what asked for it, and no fallback.
     pub fn missing_binary(&self) -> String {
+        // A spawn argument is undone on the spawn, not on a key: the
+        // sentence names the call that asked, with no key in parentheses,
+        // because none carried the choice.
+        if matches!(self.scope, EngineScope::SpawnArgument) {
+            return format!(
+                "engine '{}' needs the '{}' binary on PATH, and this machine has none; {} \
+                 asked for it. Install the certified port, or state engine 'default' on the \
+                 worker's next spawn or resume.",
+                self.engine.as_stored(),
+                FORGE_ENGINE_BINARY,
+                self.scope.label(),
+            );
+        }
         format!(
             "engine '{}' needs the '{}' binary on PATH, and this machine has none; it was \
              chosen by {} ({}). Install the certified port or set that key back to 'default'.",
@@ -365,8 +385,8 @@ mod tests {
         assert_eq!(super::Engine::from_stored("claude"), None, "an unknown value is a load error");
     }
 
-    /// The engine rides the launch settings only when a key asked for one,
-    /// and its scope survives the JSON the agent channel carries.
+    /// The engine rides the launch settings only when something asked for
+    /// one, and its scope survives the JSON the agent channel carries.
     #[test]
     fn an_engine_rides_the_launch_settings_with_its_scope() {
         let settings = SessionLaunchSettings {
@@ -393,6 +413,29 @@ mod tests {
 
         let unset = serde_json::to_value(SessionLaunchSettings::default()).expect("serialize");
         assert_eq!(unset.get("engine"), None, "an unset engine stays out of the wire");
+    }
+
+    /// A worker spawned with its own `engine` argument: the missing-binary
+    /// failure names that argument, not a config key, and its remedy is the
+    /// argument rather than a key edit.
+    #[test]
+    fn a_spawn_arguments_missing_binary_names_the_argument() {
+        let setting = super::EngineSetting {
+            engine: super::Engine::Forge,
+            scope: super::EngineScope::SpawnArgument,
+        };
+        let message = setting.missing_binary();
+        for needed in ["claude-headless", "agents__spawn", "engine 'default'"] {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
+        assert!(
+            !message.contains("orgs.") && !message.contains("projects."),
+            "it names no config key, because none chose it: {message}",
+        );
+        assert!(
+            !message.contains("set that key back"),
+            "and it does not send a reader to a key that never carried the choice: {message}",
+        );
     }
 
     #[test]

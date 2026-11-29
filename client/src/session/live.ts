@@ -30,7 +30,6 @@
 import { writable, type Readable, type Writable } from 'svelte/store';
 
 import { releaseConversation } from '../chat/conversations';
-import { cronNames } from '../chat/cron-names.svelte';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
@@ -1333,14 +1332,6 @@ function createSeat(
     // and only the record folds both sources - so the frame is not the answer
     // and the patch is. The `patch` arm below carries either of them in; no
     // read is asked for here.
-
-    // A fired cron's schedule reaches no field of this record: the row's
-    // prose carries the prompt, and the pairing lives on the frame alone.
-    // Kept before the record's own early return, because this update is one
-    // the record has nothing to say about.
-    if (name === 'cron_prompt_appended') {
-      cronNames.remember(payload['uuid'], payload['description']);
-    }
 
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
     const span = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;

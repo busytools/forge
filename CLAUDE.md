@@ -524,16 +524,22 @@ inspected.
    buffer; the build then fails as "failed to run custom build command",
    which reads like a toolchain problem. The tell is the worktree path in
    its `Compiling phoneme data:` line and in the failing file name.
-   `just check-delta <crate>...` is the review-round slice - fmt, the
-   Unicode gate, both clippy feature sets and nextest for the named
-   crates, plus the client's steps or the shell crate's when named - and
-   the final head still runs the full `just check` and
-   `just check-feature-configs`. `just check` must be green before a PR,
-   and so must `just check-feature-configs`, which
-   compiles the configuration `install.sh` builds: `just check` runs
-   with `--all-features`, so it turns every feature on regardless and
-   never exercises which configuration enables what. Read that line, not
-   a pipeline's exit status - `just check | tail` reports tail's. A test
+   `just check-delta <crate>...` is the maintainer's review-round slice -
+   fmt, the Unicode gate, both clippy feature sets and nextest for the
+   named crates, plus the client's steps or the shell crate's when named.
+   **CI is the gate for a pull request**: its jobs run the same step set
+   and `install config: check and installed binary` compiles the
+   configuration `install.sh` builds (`just check` runs with
+   `--all-features`, so it never exercises which configuration enables
+   what). A worker never runs `just check`, `just check-serial`,
+   `just check-delta` or `just check-feature-configs`; it pushes and
+   watches CI. The recipes take no machine-wide lock any more (removed
+   2026-11-29), so two local runs may go at once; the CEF live tests are
+   excluded from `test-all` locally and run in CI's `client shell and
+   browser host (macOS)` job, which a `just check-delta forge-browser`
+   slice still boots locally, so that slice runs alone. Read a
+   verdict line, not a pipeline's exit status - `just check | tail`
+   reports tail's. A test
    that needs a real `SessionTask` over a controllable `claude` child
    points the spawn at `crates/forge-sdk/tests/fixtures/mock_claude.sh`
    through `forge_agent::set_test_sdk_binary` (process-wide; clear it
@@ -877,8 +883,8 @@ inspected.
     ruleset requires two checks: the `ci-required` aggregate, which fails
     when a job whose paths changed was skipped, and the docs workflow's
     `build site`, which runs on every pull request. `just check-delta
-    <crate>...` is the review-round slice; the final head still runs the
-    full `just check` and `just check-feature-configs`.
+    <crate>...` is the review-round slice; CI runs the full step set on
+    the final head (rule 8).
     `just client-tauri-check` builds it in the shipping configuration
     and `just client-tauri-bundle` adds the bundles. **Denied as errors**, the
     analogue of the denied Rust lints: `any`, non-null assertion,

@@ -1826,7 +1826,6 @@ const EVERY_VARIANT = [
   'worker_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
-  'cron_prompt_appended',
   'slack_message_appended',
   'slack_post_pending',
   'slack_draft_resolved',
@@ -1918,9 +1917,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (83 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (82 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(83);
+    ).toBe(82);
   });
 
   it('classifies every variant the core can send', () => {

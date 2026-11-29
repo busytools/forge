@@ -404,7 +404,7 @@ impl Fleet {
             .workspace
             .cwd_for_session(&slot)
             .ok_or_else(|| format!("{project} holds no session for {label}"))?;
-        let read = forge_workspace::session_history(
+        let mut read = forge_workspace::session_history(
             self.workspace.config_dir(),
             &self
                 .workspace
@@ -412,6 +412,9 @@ impl Fleet {
                 .ok_or_else(|| format!("{project} holds no running session for {label}"))?,
             &cwd,
         );
+        // The transcript read the transport seeds from carries each fired
+        // prompt's block, as `ViewSurface::conversation` serves it.
+        self.workspace.attach_cron_blocks(&slot, &mut read.messages);
         state.conversations.insert(
             &slot,
             crate::transport::conversation::Conversation::new(

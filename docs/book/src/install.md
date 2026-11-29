@@ -9,9 +9,11 @@
   repository, so there is nothing to select by hand.
 - **The `claude` CLI.** forge spawns it; it does not bundle it or talk
   to the Anthropic API on its own.
-- **The `claude-headless` binary, only on a machine whose config sets an
-  `engine` to `"forge"`.** That engine spawns the certified port instead of
-  the `claude` CLI, so the binary must be on `PATH`: copy the certified
+- **The `claude-headless` binary, only on a machine that will run the
+  `forge` engine.** That engine - chosen by a project's or org's `engine`
+  key, or by one `agents__spawn` call's `engine` argument - spawns the
+  certified port instead of the `claude` CLI, so the binary must be on
+  `PATH`: copy the certified
   artifact into any directory on `PATH` **under the exact name
   `claude-headless`** and `chmod +x` it. The artifact comes from the port's
   own build (the reference build is `claude-headless-2d6c1e9`); forge does
@@ -22,9 +24,9 @@
   answer `--version` at or above the `2.0.0` floor the SDK checks before
   every spawn, so a port older than that fails the version check with its
   own error rather than the engine's. Without it,
-  a spawn on that engine fails with an error naming the binary, the key and
-  its project or org rather than falling back to `claude`; every other
-  engine runs without it.
+  a spawn on that engine fails with an error naming the binary and what
+  chose it - the config key and its project or org, or the spawn argument -
+  rather than falling back to `claude`; every other engine runs without it.
 - **`cargo-nextest`**, for the test suite. `just check` uses it rather
   than `cargo test`.
 - **`mdbook`**, for the book. CI pins `0.5.4`; rule 11's workflow
@@ -97,10 +99,11 @@ That runs four independent groups concurrently: the fast checks
 (`cargo fmt --check`, the Unicode punctuation gate, the book's client-page
 word-count gate, and the scripts' own tests, `script-tests`: the release
 manifest's, the client-dependency bootstrap's, the client-quit script's,
-the main-checkout preflight's, the check-group orchestrator's, the gate
-lock's, the book's client-page word-count test's, the client-wasm check's,
+the main-checkout preflight's, the check-group orchestrator's, the book's
+client-page word-count test's, the client-wasm check's,
 the browser-stack patch's, the browser-host focus test's, the
-client-entitlement read-back's and the updater signature read-back's), the
+client-entitlement read-back's, the updater signature read-back's and the
+client notarisation script's), the
 Rust workspace
 (`cargo clippy --all-targets --workspace -- -D warnings`
 once per feature set, with and without `--all-features`,
@@ -123,10 +126,7 @@ defaults to 4, so a machine with fewer cores sets it lower
 (`FORGE_CHECK_JOBS=2 just check`). Every group runs to its own first
 failure, each failing group's log tail is printed, and the verdict names
 the first failing step in the gate's order, so a concurrent group cannot
-hide one. The one verdict with no step behind it is the gate lock's:
-`[ERROR] check: the gate lock was not acquired (held by pid N)`, printed
-when another gate on the machine held the lock past the wait bound,
-before any step runs. Each run's per-step logs stay in their own
+hide one. Each run's per-step logs stay in their own
 `target/check-logs/run.XXXXXX/` directory, printed as `logs: ...` before
 the verdict.
 `just check-serial` is the same gate one step at a time, for debugging a
@@ -136,17 +136,24 @@ When `sccache` is on `PATH`, `just` exports `RUSTC_WRAPPER=sccache`, so
 compiled objects are shared across worktrees and branches; without it the
 recipes build normally. It is never required.
 
-The gate is two commands: run this one before opening a pull request, and
-`just check-feature-configs` with it. `just check` runs with
+The gate for a pull request is CI; run these two commands locally when you
+want the same set before pushing. No worker runs them - the recipes take no
+machine-wide lock any more (removed 2026-11-29, so two local runs may go at
+once, except a `just check-delta forge-browser` slice, which still boots the
+CEF hosts), and the CEF live tests are excluded from `test-all` locally
+because they boot real browser hosts; CI runs them in its `client shell and
+browser host (macOS)` job, on a runner of its own. `just check` runs with
 `--all-features`, so it deliberately leaves out the configuration
-`install.sh` builds; the second command is what compiles it. Beyond that
-this is CI's set with four differences: CI also runs
+`install.sh` builds; `just check-feature-configs` is what compiles it, and
+CI's `install config` job covers it for a PR. Beyond that
+this is CI's set with five differences: CI also runs
 `cargo check --release`, the client's production build with
 `scripts/check_client_wasm.py` (the wasm the highlighter imports, which
-`just check` never builds), and `scripts/install.sh` followed by a boot of
+`just check` never builds), `scripts/install.sh` followed by a boot of
 the installed binary with no library path (the shared transcribe/ggml
 libraries have to resolve from beside it, and neither local command
-installs anything), while `client-android-warnings` (the shell's android
+installs anything), and the CEF live tests (`just check` skips them
+locally, as above), while `client-android-warnings` (the shell's android
 step) is in `just check` alone - the vendoring its build needs refuses
 non-macOS hosts, so CI runs no such job yet (issue #1959, closed as an
 enhancement and tracked in #2258). The
@@ -201,15 +208,12 @@ client built where the server has no engine answers the browser doors with
 the server's own sentence rather than a timeout.
 
 The run ends on a verdict line naming its own result: `[OK] check: ...`,
-`[ERROR] check: <step> failed`, `[ERROR] check: group reported nothing
-(<group>)` when a group died without a report, or
-`[ERROR] check: the gate lock was not acquired (held by pid N)` when
-another gate on the machine held the lock past the wait bound. A failing
+`[ERROR] check: <step> failed`, or `[ERROR] check: group reported nothing
+(<group>)` when a group died without a report. A failing
 group stops at its own first failure; the other groups still run; every
 failing group's log tail is printed before the verdict; and when a step
 fails, the verdict names it and the later steps in that group that did not
-run. The lock verdict is the one with no step behind it: it arrives before
-any step runs. That
+run. That
 line is deliberately the last one written: piping the output through
 `tail` reports tail's exit status rather than the recipe's, so a red gate
 reads green to whoever ran it unless the result travels in the text.
@@ -237,8 +241,7 @@ just web-image-check       # the web image's poller, entrypoint and serving test
 named workspace crate's rustfmt check, both clippy feature sets and its
 nextest run, the Unicode gate, and the client's steps or the shell crate's
 clippy and tests when `client` or `client-tauri` is named. It is not the
-pre-merge gate: the final head still runs the full `just check` and
-`just check-feature-configs` whole.
+gate: CI runs the full step set on the final head.
 
 `just check-release` compiles the workspace in release mode. It is
 deliberately not part of `just check`, because a second full compile is
