@@ -3331,30 +3331,31 @@ export function fold(
           suppressed.push({ key: keyOf(at, frame, 'notice'), text: summary });
           continue;
         }
-        // **A completion whose call is still the run's newest row is that
-        // row's own ending** (#3088). The CLI opens a task for a foreground
-        // call that outlives a few seconds and ends it with this frame, whose
+        // **A completion whose call row is in the current run is that row's
+        // own ending** (#3088). The CLI opens a task for a foreground call
+        // that outlives a few seconds and ends it with this frame, whose
         // summary IS the call's description; the call row already draws those
         // words and the task fact has already settled it, so the notice is the
-        // same line twice. Position decides, not a timer: nothing may have
-        // been drawn since the call, and a completion arriving after other
-        // rows keeps its marker because the ending is then the news.
+        // same line twice. **The id finds the row, not the run's tail**: two
+        // calls in one assistant message put the second call's row above the
+        // first call's ending, and a tail check then missed the row the ending
+        // names and drew its words again. A repeated `tool_use` id is no trap
+        // either: every call row the run holds is asked, so the one whose
+        // title carries the words is the one that answers. A call whose row
+        // has left the run - other rows landed after it and the run flushed -
+        // keeps its notice, because the ending is then the news.
         //
         // **Only what the call row already states is skipped** (rule 25): a
         // completed ending whose words are the row's own title. A failure's
         // reason, a background command's own summary, or any wording the row
         // lacks still draws its notice, and the id is what names the call - two
         // calls can share a description.
-        const tail = pending[pending.length - 1];
-        if (
-          shown &&
+        const stated =
           call !== null &&
-          str(frame, 'status') === 'completed' &&
-          tail !== undefined &&
-          tail.tag === 'call' &&
-          tail.leaf.id === call &&
-          tail.leaf.title === summary
-        ) {
+          pending.some(
+            (item) => item.tag === 'call' && item.leaf.id === call && item.leaf.title === summary,
+          );
+        if (shown && str(frame, 'status') === 'completed' && stated) {
           continue;
         }
         if (shown) {
