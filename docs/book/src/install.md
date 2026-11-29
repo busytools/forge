@@ -100,7 +100,8 @@ manifest's, the client-dependency bootstrap's, the client-quit script's,
 the main-checkout preflight's, the check-group orchestrator's, the book's
 client-page word-count test's, the client-wasm check's,
 the browser-stack patch's, the browser-host focus test's, the
-client-entitlement read-back's and the updater signature read-back's), the
+client-entitlement read-back's, the updater signature read-back's and the
+client notarisation script's), the
 Rust workspace
 (`cargo clippy --all-targets --workspace -- -D warnings`
 once per feature set, with and without `--all-features`,
@@ -136,19 +137,21 @@ recipes build normally. It is never required.
 The gate for a pull request is CI; run these two commands locally when you
 want the same set before pushing. No worker runs them - the recipes take no
 machine-wide lock any more (removed 2026-11-29, so two local runs may go at
-once), and the CEF live tests are excluded from `test-all` locally because
-they boot real browser hosts; CI's nextest job runs them on a runner of its
-own. `just check` runs with
+once, except a `just check-delta forge-browser` slice, which still boots the
+CEF hosts), and the CEF live tests are excluded from `test-all` locally
+because they boot real browser hosts; CI runs them in its `client shell and
+browser host (macOS)` job, on a runner of its own. `just check` runs with
 `--all-features`, so it deliberately leaves out the configuration
 `install.sh` builds; `just check-feature-configs` is what compiles it, and
 CI's `install config` job covers it for a PR. Beyond that
-this is CI's set with four differences: CI also runs
+this is CI's set with five differences: CI also runs
 `cargo check --release`, the client's production build with
 `scripts/check_client_wasm.py` (the wasm the highlighter imports, which
-`just check` never builds), and `scripts/install.sh` followed by a boot of
+`just check` never builds), `scripts/install.sh` followed by a boot of
 the installed binary with no library path (the shared transcribe/ggml
 libraries have to resolve from beside it, and neither local command
-installs anything), while `client-android-warnings` (the shell's android
+installs anything), and the CEF live tests (`just check` skips them
+locally, as above), while `client-android-warnings` (the shell's android
 step) is in `just check` alone - the vendoring its build needs refuses
 non-macOS hosts, so CI runs no such job yet (issue #1959, closed as an
 enhancement and tracked in #2258). The
@@ -236,8 +239,7 @@ just web-image-check       # the web image's poller, entrypoint and serving test
 named workspace crate's rustfmt check, both clippy feature sets and its
 nextest run, the Unicode gate, and the client's steps or the shell crate's
 clippy and tests when `client` or `client-tauri` is named. It is not the
-pre-merge gate: the final head still runs the full `just check` and
-`just check-feature-configs` whole.
+gate: CI runs the full step set on the final head.
 
 `just check-release` compiles the workspace in release mode. It is
 deliberately not part of `just check`, because a second full compile is

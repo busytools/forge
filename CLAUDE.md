@@ -535,7 +535,9 @@ inspected.
    `just check-delta` or `just check-feature-configs`; it pushes and
    watches CI. The recipes take no machine-wide lock any more (removed
    2026-11-29), so two local runs may go at once; the CEF live tests are
-   excluded from `test-all` locally and run in CI's nextest job. Read a
+   excluded from `test-all` locally and run in CI's `client shell and
+   browser host (macOS)` job, which a `just check-delta forge-browser`
+   slice still boots locally, so that slice runs alone. Read a
    verdict line, not a pipeline's exit status - `just check | tail`
    reports tail's. A test
    that needs a real `SessionTask` over a controllable `claude` child
@@ -881,8 +883,8 @@ inspected.
     ruleset requires two checks: the `ci-required` aggregate, which fails
     when a job whose paths changed was skipped, and the docs workflow's
     `build site`, which runs on every pull request. `just check-delta
-    <crate>...` is the review-round slice; the final head still runs the
-    full `just check` and `just check-feature-configs`.
+    <crate>...` is the review-round slice; CI runs the full step set on
+    the final head (rule 8).
     `just client-tauri-check` builds it in the shipping configuration
     and `just client-tauri-bundle` adds the bundles. **Denied as errors**, the
     analogue of the denied Rust lints: `any`, non-null assertion,

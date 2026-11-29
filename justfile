@@ -86,8 +86,9 @@ test:
 # Mirrors CI's `cargo nextest run --workspace --all-features` so feature-
 # gated test mods that CI runs aren't silently skipped locally, EXCEPT the
 # `cef-live` binaries: they boot real CEF hosts, and two local runs would boot
-# them into each other. They are excluded here and run in CI's nextest job,
-# where every run gets its own runner. That exclusion is what lets local gates
+# them into each other. They are excluded here and run in CI's `client shell
+# and browser host (macOS)` job, where every run gets its own runner. That
+# exclusion is what lets local gates
 # run in parallel with no machine-wide lock (removed 2026-11-29).
 # `RUSTFLAGS=-D warnings` mirrors CI's workflow-level env (#257).
 #
@@ -1177,9 +1178,8 @@ client-preview:
 # so it never exercises which configuration enables what - the install
 # build leaving `test-helpers` off, or `testing` having to forward it.
 #
-# Neither this recipe nor `check-release` takes the gate lock: both only
-# compile, and boot no CEF host, so they cannot collide with a gate's live
-# suite.
+# Neither this recipe nor `check-release` boots a CEF host, so neither
+# collides with a gate's live suite.
 check-feature-configs:
     RUSTFLAGS="-D warnings" cargo check --locked --release -p forge-server --bin forge
     # The host executable `install.sh` builds on its own, in the configuration
@@ -1278,10 +1278,9 @@ check-serial:
 # lint, typecheck and test steps, and `client-tauri` adds the shell crate's
 # rustfmt check, clippy and tests. The Unicode gate runs once either way.
 #
-# **Not the pre-merge gate.** The final head still runs `just check` and
-# `just check-feature-configs` whole: this skips every crate the change did
-# not name, the doctests and the rustdoc, and nothing here stands in for
-# them.
+# **Not the gate.** CI runs the full step set on the final head: this skips
+# every crate the change did not name, the doctests and the rustdoc, and
+# nothing here stands in for them.
 #
 #   just check-delta forge-gateway
 #   just check-delta forge-workspace forge-primitives
@@ -1289,14 +1288,15 @@ check-serial:
 #   just check-delta client-tauri
 #
 # It takes no lock. A slice naming forge-browser boots real CEF hosts, and two
-# such slices on one machine can collide - CI's nextest job is where the
-# browser live tests belong; locally, run a browser slice alone. The recipe is
-# only the wrapper; the slice is `scripts/check_delta.sh`.
+# such slices on one machine can collide - CI's `client shell and browser
+# host (macOS)` job is where the browser live tests belong; locally, run a
+# browser slice alone. The recipe is only the wrapper; the slice is
+# `scripts/check_delta.sh`.
 #
 # Ends on `[OK] check-delta: ...` or `[ERROR] check-delta: <step> failed` as
 # its last line.
 #
-# Delta gate for one review round; the final head runs the full `just check`.
+# Delta gate for one review round; CI runs the full step set on the final head.
 [no-exit-message]
 check-delta *packages:
     #!/usr/bin/env bash
