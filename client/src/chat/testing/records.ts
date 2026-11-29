@@ -16,6 +16,15 @@ interface Handed {
 export const records: Handed[] = [];
 
 /**
+ * The items the list was told to keep mounted, as the JSON the prop carried.
+ *
+ * **A crossing's seed mounts every part it seeds**, because a part outside the
+ * drawn window reports no height and would keep the list's estimate for it -
+ * the estimate that is the whole reason a crossing moves the scroll.
+ */
+export const keptMounted: string[] = [];
+
+/**
  * One scroll the column asked the list for.
  *
  * The follow is a decision about the reader's place rather than a prop, so the
@@ -67,6 +76,7 @@ export const layout = { reads: 0 };
 
 export function clear(): void {
   records.length = 0;
+  keptMounted.length = 0;
   pins.length = 0;
   moves.length = 0;
   layout.reads = 0;
