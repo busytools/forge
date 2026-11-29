@@ -386,6 +386,13 @@ margins at a seam, while a card or a compaction point landing there keeps its
 own. Nothing is dropped: the same rows in the same order, however tall the
 turn.
 
+**A running turn's report row is stood aside before the split.** The pin
+above the box draws it, so it is taken out of the fold ahead of the slice
+rather than after it: a last slice holding only that row would draw nothing
+and still seat the turn's 24px floor, an empty band between the last chat row
+and the composer for as long as a long turn is being written. The turn takes
+the row back the moment the pin lets go, and it draws there again.
+
 **A conversation with a saved place opens at it; everything else opens at
 the latest.** A place is the row the reader held and how far into it they
 were, kept per conversation - the seat plus the claude session id it runs as
