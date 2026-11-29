@@ -43,6 +43,7 @@
       "failed_turn": null,
       "died": false,
       "tree": null,
+      "engine": null,
       "work": {
         "branch": null,
         "changed": null,

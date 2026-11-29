@@ -122,6 +122,75 @@ describe('the rail on a failed project row', () => {
   });
 });
 
+/**
+ * The fixture's lead and one worker, each on the engine given.
+ *
+ * `engine` is the value the seat's last launch resolved, which the server
+ * carries on the agent row; `null` is a seat holding no launch record.
+ */
+function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire {
+  const template = homeWire.agents[0];
+  if (template === undefined) throw new Error('the fixture holds no agent');
+  const seat = (slot: SessionSlot, label: string, engine: AgentRow['engine']): AgentRow => ({
+    ...template,
+    slot,
+    label,
+    lifecycle: 'Idle',
+    pending: null,
+    died: false,
+    failed_turn: null,
+    engine,
+  });
+  return { ...homeWire, agents: [seat(LEAD, 'lead', lead), seat(WORKER, 'w1', worker)] };
+}
+
+/** The engine chips the rail drew, as their visible words. */
+function chips(): { text: string; title: string | null }[] {
+  return [...document.querySelectorAll<HTMLElement>('.rail .eng')].map((chip) => ({
+    text: chip.textContent?.trim() ?? '',
+    title: chip.getAttribute('title'),
+  }));
+}
+
+describe('the rail on a seat running the forge engine', () => {
+  /**
+   * The chip's guard has two halves - each row skips both `null` and
+   * `default` - so a pair that leaves either half unexercised stays green
+   * when the guard is dropped. The table covers every engine on both rows,
+   * and the absent engine on each.
+   */
+  const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
+    { lead: 'forge', worker: 'forge', drawn: ['forge', 'forge'] },
+    { lead: 'default', worker: 'default', drawn: [] },
+    { lead: null, worker: null, drawn: [] },
+    { lead: 'forge', worker: 'default', drawn: ['forge'] },
+    { lead: 'default', worker: 'forge', drawn: ['forge'] },
+    { lead: null, worker: 'forge', drawn: ['forge'] },
+    { lead: 'forge', worker: null, drawn: ['forge'] },
+    { lead: 'default', worker: null, drawn: [] },
+    { lead: null, worker: 'default', drawn: [] },
+  ];
+
+  for (const { lead, worker, drawn } of cases) {
+    it(`marks a lead on ${lead} and a worker on ${worker} as ${drawn.join(' ') || 'nothing'}`, () => {
+      app = mount(Rail, {
+        target: document.body,
+        props: {
+          home: engines(lead, worker),
+          current: ELSEWHERE,
+          now: NOW,
+          connection: recording(),
+        },
+      });
+      flushSync();
+
+      expect(chips(), 'the chip does not carry the engine word itself').toEqual(
+        drawn.map((text) => ({ text, title: `the ${text} engine` })),
+      );
+    });
+  }
+});
+
 /** A wait at a second, as the wire carries it. */
 const at = (secs: number) => ({ secs_since_epoch: secs, nanos_since_epoch: 0 });
 

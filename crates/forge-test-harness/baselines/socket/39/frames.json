@@ -1447,6 +1447,7 @@
       ],
       "/data/agents[]": [
         "died",
+        "engine",
         "failed_turn",
         "has_background_work",
         "heal_attempt",

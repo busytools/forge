@@ -143,6 +143,13 @@
           <span class="nm"
             ><a class="rail-go" href={hrefForSlot(project.row.slot)}>{project.name}</a></span
           >
+          <!-- The engine the seat's last launch resolved, marked only when it
+               is non-default: a default row is exactly the row it drew before
+               the mark existed, and a seat holding no record draws nothing
+               rather than guessing from its project. -->
+          {#if project.row.engine !== null && project.row.engine !== 'default'}
+            <span class="eng" title={`the ${project.row.engine} engine`}>{project.row.engine}</span>
+          {/if}
           <span class="org">{project.org}</span>
           <AttentionMark waits={project.waits} org={project.org} project={project.name} {now} />
           {#if project.asleep}
@@ -163,6 +170,12 @@
             <span class="nm"
               ><a class="rail-go" href={hrefForSlot(worker.slot)}>{worker.slot.label}</a></span
             >
+            <!-- The worker's own engine, marked on the same rule as its
+                 project's row: a worker launched on the port carries the
+                 chip, a default one and an unstarted seat carry none. -->
+            {#if worker.engine !== null && worker.engine !== 'default'}
+              <span class="eng" title={`the ${worker.engine} engine`}>{worker.engine}</span>
+            {/if}
             <AttentionMark waits={worker.waits} org={project.org} project={project.name} {now} />
             <CloseChip name={worker.slot.label} onclose={() => close(worker.slot)} />
           </div>

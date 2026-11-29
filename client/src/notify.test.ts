@@ -34,6 +34,7 @@ function row(slot: SessionSlot, over: Partial<AgentRow> = {}): AgentRow {
     reason: null,
     failed_turn: null,
     died: false,
+    engine: null,
     tree: null,
     work: null,
     ...over,

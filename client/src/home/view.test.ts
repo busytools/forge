@@ -327,6 +327,7 @@ function agent(
     reason: null,
     failed_turn: failedTurn,
     died,
+    engine: null,
     tree: null,
     work,
   };
@@ -380,6 +381,7 @@ const LEAD_ROW: Row = {
   heal: null,
   lastActivity: null,
   failedTurn: null,
+  engine: null,
 };
 
 /**
@@ -1592,6 +1594,21 @@ describe('what a row says', () => {
       homeFrom(unknown).agents[0]?.work?.gate,
       'a gate this client is older than reached the row',
     ).toBe('in_repo');
+  });
+
+  /**
+   * The engine a row states is narrowed where it enters: the two words this
+   * client knows survive, and a word it is older than reads as no engine,
+   * which draws no chip rather than a guessed one.
+   */
+  it('narrows an engine it does not know as no engine', () => {
+    const unknown = { ...FLEET, agents: [{ ...FLEET_AGENT, engine: 'hand' as never }] };
+    expect(
+      homeFrom(unknown).agents[0]?.engine,
+      'an engine this client is older than reached the row',
+    ).toBe(null);
+    const forge = { ...FLEET, agents: [{ ...FLEET_AGENT, engine: 'forge' as const }] };
+    expect(homeFrom(forge).agents[0]?.engine).toBe('forge');
   });
 
   it('narrows a pending kind it does not know', () => {
