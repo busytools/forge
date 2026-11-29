@@ -288,8 +288,9 @@
      record, draw nothing at all. */
   .rail .eng { font-family: var(--mono); font-size: 11px; line-height: 1.4;
     letter-spacing: .02em; padding: 0 5px; border-radius: 5px; flex: none;
-    color: var(--violet); border: 1px solid rgba(183,154,224,.45);
-    background: rgba(183,154,224,.12); }
+    color: var(--violet);
+    border: 1px solid color-mix(in srgb, var(--violet) 45%, transparent);
+    background: color-mix(in srgb, var(--violet) 12%, transparent); }
   .pr .age { margin-left: auto; font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); }
   /* The decision-wait mark on a project row and a seat row: a glyph and a
      count, never colour alone, with the asks themselves behind it. */

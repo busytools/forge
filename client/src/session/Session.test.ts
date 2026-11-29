@@ -336,6 +336,7 @@ describe('the header brand as both sheets draw it', () => {
       '.session-page.rail-open .rail.left',
       '.session-page.rail-static .rail.left',
       '.pal .grp',
+      '.rail .eng',
     ]) {
       const app = ruleText(sheet, selector);
       // The denominator: a scan that reaches no rule reports both sheets

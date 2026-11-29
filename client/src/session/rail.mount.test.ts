@@ -153,40 +153,42 @@ function chips(): { text: string; title: string | null }[] {
 }
 
 describe('the rail on a seat running the forge engine', () => {
-  it('marks the lead and the worker with the engine word', () => {
-    app = mount(Rail, {
-      target: document.body,
-      props: {
-        home: engines('forge', 'forge'),
-        current: ELSEWHERE,
-        now: NOW,
-        connection: recording(),
-      },
+  /**
+   * The chip's guard has two halves - the project row skips `null`, the
+   * worker row skips `default` - so a pair that leaves either half
+   * unexercised stays green when the guard is dropped. The table covers
+   * every engine on both rows, and the absent engine on each.
+   */
+  const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
+    { lead: 'forge', worker: 'forge', drawn: ['forge', 'forge'] },
+    { lead: 'default', worker: 'default', drawn: [] },
+    { lead: null, worker: null, drawn: [] },
+    { lead: 'forge', worker: 'default', drawn: ['forge'] },
+    { lead: 'default', worker: 'forge', drawn: ['forge'] },
+    { lead: null, worker: 'forge', drawn: ['forge'] },
+    { lead: 'forge', worker: null, drawn: ['forge'] },
+    { lead: 'default', worker: null, drawn: [] },
+    { lead: null, worker: 'default', drawn: [] },
+  ];
+
+  for (const { lead, worker, drawn } of cases) {
+    it(`marks a lead on ${lead} and a worker on ${worker} as ${drawn.join(' ') || 'nothing'}`, () => {
+      app = mount(Rail, {
+        target: document.body,
+        props: {
+          home: engines(lead, worker),
+          current: ELSEWHERE,
+          now: NOW,
+          connection: recording(),
+        },
+      });
+      flushSync();
+
+      expect(chips(), 'the chip does not carry the engine word itself').toEqual(
+        drawn.map((text) => ({ text, title: `the ${text} engine` })),
+      );
     });
-    flushSync();
-
-    expect(chips(), 'the chip does not carry the engine word itself').toEqual([
-      { text: 'forge', title: 'the forge engine' },
-      { text: 'forge', title: 'the forge engine' },
-    ]);
-  });
-
-  /** The default engine is the row exactly as it draws today, and a seat
-   *  holding no launch record is not guessed at from its project. */
-  it('draws nothing on default rows or on a seat with no engine', () => {
-    app = mount(Rail, {
-      target: document.body,
-      props: {
-        home: engines('default', null),
-        current: ELSEWHERE,
-        now: NOW,
-        connection: recording(),
-      },
-    });
-    flushSync();
-
-    expect(chips(), 'a default row or an unlaunched seat drew a chip').toEqual([]);
-  });
+  }
 });
 
 /** A wait at a second, as the wire carries it. */
