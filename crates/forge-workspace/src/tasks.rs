@@ -2995,6 +2995,41 @@ mod tests {
         Task { subject: subject.to_owned(), ..sample_task(id, project) }
     }
 
+    /// A wait chain that points back at itself terminates without a user
+    /// wait: a cycle is a broken board, not a reason for the pass to spin.
+    #[test]
+    fn a_cyclic_wait_chain_ends_without_the_user() {
+        let dep = |on: &str| Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: Some(TaskId::from(on)),
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        let mut first = sample_task("t-1", "proj");
+        first.status = TaskStatus::Waiting;
+        first.waiting_on = Some(dep("t-2"));
+        let mut second = sample_task("t-2", "proj");
+        second.status = TaskStatus::Waiting;
+        second.waiting_on = Some(dep("t-1"));
+        let rows = [first, second];
+        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
+        assert!(!chain_waits_on_user(&rows[0], find), "a two-row cycle ends without the user");
+
+        let mut itself = sample_task("t-3", "proj");
+        itself.status = TaskStatus::Waiting;
+        itself.waiting_on = Some(dep("t-3"));
+        let lone = [itself];
+        let find = |id: &TaskId| lone.iter().find(|row| row.id == *id);
+        assert!(!chain_waits_on_user(&lone[0], find), "a self-wait ends without the user");
+    }
+
     #[test]
     fn a_task_can_be_updated_by_a_session_that_does_not_own_it() {
         let dir = tempdir().expect("tempdir");

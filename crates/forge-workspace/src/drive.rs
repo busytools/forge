@@ -815,8 +815,9 @@ mod tests {
 
     /// A row waiting on the user, held by the lead: `parked` is the lead's
     /// own deferral of the ask.
-    fn waiting_on_user(ws: &Workspace, id: &str, parked: bool) {
+    fn waiting_on_user(ws: &Workspace, id: &str, parked: bool, parent: Option<&str>) {
         let mut row = task(id, TaskStatus::Waiting, Some(lead()));
+        row.parent = parent.map(TaskId::from);
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
@@ -834,8 +835,15 @@ mod tests {
     }
 
     /// A row waiting on another row, `on`.
-    fn waiting_on_row(ws: &Workspace, id: &str, owner: Option<SessionSlot>, on: &str) {
+    fn waiting_on_row(
+        ws: &Workspace,
+        id: &str,
+        owner: Option<SessionSlot>,
+        on: &str,
+        parent: Option<&str>,
+    ) {
         let mut row = task(id, TaskStatus::Waiting, owner);
+        row.parent = parent.map(TaskId::from);
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: None,
@@ -861,8 +869,8 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
-        waiting_on_user(&ws, "t-user", false);
-        waiting_on_row(&ws, "t-dep", None, "t-user");
+        waiting_on_user(&ws, "t-user", false, None);
+        waiting_on_row(&ws, "t-dep", None, "t-user", None);
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
@@ -876,8 +884,8 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
-        waiting_on_user(&ws, "t-user", true);
-        waiting_on_row(&ws, "t-dep", None, "t-user");
+        waiting_on_user(&ws, "t-user", true, None);
+        waiting_on_row(&ws, "t-dep", None, "t-user", None);
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
@@ -892,17 +900,18 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
-        waiting_on_user(&ws, "t-user", false);
-        waiting_on_row(&ws, "t-mid", Some(lead()), "t-user");
-        waiting_on_row(&ws, "t-dep", None, "t-mid");
+        waiting_on_user(&ws, "t-user", false, None);
+        waiting_on_row(&ws, "t-mid", Some(lead()), "t-user", None);
+        waiting_on_row(&ws, "t-dep", None, "t-mid", None);
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
         assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
     }
 
-    /// A user wait under an open epic, with the epic held by a live worker:
-    /// the rollup does not turn the person's question into the lead's work.
+    /// A user wait under an open epic, reached through a dependency on it:
+    /// the rollup adds nothing to the claim, and the chain still ends on
+    /// the user.
     #[test]
     fn a_user_wait_under_an_open_epic_never_drives_the_lead() {
         let dir = tempdir().expect("tempdir");
@@ -915,26 +924,12 @@ mod tests {
             Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")),
         );
         ws.seed_test_task(epic);
-        let mut child = task("t-user", TaskStatus::Waiting, Some(lead()));
-        child.parent = Some(TaskId::from("t-epic"));
-        child.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: Some("which shape".to_owned()),
-            on: None,
-            verification: false,
-            parked: false,
-            replan: false,
-            due: None,
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: None,
-        });
-        ws.seed_test_task(child);
+        waiting_on_user(&ws, "t-user", false, Some("t-epic"));
+        waiting_on_row(&ws, "t-dep", None, "t-user", Some("t-epic"));
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
-        assert!(deliver.seen.lock().is_empty(), "an epic's rollup is not a claim on the lead");
+        assert!(deliver.seen.lock().is_empty(), "the chain ends on the user, epic or not");
     }
 
     #[test]
