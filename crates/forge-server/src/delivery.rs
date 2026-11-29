@@ -136,13 +136,6 @@ mod tests {
     fn only_a_delivery_failure_notice_forges_a_row() {
         let slot = SessionSlot::new("TestOrg", "forge", "lead");
         let updates = [
-            SessionUpdate::CronPromptAppended {
-                key: slot.clone(),
-                text: "run the morning summary".to_owned(),
-                uuid: "cap-cron".to_owned(),
-                cron_id: "c1".to_owned(),
-                description: Some("Morning summary".to_owned()),
-            },
             SessionUpdate::GotifyNotificationAppended {
                 key: slot.clone(),
                 notification: GotifyNotification {

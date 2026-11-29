@@ -127,10 +127,11 @@ CLI absorbs it there, or as the next turn's first row when it queues it to
 the boundary. Forge's own machinery keeps its dispatch row on the wire; a
 CLI with no lifecycle frames has no `sent`: there each row draws at
 dispatch, or on the init frame when it was already waiting. The typed
-update a delivery also sends (`peer`, `cron`, `gotify`, `slack`) carries
-the envelope's facts and pairs a cron's schedule with its row; it is never
-a row of its own - except the delivery-failure notice's `peer` update,
-which is exactly the row the server forges for it.
+update a delivery also sends (`peer`, `gotify`, `slack`) carries the
+envelope's facts; a cron's schedule rides its row as a `cron` block instead,
+on the live frame and the reloaded row alike. A typed update is never a row
+of its own - except the delivery-failure notice's `peer` update, which is
+exactly the row the server forges for it.
 
 **A delivery parked for a sleeping seat keeps its id.** The uuid is minted
 when the delivery is accepted and parked, and the drain dispatches under

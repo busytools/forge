@@ -19,7 +19,6 @@ import {
 } from './conversation';
 import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resume-2503';
 import type { ToolLeaf } from './leaves';
-import { cronNames } from './cron-names.svelte';
 import { echoes } from './echoes.svelte';
 import { outputs } from './outputs.svelte';
 import { markReturn, takeReturn } from '../session/returns';
@@ -97,32 +96,28 @@ const endedAs = (uuid: string): unknown => ({
 });
 
 /**
- * The schedules a page's fired prompts came from, as the wire pairs them.
- *
- * The server carries these so a reloaded row titles itself; a page that
- * carries none is the shape every other test here sends.
+ * One turn carrying a fired prompt, with the block on the row itself - the
+ * shape the read serves: the dispatch's pairing was attached to the row the
+ * transcript replayed.
  */
-type CronNames = Record<string, { cron_id: string; description: string | null }>;
-
-/** One turn carrying a fired prompt under the id its delivery named. */
 const cronTurn = (uuid: string, text: string): PageTurn => ({
   key: 't1',
   messages: [
     {
       type: 'user',
       uuid,
+      cron: { cron_id: 'c1', description: 'Morning summary' },
       message: { role: 'user', content: [{ type: 'text', text }] },
     },
   ],
 });
 
 /** A page of whole turns, as the server answers `more`. */
-const page = (turns: PageTurn[], cursor: string | null, cronNames?: CronNames): ServerMessage => ({
+const page = (turns: PageTurn[], cursor: string | null): ServerMessage => ({
   kind: 'page',
   conversation: LEAD,
   turns,
   cursor,
-  ...(cronNames === undefined ? {} : { cron_names: cronNames }),
 });
 
 /**
@@ -135,19 +130,12 @@ const record = (
   turns: PageTurn[],
   cursor: string | null = null,
   handoff: unknown = null,
-  cronNames?: CronNames,
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: LEAD },
   data: {
     header: {},
-    conversation: {
-      turns,
-      cursor,
-      compaction_count: 0,
-      handoff,
-      ...(cronNames === undefined ? {} : { cron_names: cronNames }),
-    },
+    conversation: { turns, cursor, compaction_count: 0, handoff },
   },
 });
 
@@ -583,49 +571,18 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The read carries the delivery's pairing.** While the frame lands, a
-   * fired cron's row is titled by its schedule; a page that reloads after the
-   * delivery reads the row from a transcript, which carries the prompt alone.
-   * The record and the page therefore carry the pairing for their own rows,
-   * and the store takes it from there (#1815).
+   * **A reloaded cron row carries its block, and the chat holds it as the
+   * read served it.** The record and every page bring the row with its
+   * schedule attached - the client keeps no pairing of its own - so a column
+   * that mounts later draws the row the live delivery drew (#3001).
    */
-  it('titles a reloaded cron row from the pairing its read carried', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
-    const stop = chat.start();
-
-    const inRecord = 'p-reload-record';
-    server.send(
-      record([cronTurn(inRecord, '[Cron]\n\nsummarise overnight CI')], null, null, {
-        [inRecord]: { cron_id: 'c1', description: 'Morning summary' },
-      }),
-    );
-    expect(
-      cronNames.nameFor(inRecord),
-      'the record seeds the schedule its rows were delivered from',
-    ).toBe('Morning summary');
-
-    const inPage = 'p-reload-page';
-    server.send(page([], 'above', { [inPage]: { cron_id: 'c2', description: 'Nightly sweep' } }));
-    expect(cronNames.nameFor(inPage), 'an older page seeds its own rows').toBe('Nightly sweep');
-    stop();
-  });
-
-  /**
-   * **A return to a visited seat reads its pairing from the store.** A
-   * visited seat keeps its subscription, so no snapshot follows a column
-   * mounting on it; the record the frames kept current is all there is, and
-   * that path seeds the cron store too (#1815).
-   */
-  it('seeds a visited seat cron pairing from the record it already holds', () => {
-    const uuid = 'p-store-seed';
+  it('holds a reloaded cron row with the block its read carried', () => {
     const server = fakeConnection(() => ({
       snapshot: () => ({
         conversation: {
-          turns: [cronTurn(uuid, '[Cron]\n\novernight CI')],
+          turns: [cronTurn('p-held', 'overnight CI')],
           cursor: null,
           handoff: null,
-          cron_names: { [uuid]: { cron_id: 'c1', description: 'Morning summary' } },
         },
       }),
       dropped: () => 0,
@@ -634,8 +591,9 @@ describe('the conversation the chat draws', () => {
     }));
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
-
-    expect(cronNames.nameFor(uuid), 'the held record seeds the schedule').toBe('Morning summary');
+    const held = words(chat);
+    expect(held, 'the held record carries the block on its row').toContain('"cron"');
+    expect(held, 'with the schedule the dispatch recorded').toContain('Morning summary');
     stop();
   });
 

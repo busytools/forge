@@ -522,7 +522,8 @@ pub(crate) fn missed_cron_text(prompt: &str, missed: bool) -> String {
 }
 
 /// Deliver a due cron's prompt into its OWNER's session as a plain user turn
-/// and push its typed update. `team_role` `None` routes to the project lead,
+/// and record the schedule pairing its row draws. `team_role` `None` routes
+/// to the project lead,
 /// `Some(label)` to that worker. A live owner gets a `Command::PromptUnder`
 /// whose row draws at the CLI's `started`; an asleep-but-existing owner is
 /// woken by dispatching `Command::SpawnProject` (which resumes the lead and,
@@ -542,15 +543,13 @@ pub(crate) fn deliver_cron_prompt(
     };
 
     if let Some(target_key) = live_cron_slot(workspace, &view, team_role) {
-        // The typed update goes out beside the dispatch: it is what pairs the
-        // fired prompt's id with the schedule that produced it. The row draws
-        // at the CLI's `started`, under this same id.
+        // The pairing is written before the dispatch: it is what lets the row
+        // the CLI's `started` draws say which schedule produced it, on this
+        // path and when a reload reads the row back off the transcript.
         let text = missed_cron_text(&cron.prompt, missed);
         let uuid = forge_sdk::request_id::next_prompt_id();
-        push_cron_prompt_into_chat(
-            workspace,
+        workspace.remember_cron_name(
             &target_key,
-            &text,
             &uuid,
             cron.id.as_str(),
             cron.description.as_deref(),
@@ -1186,33 +1185,6 @@ pub(crate) fn push_gotify_notification_into_chat(
         key: target_key.clone(),
         notification: notification.clone(),
         uuid: uuid.to_owned(),
-    });
-}
-
-/// Emit a typed `CronPromptAppended` so a view pairs the fired prompt's id
-/// with the schedule that produced it - the pairing titles the row the CLI's
-/// `started` draws, after the fired entry has left the store. Mirrors
-/// [`push_gotify_notification_into_chat`].
-pub(crate) fn push_cron_prompt_into_chat(
-    workspace: &Workspace,
-    target_key: &SessionSlot,
-    text: &str,
-    uuid: &str,
-    cron_id: &str,
-    description: Option<&str>,
-) {
-    // The frame names the schedule once, and the row outlives it: keep the
-    // pairing so a page's `cron_names` still carries it after the fired entry
-    // has left the store. A page applies it only to a row whose prose parses
-    // as a cron envelope; a row replayed from the raw prompt does not, which
-    // is why a reload keeps the words but not the cron block.
-    workspace.remember_cron_name(target_key, uuid, cron_id, description);
-    let _ = workspace.update_sender().send(SessionUpdate::CronPromptAppended {
-        key: target_key.clone(),
-        text: text.to_owned(),
-        uuid: uuid.to_owned(),
-        cron_id: cron_id.to_owned(),
-        description: description.map(str::to_owned),
     });
 }
 

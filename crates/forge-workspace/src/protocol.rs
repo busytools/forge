@@ -2212,25 +2212,6 @@ pub enum SessionUpdate {
         /// row carries - see `PeerEnvelopeAppended`.
         uuid: String,
     },
-    /// A due cron fired into `key`. Carries the fired prompt text and the
-    /// schedule pairing beside the row the session task draws at the CLI's
-    /// `started` (mirrors GotifyNotificationAppended); no row is drawn from
-    /// this update, and the pairing is what titles that row. The session's LLM
-    /// receives the same text via a separate `Command::PromptUnder`.
-    CronPromptAppended {
-        key: SessionSlot,
-        text: String,
-        /// The id the delivered prompt was dispatched under, which the drawn
-        /// row carries - see `PeerEnvelopeAppended`.
-        uuid: String,
-        /// The cron entry that fired, so a view can name the schedule the
-        /// prompt came from - the entry is gone from the store by the time
-        /// a run-once fire is drawn.
-        cron_id: String,
-        /// The entry's human summary; `None` when none was registered, and
-        /// the row falls back to the prompt's first line.
-        description: Option<String>,
-    },
     /// A matched Slack message arrived at `key`. Carries the prose rather than
     /// the typed message: the prose builder is `pub(crate)` to
     /// forge-workspace, so a typed message would force a view to rebuild the
@@ -2654,7 +2635,6 @@ impl SessionUpdate {
             | Self::BackgroundTasksChanged { key, .. }
             | Self::PeerEnvelopeAppended { key, .. }
             | Self::GotifyNotificationAppended { key, .. }
-            | Self::CronPromptAppended { key, .. }
             | Self::SlackMessageAppended { key, .. } => Some(key),
             Self::ServiceStatus { .. }
             | Self::CatalogLoaded
@@ -2925,9 +2905,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("app", &notification.app)
                 .field("priority", &notification.priority)
                 .finish_non_exhaustive(),
-            Self::CronPromptAppended { key, .. } => {
-                f.debug_struct("CronPromptAppended").field("key", key).finish_non_exhaustive()
-            }
             Self::SlackMessageAppended { key, .. } => {
                 f.debug_struct("SlackMessageAppended").field("key", key).finish_non_exhaustive()
             }

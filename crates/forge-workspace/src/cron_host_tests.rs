@@ -651,14 +651,13 @@ fn boot_catch_up_fires_overdue_once_advances_persists_and_does_not_refire() {
 }
 
 /// A cron fired into a running lead delivers the raw prompt as a plain
-/// user turn AND pushes a `CronPromptAppended` so the row is titled from the
-/// schedule that fired it (mirrors the gotify running-target push). The row
-/// itself draws at the CLI's `started`. Reproduce-first: the update is absent
-/// until `deliver_cron_prompt` calls `push_cron_prompt_into_chat`.
+/// user turn AND records the schedule pairing under the prompt's own id. The
+/// row itself draws at the CLI's `started`, where it reads that record for
+/// its `cron` block; a reload reads the same record off the transcript.
 #[test]
-fn deliver_cron_prompt_to_running_lead_emits_cron_prompt_appended() {
+fn deliver_cron_prompt_to_running_lead_records_the_block() {
     let dir = tempdir().expect("tempdir");
-    let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+    let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     // The fire's schedule pairing is a store write, so this test needs
     // the durable layer the shipped workspace always has.
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
@@ -700,35 +699,12 @@ fn deliver_cron_prompt_to_running_lead_emits_cron_prompt_appended() {
             _ => None,
         })
         .expect("the running lead receives the fired cron prompt verbatim, wired under an id");
-
-    // AND the delivery echoes a CronPromptAppended so the chat shows a
-    // block - under the SAME id the prompt runs under, which is what lets
-    // a view hold the block's row while the prompt waits and pair it with
-    // the page's copy later. The echo names the entry that fired: a view
-    // reading only the prompt cannot say which schedule produced it, and
-    // a run-once entry is gone from the store by the time the row draws.
-    let echoed = drain_updates(&mut rx).into_iter().find_map(|u| match u {
-        SessionUpdate::CronPromptAppended { key, text, uuid, cron_id, description }
-            if key == lead_key && text == "morning" =>
-        {
-            Some((uuid, cron_id, description))
-        }
-        _ => None,
-    });
-    let (echoed_id, cron_id, description) =
-        echoed.expect("the delivery echoes a cron block for the fired prompt");
-    assert_eq!(
-        echoed_id.as_str(),
-        wired_id.as_str(),
-        "the block and the fired prompt are one thing by id",
-    );
     assert!(!wired_id.is_empty(), "and the id is real, not a blank");
-    assert_eq!(cron_id, "c1", "the echo names the entry that fired");
-    assert_eq!(description.as_deref(), Some("Morning summary"), "and its description");
-    // **And the pairing is kept for the read half.** The frame names the
-    // schedule once; a row replayed from a transcript afterwards has no
-    // frame to read it from, so the fire is remembered under the prompt's
-    // own id - the id the transcript row carries (#1815).
+
+    // **The pairing is kept under the prompt's own id**, which is the id the
+    // live row and the transcript row both carry: the fired entry can leave
+    // the store before the row draws, and a row replayed afterwards has no
+    // delivery frame to read the schedule from.
     let stored = crate::store::cron_names::for_uuids(
         ws.db.lock().as_ref().expect("db installed"),
         &[wired_id.as_str()],
@@ -740,7 +716,7 @@ fn deliver_cron_prompt_to_running_lead_emits_cron_prompt_appended() {
             cron_id: "c1".to_owned(),
             description: Some("Morning summary".to_owned()),
         }),
-        "the fired prompt's schedule is readable after the frame is gone"
+        "the fired prompt's schedule is readable after the delivery frame is gone"
     );
 }
 

@@ -334,7 +334,7 @@ impl Cron {
     }
 
     /// The schedules the given fired prompts came from, keyed by the prompt's
-    /// own id: the read half of the pairing the delivery frame carries.
+    /// own id: the pairing a read attaches to the rows it serves.
     pub fn cron_names(
         &self,
         slot: &forge_primitives::SessionSlot,

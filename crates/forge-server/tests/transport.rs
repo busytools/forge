@@ -9836,22 +9836,25 @@ async fn a_delivery_reaches_a_socket_as_its_typed_update_alone() {
     .await;
     snapshot_answering(&mut socket).await;
 
-    fleet.emit(SessionUpdate::CronPromptAppended {
+    fleet.emit(SessionUpdate::GotifyNotificationAppended {
         key: lead_seat(),
-        text: "run the morning summary".to_owned(),
-        uuid: "cap-cron".to_owned(),
-        cron_id: "c1".to_owned(),
-        description: Some("Morning summary".to_owned()),
+        notification: forge_workspace::GotifyNotification {
+            app: "ci".to_owned(),
+            title: "deploy finished".to_owned(),
+            message: "green".to_owned(),
+            priority: 3,
+        },
+        uuid: "cap-gotify".to_owned(),
     });
     // The evidence is ORDER, never a timeout: a forged row would have to
     // arrive between the typed update and this sentinel.
     fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
 
     let ServerMessage::Update { update, .. } = next_server(&mut socket).await else {
-        panic!("the typed update has to reach the client that keeps its schedule pairing")
+        panic!("the typed update has to reach the client that watches the delivery")
     };
     assert!(
-        matches!(*update, SessionUpdate::CronPromptAppended { .. }),
+        matches!(*update, SessionUpdate::GotifyNotificationAppended { .. }),
         "the typed update is the whole of what the delivery sends: no forged row goes ahead \
          of it",
     );
