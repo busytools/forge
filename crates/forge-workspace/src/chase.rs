@@ -1767,10 +1767,13 @@ mod tests {
             expired_at: None,
             since: Some(epoch(0)),
         });
-        row.updated_at = epoch(30);
+        // Worked past the estimate on purpose: the worked-time half of
+        // `overdue` does not exempt a parked wait, so `!parked` is the only
+        // guard holding this crossing back. Deleting that guard reds here.
+        row.updated_at = epoch(90);
         ws.seed_test_task(row);
         append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
-        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 30);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 90);
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());

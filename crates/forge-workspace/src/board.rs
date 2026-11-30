@@ -26,7 +26,7 @@ pub const STALLED_WORKER_SECS: u64 = 10 * 60;
 /// distinct from `unaccounted`'s "holds no row", because this worker does
 /// hold one and would otherwise read as progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StalledWorker {
+pub(crate) struct StalledWorker {
     pub label: String,
     pub subject: String,
     pub untouched_secs: u64,
@@ -529,7 +529,7 @@ impl Workspace {
     /// sits here beside `unaccounted` so the worker-to-row facts share one
     /// home, and the two stay distinct: that one answers "holds no row",
     /// this one "idle with a row that has not moved".
-    pub fn stalled_workers(
+    pub(crate) fn stalled_workers(
         &self,
         project: &str,
         now: SystemTime,
@@ -557,13 +557,22 @@ impl Workspace {
                         matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress)
                     })
                     .filter_map(|task| {
-                        // A stamp in the future is a skewed clock, not
-                        // freshness: read it as just past the threshold, the
-                        // trade `chase::since_secs` takes, so a backwards
-                        // step never silences a stall.
-                        let untouched = now
-                            .duration_since(task.updated_at)
-                            .map_or(threshold_secs.saturating_add(1), |age| age.as_secs());
+                        // A stamp ahead of the pass's own clock is one of
+                        // two things: a write that landed after `now` was
+                        // captured - fresh, the common case - or a clock
+                        // skewed by more than the window, which must not
+                        // silence a stall. Only the latter reads past the
+                        // threshold.
+                        let untouched = now.duration_since(task.updated_at).map_or_else(
+                            |err| {
+                                if err.duration() > std::time::Duration::from_secs(threshold_secs) {
+                                    threshold_secs.saturating_add(1)
+                                } else {
+                                    0
+                                }
+                            },
+                            |age| age.as_secs(),
+                        );
                         (untouched > threshold_secs).then_some((task, untouched))
                     })
                     .max_by_key(|(_, untouched)| *untouched)?;
@@ -1626,22 +1635,33 @@ mod tests {
         let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
-        let mut held = task("t-1", TaskStatus::Pending);
-        held.owner = Some(worker);
-        held.updated_at = epoch(2_000);
-        ws.seed_test_task(held);
+        let now = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        // A clock skewed by more than the window is a stall, not freshness.
+        let mut skewed = task("t-1", TaskStatus::Pending);
+        skewed.owner = Some(worker.clone());
+        skewed.updated_at = epoch(1_000 + 2 * STALLED_WORKER_SECS + 2);
+        ws.seed_test_task(skewed);
         assert_eq!(
-            ws.stalled_workers(
-                PROJECT,
-                epoch(1_000 + STALLED_WORKER_SECS + 1),
-                STALLED_WORKER_SECS
-            ),
+            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS),
             vec![StalledWorker {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
                 untouched_secs: STALLED_WORKER_SECS + 1,
             }],
-            "a future stamp is read past the threshold, not as a fresh row",
+            "a stamp farther ahead than the window is a skew, not freshness",
+        );
+
+        // A write that lands inside the pass's own window is fresh: the
+        // stamp is milliseconds ahead of `now`, not a stalled row.
+        let mut fresh = task("t-2", TaskStatus::Pending);
+        fresh.owner = Some(worker);
+        fresh.updated_at = epoch(1_000 + STALLED_WORKER_SECS + 2);
+        ws.seed_test_task(fresh);
+        assert!(
+            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS)
+                .iter()
+                .all(|entry| entry.subject != "subject t-2"),
+            "a stamp just ahead of the pass is a write that just landed",
         );
     }
 
