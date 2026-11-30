@@ -63,10 +63,14 @@ struct Holds<'a> {
 struct Watching {
     subjects: Vec<Subject>,
     showing: Option<SessionSlot>,
-    /// **Whether this connection proved it holds an enrolment.** A rotation
-    /// is an enrolled client's news and no one else's, so `vault_rotated` is
-    /// written only here.
-    vault_claimed: bool,
+    /// **The enrolment this connection proved, while the store still holds
+    /// it.** A rotation is an enrolled client's news and no one else's, so
+    /// `vault_rotated` is written only for this connection - and the row is
+    /// re-checked at each delivery, so a revoked device's open connection
+    /// stops hearing tokens at once rather than at its next reconnect. The
+    /// id stays the wire's string; the workspace parsed and matched it
+    /// already, and the re-check parses it again.
+    vault_claimant: Option<String>,
     /// Whether the connection holds the showing's attach on [`Live`].
     ///
     /// **The two halves can arrive in either order.** Both clients subscribe
@@ -1737,8 +1741,14 @@ where
                 // **A fatal is never held**: it carries no seat, so it never
                 // matches a seat's hold, and the flush below is what sends it
                 // now rather than on the batch's clock.
+                // **A rotation reaches only a claim the store still holds.**
+                // Re-checked at delivery: rotation is rare, so the store read
+                // is off the hot path, and a revocation holds even when the
+                // enrolment-change frame has not reached this loop.
+                let rotation_visible = !matches!(&*update, SessionUpdate::VaultRotated { .. })
+                    || rotation_reaches(state, watching);
                 let held_for_read = reads.one.as_ref().is_some_and(|read| {
-                    vault_rotated_visible(&update, watching.vault_claimed)
+                    vault_rotated_visible(&update, rotation_visible)
                         && ours_to_hear(&update, me)
                         && read.subject.covers(&update)
                 });
@@ -1762,14 +1772,14 @@ where
                 // a device that never claimed is a device that will fall back
                 // to its password.
                 if matches!(&*update, SessionUpdate::VaultRotated { .. })
-                    && !watching.vault_claimed
+                    && !rotation_visible
                 {
                     tracing::debug!(
                         event_name = "vault_rotation_unclaimed",
                         "a vault rotation was emitted with no claimed connection"
                     );
                 }
-                if forwards(&update, &watching.subjects, me, watching.vault_claimed) {
+                if forwards(&update, &watching.subjects, me, rotation_visible) {
                     // **A take's frame goes now, on the control lane.** It
                     // skips the batch, so its phase is not held for company,
                     // and the writer serves it at the next frame boundary
@@ -2861,7 +2871,7 @@ where
                 open_stream(state, updates, answering),
                 &watching.subjects,
                 caller.id,
-                watching.vault_claimed,
+                rotation_reaches(state, watching),
             );
             // **A seat is held BEFORE its snapshot is encoded.** The hold
             // starts the seat's watch, whose first pass reads the tree, the
@@ -3920,7 +3930,9 @@ where
             // claim that has a token is handed it now. A refused one is
             // silence: the client's next start falls back to the password.
             if let Some(claim) = state.surface.vault_enrolment_claim(&enrolment, &purpose) {
-                watching.vault_claimed = claim.enrolled;
+                // The workspace matched this id to its vault row; the id is
+                // what each later rotation's re-check names.
+                watching.vault_claimant = Some(enrolment.trim().to_owned());
                 if let Some(refresh_token) = claim.refresh_token {
                     send(
                         socket,
@@ -4165,8 +4177,8 @@ fn seal_written(pending: &mut Option<oneshot::Receiver<()>>) -> bool {
 /// the subscription eagerly at open, beside its seat subscriptions; once it
 /// holds one, the ordinary watch rule carries the take, and a seat no longer
 /// carries it at all.
-fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64, vault_claimed: bool) -> bool {
-    vault_rotated_visible(update, vault_claimed)
+fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64, rotation_visible: bool) -> bool {
+    vault_rotated_visible(update, rotation_visible)
         && ours_to_hear(update, me)
         && watched.iter().any(|what| what.covers(update))
 }
@@ -4174,8 +4186,22 @@ fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64, vault_claimed:
 /// **A rotation is only an enrolled client's news.** The frame carries the
 /// refresh token, so a connection that has not proved it holds an enrolment
 /// is never written one - whatever it subscribes to.
-fn vault_rotated_visible(update: &SessionUpdate, vault_claimed: bool) -> bool {
-    vault_claimed || !matches!(update, SessionUpdate::VaultRotated { .. })
+fn vault_rotated_visible(update: &SessionUpdate, rotation_visible: bool) -> bool {
+    rotation_visible || !matches!(update, SessionUpdate::VaultRotated { .. })
+}
+
+/// Whether a rotation may be written to this connection now: it must have
+/// claimed, and the store must still hold that enrolment's vault row.
+///
+/// **The claim is re-checked at delivery, not trusted from claim time.** A
+/// revocation edits or drops the store row and tells the transport nothing,
+/// so a claim captured once would keep writing the live token down the
+/// revoked device's open connection until it reconnected.
+fn rotation_reaches(state: &TransportState, watching: &Watching) -> bool {
+    watching
+        .vault_claimant
+        .as_deref()
+        .is_some_and(|id| state.surface.vault_claim_holds(id))
 }
 
 #[cfg(test)]
@@ -4237,12 +4263,12 @@ fn forward_queued(
     frames: Vec<SeatUpdate>,
     watched: &[Subject],
     me: u64,
-    vault_claimed: bool,
+    rotation_visible: bool,
 ) -> Vec<SeatUpdate> {
     let cap = state.surface.tool_record_cap_bytes();
     frames
         .into_iter()
-        .filter(|frame| forwards(&frame.update, watched, me, vault_claimed))
+        .filter(|frame| forwards(&frame.update, watched, me, rotation_visible))
         .map(|frame| SeatUpdate {
             seq: frame.seq,
             update: Arc::new(for_a_client(Arc::unwrap_or_clone(frame.update), cap)),
@@ -7052,9 +7078,10 @@ mod tests {
         )
     }
 
-    /// **A refused claim hears no rotation.** An id the store does not hold,
-    /// or a purpose it does not hold, leaves the connection unclaimed - and a
-    /// handler that marked before the check would deliver the token here.
+    /// **A refused claim hears no rotation.** An id the store does not hold
+    /// leaves the connection unclaimed - and a handler that marked before the
+    /// check would deliver the token here. **The wire's purpose is not the
+    /// check** (the vault row is), so only the id can refuse a claim.
     #[tokio::test]
     async fn a_refused_claim_hears_no_rotation() {
         let fleet =
@@ -7090,8 +7117,7 @@ mod tests {
             until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
             "the home snapshot crossed",
         );
-        // The real id with another purpose, and an id the store never saw.
-        to_server.send(claim_frame(&id.to_string(), "sso")).expect("the claim goes");
+        // An id the store never saw.
         to_server
             .send(claim_frame(&uuid::Uuid::new_v4().to_string(), "vault"))
             .expect("the claim goes");
@@ -7116,8 +7142,99 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A revoked enrolment stops hearing rotations at once.** The claim is
+    /// re-checked against the store at delivery, so a device revoked between
+    /// its claim and the next rotation hears nothing on the connection it
+    /// already holds - not just on the next one it opens.
+    #[tokio::test]
+    async fn a_revoked_claim_hears_no_later_rotation() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrol routes");
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
+            "the home snapshot crossed",
+        );
+        to_server.send(claim_frame(&id.to_string(), "vault")).expect("the claim goes");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        fleet.emit(SessionUpdate::VaultRotated { refresh_token: "first".to_owned() });
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::VaultRotated { refresh_token } if refresh_token == "first")
+            ))
+            .await,
+            "the claimed connection heard the first rotation",
+        );
+
+        workspace
+            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None })
+            .expect("the revoke routes");
+        fleet.emit(SessionUpdate::VaultRotated { refresh_token: "second".to_owned() });
+        // **The ordering fence**: a lock is every view's news and rides the
+        // same stream, so once it is written, every update ahead of it -
+        // including a rotation, had one been forwarded - is already in the
+        // log.
+        fleet.emit(SessionUpdate::VaultLockChanged { locked: true });
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::VaultLockChanged { locked } if *locked)
+            ))
+            .await,
+            "the lock fence crossed",
+        );
+        let rotations = fed
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| {
+                matches!(frame, Message::Text(text) if serde_json::from_str::<ServerMessage>(text)
+                    .is_ok_and(|message| matches!(
+                        message,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&*update, SessionUpdate::VaultRotated { .. })
+                    )))
+            })
+            .count();
+        assert_eq!(rotations, 1, "a revoked claim is never written another rotation");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **A matched claim marks the connection even when the session holds no
     /// token**, so the next rotation reaches it: the common locked start.
+    /// **The purpose the client names is not the check** - the vault row is -
+    /// so a claim naming another purpose still hears the rotation.
     #[tokio::test]
     async fn a_matched_claim_hears_a_rotation_without_a_token() {
         let fleet =
@@ -7151,7 +7268,7 @@ mod tests {
             until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
             "the home snapshot crossed",
         );
-        to_server.send(claim_frame(&id.to_string(), "vault")).expect("the claim goes");
+        to_server.send(claim_frame(&id.to_string(), "sso")).expect("the claim goes");
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }

@@ -19,4 +19,11 @@ impl ViewSurface {
     ) -> Option<forge_workspace::VaultClaim> {
         self.workspace.vault_enrolment_claim(enrolment, purpose)
     }
+
+    /// Whether a claimed enrolment still holds its vault purpose row. Each
+    /// rotation delivery re-checks it, so a revoked device's open connection
+    /// stops hearing tokens at once.
+    pub fn vault_claim_holds(&self, id: &str) -> bool {
+        self.workspace.vault_claim_holds(id)
+    }
 }

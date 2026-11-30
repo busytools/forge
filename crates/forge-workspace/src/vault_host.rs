@@ -319,6 +319,14 @@ impl Workspace {
         })
     }
 
+    /// Whether a connection's claimed enrolment still holds the vault
+    /// purpose row - the re-check each rotation delivery makes, so a revoked
+    /// device's open connection stops hearing tokens at once.
+    pub fn vault_claim_holds(&self, id: &str) -> bool {
+        uuid::Uuid::parse_str(id.trim())
+            .is_ok_and(|id| self.biometric_holds_purpose(id, VAULT_PURPOSE))
+    }
+
     /// The shared vault session as a view draws it - `None` when no `[vault]`
     /// is configured.
     pub fn vault_state(&self) -> Option<VaultState> {
