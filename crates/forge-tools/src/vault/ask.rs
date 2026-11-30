@@ -121,11 +121,7 @@ impl VaultAsks {
             None => false,
         };
         let ending = if delivered { ending } else { VaultAskEnding::Abandoned };
-        let _ = self.emit.emit(VaultUpdate::AskResolved {
-            key: held.seat.clone(),
-            id,
-            ending,
-        });
+        let _ = self.emit.emit(VaultUpdate::AskResolved { key: held.seat.clone(), id, ending });
         self.sink.resolve(&held.seat, id);
         true
     }
@@ -335,20 +331,25 @@ mod tests {
         let got = receiver.await.expect("the handler received the answer");
         assert!(matches!(got.decision, VaultAskDecision::Approve));
         assert!(!asks.is_waiting(id, &seat), "the id is spent at the answer");
-        assert!(!asks.resolve(id, &seat, VaultAskAnswer {
-            decision: VaultAskDecision::Decline,
-            master_password: None,
-            two_factor: None,
-            released: None,
-        }), "a second answer finds nothing");
+        assert!(
+            !asks.resolve(
+                id,
+                &seat,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Decline,
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                }
+            ),
+            "a second answer finds nothing"
+        );
 
         let updates = emit.take();
         let endings: Vec<VaultAskEnding> = updates
             .iter()
             .filter_map(|update| match update {
-                VaultUpdate::AskResolved { id: ended, ending, .. } if *ended == id => {
-                    Some(*ending)
-                }
+                VaultUpdate::AskResolved { id: ended, ending, .. } if *ended == id => Some(*ending),
                 _ => None,
             })
             .collect();
@@ -363,7 +364,8 @@ mod tests {
     /// The prompt is addressed to the session that asked, never the lead,
     /// and the ask is reported to the host's own numbering.
     #[test]
-    fn a_call_is_addressed_to_the_session_that_asked() {        let (asks, emit, sink) = harness();
+    fn a_call_is_addressed_to_the_session_that_asked() {
+        let (asks, emit, sink) = harness();
         let asked = SessionSlot::worker("Default", "forge", "vault-worker");
         let _held = asks.register(&asked, a_draft(), false);
 

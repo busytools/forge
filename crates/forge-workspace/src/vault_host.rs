@@ -77,9 +77,11 @@ impl VaultEmit for VaultPorts {
             VaultUpdate::LockChanged { locked } => {
                 self.updates.send(SessionUpdate::VaultLockChanged { locked })
             }
-            VaultUpdate::Rotated { refresh_token } => self.updates.send(SessionUpdate::VaultRotated {
-                refresh_token: refresh_token.as_str().to_owned(),
-            }),
+            VaultUpdate::Rotated { refresh_token } => {
+                self.updates.send(SessionUpdate::VaultRotated {
+                    refresh_token: refresh_token.as_str().to_owned(),
+                })
+            }
         }
     }
 }
