@@ -77,14 +77,16 @@ pub struct ServerConfig {
     /// budget.
     ///
     /// The default is 1 GiB, chosen against a live server that reached a
-    /// 3.0 GB peak. **The charge is wire bytes, and the heap costs more than
-    /// the charge.** Measured on a live server at the budget on 2026-11-30:
+    /// 3.0 GB peak on 2026-11-25. **The charge is wire bytes, and the heap
+    /// costs more than the charge.** Measured on a live server at the budget
+    /// on 2026-11-30:
     /// 1.8-1.95 GB of heap and 2.3-2.8 GB of physical footprint, against a
     /// boot footprint of 687 MB of which 456 MB was resident shared
     /// libraries (a fresh server with no conversation retained measures
     /// about 470 MB). The retained copies and rings run at roughly 1.5x
-    /// their charged bytes in heap, a ratio inferred by subtracting that
-    /// baseline rather than measured directly. Eviction is the release path:
+    /// their charged bytes in heap, a ratio inferred by subtracting the
+    /// ~0.23 GB boot heap (687 MB less 456 MB) rather than measured
+    /// directly. Eviction is the release path:
     /// as two `conversation_evicted` rows ran on that server the heap fell
     /// 1.94 -> 1.84 -> 1.81 GB, and `conversation_budget_unmet` did not
     /// occur.
