@@ -5346,15 +5346,37 @@ mod tests {
         assert!(error.to_string().contains("number"), "{error}");
 
         // **A note takes no TOTP seed**: this pins the totp entry in the
-        // create-side login-only list by its message, not just its refusal.
+        // create-side login-only list by its message, not just its refusal -
+        // and the bounded wait makes a deleted entry fail in seconds on the
+        // sentence, instead of parking a card and dying on a harness kill.
         let note = CreateInput {
             kind: Some("note".to_owned()),
             name: "memo".to_owned(),
             totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
             ..Default::default()
         };
-        let error = facade.create(&caller, &note).await.expect_err("a note takes no totp");
-        assert!(error.to_string().contains("takes no totp"), "{error}");
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no totp");
+        assert_eq!(error.to_string(), "a note takes no totp; pass the field only where it applies");
+
+        // **A note takes no card number either**: this pins the note arm's
+        // card-only chain; without it the builder would drop the field and
+        // store an item the caller did not describe.
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no number");
+        assert!(error.to_string().contains("takes no number"), "{error}");
 
         assert!(rx.try_recv().is_err(), "no card parked for a create that cannot run");
     }
@@ -5500,6 +5522,13 @@ mod tests {
         let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
         let refused = apply_patch(&unlocked, "user-1", identity, &patch)
             .expect_err("a non-login item takes no TOTP seed");
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item");
+
+        // **A cipher with no type is not a login either**: this pins the
+        // arm against a default-the-type mutation.
+        let untyped = serde_json::json!({ "id": "c", "name": "someone" });
+        let refused = apply_patch(&unlocked, "user-1", untyped, &patch)
+            .expect_err("an untyped item takes no TOTP seed");
         assert_eq!(refused.to_string(), "a TOTP seed applies to a login item");
     }
 
