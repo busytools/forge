@@ -2831,10 +2831,11 @@ fn read_credential(path: &Path, what: &str) -> Result<String, VaultToolError> {
     if !metadata.file_type().is_file() {
         return Err(VaultToolError::Message(format!("the {what} is not a regular file")));
     }
-    let declared = metadata.len();
-    if declared > MAX_CREDENTIAL_BYTES {
+    // **The size is not echoed**: a credential's length is a hint about its
+    // content, and the cap is the only fact the caller needs.
+    if metadata.len() > MAX_CREDENTIAL_BYTES {
         return Err(VaultToolError::Message(format!(
-            "the {what} is {declared} bytes, over the {MAX_CREDENTIAL_BYTES} byte cap"
+            "the {what} is over the {MAX_CREDENTIAL_BYTES} byte cap"
         )));
     }
     let mut value = String::new();
