@@ -1311,7 +1311,8 @@ impl Tool for Wait {
          among `options`, which are required), clarification (a fact only the person has, \
          answered in their own words), exception (a disposition: retry, rescope, drop or \
          diagnose), or teaching (a lesson that becomes project policy for the `class` it \
-         names). `question` is the ask in one sentence and becomes the card's headline; \
+         names). `question` is the ask in one sentence: for an ask on the person it becomes \
+         the card's headline, and for a lead wait it is the whole ask; \
          `detail` is the why. A teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives the ask a deadline whose \

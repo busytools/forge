@@ -874,12 +874,13 @@ always. What it asks, and on what clock, is a constant in the code:
   stay open. A dependency chain that ends on a lead wait asks the worker
   nothing, for the same reason a chain that ends on the user asks nobody:
   only the lead can end it.
-- **The drive names a live worker whose turn ended with a row it owns not
-  moving.** Ten minutes untouched, and a stopped project's lead is told
-  which worker is idle on which row, once per claim: feed it, message it
-  or despawn it. A worker mid-turn, or one whose row moved inside the
-  window, is not named. That clock is the drive's, which runs while the
-  lead is stopped; the chase above is the 30-minute cadence.
+- **The drive names a live worker whose turn ended with a Pending or
+  InProgress row it owns not moving.** Ten minutes untouched, and a
+  stopped project's lead is told which worker is idle on which row, once
+  per claim. A worker mid-turn, and one whose rows all moved inside the
+  window, are not named; a parked row is the wait facts' to carry, not a
+  stall. That clock is the drive's, which runs while the lead is stopped;
+  the chase above is the 30-minute cadence.
 - **An in-progress row past its estimate asks its owner once** and is
   parked waiting on the owner; a restated estimate (a different duration)
   arms the nudge again once the row is back in progress; a wait that
