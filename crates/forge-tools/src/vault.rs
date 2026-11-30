@@ -122,13 +122,16 @@ pub trait VaultHost: Send + Sync {
     async fn browser_origin(&self, seat: &SessionSlot) -> Result<String, String>;
 
     /// **Type a secret into the seat's current tab, in process.** `target`
-    /// is a selector; `None` means the focused element. The value crosses no
-    /// tool result and no model context.
+    /// is a selector; `None` means the focused element. `expected_origin` is
+    /// the origin the card approved: the page checks it in the same call
+    /// that types, so a navigation between the card and the typing types
+    /// nothing. The value crosses no tool result and no model context.
     async fn browser_fill(
         &self,
         seat: &SessionSlot,
         target: Option<&str>,
         value: &str,
+        expected_origin: &str,
     ) -> Result<(), String>;
 }
 

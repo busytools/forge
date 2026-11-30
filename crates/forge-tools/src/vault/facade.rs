@@ -1257,7 +1257,13 @@ impl VaultFacade for ProdVaultFacade {
             Err(error) => return approved.fail(error),
         };
         let result = async {
-            host.browser_fill(caller, target, &value).await.map_err(VaultToolError::Message)?;
+            // **The origin the card approved rides the typing call**, which
+            // checks it in the same page context that sets the value: a page
+            // that navigated between the check above and the typing takes
+            // nothing.
+            host.browser_fill(caller, target, &value, &current)
+                .await
+                .map_err(VaultToolError::Message)?;
             Ok(json!({ "filled": true, "field": field }))
         }
         .await;
@@ -3196,8 +3202,9 @@ mod tests {
     use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultReleased};
     use parking_lot::RwLock;
 
-    /// One fill a test's tab recorded: the selector, and the value typed.
-    type RecordedFill = (Option<String>, String);
+    /// One fill a test's tab recorded: the selector, the value typed, and the
+    /// origin the card approved.
+    type RecordedFill = (Option<String>, String, String);
 
     /// The host a facade test runs against: the live session handle, the
     /// registry its calls park in, one working directory for every seat, the
@@ -3230,8 +3237,13 @@ mod tests {
             _seat: &SessionSlot,
             target: Option<&str>,
             value: &str,
+            expected_origin: &str,
         ) -> Result<(), String> {
-            self.fills.lock().push((target.map(str::to_owned), value.to_owned()));
+            self.fills.lock().push((
+                target.map(str::to_owned),
+                value.to_owned(),
+                expected_origin.to_owned(),
+            ));
             Ok(())
         }
     }
@@ -5393,7 +5405,12 @@ mod tests {
         assert!(!result.to_string().contains("hunter2"), "the value never rides the result");
         assert_eq!(
             workspace.fills.lock().as_slice(),
-            [(Some("#password".to_owned()), "hunter2".to_owned())],
+            [(
+                Some("#password".to_owned()),
+                "hunter2".to_owned(),
+                "https://bank.example".to_owned(),
+            )],
+            "the typing call carries the origin the card approved",
         );
     }
 
@@ -5597,7 +5614,11 @@ mod tests {
         assert_eq!(result["filled"], true);
         assert_eq!(
             workspace.fills.lock().as_slice(),
-            [(Some("#password".to_owned()), "hunter2".to_owned())],
+            [(
+                Some("#password".to_owned()),
+                "hunter2".to_owned(),
+                "https://bank.example".to_owned(),
+            )],
         );
     }
 
@@ -5649,7 +5670,10 @@ mod tests {
 
         let result = call.await.expect("the call finishes").expect("the fill");
         assert_eq!(result["filled"], true);
-        assert_eq!(workspace.fills.lock().as_slice(), [(None, "hunter2".to_owned())]);
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://bank.example".to_owned())],
+        );
     }
 
     /// A release the account refuses leaves the session locked, so the card

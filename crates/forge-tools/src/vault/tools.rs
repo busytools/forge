@@ -100,9 +100,10 @@ impl VaultTools {
                  the focused element, or `target`'s selector - in process. **The value crosses \
                  no tool result and no model context**, so a login is one card instead of a \
                  reveal and a retype. `field` takes password, notes, totp (the computed code), \
-                 custom:<name>, card.cardholder, card.number, card.expiry or card.code. \
-                 Refused when the tab's origin differs from the item's URI, naming both. The \
-                 call is held; the card names the item, the field and the origin."
+                 custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
+                 two values and is not a fill field. Refused when the tab's origin differs \
+                 from the item's URI, naming both. The call is held; the card names the item, \
+                 the field and the origin."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
