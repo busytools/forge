@@ -271,6 +271,20 @@ pub(crate) fn parked_on_lead(task: &Task) -> bool {
     task.waiting_on.as_ref().is_some_and(|wait| wait.kind == Some(WaitingKind::Lead))
 }
 
+/// A lead wait's ask as a nudge renders it: the question, trimmed, or the
+/// absence both the drive and the chase name the same way. Only a row
+/// written outside the tool door can lack one, or hold blank words - the
+/// tool refuses both - but a missing ask must read as missing, never as an
+/// empty quote.
+pub(crate) fn lead_question(wait: &Waiting) -> String {
+    wait.question
+        .as_deref()
+        .map(str::trim)
+        .filter(|question| !question.is_empty())
+        .unwrap_or("no question stated")
+        .to_owned()
+}
+
 /// Whether `task`'s wait chain ends at a wait on the user. A dependency
 /// wait is followed through `waiting.on` to the row it names, however
 /// deep, and the chain ends on the user when one of its rows is a wait on
@@ -5359,6 +5373,32 @@ mod tests {
             "a dependency on blocker",
             "a dependency names its blocker",
         );
+    }
+
+    /// **A missing or blank question reads as missing, never as an empty
+    /// quote.** Only a row written outside the tool door can hold one, but
+    /// the drive and the chase both render it through this one helper, so
+    /// the two passes cannot word the absence differently.
+    #[test]
+    fn a_missing_lead_question_reads_as_the_absence() {
+        let with_question = |question: Option<&str>| Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: question.map(str::to_owned),
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        assert_eq!(lead_question(&with_question(None)), "no question stated");
+        assert_eq!(lead_question(&with_question(Some(""))), "no question stated");
+        assert_eq!(lead_question(&with_question(Some("   "))), "no question stated");
+        assert_eq!(lead_question(&with_question(Some("  ship it?  "))), "ship it?");
     }
 
     /// A lead wait's ask is data, not prose: the question is required,

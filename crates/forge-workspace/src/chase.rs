@@ -410,7 +410,10 @@ pub(crate) fn crossings(
                      say why it has to stay open.",
                     row.task.subject,
                     fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
-                    wait.and_then(|wait| wait.question.as_deref()).unwrap_or("no question stated"),
+                    wait.map_or_else(
+                        || "no question stated".to_owned(),
+                        crate::tasks::lead_question
+                    ),
                 ),
             });
         }

@@ -563,7 +563,7 @@ impl Workspace {
                         // step never silences a stall.
                         let untouched = now
                             .duration_since(task.updated_at)
-                            .map_or(threshold_secs + 1, |age| age.as_secs());
+                            .map_or(threshold_secs.saturating_add(1), |age| age.as_secs());
                         (untouched > threshold_secs).then_some((task, untouched))
                     })
                     .max_by_key(|(_, untouched)| *untouched)?;

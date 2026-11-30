@@ -1446,9 +1446,16 @@ impl Tool for Wait {
                     .to_owned(),
             );
         }
-        if args.kind == WaitingKind::Lead && (!args.options.is_empty() || args.class.is_some()) {
+        // **A lead wait's question is the whole ask.** The ask-shaped and
+        // prose fields it never carries are refused rather than silently
+        // dropped: nothing a lead-facing surface draws reads them, so a
+        // caller that supplied one would believe it reached the lead.
+        if args.kind == WaitingKind::Lead
+            && (!args.options.is_empty() || args.class.is_some() || args.detail.is_some())
+        {
             return tool_error(
-                "a lead wait carries no `options` or `class`: its `question` is the whole ask"
+                "a lead wait carries no `options`, `class` or `detail`: its `question` is the \
+                 whole ask"
                     .to_owned(),
             );
         }
@@ -1463,6 +1470,8 @@ impl Tool for Wait {
             );
         }
         let question = if args.kind == WaitingKind::Lead { args.question.clone() } else { None };
+        // A lead wait's question is the whole ask, so its detail is not a
+        // second statement the surfaces would draw: it is refused above.
         // An ask on the person needs a kind; a decision without one is the
         // historical shape and reads as a decision.
         let ask = match (args.ask, args.question) {
@@ -3780,77 +3789,112 @@ mod tests {
         assert!(calls[0].5.is_none(), "a lead wait is not an ask draft");
     }
 
-    /// A lead wait is the lead's to answer: the timer fields it never
-    /// carries are refused before anything reaches the facade.
+    /// A lead wait is the lead's to answer: each timer field it never
+    /// carries is refused on its own, before anything reaches the facade -
+    /// one field alone must be enough to trip the rule.
     #[tokio::test]
     async fn a_lead_wait_refuses_the_timer_fields() {
-        let facade = Arc::new(MockTasksFacade::default());
-        let out =
-            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
-                .call(input(serde_json::json!({
-                    "id": "t-1",
-                    "kind": "lead",
-                    "question": "ship it?",
-                    "ask": "decision",
-                    "due": "30m",
-                    "default": "escalate",
-                    "version": 0,
-                })))
-                .await;
-        assert!(out.is_error, "a lead wait carries no timer");
-        assert!(
-            text_of(&out).contains("not a timer's"),
-            "the refusal names the rule it holds: {}",
-            text_of(&out),
-        );
-        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+        for extra in [
+            serde_json::json!({"ask": "decision"}),
+            serde_json::json!({"due": "30m"}),
+            serde_json::json!({"default": "escalate"}),
+        ] {
+            let facade = Arc::new(MockTasksFacade::default());
+            let mut payload = serde_json::json!({
+                "id": "t-1",
+                "kind": "lead",
+                "question": "ship it?",
+                "version": 0,
+            });
+            for (key, value) in extra.as_object().expect("an extra field") {
+                payload[key.as_str()] = value.clone();
+            }
+            let out = Wait {
+                facade: facade.clone(),
+                slot: SessionSlot::worker("TestOrg", "myproj", "w-1"),
+            }
+            .call(input(payload.clone()))
+            .await;
+            assert!(out.is_error, "a lead wait carries no timer ({extra})");
+            assert!(
+                text_of(&out).contains("not a timer's"),
+                "the refusal names the rule it holds ({extra}): {}",
+                text_of(&out),
+            );
+            assert!(
+                facade.waited.lock().is_empty(),
+                "the refusal never reaches the facade ({extra})",
+            );
+        }
     }
 
-    /// A lead wait's question is the whole ask, so the ask-shaped fields it
-    /// never carries are refused rather than silently dropped.
+    /// A lead wait's question is the whole ask, so each ask-shaped field it
+    /// never carries is refused on its own rather than silently dropped.
     #[tokio::test]
     async fn a_lead_wait_refuses_the_ask_fields() {
-        let facade = Arc::new(MockTasksFacade::default());
-        let out =
-            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
-                .call(input(serde_json::json!({
-                    "id": "t-1",
-                    "kind": "lead",
-                    "question": "ship it?",
-                    "options": ["yes", "no"],
-                    "version": 0,
-                })))
-                .await;
-        assert!(out.is_error, "a lead wait carries no options");
-        assert!(
-            text_of(&out).contains("its `question` is the whole ask"),
-            "the refusal names the rule it holds: {}",
-            text_of(&out),
-        );
-        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+        for extra in [
+            serde_json::json!({"options": ["yes", "no"]}),
+            serde_json::json!({"class": "some-class"}),
+            serde_json::json!({"detail": "the why nobody draws"}),
+        ] {
+            let facade = Arc::new(MockTasksFacade::default());
+            let mut payload = serde_json::json!({
+                "id": "t-1",
+                "kind": "lead",
+                "question": "ship it?",
+                "version": 0,
+            });
+            for (key, value) in extra.as_object().expect("an extra field") {
+                payload[key.as_str()] = value.clone();
+            }
+            let out = Wait {
+                facade: facade.clone(),
+                slot: SessionSlot::worker("TestOrg", "myproj", "w-1"),
+            }
+            .call(input(payload.clone()))
+            .await;
+            assert!(out.is_error, "a lead wait carries no ask-shaped field ({extra})");
+            assert!(
+                text_of(&out).contains("its `question` is the whole ask"),
+                "the refusal names the rule it holds ({extra}): {}",
+                text_of(&out),
+            );
+            assert!(
+                facade.waited.lock().is_empty(),
+                "the refusal never reaches the facade ({extra})",
+            );
+        }
     }
 
     /// The schema says a question is refused for a dependency or resource
-    /// wait, and the tool holds that: the row is not folded into a user ask
-    /// behind the caller's back.
+    /// wait, and the tool holds that for each: the row is not folded into a
+    /// user ask behind the caller's back.
     #[tokio::test]
     async fn a_dependency_wait_refuses_a_question() {
-        let facade = Arc::new(MockTasksFacade::default());
-        let out = Wait { facade: facade.clone(), slot: lead_slot() }
-            .call(input(serde_json::json!({
+        for (kind, extra) in
+            [("dependency", serde_json::json!({"on": "t-2"})), ("resource", serde_json::json!({}))]
+        {
+            let facade = Arc::new(MockTasksFacade::default());
+            let mut payload = serde_json::json!({
                 "id": "t-1",
-                "kind": "dependency",
-                "on": "t-2",
+                "kind": kind,
                 "question": "which shape?",
                 "version": 0,
-            })))
-            .await;
-        assert!(out.is_error, "a dependency wait carries no question");
-        assert!(
-            text_of(&out).contains("belongs to a lead wait or an ask on the person"),
-            "the refusal names the rule it holds: {}",
-            text_of(&out),
-        );
-        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+            });
+            for (key, value) in extra.as_object().expect("an extra field") {
+                payload[key.as_str()] = value.clone();
+            }
+            let out = Wait { facade: facade.clone(), slot: lead_slot() }.call(input(payload)).await;
+            assert!(out.is_error, "a {kind} wait carries no question");
+            assert!(
+                text_of(&out).contains("belongs to a lead wait or an ask on the person"),
+                "the refusal names the rule it holds ({kind}): {}",
+                text_of(&out),
+            );
+            assert!(
+                facade.waited.lock().is_empty(),
+                "the refusal never reaches the facade ({kind})",
+            );
+        }
     }
 }

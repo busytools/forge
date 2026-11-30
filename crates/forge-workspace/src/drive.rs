@@ -265,13 +265,13 @@ impl Workspace {
             {
                 claims.blocked_on_lead.push(BlockedOnLead::Answer {
                     waiting: task.subject.clone(),
+                    // The chase renders the same absence with the same
+                    // words: one helper, so the two pass can never drift.
                     question: task
                         .waiting_on
                         .as_ref()
-                        .and_then(|wait| wait.question.clone())
-                        // Only a row written outside the tool door can lack
-                        // one; the chase names the same absence the same way.
-                        .unwrap_or_else(|| "no question stated".to_owned()),
+                        .map(crate::tasks::lead_question)
+                        .unwrap_or_default(),
                 });
             }
             if task.status == TaskStatus::Waiting
