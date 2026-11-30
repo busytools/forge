@@ -338,8 +338,10 @@ origin that differs from the item's URI, a `custom:` field with no name, and
 a field that cannot be typed are refused before any card exists. The draft
 draws no secret: the tool, the item, the field or masked diff, where a
 reveal's plaintext will land (`destination`, the private temp directory), an
-attachment's id (its name and size only once the session is open), and
-whether the shared session is locked. The blocked tool call waits
+attachment read's id (its vault-side name and size only once the session is
+open), an attachment put's local file name and size (the replaced
+attachment's name only once the session is open), and whether the shared
+session is locked. The blocked tool call waits
 for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
 `send_back` with a note, or `decline`, plus the unlock material when the card
 asked for it: the master password and 2FA code, or the refresh token and user
