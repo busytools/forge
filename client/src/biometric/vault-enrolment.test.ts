@@ -14,6 +14,7 @@ import {
   enrolmentId,
   enrolmentIdIfMinted,
   forgetVaultMaterial,
+  forgetVaultRotation,
   releaseVaultMaterial,
   unlockVault,
   watchVaultEnrolment,
@@ -47,6 +48,7 @@ beforeEach(() => {
   gateRemove.mockResolvedValue(undefined);
   globalThis.localStorage.clear();
   forgetVaultMaterial();
+  forgetVaultRotation();
 });
 
 const MATERIAL: VaultMaterial = { refresh_token: 'refresh-1', user_key: 'user-key-1' };
@@ -386,6 +388,39 @@ describe('the rotation claim', () => {
 
     expect(live.claims).toEqual([]);
   });
+
+  /**
+   * **An unlock is when a locked start's claim finally has a token.** A
+   * connection that claimed while the vault was locked is marked already, and
+   * the re-claim is the belt to that brace.
+   */
+  it('claims again when the session unlocks', () => {
+    globalThis.localStorage.setItem(
+      'forge.biometric.device',
+      '0192e1c0-0000-7000-8000-0000000000cc',
+    );
+    const live = aConnection(() => null);
+    watchVaultEnrolment(live);
+    expect(live.claims).toHaveLength(1);
+
+    live.listeners[0]?.({ kind: 'update', update: { vault_lock_changed: { locked: false } } });
+
+    expect(live.claims).toEqual([
+      { enrolment: '0192e1c0-0000-7000-8000-0000000000cc', purpose: 'vault' },
+      { enrolment: '0192e1c0-0000-7000-8000-0000000000cc', purpose: 'vault' },
+    ]);
+  });
+
+  it('claims after this device enrols', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+
+    await enrolVault(connection);
+
+    expect(connection.claims).toHaveLength(1);
+    expect(connection.claims[0]?.purpose).toBe('vault');
+  });
 });
 
 describe('a rotation', () => {
@@ -477,6 +512,52 @@ describe('a rotation', () => {
     await settled();
 
     expect(connection.calls).toHaveLength(0);
+  });
+
+  /**
+   * **A rotation that arrives before any material is kept, not dropped.** A
+   * restarted client holds nothing until its next release, so the token is
+   * kept and sealed into the blob that release opens.
+   */
+  it('keeps a rotation that arrives before any material, and seals it on the next release', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+    await enrolVault(connection);
+    const [, key] = gateStore.mock.calls[0] ?? [];
+    const enrolled = connection.calls.find(
+      (command) => commandName(command) === 'biometric_enrol',
+    ) as { biometric_enrol: { blob: string } };
+    // A restart: the row and the gate key are there, this run holds nothing.
+    forgetVaultMaterial();
+
+    const live = aConnection((command) => {
+      if (commandName(command) === 'biometric_release') {
+        return { blob: enrolled.biometric_enrol.blob };
+      }
+      return true;
+    });
+    watchVaultEnrolment(live);
+    live.listeners[0]?.({
+      kind: 'update',
+      update: { vault_rotated: { refresh_token: 'refresh-2' } },
+    });
+    await settled();
+    expect(
+      live.calls.some((command) => commandName(command) === 'biometric_rewrite'),
+      'nothing is rewritten before a release',
+    ).toBe(false);
+
+    gateRelease.mockResolvedValue({ outcome: 'released', blob: key as string });
+    const answer = await releaseVaultMaterial(live);
+
+    expect(answer.outcome).toBe('released');
+    const rewritten = live.calls.find((command) => commandName(command) === 'biometric_rewrite') as
+      { biometric_rewrite: { blob: string } } | undefined;
+    expect(rewritten, 'the kept token is sealed into the blob').toBeDefined();
+    expect(await openVaultMaterial(rewritten?.biometric_rewrite.blob ?? '', key as string)).toEqual(
+      { refresh_token: 'refresh-2', user_key: 'user-key-1' },
+    );
   });
 
   /**

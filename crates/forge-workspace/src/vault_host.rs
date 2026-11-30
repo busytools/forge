@@ -26,6 +26,17 @@ use crate::protocol::SessionUpdate;
 use crate::update_fanout::UpdateFanout;
 use crate::workspace::Workspace;
 
+/// What an enrolment claim answered when the purpose row matched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultClaim {
+    /// Always true for a claim the core answers: the row is what it matched.
+    pub enrolled: bool,
+    /// The refresh token the session holds now, when it holds one. A locked
+    /// session has none, and the connection is still marked: the next
+    /// rotation reaches it once the session opens.
+    pub refresh_token: Option<String>,
+}
+
 /// The family's updates mapped onto the workspace's wire, plus the ask
 /// numbering its registry reports through.
 pub(crate) struct VaultPorts {
@@ -242,21 +253,38 @@ impl Workspace {
         self.vault.read().as_ref()?.enrolment_material()
     }
 
-    /// **An enrolment claim**: the refresh token the session holds now when
-    /// this device's purpose row exists, `None` otherwise.
+    /// **An enrolment claim**: `Some` whenever this device's purpose row
+    /// exists, with the refresh token the session holds now when it holds
+    /// one.
     ///
-    /// **The claim is unauthenticated within the local socket's trust.** The
-    /// enrolment id is a UUID the client minted, so it is unguessable, and
-    /// the purpose row is what binds the claim to a device the person
-    /// enrolled; a socket that can send frames is already this user's. An
-    /// accepted claim is what makes a rotation reach the device and no one
-    /// else.
-    pub fn vault_enrolment_claim(&self, enrolment: &str, purpose: &str) -> Option<String> {
+    /// **Row-verified and token-available are different facts.** A claim
+    /// that lands while the vault is locked must still mark the connection:
+    /// the token arrives with the next rotation, and a claim refused for a
+    /// locked session would mean the common start - locked, claimed, then
+    /// unlocked - drops every rotation for the only device that needed it.
+    ///
+    /// **The claim is a routing signal inside the socket's trust boundary,
+    /// not proof of possession.** The enrolment id rides the home snapshot
+    /// and every `BiometricEnrolmentsChanged` frame to every view, so any
+    /// socket peer can name it; what the claim adds is the core's purpose
+    /// row check, and what bounds it is the socket's bind (TLS and
+    /// authorisation are row ab4a02a7). The pre-existing
+    /// `VaultEnrolmentMaterial` door already answers the token to any socket
+    /// client while the session is unlocked, so this does not widen access
+    /// and does not close it.
+    pub fn vault_enrolment_claim(&self, enrolment: &str, purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
         if !self.biometric_holds_purpose(id, purpose) {
             return None;
         }
-        self.vault.read().as_ref()?.current_refresh_token()
+        Some(VaultClaim {
+            enrolled: true,
+            refresh_token: self
+                .vault
+                .read()
+                .as_ref()
+                .and_then(|session| session.current_refresh_token()),
+        })
     }
 
     /// The shared vault session as a view draws it - `None` when no `[vault]`

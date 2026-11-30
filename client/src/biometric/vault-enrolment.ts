@@ -20,8 +20,9 @@ import type { Connection } from '../socket';
 import { reasonOf, release, remove, store } from './index';
 import { deviceName } from './name';
 
-/** The connection half the commands need: one dispatch doorway. */
-export type VaultConnection = Pick<Connection, 'dispatch'>;
+/** The connection half the commands need: one dispatch doorway, and the
+ *  claim that makes a rotation reach this connection. */
+export type VaultConnection = Pick<Connection, 'dispatch' | 'claimVaultEnrolment'>;
 /** The connection half the rotation watcher needs: every inbound frame, the
  *  commands a rotation's rewrite sends, and the claim that makes a rotation
  *  reach this connection at all. */
@@ -56,6 +57,27 @@ interface Held {
 }
 
 let held: Held | null = null;
+
+/**
+ * The token a rotation handed this connection while it held no material.
+ *
+ * **A restarted client holds nothing until its next release**, so a rotation
+ * that arrives first is kept here and sealed into the blob that release
+ * opens. It survives a lock - the token is still the session's current one -
+ * and is dropped by an enrol, by a revocation and by a sign-out.
+ */
+let pendingRotation: string | null = null;
+
+/** Drop a kept rotation: a revocation or a sign-out. */
+export function forgetVaultRotation(): void {
+  pendingRotation = null;
+}
+
+/** Claim this connection for the enrolment this client holds, if it has one. */
+function claimEnrolment(connection: Pick<Connection, 'claimVaultEnrolment'>): void {
+  const enrolment = enrolmentIdIfMinted();
+  if (enrolment !== null) connection.claimVaultEnrolment(enrolment, VAULT_PURPOSE);
+}
 
 /** What a later start's release ended as, as the unlock card draws it. */
 export type VaultRelease =
@@ -199,6 +221,10 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
   // would let a later rotation complete an enrolment the card reported
   // failed.
   held = { material, key };
+  // **A fresh enrol takes the current material**, so a rotation kept from
+  // before it is spent, and the connection claims the enrolment it now holds.
+  pendingRotation = null;
+  claimEnrolment(connection);
   return { outcome: 'enrolled' };
 }
 
@@ -224,6 +250,7 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     // a later rotation must not rewrite a row the person deleted.
     await dropRecord();
     forgetVaultMaterial();
+    forgetVaultRotation();
     forgetEnrolmentId();
     return { outcome: 'not_enrolled' };
   }
@@ -236,6 +263,7 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     // client is enrolled. The row stays in the core's list to be revoked.
     await dropRecord();
     forgetVaultMaterial();
+    forgetVaultRotation();
     forgetEnrolmentId();
     return released;
   }
@@ -247,7 +275,34 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
       reason: 'the stored unlock could not be opened on this device; use the password',
     };
   }
+  // **A rotation kept while this client held nothing is sealed in now**: the
+  // release is the first moment there is a key to seal with, and the blob it
+  // opened may hold the token the rotation spent.
+  if (pendingRotation !== null) {
+    const resealed = { ...material, refresh_token: pendingRotation };
+    let written = false;
+    try {
+      const next = await sealVaultMaterial(resealed, released.blob);
+      if (next !== null) written = await writeRewrite(connection, next);
+    } catch {
+      written = false;
+    }
+    if (written) {
+      pendingRotation = null;
+      held = { material: resealed, key: released.blob };
+      claimEnrolment(connection);
+      return { outcome: 'released', material: resealed };
+    }
+    // The blob could not be brought current; lock rather than let the next
+    // start discover it.
+    await connection.dispatch('vault_lock');
+    held = { material, key: released.blob };
+    return { outcome: 'released', material };
+  }
   held = { material, key: released.blob };
+  // **The session is open now**, so the claim is the moment the connection
+  // learns the current token.
+  claimEnrolment(connection);
   return { outcome: 'released', material };
 }
 
@@ -264,11 +319,13 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
  */
 export function watchVaultEnrolment(connection: VaultWatch): () => void {
   // **A connection that holds an enrolment says so once.** The transport
-  // remembers the claim and re-sends it on every reconnect; the core sends
-  // the session's current token when it lands, so a device that was offline
-  // across a rotation reseals its blob and survives.
-  const enrolment = enrolmentIdIfMinted();
-  if (enrolment !== null) connection.claimVaultEnrolment(enrolment, VAULT_PURPOSE);
+  // remembers the claim and re-sends it on every reconnect, and the core
+  // hands a claimed connection the session's current token when the claim
+  // lands. A client holding this run's material reseals from it at once; one
+  // that restarted without material keeps the token for its next release,
+  // which seals the blob it opens. A client that never releases falls back
+  // to the password once.
+  claimEnrolment(connection);
   return connection.onMessage((message) => {
     if (message.kind !== 'update') return;
     const update = message.update;
@@ -289,12 +346,21 @@ export function watchVaultEnrolment(connection: VaultWatch): () => void {
       // disconnected device still cannot re-create one.
       if (!stillEnrolled((changed as { enrolments?: unknown }).enrolments)) {
         forgetVaultMaterial();
+        forgetVaultRotation();
       }
       return;
     }
     const lockChanged = update['vault_lock_changed'];
     if (lockChanged !== null && typeof lockChanged === 'object') {
-      if ((lockChanged as { locked?: unknown }).locked === true) forgetVaultMaterial();
+      if ((lockChanged as { locked?: unknown }).locked === true) {
+        forgetVaultMaterial();
+      } else {
+        // **An unlock is when a locked start's claim finally has a token to
+        // hand out.** A rotation that fires after it must reach this
+        // connection, and a claim made while locked already marked it; the
+        // re-claim is the belt to that brace.
+        claimEnrolment(connection);
+      }
       return;
     }
   });
@@ -338,7 +404,12 @@ async function sealedFrom(connection: VaultConnection, enrolment: string): Promi
 
 async function rewrite(connection: VaultConnection, refreshToken: string): Promise<void> {
   const current = held;
-  if (current === null) return;
+  if (current === null) {
+    // **A restarted client holds nothing yet.** The token is kept for the
+    // next release, which seals the blob it opens.
+    pendingRotation = refreshToken;
+    return;
+  }
   const material = { ...current.material, refresh_token: refreshToken };
   let written = false;
   try {

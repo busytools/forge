@@ -9,9 +9,14 @@ impl ViewSurface {
         self.workspace.vault_state()
     }
 
-    /// **An enrolment claim**: the refresh token the session holds now when
-    /// this device's purpose row exists, `None` otherwise.
-    pub fn vault_enrolment_claim(&self, enrolment: &str, purpose: &str) -> Option<String> {
+    /// **An enrolment claim**: `Some` whenever this device's purpose row
+    /// exists, carrying the refresh token the session holds now when it holds
+    /// one.
+    pub fn vault_enrolment_claim(
+        &self,
+        enrolment: &str,
+        purpose: &str,
+    ) -> Option<forge_workspace::VaultClaim> {
         self.workspace.vault_enrolment_claim(enrolment, purpose)
     }
 }

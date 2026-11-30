@@ -1757,6 +1757,18 @@ where
                 }
                 // The fold is the transport's, not this connection's: it runs
                 // once for the whole socket in `transport::fold_the_stream`.
+                // **A rotation with no claimed connection reaches nobody.**
+                // The frame carries the token, so the drop is news at debug:
+                // a device that never claimed is a device that will fall back
+                // to its password.
+                if matches!(&*update, SessionUpdate::VaultRotated { .. })
+                    && !watching.vault_claimed
+                {
+                    tracing::debug!(
+                        event_name = "vault_rotation_unclaimed",
+                        "a vault rotation was emitted with no claimed connection"
+                    );
+                }
                 if forwards(&update, &watching.subjects, me, watching.vault_claimed) {
                     // **A take's frame goes now, on the control lane.** It
                     // skips the batch, so its phase is not held for company,
@@ -3901,20 +3913,24 @@ where
         ClientMessage::Showing { seat } => set_showing(socket, state, watching, seat),
         ClientMessage::VaultEnrolmentClaim { enrolment, purpose } => {
             // **A claim is checked against the store, never trusted as
-            // stated.** An accepted one marks the connection and hands it the
-            // token the session holds now - the catch-up a device that was
-            // offline across a rotation needs. A refused one is silence: the
-            // client's next start falls back to the password.
-            if let Some(refresh_token) = state.surface.vault_enrolment_claim(&enrolment, &purpose) {
-                watching.vault_claimed = true;
-                send(
-                    socket,
-                    ServerMessage::Update {
-                        update: Box::new(SessionUpdate::VaultRotated { refresh_token }),
-                        seq: None,
-                        span: 1,
-                    },
-                )?;
+            // stated.** A matched row marks the connection even when the
+            // session is locked and holds no token: the next rotation reaches
+            // it, and refusing a claim for a locked session would drop every
+            // rotation for the common locked-then-unlocked start. A matched
+            // claim that has a token is handed it now. A refused one is
+            // silence: the client's next start falls back to the password.
+            if let Some(claim) = state.surface.vault_enrolment_claim(&enrolment, &purpose) {
+                watching.vault_claimed = claim.enrolled;
+                if let Some(refresh_token) = claim.refresh_token {
+                    send(
+                        socket,
+                        ServerMessage::Update {
+                            update: Box::new(SessionUpdate::VaultRotated { refresh_token }),
+                            seq: None,
+                            span: 1,
+                        },
+                    )?;
+                }
             }
             Ok(())
         }

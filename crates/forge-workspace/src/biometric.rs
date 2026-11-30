@@ -450,10 +450,14 @@ mod tests {
         );
         *workspace.vault.write() = Some(session);
 
+        let claim = workspace
+            .vault_enrolment_claim(&id.to_string(), "vault")
+            .expect("a matched row claims the connection");
+        assert!(claim.enrolled);
         assert_eq!(
-            workspace.vault_enrolment_claim(&id.to_string(), "vault").as_deref(),
+            claim.refresh_token.as_deref(),
             Some("test-refresh"),
-            "an accepted claim answers the token the session holds now",
+            "an unlocked session's token rides the claim",
         );
         assert_eq!(
             workspace.vault_enrolment_claim(&id.to_string(), "sso"),
@@ -466,6 +470,15 @@ mod tests {
             "another device is not this claim",
         );
         assert_eq!(workspace.vault_enrolment_claim("not-a-uuid", "vault"), None);
+
+        // **A locked session still claims**: the row is the match, and the
+        // token arrives with the next rotation.
+        workspace.vault.read().as_ref().expect("the session").lock();
+        let claim = workspace
+            .vault_enrolment_claim(&id.to_string(), "vault")
+            .expect("a locked session still matches the row");
+        assert!(claim.enrolled);
+        assert!(claim.refresh_token.is_none(), "a locked session holds no token to hand out");
     }
 
     /// Serve the settings unlock's HTTP flow in order: the prelogin answer,
