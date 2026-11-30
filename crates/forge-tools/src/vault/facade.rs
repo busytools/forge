@@ -445,8 +445,9 @@ impl ProdVaultFacade {
     /// returns the session and its keys, and the caller audits the outcome.
     ///
     /// **The unlock gesture never approves the operation.** A card parked on
-    /// a locked session unlocks here, then comes back under the same id as
-    /// the operation's own card, and only that second approval runs anything.
+    /// a locked session unlocks here, then the operation comes back as a
+    /// second card under a fresh id, and only that second approval runs
+    /// anything.
     async fn gate(
         &self,
         caller: &SessionSlot,
@@ -5678,7 +5679,7 @@ mod tests {
     }
 
     /// **The unlock gesture never approves the operation.** A locked card's
-    /// approval unlocks, then the same card re-parks with the decrypted name
+    /// approval unlocks, then a fresh card re-parks with the decrypted name
     /// and waits for the operation's own approval.
     #[tokio::test]
     async fn a_locked_approval_unlocks_then_reparks_before_the_operation() {

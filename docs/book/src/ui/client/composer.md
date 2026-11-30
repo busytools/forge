@@ -105,7 +105,7 @@ the masked diff, the reveal's destination, an attachment's name and size - and g
 item's name when the unlock re-parks it.
 
 **The unlock is the first of two phases.** Approving a locked card unlocks the shared session
-and nothing else: the same card comes back under the same id, now named with the item's
+and nothing else: a fresh card comes back under a fresh id, now named with the item's
 decrypted name and carrying the fields and the destination, and its own `Approve` is what runs
 the operation. A decline or a send-back at either phase runs nothing, and a decline of the
 operation leaves the unlock the person gave standing. Where the device holds a biometric
