@@ -4479,6 +4479,54 @@ mod tests {
         assert_eq!(trashed["name"], "renamed", "the current name is answered");
     }
 
+    /// **A restore answers the name as it stands after the gate**, the same
+    /// rule the trash carries: an item renamed while the card waited is
+    /// answered under its current name.
+    #[tokio::test]
+    async fn a_restore_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("old").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("renamed").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/restore",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.restore(&asked, "item-1").await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let restored = call.await.expect("the call finishes").expect("the restore");
+        assert_eq!(restored["name"], "renamed", "the current name is answered");
+        assert_eq!(restored["restored"], true);
+    }
+
     /// An item deleted while the card waited fails the update rather than
     /// re-creating it from a stale copy.
     #[tokio::test]
