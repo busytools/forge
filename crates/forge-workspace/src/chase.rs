@@ -1685,7 +1685,7 @@ mod tests {
         assert_eq!(seat, &SessionSlot::lead("TestOrg", PROJECT), "the lead hears it");
         assert!(text.contains("on your answer"), "the rung names whose ask it is: {text}");
         assert!(text.contains("ship the additive shape?"), "and carries the question: {text}");
-        assert!(text.contains("or say why it has to stay open"), "and the reason door: {text}",);
+        assert!(text.contains("or say why it has to stay open"), "and the reason door: {text}");
         drop(seen);
         assert!(
             ws.chases_for_project(PROJECT).iter().any(|chase| chase.rung == ChaseRung::WaitStall),

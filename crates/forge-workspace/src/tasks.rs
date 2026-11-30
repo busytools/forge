@@ -2309,25 +2309,22 @@ impl Workspace {
     ) -> Result<Task, MoveError> {
         // **A lead wait's ask is data.** The question is the whole wait:
         // required, trimmed and bounded, and no other kind carries one.
-        let question = match kind {
-            WaitingKind::Lead => {
-                let Some(question) = question
-                    .map(|question| question.trim().to_owned())
-                    .filter(|question| !question.is_empty())
-                else {
-                    return Err(MoveError::LeadWaitNeedsQuestion);
-                };
-                if question.chars().count() > MAX_QUESTION {
-                    return Err(MoveError::LeadWaitQuestionTooLong(question.chars().count()));
-                }
-                Some(question)
+        let question = if kind == WaitingKind::Lead {
+            let Some(question) = question
+                .map(|question| question.trim().to_owned())
+                .filter(|question| !question.is_empty())
+            else {
+                return Err(MoveError::LeadWaitNeedsQuestion);
+            };
+            if question.chars().count() > MAX_QUESTION {
+                return Err(MoveError::LeadWaitQuestionTooLong(question.chars().count()));
             }
-            _ => {
-                if question.is_some() {
-                    return Err(MoveError::QuestionNeedsALeadWait);
-                }
-                None
+            Some(question)
+        } else {
+            if question.is_some() {
+                return Err(MoveError::QuestionNeedsALeadWait);
             }
+            None
         };
         let at = SystemTime::now();
         let outcome = self.with_tasks_mut(|tasks| {
