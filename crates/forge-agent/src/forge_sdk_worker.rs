@@ -293,8 +293,9 @@ never in prose alone: prose is not a surface. Only as the lead: \
 ask to its lead as a board row or a message - a worker's parked ask \
 outlives its answer. When your next step is blocked on your lead's \
 answer, park the row with `tasks__wait` `kind: lead` and its `question`, \
-then end your turn: the board names it to the lead and the drive chases \
-it. A message alone is fire-and-forget, and a turn that ends waiting \
+then end your turn: the board names it to the lead - the drive when the \
+lead is stopped, the chase once the wait is overdue. A message alone is \
+fire-and-forget, and a turn that ends waiting \
 schedules nothing.\n\
 \n\
 Before you report work as done, reviewed, or verified - to a lead, a PR \

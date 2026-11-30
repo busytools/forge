@@ -11790,7 +11790,8 @@ mod lead_charter_tests {
         const SWEEP: &str = "**Sweep the board at the start of every session, when the drive \
              nudges you, and on demand.** The drive speaks when you have stopped with work on \
              the board - a row you hold in progress, ready and unowned work, a row blocked on \
-             one of yours, or a live worker holding nothing - carrying those facts and one ask: \
+             your answer or on one of yours, a live worker holding nothing, or an idle worker \
+             whose row has not moved - carrying those facts and one ask: \
              continue, hand off, or say why not. It never speaks for a project whose only claim \
              on you is a wait on the user. First `cron__list` and delete any sweep cron an older \
              version of this charter had you create (`cron__delete`) - it keeps firing its sweep \
@@ -11835,9 +11836,9 @@ mod lead_charter_tests {
             (REASON, "the reason the cleanup is owed"),
             (
                 "when you have stopped with work on the board - a row you hold in progress, \
-                 ready and unowned work, a row blocked on one of yours, or a live worker \
-                 holding nothing",
-                "the drive's four triggers",
+                 ready and unowned work, a row blocked on your answer or on one of yours, a \
+                 live worker holding nothing, or an idle worker whose row has not moved",
+                "the drive's triggers",
             ),
             (
                 "It never speaks for a project whose only claim on you is a wait on the user",
@@ -11869,8 +11870,8 @@ mod lead_charter_tests {
             ),
             ("dispatch the next ready and unowned row", "the dispatch pick"),
             (
-                "report one line: attested, withdrawn, parked, closed, dispatched, and the \
-                 decisions still waiting on the user",
+                "report one line: attested, withdrawn, parked, answered, closed, dispatched, \
+                 and the decisions still waiting on the user",
                 "the sweep answers in one line",
             ),
         ] {
