@@ -2596,16 +2596,19 @@ fn patch_uri(keys: &Unlocked, cipher: &mut Value, uri: &str) -> Result<(), Vault
     cipher["login"]["uri"] = json!(encrypted);
     let mut uris: Vec<Value> =
         cipher.pointer("/login/uris").and_then(Value::as_array).cloned().unwrap_or_default();
-    let matched = match &previous {
-        Some(previous) => uris.iter_mut().find(|entry| {
-            entry
-                .get("uri")
-                .and_then(Value::as_str)
-                .and_then(|enc| keys.decrypt_item_str(cipher, enc).ok())
-                .is_some_and(|value| &value == previous)
-        }),
-        None => None,
-    };
+    // **A URI this session cannot read fails the patch**: treating it as no
+    // match would append a duplicate and answer `updated: true`.
+    let mut matched = None;
+    if let Some(previous) = &previous {
+        for entry in &mut uris {
+            let Some(enc) = entry.get("uri").and_then(Value::as_str) else { continue };
+            let value = keys.decrypt_item_str(cipher, enc)?;
+            if &value == previous {
+                matched = Some(entry);
+                break;
+            }
+        }
+    }
     match matched {
         Some(entry) => entry["uri"] = json!(encrypted),
         None => uris.insert(0, json!({ "uri": encrypted, "match": Value::Null })),
@@ -2626,12 +2629,16 @@ fn merge_custom_fields(
     let mut rows: Vec<Value> =
         cipher.get("fields").and_then(Value::as_array).cloned().unwrap_or_default();
     for field in patch {
-        let index = rows.iter().position(|row| {
-            row.get("name")
-                .and_then(Value::as_str)
-                .and_then(|enc| keys.decrypt_item_str(cipher, enc).ok())
-                .is_some_and(|name| name == field.name)
-        });
+        // **A field name this session cannot read fails the patch**: treating
+        // it as no match would append a duplicate and answer `updated: true`.
+        let mut index = None;
+        for (at, row) in rows.iter().enumerate() {
+            let Some(enc) = row.get("name").and_then(Value::as_str) else { continue };
+            if keys.decrypt_item_str(cipher, enc)? == field.name {
+                index = Some(at);
+                break;
+            }
+        }
         let kind = field.kind.as_deref().map(|kind| match kind {
             "hidden" => 1,
             "boolean" => 2,
@@ -4840,6 +4847,59 @@ mod tests {
         let diff = masked_create_diff(&note, "note");
         assert_eq!(diff, "new note: name, notes");
         assert!(!diff.contains("safe word"), "the card names fields, never values");
+    }
+
+    /// **A URI or field name this session cannot read fails the patch**,
+    /// rather than reading as no match, appending a duplicate and answering
+    /// `updated: true`.
+    #[test]
+    fn a_patch_fails_when_an_existing_entry_cannot_be_read() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let foreign = crate::vault::crypto::make_symmetric_key();
+        let base = serde_json::json!({});
+        let encrypt = |value: &str| unlocked.encrypt_item_str(&base, value).expect("encrypt");
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": encrypt("bank"),
+            "login": {
+                "uri": encrypt("https://old.example"),
+                "uris": [{
+                    "uri": crate::vault::crypto::encrypt_str("https://other.example", &foreign)
+                        .expect("uri"),
+                    "match": null,
+                }],
+            },
+            "fields": [{
+                "name": crate::vault::crypto::encrypt_str("recovery", &foreign).expect("name"),
+                "value": encrypt("x"),
+                "type": 0,
+            }],
+        });
+
+        let uri_patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", cipher.clone(), &uri_patch)
+            .expect_err("an unreadable URI fails the patch");
+        assert!(matches!(refused, VaultToolError::Vault(VaultError::Crypto(_))), "{refused:?}");
+
+        let fields_patch = PatchInput {
+            custom_fields: Some(vec![CustomFieldInput {
+                name: "recovery".to_owned(),
+                value: "new".to_owned(),
+                kind: None,
+            }]),
+            ..Default::default()
+        };
+        let refused = apply_patch(&unlocked, "user-1", cipher, &fields_patch)
+            .expect_err("an unreadable field name fails the patch");
+        assert!(matches!(refused, VaultToolError::Vault(VaultError::Crypto(_))), "{refused:?}");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
