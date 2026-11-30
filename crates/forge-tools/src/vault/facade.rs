@@ -920,13 +920,13 @@ impl VaultFacade for ProdVaultFacade {
         // approves where the plaintext lands. It needs no keys, so a locked
         // card names it too.
         let session = self.session()?;
-        let destination = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
+        let prepared = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
         let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
         let label = fields_label.clone();
         let (approved, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, _origins, draft| {
                 draft.field.clone_from(&label);
-                draft.destination = destination.as_ref().map(|path| path.display().to_string());
+                draft.destination = prepared.as_ref().map(|held| held.path.display().to_string());
                 match (name, fields_label.as_deref()) {
                     (Some(name), Some(fields)) => format!("read {fields} for '{name}'"),
                     (Some(name), None) => format!("read metadata for '{name}'"),
@@ -945,13 +945,16 @@ impl VaultFacade for ProdVaultFacade {
                 Err(error) => return approved.fail(VaultToolError::Vault(error)),
             };
             let mut result = self.item_metadata(&approved, &keys, &cipher)?;
-            if !fields.is_empty() {
+            if let Some(prepared) = prepared.as_ref() {
                 let reveals = reveal_files(&keys, &cipher, fields)?;
                 let files: Vec<(String, Vec<u8>)> = reveals
                     .iter()
                     .map(|reveal| (reveal.name.clone(), reveal.bytes.clone()))
                     .collect();
-                let paths = approved.session.reveal().write(&files)?;
+                // **Only into the directory the card named.** A lock while
+                // the card waited cleared it, and the plaintext must not land
+                // in a new one.
+                let paths = approved.session.reveal().write_at(prepared, &files)?;
                 let values: Vec<Value> = reveals
                     .iter()
                     .zip(paths)
@@ -3896,6 +3899,69 @@ mod tests {
         assert!(code.chars().all(|c| c.is_ascii_digit()), "{code}");
         assert_eq!(values[1]["period"], 30);
         assert!(values[1]["remaining"].as_u64().expect("remaining") >= 1);
+    }
+
+    /// **A reveal whose directory was cleared while the card waited is
+    /// refused.** A lock clears the root, and the plaintext must not land in
+    /// a new directory the card never named.
+    #[tokio::test]
+    async fn a_reveal_whose_directory_was_cleared_is_refused() {
+        use crate::vault::crypto::make_symmetric_key;
+        use crate::vault::session::test_install_unlocked;
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": { "password": keys.encrypt_item_str(&base, "hunter2").expect("password") },
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let draft = parked_draft(&mut rx).await;
+        let destination = draft.destination.clone().expect("the card names the destination");
+        // **A lock and an unlock while the card waits**: the directory the
+        // card named is gone, and the session is open again.
+        session.lock();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key,
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        approve(&workspace, &caller, draft.id);
+
+        let error = call.await.expect("the call finishes").expect_err("the directory moved");
+        assert!(error.to_string().contains("the vault locked while the card waited"), "{error}",);
+        assert!(
+            !std::path::Path::new(&destination).exists(),
+            "nothing was written under the card's directory",
+        );
     }
 
     /// **A custom reveal answers the field it names, not the first one.** The

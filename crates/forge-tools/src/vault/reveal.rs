@@ -18,6 +18,7 @@
 //! behind sits inside the reboot-cleared temp root.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
@@ -30,32 +31,84 @@ pub(crate) fn system_temp_root() -> &'static Path {
     Path::new("/tmp")
 }
 
+/// One root a reveal wrote into, with the generation that names it.
+struct Root {
+    path: PathBuf,
+    generation: u64,
+}
+
+/// The directory a card names for its plaintext: the path, and the generation
+/// it was made under. A lock clears the root, so a write against a spent
+/// generation lands nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub path: PathBuf,
+    pub generation: u64,
+}
+
 /// The reveal directory one vault session owns.
 pub struct RevealDir {
-    root: Mutex<Option<PathBuf>>,
+    root: Mutex<Option<Root>>,
+    /// Bumped whenever a root is made, so the destination a card approved can
+    /// be told from the one the next prepare would make.
+    generations: AtomicU64,
 }
 
 impl RevealDir {
     pub fn new() -> Self {
-        Self { root: Mutex::new(None) }
+        Self { root: Mutex::new(None), generations: AtomicU64::new(0) }
     }
 
     /// The directory a reveal writes into, created when absent. Called before
     /// a card parks, so the card names where the plaintext will land.
-    pub fn prepare(&self) -> Result<PathBuf, VaultToolError> {
+    pub fn prepare(&self) -> Result<Prepared, VaultToolError> {
         let mut root = self.root.lock();
-        Self::prepare_locked(&mut root)
+        self.prepare_locked(&mut root)
     }
 
     /// Replace the previous reveal's files with `files`, each written 0600,
     /// answering their paths in the order given.
     pub fn write(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, VaultToolError> {
         let mut held = self.root.lock();
-        let root = Self::prepare_locked(&mut held)?;
+        let prepared = self.prepare_locked(&mut held)?;
+        Self::write_locked(&prepared.path, files)
+    }
+
+    /// **Write only into the root the card approved.** A lock between the card
+    /// and the approval clears the directory; the plaintext must not land in a
+    /// new one the card never named.
+    pub fn write_at(
+        &self,
+        prepared: &Prepared,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<Vec<PathBuf>, VaultToolError> {
+        let held = self.root.lock();
+        match held.as_ref() {
+            Some(root) if root.generation == prepared.generation && root.path == prepared.path => {
+                Self::write_locked(&root.path, files)
+            }
+            _ => Err(VaultToolError::Message(
+                "the vault locked while the card waited; nothing was written".to_owned(),
+            )),
+        }
+    }
+
+    /// Remove the directory and everything in it.
+    pub fn clear(&self) {
+        let mut held = self.root.lock();
+        if let Some(root) = held.take() {
+            let _ = std::fs::remove_dir_all(root.path);
+        }
+    }
+
+    fn write_locked(
+        root: &Path,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<Vec<PathBuf>, VaultToolError> {
         // The directory the card named is emptied rather than a second one
         // created: a plaintext never outlives the call that wrote it by more
         // than the next one.
-        let entries = std::fs::read_dir(&root)
+        let entries = std::fs::read_dir(root)
             .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
         for entry in entries {
             let entry = entry
@@ -91,22 +144,14 @@ impl RevealDir {
         Ok(paths)
     }
 
-    /// Remove the directory and everything in it.
-    pub fn clear(&self) {
-        let mut held = self.root.lock();
-        if let Some(root) = held.take() {
-            let _ = std::fs::remove_dir_all(root);
-        }
-    }
-
-    fn prepare_locked(root: &mut Option<PathBuf>) -> Result<PathBuf, VaultToolError> {
-        if let Some(path) = root.as_ref() {
-            match std::fs::symlink_metadata(path) {
+    fn prepare_locked(&self, root: &mut Option<Root>) -> Result<Prepared, VaultToolError> {
+        if let Some(held) = root.as_ref() {
+            match std::fs::symlink_metadata(&held.path) {
                 Ok(_) => {
                     // A directory swapped for a symlink or loosened since it
                     // was made is refused, never written through.
-                    verify_root(path)?;
-                    return Ok(path.clone());
+                    verify_root(&held.path)?;
+                    return Ok(Prepared { path: held.path.clone(), generation: held.generation });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => *root = None,
                 Err(error) => {
@@ -132,8 +177,9 @@ impl RevealDir {
             let path = std::fs::canonicalize(&candidate)
                 .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
             verify_root(&path)?;
-            *root = Some(path.clone());
-            return Ok(path);
+            let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
+            *root = Some(Root { path: path.clone(), generation });
+            return Ok(Prepared { path, generation });
         }
         Err(VaultToolError::Message("the reveal directory could not be created".to_owned()))
     }
@@ -148,7 +194,7 @@ impl Default for RevealDir {
 impl Drop for RevealDir {
     fn drop(&mut self) {
         if let Some(root) = self.root.get_mut().take() {
-            let _ = std::fs::remove_dir_all(root);
+            let _ = std::fs::remove_dir_all(root.path);
         }
     }
 }
@@ -232,6 +278,23 @@ mod tests {
         assert_eq!(first[0].parent(), second[0].parent(), "the card's destination is reused");
         assert!(!first[0].exists(), "the previous reveal's file is gone");
         assert_eq!(std::fs::read(&second[0]).expect("the new file"), b"second");
+    }
+
+    /// **A write against a spent generation is refused.** A lock clears the
+    /// root, and the card's approved destination must not silently become a
+    /// new directory.
+    #[test]
+    fn a_write_into_a_spent_generation_is_refused() {
+        let dir = RevealDir::new();
+        let prepared = dir.prepare().expect("prepared");
+        dir.clear();
+
+        let refused = dir
+            .write_at(&prepared, &[("password".to_owned(), b"x".to_vec())])
+            .expect_err("the root is gone");
+
+        assert!(refused.to_string().contains("vault locked"), "{refused}");
+        assert!(!prepared.path.exists(), "nothing was written under the spent root");
     }
 
     /// A lock clears the directory, so a plaintext written for an approved
