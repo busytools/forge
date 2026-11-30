@@ -735,10 +735,12 @@ impl Tool for Spawn {
          declared in forge.toml is refused when it is another \
          project's: that project is driven by its own agent, so \
          message it instead. The resolved root is recorded on the \
-         worker's row, so every resume lands back in it; a resume may \
-         state the same tree again, but a DIFFERENT tree on a \
-         `resume_session` is refused - move a worker between trees by \
-         despawning and spawning fresh. PICK THE ENGINE FOR THIS ONE \
+         worker's row, so a resume of a worker whose row still exists \
+         lands back in it; a despawn deletes that row, so state the \
+         tree again on a resume after a despawn. While the row exists \
+         a DIFFERENT tree on a `resume_session` is refused - move a \
+         worker between trees by despawning and spawning fresh. PICK \
+         THE ENGINE FOR THIS ONE \
          WORKER WITH `engine`: `forge` runs the experimental \
          `claude-headless` port (it must be installed on PATH), and \
          `default` runs the `claude` CLI. A stated value beats the \
@@ -796,7 +798,7 @@ impl Tool for Spawn {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional. The repository tree the worker runs in. Omit it for a worker whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the worker's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port worker spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is another project's: that project is driven by its own agent, so message it instead. Recorded on the worker's row, so a resume after a forge restart lands back in the same tree; a resume may state the same tree again, but a DIFFERENT tree on a `resume_session` is refused - move a worker between trees by despawning and spawning fresh.",
+                    "description": "Optional. The repository tree the worker runs in. Omit it for a worker whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the worker's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port worker spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is another project's: that project is driven by its own agent, so message it instead. Recorded on the worker's row, so a resume of a worker whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a worker between trees by despawning and spawning fresh. A despawn deletes the row, so state the tree again on a resume after a despawn.",
                 },
                 "engine": {
                     "type": "string",
