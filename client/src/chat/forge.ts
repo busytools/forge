@@ -1384,9 +1384,8 @@ function itemKind(value: unknown): string | null {
  * The result's own fields name the subject, so the card is built from the
  * ANSWER and never the input: an update's input is a patch, whose values are
  * the secrets a card must not draw. `search` and `folder_list` answer rows
- * and draw them as the family's list; a reveal draws the one value the caller
- * asked for, because a card replaces the raw body that would otherwise hold
- * it.
+ * and draw them as the family's list; a reveal's answer is paths, never
+ * values, and the card draws which fields went where.
  */
 function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | null {
   const asked = obj(input);
