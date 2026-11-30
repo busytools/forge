@@ -66,8 +66,9 @@ pub enum VaultUpdate {
     LockChanged { locked: bool },
     /// The refresh token rotated and a client holding an enrolment must
     /// rewrite its blob from this. The token is a secret: the update rides
-    /// the live socket and no store keeps it.
-    Rotated { refresh_token: String },
+    /// the live socket, no store keeps it, and the copy is zeroized on drop
+    /// like the session's own.
+    Rotated { refresh_token: zeroize::Zeroizing<String> },
 }
 
 /// Hand-written because a rotated refresh token is a secret and must never
@@ -102,6 +103,12 @@ pub trait VaultEmit: Send + Sync {
     /// Emit one update, reporting whether a subscriber that can answer it
     /// took it. The report does not decide a parked call: the call waits
     /// for the person however many subscribers are attached.
+    ///
+    /// **The implementation must not re-enter the ask registry.** The
+    /// registry calls this while it holds its own lock - a rebase emits under
+    /// it so a restamp cannot overtake a settle - and an implementation that
+    /// read `VaultAsks` from inside `emit` would deadlock the same thread.
+    /// The production emit is a channel send and reads nothing.
     fn emit(&self, update: VaultUpdate) -> bool;
 }
 

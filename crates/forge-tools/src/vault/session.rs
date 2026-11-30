@@ -244,7 +244,9 @@ impl VaultSession {
     /// its blob, and no store keeps it. The audit records that it happened,
     /// never the token.
     fn announce_rotation(&self, refresh_token: &str) {
-        let _ = self.emit.emit(VaultUpdate::Rotated { refresh_token: refresh_token.to_owned() });
+        let _ = self.emit.emit(VaultUpdate::Rotated {
+            refresh_token: zeroize::Zeroizing::new(refresh_token.to_owned()),
+        });
         self.audit_event("token_rotation", serde_json::json!({}));
     }
 
@@ -417,7 +419,11 @@ impl VaultSession {
             .map(|next| Zeroizing::new(next.clone()));
         state.tokens = Some(Tokens {
             access: std::mem::take(&mut token.access_token),
-            refresh: token.refresh_token.take(),
+            // **The endpoint may answer no new refresh token**, which is
+            // valid OAuth2 and what `refresh()` already tolerates: the spent
+            // token is still the session's then, and dropping it would force
+            // the master password at the next 401.
+            refresh: token.refresh_token.take().or_else(|| Some(refresh_token.to_owned())),
         });
         state.keys = Some(std::sync::Arc::new(unlocked));
         drop(state);
@@ -1207,6 +1213,46 @@ mod tests {
         emit.take().iter().any(|update| matches!(update, VaultUpdate::Rotated { .. }))
     }
 
+    /// **A redemption that answers no new refresh token keeps the one it
+    /// spent.** OAuth2 allows the endpoint to omit it, and the refresh path
+    /// already falls back to the spent token; dropping it here would leave
+    /// the session with none and force the master password at the next 401.
+    #[tokio::test]
+    async fn a_released_unlock_without_a_new_refresh_token_keeps_the_one_it_spent() {
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+            .expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let (address, _server) = serve(vec![
+            response("200 OK", &token),
+            response("200 OK", r#"{"profile":{},"folders":[],"ciphers":[]}"#),
+        ])
+        .await;
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, None, "test").expect("a session");
+
+        session
+            .unlock_released("released", &user_key.0.to_base64().to_string())
+            .await
+            .expect("the unlock");
+
+        assert_eq!(
+            session.current_refresh_token().as_ref().map(|token| token.as_str()),
+            Some("released"),
+            "the spent refresh token stays the session's when the endpoint answers none",
+        );
+    }
+
     /// **A refresh that answers the same token is not a rotation.** Announcing
     /// it would make every client rewrite a blob nothing changed.
     #[tokio::test]
@@ -1892,7 +1938,7 @@ mod tests {
         let announced = emit.take();
         let frame = announced.first().expect("the rotation is announced");
         match frame {
-            VaultUpdate::Rotated { refresh_token } => assert_eq!(refresh_token, "next"),
+            VaultUpdate::Rotated { refresh_token } => assert_eq!(refresh_token.as_str(), "next"),
             other => panic!("the rotation announced something else: {other:?}"),
         }
         assert!(

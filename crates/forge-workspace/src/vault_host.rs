@@ -77,9 +77,9 @@ impl VaultEmit for VaultPorts {
             VaultUpdate::LockChanged { locked } => {
                 self.updates.send(SessionUpdate::VaultLockChanged { locked })
             }
-            VaultUpdate::Rotated { refresh_token } => {
-                self.updates.send(SessionUpdate::VaultRotated { refresh_token })
-            }
+            VaultUpdate::Rotated { refresh_token } => self.updates.send(SessionUpdate::VaultRotated {
+                refresh_token: refresh_token.as_str().to_owned(),
+            }),
         }
     }
 }
@@ -508,7 +508,9 @@ mod tests {
             other => panic!("the lock crossed as {other:?}"),
         }
 
-        assert!(ports.emit(VaultUpdate::Rotated { refresh_token: "next".to_owned() }));
+        assert!(ports.emit(VaultUpdate::Rotated {
+            refresh_token: zeroize::Zeroizing::new("next".to_owned()),
+        }));
         match std::sync::Arc::unwrap_or_clone(answerer.try_recv().expect("the rotation").update) {
             SessionUpdate::VaultRotated { refresh_token } => assert_eq!(refresh_token, "next"),
             other => panic!("the rotation crossed as {other:?}"),
