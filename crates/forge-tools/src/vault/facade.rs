@@ -441,7 +441,7 @@ impl ProdVaultFacade {
         refill: Refill<'_>,
     ) -> Result<Approved, VaultToolError> {
         let session = self.session()?;
-        let (id, receiver) = self.asks.register(caller, draft.clone(), session.is_locked());
+        let (mut id, receiver) = self.asks.register(caller, draft.clone(), session.is_locked());
         let mut guard =
             SettleOnDrop { asks: Arc::clone(&self.asks), id, caller: caller.clone(), armed: true };
         let Ok(mut answer) = receiver.await else {
@@ -546,18 +546,25 @@ impl ProdVaultFacade {
                 return Err(VaultToolError::Vault(error));
             }
             unlocked_now = true;
-            // One unlock serves every card parked behind this one: each is an
-            // ordinary approve card now, and a client that already drew it
-            // merges the restamped frame by id.
-            self.asks.rebase(false);
         } else {
             wipe_answer(&mut answer);
         }
 
         if unlocked_now {
-            // **The operation's own card.** The unlock approved a door, not
-            // this call: the same card re-parks, named with the item the
-            // unlock just made readable, and waits for its own approval.
+            // **The unlock card's id is spent.** Settle it before anything
+            // else, so a press still in flight for it is refused by name
+            // rather than landing as the operation's approval, and restamp
+            // the other parked cards only after it is gone.
+            guard.armed = false;
+            self.asks.settle(id, caller, VaultAskEnding::Approved);
+            // One unlock serves every card parked behind this one: each is an
+            // ordinary approve card now, and a client that already drew it
+            // merges the restamped frame by id.
+            self.asks.rebase(false);
+
+            // **The operation's own card**, under a fresh id. The unlock
+            // approved a door, not this call: the new card is named with what
+            // the unlock made readable and waits for its own approval.
             if let Refill::Item { id: item_id, summary } = refill {
                 let mut origins = Vec::new();
                 if let Ok(cipher) = session.get_cipher(item_id).await
@@ -574,9 +581,13 @@ impl ProdVaultFacade {
                 draft.summary = summary(name.as_deref(), &origins, &mut draft);
             }
             draft.needs_unlock = false;
-            let Some(receiver) = self.asks.rearm(id, caller, draft.clone()) else {
-                return Err(VaultToolError::Abandoned);
-            };
+            draft.id = uuid::Uuid::new_v4();
+            let (operation_id, receiver) = self.asks.register(caller, draft.clone(), false);
+            id = operation_id;
+            // The same guard now watches the operation card, so a dropped
+            // future still settles whatever is held.
+            guard.id = operation_id;
+            guard.armed = true;
             let Ok(mut answer) = receiver.await else {
                 return Err(VaultToolError::Abandoned);
             };
@@ -4928,7 +4939,7 @@ mod tests {
                 .expect("the unlock pushes the cards")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = frame {
-                if draft.id == first_draft.id && draft.item_name.is_some() {
+                if draft.id != first_draft.id && !draft.needs_unlock && draft.item_name.is_some() {
                     operation = Some(draft.clone());
                 }
                 if draft.id == second_draft.id && !draft.needs_unlock {
@@ -5045,7 +5056,8 @@ mod tests {
                 .expect("the card re-parks")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft: reparked, .. } = frame
-                && reparked.id == draft.id
+                && reparked.id != draft.id
+                && !reparked.needs_unlock
                 && reparked.item_name.is_some()
             {
                 break reparked;
@@ -5144,7 +5156,8 @@ mod tests {
                 .expect("the card re-parks")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == first.id
+                && draft.id != first.id
+                && !draft.needs_unlock
                 && draft.item_name.is_some()
             {
                 break draft;
@@ -5153,7 +5166,23 @@ mod tests {
         assert!(!second.needs_unlock, "the second card is an ordinary approval");
         assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
         assert!(second.summary.contains("password"), "the operation is named: {}", second.summary);
-        assert!(!call.is_finished(), "the operation waits for its own approval");
+        assert!(!workspace.asks.is_waiting(first.id, &caller), "the unlock card's id is spent",);
+        // **A press still in flight for the unlock card cannot approve the
+        // operation**: its id is settled, so the answer is refused by name.
+        assert!(
+            !workspace.asks.resolve(
+                first.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Approve,
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                },
+            ),
+            "the spent unlock id takes no answer",
+        );
+        assert!(!call.is_finished(), "a stale approval does not settle the operation");
 
         workspace.asks.resolve(
             second.id,
@@ -5243,7 +5272,8 @@ mod tests {
                 .expect("the card re-parks")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == first.id
+                && draft.id != first.id
+                && !draft.needs_unlock
                 && draft.item_name.is_some()
             {
                 break draft;
@@ -5336,7 +5366,8 @@ mod tests {
                 .expect("the card re-parks")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == first.id
+                && draft.id != first.id
+                && !draft.needs_unlock
                 && draft.item_name.is_some()
             {
                 break draft;
@@ -5594,7 +5625,7 @@ mod tests {
                 .expect("the card re-parks")
                 .expect("the seat stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == first.id
+                && draft.id != first.id
                 && !draft.needs_unlock
                 && draft.item_name.is_some()
             {

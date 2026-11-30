@@ -691,38 +691,6 @@
   });
 
   /**
-   * A locked vault card re-parks after its unlock.
-   *
-   * **The unlock gesture never approves the operation.** The same card comes
-   * back under the same id as the operation's own approval, so the answer
-   * this composer already sent does not stand for it: the card is live again
-   * and asks for the operation, not the password.
-   */
-  $effect(() => {
-    return connection.onMessage((message) => {
-      if (message.kind !== 'update') return;
-      const [name, payload] = variantOf(message.update);
-      if (name !== 'vault_ask_pending') return;
-      const at = slotOf(message.update);
-      if (at === null) return;
-      const held = boxes.held(boxKey(at));
-      if (held === undefined) return;
-      const draft = payload['draft'];
-      if (draft === null || typeof draft !== 'object') return;
-      const request = draft as Record<string, unknown>;
-      const id = typeof request['id'] === 'string' ? request['id'] : null;
-      if (id === null || id !== held.shownVault) return;
-      // Only the unlocked card is the operation's: a restamp still carrying
-      // the unlock is the same card this composer already answered.
-      if (request['needs_unlock'] !== false) return;
-      if (held.answeredKey === `vault:${id}`) {
-        held.answered = null;
-        held.answeredKey = null;
-      }
-    });
-  });
-
-  /**
    * A held draft leaving the core, which no record field carries.
    *
    * Applying the update drops the draft from `pending_asks`; the ENDING rides

@@ -7142,18 +7142,30 @@ describe('the dock', () => {
       vaultAnswerFrames.approve,
     ]);
 
-    // The core unlocks, names the item and re-parks the same card.
-    const reparked = vaultAsk({
+    // **The unlock card's id is spent and the operation gets a fresh one**:
+    // a press still in flight for the old card cannot approve the operation.
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_resolved: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          ending: 'approved',
+        },
+      },
+    });
+    const operation = vaultAsk({
+      id: '0192e1c0-0000-7000-8000-0000000000dd',
       needs_unlock: false,
       item_name: 'bank',
       summary: "read password for 'bank'",
-      destination: '/tmp/forge-vault-1/password',
+      destination: '/tmp/forge-vault-1',
     }) as { request: Record<string, unknown> };
     harness.say({
       kind: 'update',
-      update: { vault_ask_pending: { key: SLOT, draft: reparked.request } },
+      update: { vault_ask_pending: { key: SLOT, draft: operation.request } },
     });
-    harness.page.record = record({ pending_asks: [reparked] });
+    harness.page.record = record({ pending_asks: [operation] });
     flushSync();
 
     expect(
@@ -7174,11 +7186,37 @@ describe('the dock', () => {
       {
         respond_vault_ask: {
           key: SLOT,
-          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          id: '0192e1c0-0000-7000-8000-0000000000dd',
           answer: { decision: 'approve' },
         },
       },
     ]);
+  });
+
+  /**
+   * **An answered card never goes live again.** Another call's unlock
+   * restamps a card this composer already answered; the answer stands, and
+   * the card must not take a second one.
+   */
+  it('does not bring an answered card back when a restamp arrives', () => {
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
+    action('Approve').click();
+    flushSync();
+    expect(document.querySelector('.dock'), 'the dock goes with the answer').toBeNull();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_pending: {
+          key: SLOT,
+          draft: (vaultAsk({ needs_unlock: false }) as { request: unknown }).request,
+        },
+      },
+    });
+    harness.page.record = record({ pending_asks: [vaultAsk({ needs_unlock: false })] });
+    flushSync();
+
+    expect(document.querySelector('.dock'), 'an answered card stays answered').toBeNull();
   });
 
   it('declines a locked vault call with Escape in a masked field', () => {
