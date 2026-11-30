@@ -916,9 +916,14 @@ impl VaultSession {
             "result": result,
         });
         if let Err(error) = audit.append(&line.to_string()) {
+            // **The line names what a reader needs to place it**: whose call,
+            // which item, and the file the append went to.
             tracing::error!(
                 target: "forge_tools::vault",
                 event_name = "vault_audit_write_failed",
+                seat = %caller.display(),
+                item = ?item_id,
+                path = %audit.path.display(),
                 %error,
                 "a vault audit line was not written",
             );
@@ -945,9 +950,13 @@ impl VaultSession {
             }
         }
         if let Err(error) = audit.append(&Value::Object(line).to_string()) {
+            // A lifecycle line has no seat or item; its own event and the
+            // audit file are what place it.
             tracing::error!(
                 target: "forge_tools::vault",
                 event_name = "vault_audit_write_failed",
+                vault_event = %event,
+                path = %audit.path.display(),
                 %error,
                 "a vault audit line was not written",
             );
