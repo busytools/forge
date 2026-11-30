@@ -5473,6 +5473,14 @@ mod tests {
             apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no username");
         assert!(refused.to_string().contains("a card takes no username"), "{refused}");
 
+        // **A TOTP seed on a card is refused by the card's own arm**, which
+        // pins the totp entry in the login-only list.
+        let card = serde_json::json!({ "id": "c", "type": 3, "name": "travel card", "card": {} });
+        let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
+        let refused =
+            apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no totp");
+        assert!(refused.to_string().contains("a card takes no totp"), "{refused}");
+
         // **A TOTP seed is still a login's field on an item whose type this
         // session does not know**: the rule the type check replaced refused
         // it on every non-login item, and the refactor must not widen it.
@@ -5481,6 +5489,33 @@ mod tests {
         let refused = apply_patch(&unlocked, "user-1", identity, &patch)
             .expect_err("a non-login item takes no TOTP seed");
         assert!(refused.to_string().contains("a TOTP seed applies to a login item"), "{refused}");
+    }
+
+    /// **The builder refuses a TOTP seed on a non-login on its own.** The
+    /// create path's field check refuses it before the builder runs, so this
+    /// pins the builder's guard directly: a future create path that skipped
+    /// the field check must still not store a login's seed on a note.
+    #[test]
+    fn a_non_login_create_with_a_totp_seed_is_refused_by_the_builder() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let input = CreateInput {
+            name: "memo".to_owned(),
+            kind: Some("note".to_owned()),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        let refused = build_new_cipher(&unlocked, "user-1", &input, "note")
+            .expect_err("a note takes no seed");
+        assert!(
+            refused.to_string().contains("a TOTP seed applies to a login item, not a"),
+            "{refused}",
+        );
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
