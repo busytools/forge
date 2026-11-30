@@ -1378,16 +1378,6 @@ function itemKind(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** One revealed field's value as words: a value, or a card's expiry pair. */
-function shownValue(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number') return String(value);
-  const held = obj(value);
-  const month = str(held, 'expMonth');
-  const year = str(held, 'expYear');
-  return month === null || year === null ? null : `${month}/${year}`;
-}
-
 /**
  * The vault family's card: which item a call touched, and what it found.
  *

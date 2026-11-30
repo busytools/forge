@@ -387,7 +387,8 @@ census!(Command,
 census!(ClientMessage,
     [
         Ping unit,
-        Subscribe struct, Unsubscribe struct, Showing struct, Command struct, More struct,
+        Subscribe struct, Unsubscribe struct, Showing struct, VaultEnrolmentClaim struct,
+        Command struct, More struct,
         SeatRange struct,
         CommitDiff struct,
         BrowserView struct,
@@ -2486,6 +2487,16 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
             seat: SessionSlot::lead("TestOrg", "proj"),
             tab: Some(3),
             reply_to: Some(1),
+        }),
+    );
+    // **The rotation claim**, which the page writes by hand: the device id it
+    // minted and the purpose it sealed. A rename here fails nothing until a
+    // rotation reaches no device.
+    sampled.insert(
+        "VaultEnrolmentClaim".to_owned(),
+        sample(ClientMessage::VaultEnrolmentClaim {
+            enrolment: "0192e1c0-0000-7000-8000-0000000000cc".to_owned(),
+            purpose: "vault".to_owned(),
         }),
     );
     sampled.insert("BrowserDetach".to_owned(), sample(ClientMessage::BrowserDetach));

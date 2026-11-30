@@ -63,6 +63,10 @@ struct Holds<'a> {
 struct Watching {
     subjects: Vec<Subject>,
     showing: Option<SessionSlot>,
+    /// **Whether this connection proved it holds an enrolment.** A rotation
+    /// is an enrolled client's news and no one else's, so `vault_rotated` is
+    /// written only here.
+    vault_claimed: bool,
     /// Whether the connection holds the showing's attach on [`Live`].
     ///
     /// **The two halves can arrive in either order.** Both clients subscribe
@@ -1734,7 +1738,9 @@ where
                 // matches a seat's hold, and the flush below is what sends it
                 // now rather than on the batch's clock.
                 let held_for_read = reads.one.as_ref().is_some_and(|read| {
-                    ours_to_hear(&update, me) && read.subject.covers(&update)
+                    vault_rotated_visible(&update, watching.vault_claimed)
+                        && ours_to_hear(&update, me)
+                        && read.subject.covers(&update)
                 });
                 if held_for_read
                     && let Some(read) = reads.one.as_mut()
@@ -1751,7 +1757,7 @@ where
                 }
                 // The fold is the transport's, not this connection's: it runs
                 // once for the whole socket in `transport::fold_the_stream`.
-                if forwards(&update, &watching.subjects, me) {
+                if forwards(&update, &watching.subjects, me, watching.vault_claimed) {
                     // **A take's frame goes now, on the control lane.** It
                     // skips the batch, so its phase is not held for company,
                     // and the writer serves it at the next frame boundary
@@ -2843,6 +2849,7 @@ where
                 open_stream(state, updates, answering),
                 &watching.subjects,
                 caller.id,
+                watching.vault_claimed,
             );
             // **A seat is held BEFORE its snapshot is encoded.** The hold
             // starts the seat's watch, whose first pass reads the tree, the
@@ -3892,6 +3899,25 @@ where
             Ok(())
         }
         ClientMessage::Showing { seat } => set_showing(socket, state, watching, seat),
+        ClientMessage::VaultEnrolmentClaim { enrolment, purpose } => {
+            // **A claim is checked against the store, never trusted as
+            // stated.** An accepted one marks the connection and hands it the
+            // token the session holds now - the catch-up a device that was
+            // offline across a rotation needs. A refused one is silence: the
+            // client's next start falls back to the password.
+            if let Some(refresh_token) = state.surface.vault_enrolment_claim(&enrolment, &purpose) {
+                watching.vault_claimed = true;
+                send(
+                    socket,
+                    ServerMessage::Update {
+                        update: Box::new(SessionUpdate::VaultRotated { refresh_token }),
+                        seq: None,
+                        span: 1,
+                    },
+                )?;
+            }
+            Ok(())
+        }
         // **The peer's own liveness probe, answered here rather than by the
         // core.** Any inbound frame is proof the peer is reading, so this
         // costs the workspace nothing; the reply is what lets a client with
@@ -4121,8 +4147,34 @@ fn seal_written(pending: &mut Option<oneshot::Receiver<()>>) -> bool {
 /// the subscription eagerly at open, beside its seat subscriptions; once it
 /// holds one, the ordinary watch rule carries the take, and a seat no longer
 /// carries it at all.
-fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64) -> bool {
-    ours_to_hear(update, me) && watched.iter().any(|what| what.covers(update))
+fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64, vault_claimed: bool) -> bool {
+    vault_rotated_visible(update, vault_claimed)
+        && ours_to_hear(update, me)
+        && watched.iter().any(|what| what.covers(update))
+}
+
+/// **A rotation is only an enrolled client's news.** The frame carries the
+/// refresh token, so a connection that has not proved it holds an enrolment
+/// is never written one - whatever it subscribes to.
+fn vault_rotated_visible(update: &SessionUpdate, vault_claimed: bool) -> bool {
+    vault_claimed || !matches!(update, SessionUpdate::VaultRotated { .. })
+}
+
+#[cfg(test)]
+mod vault_claim_tests {
+    use super::*;
+
+    /// **A rotation never reaches an unclaimed connection**, and every other
+    /// vault frame crosses either way: a lock is every view's news.
+    #[test]
+    fn a_rotation_is_only_an_enrolled_connections_news() {
+        let rotated = SessionUpdate::VaultRotated { refresh_token: "next".to_owned() };
+        assert!(!vault_rotated_visible(&rotated, false), "an unclaimed connection hears nothing");
+        assert!(vault_rotated_visible(&rotated, true), "a claimed one hears it");
+
+        let lock = SessionUpdate::VaultLockChanged { locked: true };
+        assert!(vault_rotated_visible(&lock, false), "a lock reaches every view");
+    }
 }
 
 /// The update as it crosses to a client.
@@ -4167,11 +4219,12 @@ fn forward_queued(
     frames: Vec<SeatUpdate>,
     watched: &[Subject],
     me: u64,
+    vault_claimed: bool,
 ) -> Vec<SeatUpdate> {
     let cap = state.surface.tool_record_cap_bytes();
     frames
         .into_iter()
-        .filter(|frame| forwards(&frame.update, watched, me))
+        .filter(|frame| forwards(&frame.update, watched, me, vault_claimed))
         .map(|frame| SeatUpdate {
             seq: frame.seq,
             update: Arc::new(for_a_client(Arc::unwrap_or_clone(frame.update), cap)),
@@ -8274,7 +8327,7 @@ mod tests {
             update: Arc::new(SessionUpdate::ChatAppended { key: seat.clone(), source: None, msg }),
         };
 
-        let queued = forward_queued(&state, vec![frame], &[Subject::Session(seat)], 1);
+        let queued = forward_queued(&state, vec![frame], &[Subject::Session(seat)], 1, false);
 
         assert_eq!(queued.len(), 1, "the frame is forwarded to the seat's watcher");
         let SessionUpdate::ChatAppended {

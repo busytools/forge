@@ -189,6 +189,20 @@ impl VaultSession {
         *self.last_used.lock() = Some(std::time::SystemTime::now());
     }
 
+    /// **The refresh token the session holds now**, for a claimed
+    /// connection's catch-up: a device that was offline across a rotation
+    /// reseals its blob from this. A secret, so the caller sends it and drops
+    /// it; no store keeps it.
+    pub fn current_refresh_token(&self) -> Option<String> {
+        self.lock_if_idle();
+        self.state
+            .read()
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.refresh.clone())
+            .filter(|token| !token.is_empty())
+    }
+
     /// The unlocked keys. A caller that needs crypto reads these; a locked
     /// session returns its own error rather than an option a caller forgets.
     pub(crate) fn keys(&self) -> Result<std::sync::Arc<Unlocked>, VaultError> {

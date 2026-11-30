@@ -309,6 +309,17 @@ pub enum ClientMessage {
     Showing {
         seat: Option<SessionSlot>,
     },
+    /// **This connection holds an enrolment's sealed blob.** The client names
+    /// the device id it minted and the purpose it sealed, and the core checks
+    /// that the row exists before trusting it. An accepted claim marks the
+    /// connection for `vault_rotated` and answers with the refresh token the
+    /// session holds now, so a device that was offline across a rotation
+    /// reseals and survives. A statement, not a command: a refused claim is
+    /// silence, and the client's next start falls back to the password.
+    VaultEnrolmentClaim {
+        enrolment: String,
+        purpose: String,
+    },
     /// `reply_to` is set only when the client wants an answer - which is the
     /// eight commands whose reply rides a oneshot, and nothing else.
     ///

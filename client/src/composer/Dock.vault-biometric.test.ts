@@ -57,6 +57,7 @@ function aVaultAsk(needsUnlock = true): Ask {
       itemId: 'item-1',
       itemName: 'bank',
       field: 'password',
+      destination: null,
       maskedDiff: null,
       attachment: null,
       needsUnlock,

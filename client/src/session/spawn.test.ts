@@ -62,6 +62,7 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
     holds: () => true,
     refresh: () => true,
     showing: () => undefined,
+    claimVaultEnrolment: () => undefined,
     relist: () => undefined,
     declare: () => undefined,
     release: () => undefined,

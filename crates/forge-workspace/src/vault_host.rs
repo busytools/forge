@@ -188,6 +188,23 @@ impl Workspace {
         self.vault.read().as_ref()?.enrolment_material()
     }
 
+    /// **An enrolment claim**: the refresh token the session holds now when
+    /// this device's purpose row exists, `None` otherwise.
+    ///
+    /// **The claim is unauthenticated within the local socket's trust.** The
+    /// enrolment id is a UUID the client minted, so it is unguessable, and
+    /// the purpose row is what binds the claim to a device the person
+    /// enrolled; a socket that can send frames is already this user's. An
+    /// accepted claim is what makes a rotation reach the device and no one
+    /// else.
+    pub fn vault_enrolment_claim(&self, enrolment: &str, purpose: &str) -> Option<String> {
+        let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
+        if !self.biometric_holds_purpose(id, purpose) {
+            return None;
+        }
+        self.vault.read().as_ref()?.current_refresh_token()
+    }
+
     /// The shared vault session as a view draws it - `None` when no `[vault]`
     /// is configured.
     pub fn vault_state(&self) -> Option<VaultState> {

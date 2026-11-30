@@ -192,6 +192,19 @@ mod commands {
         bridge.showing(seat);
     }
 
+    /// **A connection claims the enrolment it holds**, so a rotated refresh
+    /// token reaches it and no other. The shell's socket remembers the claim
+    /// and re-sends it on every reconnect; the core checks the row before
+    /// trusting it.
+    #[tauri::command]
+    pub fn client_vault_enrolment_claim(
+        bridge: tauri::State<'_, Arc<Bridge>>,
+        enrolment: String,
+        purpose: String,
+    ) {
+        bridge.vault_enrolment_claim(enrolment, purpose);
+    }
+
     /// Ask again for a subject the page still holds, adding no reader: the
     /// page's half of a resume after a drop.
     #[tauri::command]
@@ -730,6 +743,7 @@ pub fn run() -> u8 {
             commands::client_refresh,
             commands::client_probe,
             commands::client_showing,
+            commands::client_vault_enrolment_claim,
             commands::client_relist,
             commands::client_declare,
             commands::client_release,
@@ -810,6 +824,7 @@ pub fn run() -> u8 {
             commands::client_refresh,
             commands::client_probe,
             commands::client_showing,
+            commands::client_vault_enrolment_claim,
             commands::client_relist,
             commands::client_declare,
             commands::client_release,

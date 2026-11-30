@@ -22,9 +22,10 @@ import { deviceName } from './name';
 
 /** The connection half the commands need: one dispatch doorway. */
 export type VaultConnection = Pick<Connection, 'dispatch'>;
-/** The connection half the rotation watcher needs: every inbound frame, and
- *  the commands a rotation's rewrite sends. */
-export type VaultWatch = Pick<Connection, 'onMessage' | 'dispatch'>;
+/** The connection half the rotation watcher needs: every inbound frame, the
+ *  commands a rotation's rewrite sends, and the claim that makes a rotation
+ *  reach this connection at all. */
+export type VaultWatch = Pick<Connection, 'onMessage' | 'dispatch' | 'claimVaultEnrolment'>;
 import {
   VAULT_PURPOSE,
   newWrappingKey,
@@ -262,6 +263,12 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
  * the decision's other ending, not a silent success.
  */
 export function watchVaultEnrolment(connection: VaultWatch): () => void {
+  // **A connection that holds an enrolment says so once.** The transport
+  // remembers the claim and re-sends it on every reconnect; the core sends
+  // the session's current token when it lands, so a device that was offline
+  // across a rotation reseals its blob and survives.
+  const enrolment = enrolmentIdIfMinted();
+  if (enrolment !== null) connection.claimVaultEnrolment(enrolment, VAULT_PURPOSE);
   return connection.onMessage((message) => {
     if (message.kind !== 'update') return;
     const update = message.update;

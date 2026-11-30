@@ -226,7 +226,8 @@
     "TerminalPause": "terminal_pause",
     "TerminalResize": "terminal_resize",
     "TerminalView": "terminal_view",
-    "Unsubscribe": "unsubscribe"
+    "Unsubscribe": "unsubscribe",
+    "VaultEnrolmentClaim": "vault_enrolment_claim"
   },
   "payload_sampled": {
     "BiometricEnrolmentsChanged": {
@@ -1765,6 +1766,13 @@
         "kind",
         "review",
         "what"
+      ]
+    },
+    "VaultEnrolmentClaim": {
+      "": [
+        "enrolment",
+        "kind",
+        "purpose"
       ]
     }
   },

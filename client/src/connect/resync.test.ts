@@ -67,6 +67,7 @@ function fakeConnection() {
     declare() {},
     release() {},
     showing() {},
+    claimVaultEnrolment() {},
     dispatch: () => Promise.resolve(null),
     more: () => false,
     commitDiff: () => false,

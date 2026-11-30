@@ -1925,6 +1925,7 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
       return true;
     },
     showing: () => undefined,
+    claimVaultEnrolment: () => undefined,
     relist: (what) => {
       // **A re-ask is an ask too**: the answer a seat waits on comes whichever
       // door the subscription was asked through.

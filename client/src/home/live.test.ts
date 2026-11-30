@@ -186,6 +186,7 @@ function fakeConnection() {
       return true;
     },
     showing() {},
+    claimVaultEnrolment() {},
     relist() {},
     declare() {},
     release() {},

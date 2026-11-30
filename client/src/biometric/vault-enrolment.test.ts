@@ -54,14 +54,16 @@ const MATERIAL: VaultMaterial = { refresh_token: 'refresh-1', user_key: 'user-ke
 interface Recorded {
   calls: unknown[];
   listeners: ((message: ServerMessage) => void)[];
+  claims: { enrolment: string; purpose: string }[];
 }
 
 /** A connection double: every command answered from `answers`. */
 function aConnection(answers: (command: unknown) => unknown): Recorded & {
   dispatch: (command: unknown) => Promise<unknown>;
   onMessage: (fn: (message: ServerMessage) => void) => () => void;
+  claimVaultEnrolment: (enrolment: string, purpose: string) => void;
 } {
-  const recorded: Recorded = { calls: [], listeners: [] };
+  const recorded: Recorded = { calls: [], listeners: [], claims: [] };
   return {
     ...recorded,
     dispatch: (command: unknown) => {
@@ -71,6 +73,9 @@ function aConnection(answers: (command: unknown) => unknown): Recorded & {
     onMessage: (fn: (message: ServerMessage) => void) => {
       recorded.listeners.push(fn);
       return () => {};
+    },
+    claimVaultEnrolment: (enrolment: string, purpose: string) => {
+      recorded.claims.push({ enrolment, purpose });
     },
   };
 }
@@ -356,6 +361,30 @@ describe('releasing the material', () => {
 
     expect(answer).toEqual({ outcome: 'refused', reason: 'the gesture was cancelled' });
     expect(connection.calls.map(commandName)).toEqual(['biometric_release']);
+  });
+});
+
+describe('the rotation claim', () => {
+  it('claims the enrolment this client minted when the watcher starts', () => {
+    globalThis.localStorage.setItem(
+      'forge.biometric.device',
+      '0192e1c0-0000-7000-8000-0000000000cc',
+    );
+    const live = aConnection(() => null);
+
+    watchVaultEnrolment(live);
+
+    expect(live.claims).toEqual([
+      { enrolment: '0192e1c0-0000-7000-8000-0000000000cc', purpose: 'vault' },
+    ]);
+  });
+
+  it('claims nothing when this client has never enrolled', () => {
+    const live = aConnection(() => null);
+
+    watchVaultEnrolment(live);
+
+    expect(live.claims).toEqual([]);
   });
 });
 

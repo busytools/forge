@@ -450,6 +450,28 @@ describe('what the shell is told', () => {
     expect(showing, 'Showing crossed before the seat was re-subscribed').toBeGreaterThan(relist);
   });
 
+  it('claims the enrolment it holds, and re-sends it on a reconnect', async () => {
+    const shell: State = { status: 'open', generation: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const claim = {
+      enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
+      purpose: 'vault',
+    };
+
+    connection.claimVaultEnrolment(claim.enrolment, claim.purpose);
+    expect(invoke).toHaveBeenCalledWith('client_vault_enrolment_claim', claim);
+
+    invoke.mockClear();
+    shell.generation = 2;
+    fire('client://inbound', { kind: 'greeting', version: 12, settings: DEFAULT_SETTINGS });
+    fire('client://connection', undefined);
+
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_vault_enrolment_claim', claim),
+    );
+  });
+
   /**
    * **A second missed reconnect is not read as watched.** The synthesized
    * `connecting` sets the same flag a real drop does, so a pair that leaves it

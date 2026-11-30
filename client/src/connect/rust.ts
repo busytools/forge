@@ -262,6 +262,8 @@ class RustConnection implements Connection {
    * "nothing of mine is on screen" rather than "not attached".
    */
   private shown: SessionSlot | null = null;
+  /** The enrolment this connection claimed, re-sent on every reconnect. */
+  private claimedEnrolment: { enrolment: string; purpose: string } | null = null;
   /**
    * The shell's socket generation this page last saw at an `open`, and
    * whether a status transition has been watched since.
@@ -594,6 +596,9 @@ class RustConnection implements Connection {
     // then `Showing`, and the web's `onopen` keeps the same one.
     for (const fn of this.statuses) fn(next);
     if (next === 'open' && this.shown !== null) this.sendShowing(this.shown);
+    if (next === 'open' && this.claimedEnrolment !== null) {
+      this.sendClaim(this.claimedEnrolment.enrolment, this.claimedEnrolment.purpose);
+    }
   }
 
   private refuse(payload: DesktopRefusal): void {
@@ -828,6 +833,21 @@ class RustConnection implements Connection {
   private sendShowing(seat: SessionSlot | null): void {
     void invoke('client_showing', { seat }).catch((why: unknown) => {
       report('a showing could not reach the shell', why);
+    });
+  }
+
+  /**
+   * Claim this connection as one holding an enrolment, so a rotation reaches
+   * it and no other. Remembered and re-sent on every reconnect.
+   */
+  claimVaultEnrolment(enrolment: string, purpose: string): void {
+    this.claimedEnrolment = { enrolment, purpose };
+    if (this.state === 'open') this.sendClaim(enrolment, purpose);
+  }
+
+  private sendClaim(enrolment: string, purpose: string): void {
+    void invoke('client_vault_enrolment_claim', { enrolment, purpose }).catch((why: unknown) => {
+      report('a vault enrolment claim could not reach the shell', why);
     });
   }
 

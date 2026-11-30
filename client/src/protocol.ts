@@ -348,6 +348,13 @@ export type ClientMessage =
    * visited seat subscribed spends nothing until the reader opens one.
    */
   | { kind: 'showing'; seat: SessionSlot | null }
+  /**
+   * **This connection holds an enrolment's sealed blob.** The core checks the
+   * device id and purpose against its store before trusting it; an accepted
+   * claim is what makes a rotated refresh token reach this connection and no
+   * other, and the answer carries the token the session holds now.
+   */
+  | { kind: 'vault_enrolment_claim'; enrolment: string; purpose: string }
   | { kind: 'command'; command: Command; reply_to: number | null }
   | { kind: 'more'; conversation: SessionSlot; before: string | null; turns: number }
   /**

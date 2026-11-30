@@ -50,6 +50,7 @@ function untouched(): Connection {
     holds: refuse,
     refresh: refuse,
     showing: refuse,
+    claimVaultEnrolment: refuse,
     relist: refuse,
     declare: refuse,
     release: refuse,

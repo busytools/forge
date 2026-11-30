@@ -107,6 +107,21 @@ impl Workspace {
             .map_err(|error| error.to_string())
     }
 
+    /// **Whether this device holds a purpose row**, which is what a rotation
+    /// claim is checked against. A store that cannot be read answers `false`:
+    /// an unverifiable claim must not earn a token.
+    pub(crate) fn biometric_holds_purpose(&self, id: Uuid, purpose: &str) -> bool {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else {
+            return false;
+        };
+        crate::store::biometric::list(db).is_ok_and(|rows| {
+            rows.iter().any(|held| {
+                held.id == id && held.purposes.iter().any(|held| held.purpose == purpose)
+            })
+        })
+    }
+
     /// Register one purpose's wrapped blob under `id`, creating the device's
     /// enrolment when the id is new and replacing that purpose's bytes when it
     /// is not. **The person's press is this command's only caller**; a
@@ -395,6 +410,54 @@ mod tests {
 
     fn blob(bytes: &[u8]) -> String {
         BiometricBlob::encode(bytes).blob
+    }
+
+    /// **A rotation claim is checked against the purpose row.** An accepted
+    /// claim answers the session's current refresh token; another purpose,
+    /// another device or a malformed id claims nothing.
+    #[test]
+    fn a_claim_requires_the_purpose_row_and_answers_the_token() {
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
+        use forge_tools::vault::session::{test_install_unlocked, test_session};
+
+        let (workspace, _dir) = workspace();
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "this device", "vault", &blob(b"wrapped")).expect("enrol");
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        *workspace.vault.write() = Some(session);
+
+        assert_eq!(
+            workspace.vault_enrolment_claim(&id.to_string(), "vault").as_deref(),
+            Some("test-refresh"),
+            "an accepted claim answers the token the session holds now",
+        );
+        assert_eq!(
+            workspace.vault_enrolment_claim(&id.to_string(), "sso"),
+            None,
+            "another purpose is not this device's claim",
+        );
+        assert_eq!(
+            workspace.vault_enrolment_claim(&Uuid::new_v4().to_string(), "vault"),
+            None,
+            "another device is not this claim",
+        );
+        assert_eq!(workspace.vault_enrolment_claim("not-a-uuid", "vault"), None);
     }
 
     /// Enrol, release and revoke round-trip through the store the way the

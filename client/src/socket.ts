@@ -107,6 +107,16 @@ export interface Connection {
    */
   showing(seat: SessionSlot | null): void;
   /**
+   * Claim this connection as the one holding an enrolment's sealed blob.
+   *
+   * **The claim is per connection and re-sent on every reconnect**: the
+   * core's registry of claims lives on the connection, so a device that holds
+   * an enrolment states it once and this transport re-states it whenever the
+   * socket opens. A refused claim is silence; the next start falls back to
+   * the password.
+   */
+  claimVaultEnrolment(enrolment: string, purpose: string): void;
+  /**
    * Ask again for a subject whose store this client still holds.
    *
    * **A subscription's two halves die differently.** A socket drop takes the
@@ -868,6 +878,8 @@ export function connect(
    * "nothing of mine is on screen" rather than "not attached".
    */
   let shown: SessionSlot | null = null;
+  /** The enrolment this connection claimed, re-sent on every open. */
+  let claimedEnrolment: { enrolment: string; purpose: string } | null = null;
   let nextReplyId = 1;
   /** The wire sequence the viewer's gestures carry, minted per connection. */
   let inputSeq = 0;
@@ -1277,6 +1289,13 @@ export function connect(
         }
       }
       if (shown !== null) sendNow({ kind: 'showing', seat: shown });
+      if (claimedEnrolment !== null) {
+        sendNow({
+          kind: 'vault_enrolment_claim',
+          enrolment: claimedEnrolment.enrolment,
+          purpose: claimedEnrolment.purpose,
+        });
+      }
     };
 
     // **The ordering gate, and what it feeds.** Every consumer of this
@@ -1634,6 +1653,15 @@ export function connect(
   }
 
   /**
+   * Claim this connection as one holding an enrolment, so a rotation reaches
+   * it and no other. Remembered and re-sent on every reconnect.
+   */
+  function claimVaultEnrolment(enrolment: string, purpose: string): void {
+    claimedEnrolment = { enrolment, purpose };
+    if (isOpen()) sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
+  }
+
+  /**
    * Ask again for a subject whose store this client still holds.
    *
    * **A subscription's two halves die differently.** A socket drop takes the
@@ -1775,6 +1803,7 @@ export function connect(
     holds,
     refresh,
     showing,
+    claimVaultEnrolment,
     relist,
     declare,
     release,

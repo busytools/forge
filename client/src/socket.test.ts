@@ -1362,6 +1362,32 @@ describe('the connection', () => {
   });
 
   /**
+   * **A rotation claim is remembered and re-sent on every reconnect**, because
+   * the server's claim is per connection: a device that holds an enrolment
+   * states it once, and a drop must not silently stop its rotations arriving.
+   */
+  it('sends the enrolment claim, and re-sends it after a reconnect', async () => {
+    const { server, conn } = await connected();
+    const claims = (): Extract<ClientMessage, { kind: 'vault_enrolment_claim' }>[] =>
+      server.received.filter(
+        (message): message is Extract<ClientMessage, { kind: 'vault_enrolment_claim' }> =>
+          message.kind === 'vault_enrolment_claim',
+      );
+
+    conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000cc', 'vault');
+    await until(() => claims().length === 1, 'the claim to arrive');
+
+    server.drop();
+    await untilStatus(conn, 'open', 'the reconnect');
+    await until(() => claims().length === 2, 'the reconnect to re-send the claim');
+    expect(claims().at(-1), 'the reconnect did not re-send the claim').toEqual({
+      kind: 'vault_enrolment_claim',
+      enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
+      purpose: 'vault',
+    });
+  });
+
+  /**
    * **A seat is the client's own to re-open.** A reconnect re-asks the
    * subjects whose stores this client still holds, but a seat subject is left
    * out: only the shown seat re-attaches (through `session/live.ts`), and the
