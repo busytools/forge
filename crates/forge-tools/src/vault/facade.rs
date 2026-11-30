@@ -753,7 +753,7 @@ impl VaultFacade for ProdVaultFacade {
         let destination = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
         let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
         let label = fields_label.clone();
-        let (approved, cipher, _draft) = self
+        let (approved, _cipher, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, draft| {
                 draft.field = label;
                 draft.destination = destination.as_ref().map(|path| path.display().to_string());
@@ -767,6 +767,13 @@ impl VaultFacade for ProdVaultFacade {
             .await?;
         let keys = Arc::clone(&approved.keys);
         let result = async {
+            // **The item as it stands after the gate**, never the copy read
+            // before the card parked: a value changed while the card waited
+            // is the value the person approved reading.
+            let cipher = match approved.session.get_cipher(id).await {
+                Ok(cipher) => cipher,
+                Err(error) => return approved.fail(VaultToolError::Vault(error)),
+            };
             let mut result = self.item_metadata(&approved, &keys, &cipher)?;
             if !fields.is_empty() {
                 let reveals = reveal_files(&keys, &cipher, fields)?;
@@ -940,7 +947,7 @@ impl VaultFacade for ProdVaultFacade {
         if changed.is_empty() {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
         }
-        let (approved, cipher, draft) = self
+        let (approved, _cipher, draft) = self
             .item_gate(caller, VaultTool::Update, id, |name, draft| {
                 draft.masked_diff = Some(masked_update_diff(&changed));
                 format!("change {} on '{}'", changed.join(", "), name.unwrap_or(id))
@@ -951,11 +958,27 @@ impl VaultFacade for ProdVaultFacade {
             Ok(user_id) => user_id,
             Err(error) => return approved.done(Err(error)),
         };
+        // **The item as it stands after the gate**: a whole-object PUT built
+        // from the copy read before the card parked would clobber whatever
+        // changed while it waited. An item deleted in that window is a
+        // failure, never a re-create from the stale copy.
+        let fresh = match sync
+            .ciphers
+            .iter()
+            .find(|cipher| cipher.get("id").and_then(Value::as_str) == Some(id))
+        {
+            Some(cipher) => cipher.clone(),
+            None => {
+                return approved.fail(VaultToolError::Message(format!(
+                    "the item '{id}' no longer exists; the change was not written"
+                )));
+            }
+        };
         let session = Arc::clone(&approved.session);
         let keys = Arc::clone(&approved.keys);
         let result = async move {
             let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
-            let body = apply_patch(&keys, &user_id, cipher, patch)?;
+            let body = apply_patch(&keys, &user_id, fresh, patch)?;
             session.update_cipher(id, &body).await?;
             Ok(json!({ "id": id, "name": name, "updated": true }))
         }
@@ -1122,7 +1145,7 @@ impl VaultFacade for ProdVaultFacade {
         } else {
             None
         };
-        let (approved, cipher, _draft) = self
+        let (approved, _cipher, _draft) = self
             .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, draft| {
                 let replaced = replacement_label(replace_attachment_id, replaced_name);
                 draft.attachment = Some(VaultAttachmentDraft {
@@ -1143,6 +1166,12 @@ impl VaultFacade for ProdVaultFacade {
             .await?;
         Self::guard_reload(&approved, &session)?;
         self.ensure_keys_current(&approved, Some(item_id)).await?;
+        // **The item as it stands after the gate**, never the copy read
+        // before the card parked.
+        let cipher = match approved.session.get_cipher(item_id).await {
+            Ok(cipher) => cipher,
+            Err(error) => return approved.fail(VaultToolError::Vault(error)),
+        };
         let result = async {
             let (wrapped, encrypted_name, blob) =
                 approved.keys.prepare_attachment(&cipher, &file_name, &data)?;
@@ -3020,7 +3049,13 @@ mod tests {
                 "totp": unlocked.encrypt_item_str(&base, "JBSWY3DPEHPK3PXP").expect("seed"),
             },
         });
-        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        // The pre-gate read names the card; the read after the gate is what
+        // the values come from.
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
         let (workspace, facade, caller, _dir, mut rx, _session) =
             unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
 
@@ -3077,7 +3112,11 @@ mod tests {
             "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
             "login": {},
         });
-        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
         let (workspace, facade, caller, _dir, mut rx, _session) =
             unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
 
@@ -3104,6 +3143,198 @@ mod tests {
             .expect_err("an empty custom name is refused");
         assert!(error.to_string().contains("custom field"), "{error}");
         assert!(rx.try_recv().is_err(), "no card parked for a call that cannot run");
+    }
+
+    /// **The write lands on the item as it stands after the gate**, not on
+    /// the copy read before the card parked: a change made while the card
+    /// waited must not be clobbered by a whole-object PUT.
+    #[tokio::test]
+    async fn an_update_writes_onto_the_item_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+        })
+        .to_string();
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {},
+            "passwordHistory": [{ "password": "written-while-the-card-waited" }],
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [fresh],
+        })
+        .to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        assert_eq!(
+            body["passwordHistory"][0]["password"], "written-while-the-card-waited",
+            "the PUT carries the item as it stood after the gate: {body}",
+        );
+    }
+
+    /// An item deleted while the card waited fails the update rather than
+    /// re-creating it from a stale copy.
+    #[tokio::test]
+    async fn an_update_of_an_item_deleted_while_the_card_waited_fails() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {},
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" }, "ciphers": [] })
+                .to_string();
+        let address =
+            serve_capture(vec![("/api/ciphers/item-1", stale), ("/api/sync", sync)]).await.0;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the item is gone");
+
+        assert!(error.to_string().contains("no longer exists"), "{error}");
+    }
+
+    /// A reveal reads the item as it stands after the gate: a value changed
+    /// while the card waited is the value written out.
+    #[tokio::test]
+    async fn a_get_reveals_from_the_item_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |password: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str("bank", &user_key).expect("the name"),
+                "login": { "password": encrypt_str(password, &user_key).expect("password") },
+            })
+            .to_string()
+        };
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher_with("old")),
+            ("/api/ciphers/item-1", cipher_with("new")),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the reveal");
+
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"new");
+    }
+
+    /// An attachment put re-reads the item after the gate: the fresh copy is
+    /// what the attachment is prepared against, so a key that moved while
+    /// the card waited is the one that decides.
+    #[tokio::test]
+    async fn an_attachment_put_reads_the_item_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        // The fresh copy belongs to an organization whose key this session
+        // does not hold, so preparing an attachment against it fails. Using
+        // the stale copy would reach the slot request instead.
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "organizationId": "org-1",
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(stale), pause: None },
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(fresh), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_put(&asked, "item-1", "upload.txt", None, None).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the fresh key is missing");
+
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "the attachment was prepared against the fresh copy: {error:?}",
+        );
     }
 
     /// A send-back is not an approval: the note reaches the agent as the
@@ -3533,10 +3764,14 @@ mod tests {
         })
         .to_string();
         let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        // Each read fetches the item twice: once to name the card (or, on a
+        // locked card, right after the unlock) and once after the gate.
         let address = serve_vault(vec![
             ("/identity/accounts/prelogin", prelogin),
             ("/identity/connect/token", token),
             ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
         ])
@@ -3643,6 +3878,7 @@ mod tests {
         let address = serve_vault(vec![
             ("/identity/connect/token", token),
             ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
         ])
         .await;
@@ -4906,8 +5142,13 @@ mod tests {
             "name": crate::vault::crypto::encrypt_str("bank", &user_key).expect("name"),
             "login": {},
         });
-        let sync =
-            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        // The sync after the gate carries the item as it stands; the PUT is
+        // built from that copy.
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
         let (address, body) = serve_capture(vec![
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/sync", sync),
@@ -5148,12 +5389,14 @@ mod tests {
 
         let user_key = make_symmetric_key();
         let name = encrypt_str("bank", &user_key).expect("the name");
-        let cipher =
-            serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} }).to_string();
-        let sync =
-            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let cipher = serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
         let (address, body) = serve_capture(vec![
-            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/sync", sync),
             ("/api/ciphers/item-1", "{}".to_owned()),
         ])
@@ -5202,12 +5445,14 @@ mod tests {
 
         let user_key = make_symmetric_key();
         let name = encrypt_str("bank", &user_key).expect("the name");
-        let cipher =
-            serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} }).to_string();
-        let sync =
-            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let cipher = serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
         let (address, body) = serve_capture(vec![
-            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/sync", sync),
             ("/api/ciphers/item-1", "{}".to_owned()),
         ])
