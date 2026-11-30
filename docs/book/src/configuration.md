@@ -688,7 +688,7 @@ headroom.
 
 Optional. Absent means the vault family (`vault__search`, `vault__get`,
 `vault__create`, `vault__update`, `vault__trash`, `vault__restore`,
-`vault__attachment_get`, `vault__attachment_put` and the
+`vault__fill`, `vault__attachment_get`, `vault__attachment_put` and the
 four `vault__folder_*` tools) is not injected into any session. The family is
 also gated per agent through `mcp_families`, like every other toggleable
 family. Adding the section does not put the family into sessions that are
