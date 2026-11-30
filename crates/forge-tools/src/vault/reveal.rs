@@ -96,8 +96,17 @@ impl RevealDir {
     /// Remove the directory and everything in it.
     pub fn clear(&self) {
         let mut held = self.root.lock();
-        if let Some(root) = held.take() {
-            let _ = std::fs::remove_dir_all(root.path);
+        if let Some(root) = held.take()
+            && let Err(error) = std::fs::remove_dir_all(&root.path)
+        {
+            // **Plaintext left under the temp root is forge's own problem**,
+            // so the failure is said out loud, value-free.
+            tracing::debug!(
+                event_name = "vault_reveal_cleanup_failed",
+                path = %root.path.display(),
+                %error,
+                "a reveal directory could not be removed"
+            );
         }
     }
 
@@ -193,8 +202,15 @@ impl Default for RevealDir {
 
 impl Drop for RevealDir {
     fn drop(&mut self) {
-        if let Some(root) = self.root.get_mut().take() {
-            let _ = std::fs::remove_dir_all(root.path);
+        if let Some(root) = self.root.get_mut().take()
+            && let Err(error) = std::fs::remove_dir_all(&root.path)
+        {
+            tracing::debug!(
+                event_name = "vault_reveal_cleanup_failed",
+                path = %root.path.display(),
+                %error,
+                "a reveal directory could not be removed as the session ended"
+            );
         }
     }
 }
