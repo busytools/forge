@@ -565,20 +565,41 @@ impl ProdVaultFacade {
             // **The operation's own card**, under a fresh id. The unlock
             // approved a door, not this call: the new card is named with what
             // the unlock made readable and waits for its own approval.
-            if let Refill::Item { id: item_id, summary } = refill {
-                let mut origins = Vec::new();
-                if let Ok(cipher) = session.get_cipher(item_id).await
-                    && let Ok(keys) = session.keys()
-                {
-                    if let Ok(name) = decrypt_name(&keys, &cipher) {
-                        draft.item_name = Some(name);
+            match refill {
+                Refill::None => {}
+                Refill::Item { id: item_id, summary } => {
+                    let mut origins = Vec::new();
+                    if let Ok(cipher) = session.get_cipher(item_id).await
+                        && let Ok(keys) = session.keys()
+                    {
+                        if let Ok(name) = decrypt_name(&keys, &cipher) {
+                            draft.item_name = Some(name);
+                        }
+                        if let Ok(item_origins) = item_uri_origins(&keys, &cipher) {
+                            origins = item_origins;
+                        }
                     }
-                    if let Ok(item_origins) = item_uri_origins(&keys, &cipher) {
-                        origins = item_origins;
-                    }
+                    let name = draft.item_name.clone();
+                    draft.summary = summary(name.as_deref(), &origins, &mut draft);
                 }
-                let name = draft.item_name.clone();
-                draft.summary = summary(name.as_deref(), &origins, &mut draft);
+                Refill::Folder { id: folder_id } => {
+                    let name = match (session.keys(), session.list_folders().await) {
+                        (Ok(keys), Ok(folders)) => folders
+                            .iter()
+                            .find(|folder| folder.id == folder_id)
+                            .and_then(|folder| keys.decrypt_user_str(&folder.name).ok()),
+                        _ => None,
+                    };
+                    draft.item_name = name.clone();
+                    draft.summary = match name {
+                        Some(name) => {
+                            format!("delete folder '{name}' (its items move to No Folder)")
+                        }
+                        None => {
+                            format!("delete folder {folder_id} (its items move to No Folder)")
+                        }
+                    };
+                }
             }
             draft.needs_unlock = false;
             draft.id = uuid::Uuid::new_v4();
@@ -759,6 +780,9 @@ enum Refill<'a> {
     /// rebuild the summary with the caller's own closure. The item's URI
     /// origins ride along so a card can name what a fill compares.
     Item { id: &'a str, summary: &'a ItemSummary<'a> },
+    /// The call names a folder, which has no cipher: after the unlock, list
+    /// the folders and name it, so the delete card says what it deletes.
+    Folder { id: &'a str },
 }
 
 /// Wipe every secret an answer carries, whichever door it used.
@@ -1608,8 +1632,9 @@ impl VaultFacade for ProdVaultFacade {
         );
         draft.item_id = Some(id.to_owned());
         draft.item_name = name;
-        let approved =
-            self.gate(caller, draft.clone(), VaultTool::FolderDelete, None, Refill::None).await?;
+        let approved = self
+            .gate(caller, draft.clone(), VaultTool::FolderDelete, None, Refill::Folder { id })
+            .await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
             approved.session.delete_folder(id).await?;
@@ -5705,6 +5730,100 @@ mod tests {
             workspace.fills.lock().as_slice(),
             [(None, "hunter2".to_owned(), "https://bank.example".to_owned())],
         );
+    }
+
+    /// **A locked folder delete re-parks named before it deletes.** The
+    /// unlock card can only say the id; the operation card names the folder
+    /// the unlock made readable, and only its approval deletes anything.
+    #[tokio::test]
+    async fn a_locked_folder_delete_reparks_named_before_deleting() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let folders = serde_json::json!({
+            "data": [{
+                "id": "folder-1",
+                "name": encrypt_str("bank", &user_key.0).expect("the folder name"),
+            }],
+            "object": "list",
+            "continuationToken": null,
+        })
+        .to_string();
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The re-park's name read, then the delete the approval runs.
+            ("/api/folders", folders),
+            ("/api/folders/folder-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let caller_for_call = caller.clone();
+        let deleter = Arc::clone(&facade);
+        let call =
+            tokio::spawn(async move { deleter.folder_delete(&caller_for_call, "folder-1").await });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+        assert_eq!(first.summary, "delete folder folder-1 (its items move to No Folder)");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert_eq!(second.item_name.as_deref(), Some("bank"));
+        assert_eq!(second.summary, "delete folder 'bank' (its items move to No Folder)");
+        assert!(!call.is_finished(), "the delete waits for its own approval");
+
+        approve(&workspace, &caller, second.id);
+        let result = call.await.expect("the call finishes").expect("the delete");
+        assert_eq!(result["deleted"], true);
     }
 
     /// A release the account refuses leaves the session locked, so the card
