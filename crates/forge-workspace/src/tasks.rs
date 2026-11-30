@@ -263,6 +263,13 @@ pub(crate) fn parked_on_user(task: &Task) -> bool {
     wait.kind == Some(WaitingKind::User)
 }
 
+/// Whether `task`'s wait is the project lead's to answer. A lead wait
+/// names no row; the drive's direct claim and the chase's lead rung read
+/// this one predicate, and each adds the lead's own `parked` deferral.
+pub(crate) fn parked_on_lead(task: &Task) -> bool {
+    task.waiting_on.as_ref().is_some_and(|wait| wait.kind == Some(WaitingKind::Lead))
+}
+
 /// Whether `task`'s wait chain ends at a wait on the user. A dependency
 /// wait is followed through `waiting.on` to the row it names, however
 /// deep, and the chain ends on the user when one of its rows is a wait on

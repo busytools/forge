@@ -81,14 +81,22 @@ fn age_secs(since: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(since).map_or(0, |d| d.as_secs())
 }
 
+/// One row blocked on the lead: either it waits on a row the lead owns, or
+/// it is a lead wait whose ask the lead answers directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockedOnLead {
+    Row { waiting: String, blocker: String },
+    Answer { waiting: String, question: String },
+}
+
 /// What the board owes a stopped lead, as the nudge states it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Claims {
     owned_running: Vec<String>,
     ready: Vec<String>,
-    /// `(waiting row, the lead's row it waits on)`.
-    blocked_on_lead: Vec<(String, String)>,
+    blocked_on_lead: Vec<BlockedOnLead>,
     stopped_workers: Vec<String>,
+    stalled_workers: Vec<crate::board::StalledWorker>,
 }
 
 impl Claims {
@@ -97,6 +105,7 @@ impl Claims {
             && self.ready.is_empty()
             && self.blocked_on_lead.is_empty()
             && self.stopped_workers.is_empty()
+            && self.stalled_workers.is_empty()
     }
 
     /// The nudge: the board's facts over [`DRIVE_NAMES`] named each, one
@@ -129,7 +138,14 @@ impl Claims {
                 .blocked_on_lead
                 .iter()
                 .take(DRIVE_NAMES)
-                .map(|(waiting, blocker)| format!("\"{waiting}\" on \"{blocker}\""))
+                .map(|blocked| match blocked {
+                    BlockedOnLead::Row { waiting, blocker } => {
+                        format!("\"{waiting}\" on \"{blocker}\"")
+                    }
+                    BlockedOnLead::Answer { waiting, question } => {
+                        format!("\"{waiting}\" on your answer (\"{question}\")")
+                    }
+                })
                 .collect();
             let rest = self.blocked_on_lead.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
@@ -149,6 +165,29 @@ impl Claims {
                 self.stopped_workers.len(),
                 if self.stopped_workers.len() == 1 { "" } else { "s" },
                 labels.join(", "),
+            ));
+        }
+        if !self.stalled_workers.is_empty() {
+            let shown: Vec<String> = self
+                .stalled_workers
+                .iter()
+                .take(DRIVE_NAMES)
+                .map(|worker| {
+                    format!(
+                        "{} on \"{}\", untouched {}",
+                        worker.label,
+                        worker.subject,
+                        crate::board::fmt_secs(worker.untouched_secs),
+                    )
+                })
+                .collect();
+            let rest = self.stalled_workers.len().saturating_sub(DRIVE_NAMES);
+            let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+            facts.push(format!(
+                "{} worker{} idle with a row that has not moved ({}{more})",
+                self.stalled_workers.len(),
+                if self.stalled_workers.len() == 1 { "" } else { "s" },
+                shown.join(", "),
             ));
         }
         format!(
@@ -172,7 +211,7 @@ impl Workspace {
     /// What the board owes `lead` right now. A wait on the user is not in
     /// this set: a decision or a look is the user's to give, and a project
     /// whose only claim is one is never driven.
-    fn claims_on(&self, lead: &SessionSlot) -> Claims {
+    fn claims_on(&self, lead: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(lead.project());
         let mut claims = Claims::default();
         for task in &tasks {
@@ -181,6 +220,21 @@ impl Workspace {
             }
             if task.is_ready() && task.owner.is_none() {
                 claims.ready.push(task.subject.clone());
+            }
+            // A lead wait is the direct claim: the row's ask is the lead's
+            // to answer, and there is no row to follow to a blocker.
+            if task.status == TaskStatus::Waiting
+                && crate::tasks::parked_on_lead(task)
+                && !task.waiting_on.as_ref().is_some_and(|wait| wait.parked)
+            {
+                claims.blocked_on_lead.push(BlockedOnLead::Answer {
+                    waiting: task.subject.clone(),
+                    question: task
+                        .waiting_on
+                        .as_ref()
+                        .and_then(|wait| wait.question.clone())
+                        .unwrap_or_default(),
+                });
             }
             if task.status == TaskStatus::Waiting
                 && let Some(blocker_id) = task.waiting_on.as_ref().and_then(|wait| wait.on.as_ref())
@@ -194,10 +248,15 @@ impl Workspace {
                     tasks.iter().find(|candidate| candidate.id == *id)
                 })
             {
-                claims.blocked_on_lead.push((task.subject.clone(), blocker.subject.clone()));
+                claims.blocked_on_lead.push(BlockedOnLead::Row {
+                    waiting: task.subject.clone(),
+                    blocker: blocker.subject.clone(),
+                });
             }
         }
         claims.stopped_workers = self.unaccounted(lead.project());
+        claims.stalled_workers =
+            self.stalled_workers(lead.project(), now, crate::board::STALLED_WORKER_SECS);
         claims
     }
 
@@ -380,7 +439,7 @@ impl Workspace {
             if self.domain_session_for(&lead).is_some_and(|domain| domain.lock().turn_in_flight()) {
                 continue;
             }
-            let claims = self.claims_on(&lead);
+            let claims = self.claims_on(&lead, now);
             if claims.is_empty() {
                 // Nothing claims the lead: the nudge is answered or moot,
                 // and a fresh claim starts its own clock.
@@ -426,6 +485,7 @@ impl Workspace {
                         ready = claims.ready.len(),
                         blocked_on_lead = claims.blocked_on_lead.len(),
                         stopped_workers = claims.stopped_workers.len(),
+                        stalled_workers = claims.stalled_workers.len(),
                         "nudged a stopped lead",
                     );
                     if recovered {
@@ -767,6 +827,131 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1);
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("1 live worker holding no row (w-1)"), "{text}");
+    }
+
+    /// **A live worker whose row has not moved is named**, even though it
+    /// holds a row and `unaccounted` therefore stays quiet: this is the
+    /// 99-minute hole the incident left.
+    #[test]
+    fn a_stopped_lead_with_a_stalled_worker_is_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 worker idle with a row that has not moved"), "{text}");
+        assert!(text.contains("w-1 on \"subject t-1\""), "{text}");
+        assert!(text.contains("untouched"), "{text}");
+    }
+
+    /// A worker mid-turn is not a stall: it is working, not waiting.
+    #[test]
+    fn a_running_worker_is_not_named_as_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker.clone()));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        ws.domain_session_for(&worker).expect("domain").lock().commit_turn();
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 0, "a running worker is not a stall");
+    }
+
+    /// A row the worker moved inside the window is between steps, not a
+    /// stall: the threshold is what keeps a fresh assignment quiet.
+    #[test]
+    fn a_fresh_row_is_not_named_as_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        let mut held = task("t-1", TaskStatus::InProgress, Some(worker));
+        held.updated_at = epoch(now - 60);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, now), 0, "a moved row is not a stall");
+    }
+
+    /// A row parked on the lead's answer is the direct claim: the nudge
+    /// carries the question, so the lead answers rather than hunts for it.
+    #[test]
+    fn a_stopped_lead_is_nudged_for_a_row_waiting_on_its_answer() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        let mut row =
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waiting on yours"), "{text}");
+        assert!(text.contains("on your answer"), "{text}");
+        assert!(text.contains("ship the additive shape?"), "{text}");
+    }
+
+    /// A lead wait the lead parked by design is the lead's own deferral:
+    /// the drive leaves it alone.
+    #[test]
+    fn a_parked_lead_wait_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        let mut row =
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: true,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0);
+        assert!(deliver.seen.lock().is_empty(), "a parked wait is not driven");
     }
 
     /// **A wait on the user is not a cause.** A project whose only row is
