@@ -2489,10 +2489,11 @@ fn check_patch_fields(cipher: &Value, patch: &PatchInput) -> Result<(), VaultToo
         Some(2) => "note",
         Some(3) => "card",
         // **A TOTP seed is a login's field whatever the item's type.** The
-        // rule this check replaced refused it on every non-login item, and an
-        // item whose type cannot be read is not a login; every other field on
-        // such an item is left to the write's own refusal rather than
-        // guessed at.
+        // rule this check replaced refused it on every non-login item, and a
+        // type this check has no arm for (4, 5, or absent) is not a login.
+        // The other fields are not checked here at all: apply_patch writes
+        // them onto whatever type the item carries, and that gap is its own
+        // row, not a refusal this comment may claim.
         _ => {
             if patch.totp.is_some() {
                 return Err(VaultToolError::Message(
@@ -5344,6 +5345,17 @@ mod tests {
         let error = facade.create(&caller, &login).await.expect_err("a login takes no card fields");
         assert!(error.to_string().contains("number"), "{error}");
 
+        // **A note takes no TOTP seed**: this pins the totp entry in the
+        // create-side login-only list by its message, not just its refusal.
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        let error = facade.create(&caller, &note).await.expect_err("a note takes no totp");
+        assert!(error.to_string().contains("takes no totp"), "{error}");
+
         assert!(rx.try_recv().is_err(), "no card parked for a create that cannot run");
     }
 
@@ -5488,7 +5500,7 @@ mod tests {
         let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
         let refused = apply_patch(&unlocked, "user-1", identity, &patch)
             .expect_err("a non-login item takes no TOTP seed");
-        assert!(refused.to_string().contains("a TOTP seed applies to a login item"), "{refused}");
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item");
     }
 
     /// **The builder refuses a TOTP seed on a non-login on its own.** The
@@ -5512,10 +5524,7 @@ mod tests {
         };
         let refused = build_new_cipher(&unlocked, "user-1", &input, "note")
             .expect_err("a note takes no seed");
-        assert!(
-            refused.to_string().contains("a TOTP seed applies to a login item, not a"),
-            "{refused}",
-        );
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item, not a note");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
