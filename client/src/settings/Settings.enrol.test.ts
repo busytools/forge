@@ -390,7 +390,7 @@ describe('the vault press', () => {
     await settled();
 
     // The vault locks while the press is in flight.
-    home.wire = { ...home.wire, vault: { locked: true, idle_minutes: 15 } };
+    if (home.wire !== null) home.wire.vault = { locked: true, idle_minutes: 15 };
     finish({ outcome: 'no_material' });
     await settled();
 
