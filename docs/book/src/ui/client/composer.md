@@ -102,8 +102,9 @@ one item read: `vault__get`'s `fields` list brings the password, the computed TO
 the notes under a single approval, each answered as its own path. A card parked while the
 session is locked carries what can be known without the keys - the item's id, the field or
 the masked diff, the reveal's destination, an attachment read's id and destination, an
-attachment put's local file name and size - and gains the item's name, and a read's
-vault-side attachment name and size, when the unlock re-parks it.
+attachment put's local file name and size - and gains an existing item's name when the
+unlock re-parks it. A read's vault-side attachment name and size appear only when the
+session was already open as the call parked.
 
 **The unlock is the first of two phases.** Approving a locked card unlocks the shared session
 and nothing else: a fresh card comes back under a fresh id, now named with the item's
