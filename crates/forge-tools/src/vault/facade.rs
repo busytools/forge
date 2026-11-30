@@ -5324,7 +5324,11 @@ mod tests {
             username: Some("u".to_owned()),
             ..Default::default()
         };
-        let error = facade.create(&caller, &note).await.expect_err("a note takes no username");
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no username");
         assert!(error.to_string().contains("username"), "{error}");
         assert!(error.to_string().contains("note"), "{error}");
 
@@ -5334,7 +5338,11 @@ mod tests {
             password_file: Some("pw.txt".to_owned()),
             ..Default::default()
         };
-        let error = facade.create(&caller, &card).await.expect_err("a card takes no password");
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &card))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a card takes no password");
         assert!(error.to_string().contains("password"), "{error}");
 
         let login = CreateInput {
@@ -5342,7 +5350,11 @@ mod tests {
             number: Some("4111".to_owned()),
             ..Default::default()
         };
-        let error = facade.create(&caller, &login).await.expect_err("a login takes no card fields");
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &login))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a login takes no card fields");
         assert!(error.to_string().contains("number"), "{error}");
 
         // **A note takes no TOTP seed**: this pins the totp entry in the
@@ -5376,7 +5388,10 @@ mod tests {
                 .await
                 .expect("the refusal answers instead of parking a card");
         let error = bounded.expect_err("a note takes no number");
-        assert!(error.to_string().contains("takes no number"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "a note takes no number; pass the field only where it applies"
+        );
 
         assert!(rx.try_recv().is_err(), "no card parked for a create that cannot run");
     }
