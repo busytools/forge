@@ -93,7 +93,10 @@ export interface SnoozeWire {
 
 /** Why a row cannot proceed, when it is waiting. */
 export interface WaitingWire {
-  /** `null` only for a row migrated from the old `blocked` spelling. */
+  /**
+   * `null` for a row migrated from the old `blocked` spelling, and for a
+   * kind this client is older than - both draw the plain `waiting` chip.
+   */
   kind: 'user' | 'dependency' | 'resource' | 'lead' | null;
   detail: string | null;
   /**
@@ -1175,6 +1178,7 @@ function waitingFrom(raw: unknown): WaitingWire | null {
   return {
     ...held,
     kind,
+    detail: typeof held.detail === 'string' ? held.detail : null,
     question: typeof held.question === 'string' ? held.question : null,
     parked: held.parked === true,
   };

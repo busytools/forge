@@ -869,11 +869,12 @@ always. What it asks, and on what clock, is a constant in the code:
   dependency ask nor the stopped-project summary names it, parked or not.
 - **A lead wait asks the lead directly.** A row waiting on the project
   lead's own answer carries the question. A stopped lead hears it from the
-  drive at once, with no window; once the wait is past the window the
-  chase tells the lead every 30 minutes to answer it or say why it has to
-  stay open. A dependency chain that ends on a lead wait asks the worker
-  nothing, for the same reason a chain that ends on the user asks nobody:
-  only the lead can end it.
+  drive with no age window on the wait itself - the drive caps how often a
+  changed claim speaks, not how old a wait must be - and once the wait is
+  past the window the chase tells the lead every 30 minutes to answer it
+  or say why it has to stay open. A dependency chain that ends on a lead
+  wait asks the worker nothing, for the same reason a chain that ends on
+  the user asks nobody: only the lead can end it.
 - **The drive names a live worker whose turn ended with a Pending or
   InProgress row it owns not moving.** Ten minutes untouched, and a
   stopped project's lead is told which worker is idle on which row, once
