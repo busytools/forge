@@ -6623,8 +6623,7 @@ mod tests {
             email: "hi@vedhavyas.dev".to_owned(),
             idle_minutes: None,
         };
-        let session =
-            Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
+        let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
         let caller = SessionSlot::lead("Default", "forge");
@@ -6693,8 +6692,7 @@ mod tests {
             email: "hi@vedhavyas.dev".to_owned(),
             idle_minutes: None,
         };
-        let session =
-            Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
+        let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
         let caller = SessionSlot::lead("Default", "forge");
@@ -8378,11 +8376,9 @@ mod tests {
             "ciphers": [cipher.clone()],
         })
         .to_string();
-        let (address, _body) = serve_capture(vec![
-            ("/api/ciphers/item-1", cipher.to_string()),
-            ("/api/sync", sync),
-        ])
-        .await;
+        let (address, _body) =
+            serve_capture(vec![("/api/ciphers/item-1", cipher.to_string()), ("/api/sync", sync)])
+                .await;
         let (workspace, facade, caller, _dir, mut rx, session) =
             unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
         let patch =

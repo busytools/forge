@@ -4200,10 +4200,7 @@ fn vault_rotated_visible(update: &SessionUpdate, rotation_visible: bool) -> bool
 /// so a claim captured once would keep writing the live token down the
 /// revoked device's open connection until it reconnected.
 fn rotation_reaches(state: &TransportState, watching: &Watching) -> bool {
-    watching
-        .vault_claimant
-        .as_deref()
-        .is_some_and(|id| state.surface.vault_claim_holds(id))
+    watching.vault_claimant.as_deref().is_some_and(|id| state.surface.vault_claim_holds(id))
 }
 
 #[cfg(test)]
@@ -7252,11 +7249,11 @@ mod tests {
             .iter()
             .filter(|frame| {
                 matches!(frame, Message::Text(text) if serde_json::from_str::<ServerMessage>(text)
-                    .is_ok_and(|message| matches!(
-                        message,
-                        ServerMessage::Update { update, .. }
-                            if matches!(&*update, SessionUpdate::VaultRotated { .. })
-                    )))
+                .is_ok_and(|message| matches!(
+                    message,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&*update, SessionUpdate::VaultRotated { .. })
+                )))
             })
             .count();
         assert_eq!(rotations, 1, "a revoked claim is never written another rotation");

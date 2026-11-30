@@ -520,9 +520,8 @@ mod tests {
     /// hand-written Debug is the one thing between it and a log line.
     #[test]
     fn a_claim_debug_redacts_the_token() {
-        let claim = VaultClaim {
-            refresh_token: Some(zeroize::Zeroizing::new("token-secret".to_owned())),
-        };
+        let claim =
+            VaultClaim { refresh_token: Some(zeroize::Zeroizing::new("token-secret".to_owned())) };
         let text = format!("{claim:?}");
         assert!(!text.contains("token-secret"), "the token reached Debug: {text}");
         assert!(text.contains("[redacted]"), "the redaction is visible: {text}");
@@ -542,8 +541,7 @@ mod tests {
         // A non-string result is left as the block, never decoded away.
         assert_eq!(evaluate_string("### Result\nnull\n### Ran Playwright code"), "null");
 
-        let filled =
-            "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }";
+        let filled = "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }";
         assert!(fill_sentinel(filled).is_ok());
 
         let moved =
