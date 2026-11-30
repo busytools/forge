@@ -287,6 +287,11 @@ describe('releasing the material', () => {
     const answer = await releaseVaultMaterial(releaseConnection);
 
     expect(answer).toEqual({ outcome: 'released', material: MATERIAL });
+    // **The release is the moment the connection learns the token**: the
+    // claim is stated as the material lands, naming this device.
+    expect(releaseConnection.claims).toEqual([
+      { enrolment: enrolled.biometric_enrol.enrolment, purpose: 'vault' },
+    ]);
   });
 
   it('refuses when the stored bytes do not open under the released key', async () => {
