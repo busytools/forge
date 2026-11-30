@@ -193,9 +193,9 @@ mod commands {
     }
 
     /// **A connection claims the enrolment it holds**, so a rotated refresh
-    /// token reaches it and no other. The shell's socket remembers the claim
-    /// and re-sends it on every reconnect; the core checks the row before
-    /// trusting it.
+    /// token reaches it and no other. **The page re-sends the claim on every
+    /// reconnect** - the shell's socket drops one taken while the link is
+    /// down - and the core checks the row before trusting it.
     #[tauri::command]
     pub fn client_vault_enrolment_claim(
         bridge: tauri::State<'_, Arc<Bridge>>,

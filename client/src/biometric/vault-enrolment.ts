@@ -318,12 +318,13 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
  * the decision's other ending, not a silent success.
  */
 export function watchVaultEnrolment(connection: VaultWatch): () => void {
-  // **A connection that holds an enrolment says so once.** The transport
-  // remembers the claim and re-sends it on every reconnect, and the core
-  // hands a claimed connection the session's current token when the claim
-  // lands. A client holding this run's material reseals from it at once; one
-  // that restarted without material keeps the token for its next release,
-  // which seals the blob it opens. A client that never releases falls back
+  // **A connection that holds an enrolment says so once per connection.**
+  // Each reconnect states it again - the web transport remembers it and the
+  // page re-states it under the shell - and the core hands a claimed
+  // connection the session's current token when the claim lands. A client
+  // holding this run's material reseals from it at once; one that restarted
+  // without material keeps the token for its next release, which seals the
+  // blob it opens. A client that never releases falls back
   // to the password once.
   claimEnrolment(connection);
   return connection.onMessage((message) => {
