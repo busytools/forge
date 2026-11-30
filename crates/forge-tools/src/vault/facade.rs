@@ -1132,7 +1132,7 @@ impl VaultFacade for ProdVaultFacade {
         if changed.is_empty() {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
         }
-        let (approved, draft) = self
+        let (approved, _draft) = self
             .item_gate(caller, VaultTool::Update, id, |name, _origins, draft| {
                 draft.masked_diff = Some(masked_update_diff(&changed));
                 format!("change {} on '{}'", changed.join(", "), name.unwrap_or(id))
@@ -1162,7 +1162,13 @@ impl VaultFacade for ProdVaultFacade {
         let session = Arc::clone(&approved.session);
         let keys = Arc::clone(&approved.keys);
         let result = async move {
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
+            // **The name as it stands after the gate**: a rename in this
+            // patch answers its new name; anything else answers the item's
+            // current name, never the card's pre-gate copy.
+            let name = match patch.name.clone() {
+                Some(name) => name,
+                None => decrypt_name(&keys, &fresh)?,
+            };
             let body = apply_patch(&keys, &user_id, fresh, patch)?;
             session.update_cipher(id, &body).await?;
             Ok(json!({ "id": id, "name": name, "updated": true }))
@@ -1177,10 +1183,11 @@ impl VaultFacade for ProdVaultFacade {
                 format!("move '{}' to the trash", name.unwrap_or(id))
             })
             .await?;
+        let name = self.current_name(&approved, id).await;
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.trash_cipher(id).await?;
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
+            let name = name.or(draft.item_name).unwrap_or_else(|| id.to_owned());
             Ok(json!({ "id": id, "name": name, "trashed": true }))
         }
         .await;
@@ -1193,10 +1200,11 @@ impl VaultFacade for ProdVaultFacade {
                 format!("restore '{}' from the trash", name.unwrap_or(id))
             })
             .await?;
+        let name = self.current_name(&approved, id).await;
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.restore_cipher(id).await?;
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
+            let name = name.or(draft.item_name).unwrap_or_else(|| id.to_owned());
             Ok(json!({ "id": id, "name": name, "restored": true }))
         }
         .await;
@@ -1803,6 +1811,36 @@ impl ProdVaultFacade {
         Ok((!name.is_empty()).then_some(name))
     }
 
+    /// **The item's name as it stands after the gate**, for an answer that
+    /// would otherwise echo the card's pre-gate read. A name that cannot be
+    /// re-read falls back to the card's own, which is the name the person
+    /// approved; the failure is said at debug, value-free.
+    async fn current_name(&self, approved: &Approved, id: &str) -> Option<String> {
+        let cipher = match approved.session.get_cipher(id).await {
+            Ok(cipher) => cipher,
+            Err(error) => {
+                tracing::debug!(
+                    event_name = "vault_item_name_stale",
+                    id,
+                    reason = reason_class(&error),
+                    "the item's name could not be re-read after the gate; the card's name is answered"
+                );
+                return None;
+            }
+        };
+        match decrypt_name(&approved.keys, &cipher) {
+            Ok(name) => Some(name),
+            Err(_) => {
+                tracing::debug!(
+                    event_name = "vault_item_name_unreadable",
+                    id,
+                    "the item's name could not be read after the gate; the card's name is answered"
+                );
+                None
+            }
+        }
+    }
+
     fn item_metadata(
         &self,
         approved: &Approved,
@@ -2291,7 +2329,7 @@ fn masked_create_diff(input: &CreateInput, kind: &str) -> String {
         ("card number", input.number.is_some()),
         ("expiry", input.exp_month.is_some() || input.exp_year.is_some()),
         ("CVV", input.code.is_some()),
-        ("custom fields", input.custom_fields.is_some()),
+        ("custom fields", input.custom_fields.as_ref().is_some_and(|fields| !fields.is_empty())),
         ("folder", input.folder_id.is_some()),
     ] {
         if set {
@@ -4253,6 +4291,130 @@ mod tests {
         );
     }
 
+    /// **An update answers the name as it stands after the gate.** A patch
+    /// that renames answers the new name; one that does not answers the
+    /// item's current name, never the copy read before the card parked.
+    #[tokio::test]
+    async fn an_update_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+
+        // A rename answers the new name.
+        let stale = cipher_with("old");
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [stale.clone()],
+        })
+        .to_string();
+        let (address, _body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let updated = call.await.expect("the call finishes").expect("the update");
+        assert_eq!(updated["name"], "renamed", "the patch's new name is answered");
+
+        // A patch that does not rename answers the item's current name.
+        let stale = cipher_with("old");
+        let fresh = cipher_with("renamed-elsewhere");
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [fresh],
+        })
+        .to_string();
+        let (address, _body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { folder_id: Some("folder-1".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let updated = call.await.expect("the call finishes").expect("the update");
+        assert_eq!(
+            updated["name"], "renamed-elsewhere",
+            "the item's current name is answered, not the pre-gate copy",
+        );
+    }
+
+    /// **A trash answers the name as it stands after the gate**: an item
+    /// renamed while the card waited is answered under its current name.
+    #[tokio::test]
+    async fn a_trash_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("old").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("renamed").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/delete",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.trash(&asked, "item-1").await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let trashed = call.await.expect("the call finishes").expect("the trash");
+        assert_eq!(trashed["name"], "renamed", "the current name is answered");
+    }
+
     /// An item deleted while the card waited fails the update rather than
     /// re-creating it from a stale copy.
     #[tokio::test]
@@ -4908,6 +5070,14 @@ mod tests {
         let diff = masked_create_diff(&note, "note");
         assert_eq!(diff, "new note: name, notes");
         assert!(!diff.contains("safe word"), "the card names fields, never values");
+
+        // A section that will store nothing is not named.
+        let empty = CreateInput {
+            name: "bank".to_owned(),
+            custom_fields: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert_eq!(masked_create_diff(&empty, "login"), "new login: name");
     }
 
     /// **A URI or field name this session cannot read fails the patch**,
