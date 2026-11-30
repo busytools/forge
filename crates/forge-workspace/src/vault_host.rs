@@ -134,7 +134,11 @@ impl VaultHost for Workspace {
                     reason = %why,
                     "a vault fill's origin read failed"
                 );
-                "the tab reports no origin".to_owned()
+                // **The failure's own words ride the refusal.** A missing
+                // browser host and a driver error are different problems with
+                // different fixes, so neither is folded into "no origin" -
+                // that sentence is kept for the answer that truly had none.
+                format!("the tab's origin could not be read: {why}")
             })?;
         let text = browser_text(&parts);
         let origin = evaluate_string(&text);
@@ -748,6 +752,20 @@ mod tests {
 
         assert_eq!(refused, "the page did not take the value; nothing was typed");
         assert!(!refused.contains("hunter2"), "{refused}");
+    }
+
+    /// **A browser failure's own words ride the origin refusal.** A missing
+    /// host and a driver error are told apart instead of both reading as a
+    /// tab with no origin.
+    #[tokio::test]
+    async fn a_browser_failure_names_its_reason_in_the_origin_refusal() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let host = FakeBrowser::failing("the browser host is not installed");
+        workspace.install_browser_host(host);
+        let seat = SessionSlot::lead("TestOrg", "proj");
+
+        let refused = workspace.browser_origin(&seat).await.expect_err("the read failed");
+        assert!(refused.contains("the browser host is not installed"), "{refused}");
     }
 
     /// A tab that moved between the card and the typing types nothing.
