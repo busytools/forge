@@ -7285,6 +7285,63 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A matched claim that lands with a token is handed it now.** The
+    /// catch-up branch is what makes a claim into an unlocked session a
+    /// device that does not wait for the next rotation; a claim with no token
+    /// is the sibling test.
+    #[tokio::test]
+    async fn a_matched_claim_is_handed_the_token_the_session_holds() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrol routes");
+        // The session as an unlocked vault leaves it, holding a token.
+        let config = forge_tools::vault::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "claim-token")
+                .expect("a session"),
+        );
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(session);
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server.send(claim_frame(&id.to_string(), "vault")).expect("the claim goes");
+        let seen = until_frame(&fed, |message| {
+            matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::VaultRotated { refresh_token } if refresh_token == "test-refresh")
+            )
+        })
+        .await;
+        assert!(seen, "a matched claim into an unlocked session is handed the token");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// Where a frame the test is looking for crossed, in the order the sink
     /// was handed it.
     fn written_frame(frames: &[Message], wanted: impl Fn(&ServerMessage) -> bool) -> Option<usize> {

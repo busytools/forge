@@ -324,6 +324,13 @@ impl Workspace {
             .is_ok_and(|id| self.biometric_holds_purpose(id, VAULT_PURPOSE))
     }
 
+    /// Install a shared vault session for tests: compiled for this crate's
+    /// own tests and for the `testing` feature a consumer's tests build with.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_install_vault_session(&self, session: Arc<forge_tools::vault::VaultSession>) {
+        *self.vault.write() = Some(session);
+    }
+
     /// The shared vault session as a view draws it - `None` when no `[vault]`
     /// is configured.
     pub fn vault_state(&self) -> Option<VaultState> {
