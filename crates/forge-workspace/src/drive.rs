@@ -6,8 +6,11 @@
 //! - a row it owns sits in progress (it should be working it, or hand it
 //!   on);
 //! - the project has ready, unowned work (dispatch is the lead's job);
-//! - a row waits on a row the lead owns (the blocker is the lead's);
-//! - a live worker holds no row (feed it or despawn it).
+//! - a row waits on the lead's answer, or on a row the lead owns (the
+//!   blocker is the lead's);
+//! - a live worker holds no row (feed it or despawn it);
+//! - a live worker's turn ended with a row it owns not moving (name the
+//!   stall).
 //!
 //! The nudge carries those facts and one ask: continue, hand off, or say
 //! why not. It is never sent for a project whose only claim on the lead is
@@ -20,7 +23,9 @@
 //! when the claim set empties - the lead acted, or the board moved - and a
 //! fresh claim starts its own clock. A sleeping lead is never woken: its
 //! next session start reads the board, and the clock is dropped so that
-//! start is fresh.
+//! start is fresh. A lead in a turn is working, so the stall fact waits
+//! for the next stop - this pass owns the stopped lead, and nothing
+//! interrupts a turn in flight.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -106,6 +111,37 @@ impl Claims {
             && self.blocked_on_lead.is_empty()
             && self.stopped_workers.is_empty()
             && self.stalled_workers.is_empty()
+    }
+
+    /// The claim set's identity: what the nudge names, without the ages the
+    /// rendered sentence carries. `claim_stamp` hashes this, so a stall that
+    /// holds keeps one stamp - the nudge's `untouched 12m` is a clock, not a
+    /// change - while a claim that actually changed speaks again.
+    fn identity(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for subject in &self.owned_running {
+            parts.push(format!("owned:{subject}"));
+        }
+        for subject in &self.ready {
+            parts.push(format!("ready:{subject}"));
+        }
+        for blocked in &self.blocked_on_lead {
+            parts.push(match blocked {
+                BlockedOnLead::Row { waiting, blocker } => {
+                    format!("blocked-row:{waiting}:{blocker}")
+                }
+                BlockedOnLead::Answer { waiting, question } => {
+                    format!("blocked-answer:{waiting}:{question}")
+                }
+            });
+        }
+        for label in &self.stopped_workers {
+            parts.push(format!("stopped:{label}"));
+        }
+        for worker in &self.stalled_workers {
+            parts.push(format!("stalled:{}:{}", worker.label, worker.subject));
+        }
+        parts.join("\n")
     }
 
     /// The nudge: the board's facts over [`DRIVE_NAMES`] named each, one
@@ -233,7 +269,9 @@ impl Workspace {
                         .waiting_on
                         .as_ref()
                         .and_then(|wait| wait.question.clone())
-                        .unwrap_or_default(),
+                        // Only a row written outside the tool door can lack
+                        // one; the chase names the same absence the same way.
+                        .unwrap_or_else(|| "no question stated".to_owned()),
                 });
             }
             if task.status == TaskStatus::Waiting
@@ -447,7 +485,11 @@ impl Workspace {
                 continue;
             }
             let text = claims.nudge(&view.name);
-            let stamp = claim_stamp(&text);
+            // The stamp is the claim set's identity, never the rendered
+            // sentence: the stalled fact's age moves every minute, and a
+            // stamp over the text would turn one standing stall into a
+            // fresh claim every half hour.
+            let stamp = claim_stamp(&claims.identity());
             let due = {
                 let mut clocks = self.drive_clocks.lock();
                 let clock = clocks.entry(lead.clone()).or_default();
@@ -851,6 +893,35 @@ mod tests {
         assert!(text.contains("1 worker idle with a row that has not moved"), "{text}");
         assert!(text.contains("w-1 on \"subject t-1\""), "{text}");
         assert!(text.contains("untouched"), "{text}");
+    }
+
+    /// **A standing stall is one claim.** The nudge names the age, which
+    /// moves every minute; the stamp must not, or a held stall re-nudges a
+    /// stopped lead every `DRIVE_MIN_GAP_SECS` for as long as it holds.
+    #[test]
+    fn a_held_stall_is_one_claim_however_the_age_moves() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1);
+        assert_eq!(deliver.seen.lock()[0].0, lead(), "the nudge goes to the lead");
+        // A minute later the rendered age has moved; the claim has not.
+        assert_eq!(pass(&ws, &deliver, now + 60), 0, "the age is a clock, not a new claim");
+        assert_eq!(
+            pass(&ws, &deliver, now + 60 + DRIVE_MIN_GAP_SECS),
+            0,
+            "and the gap does not re-open it",
+        );
+        assert_eq!(deliver.seen.lock().len(), 1);
     }
 
     /// A worker mid-turn is not a stall: it is working, not waiting.
