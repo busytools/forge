@@ -455,7 +455,6 @@ mod tests {
         let claim = workspace
             .vault_enrolment_claim(&id.to_string(), "vault")
             .expect("a matched row claims the connection");
-        assert!(claim.enrolled);
         assert_eq!(
             claim.refresh_token.as_ref().map(|token| token.as_str()),
             Some("test-refresh"),
@@ -485,7 +484,6 @@ mod tests {
         let claim = workspace
             .vault_enrolment_claim(&id.to_string(), "vault")
             .expect("a locked session still matches the row");
-        assert!(claim.enrolled);
         assert!(claim.refresh_token.is_none(), "a locked session holds no token to hand out");
     }
 

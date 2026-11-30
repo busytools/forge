@@ -32,18 +32,16 @@ use crate::workspace::Workspace;
 /// `Zeroizing` so a claim that is never sent wipes its copy when it drops.
 #[derive(Clone)]
 pub struct VaultClaim {
-    /// Always true for a claim the core answers: the row is what it matched.
-    pub enrolled: bool,
     /// The refresh token the session holds now, when it holds one. A locked
     /// session has none, and the connection is still marked: the next
-    /// rotation reaches it once the session opens.
+    /// rotation reaches it once the session opens. **`Some` is the whole
+    /// row-match fact**: the claim exists only when the purpose row did.
     pub refresh_token: Option<zeroize::Zeroizing<String>>,
 }
 
 impl std::fmt::Debug for VaultClaim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VaultClaim")
-            .field("enrolled", &self.enrolled)
             .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[redacted]"))
             .finish()
     }
@@ -310,7 +308,6 @@ impl Workspace {
             return None;
         }
         Some(VaultClaim {
-            enrolled: true,
             refresh_token: self
                 .vault
                 .read()
