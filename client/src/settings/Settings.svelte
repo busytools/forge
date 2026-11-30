@@ -174,14 +174,15 @@
     }
     if (result.outcome === 'no_material') {
       device = previous;
+      if (dialog === null) openDialog('enrol');
       // **Null is a locked session or an unlocked one with nothing to seal.**
       // The live lock state says which, so the card never claims a lock it
-      // cannot prove; either way the unlock dialog is the way back.
+      // cannot prove; either way the unlock dialog is the way back. Set after
+      // the open, because opening a fresh dialog clears any earlier reason.
       dialogReason =
         home.wire?.vault?.locked === false
           ? 'the vault session has no enrolment material to hand over; retry'
           : 'the vault locked again; unlock it to enrol';
-      if (dialog === null) openDialog('enrol');
       return;
     }
     device =
