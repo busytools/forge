@@ -2275,7 +2275,8 @@ fn fill_summary(
 }
 
 /// The value a fill types: a revealed field's text, or the computed TOTP
-/// code. It never leaves the process.
+/// code. It crosses no tool result and no model context; it does reach the
+/// browser host and its driver, which type it into the page.
 fn fill_value(keys: &Unlocked, cipher: &Value, field: &str) -> Result<String, VaultToolError> {
     if field == "totp" {
         let enc = cipher.pointer("/login/totp").and_then(Value::as_str).ok_or_else(|| {
