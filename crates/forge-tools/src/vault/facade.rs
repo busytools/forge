@@ -723,24 +723,23 @@ impl ProdVaultFacade {
         tool: VaultTool,
         id: &str,
         summary: F,
-    ) -> Result<(Approved, Value, VaultDraft), VaultToolError>
+    ) -> Result<(Approved, VaultDraft), VaultToolError>
     where
         F: Fn(Option<&str>, &[String], &mut VaultDraft) -> String + Send + Sync,
     {
         let session = self.session()?;
-        let (cipher, name) = if session.is_locked() {
-            (None, None)
+        let name = if session.is_locked() {
+            None
         } else {
             let cipher = session.get_cipher(id).await?;
             let keys = session.keys()?;
-            let name = self.fallback_or_lock(
+            self.fallback_or_lock(
                 &session,
                 caller,
                 Some(id),
                 decrypt_name(&keys, &cipher).map(Some),
                 None,
-            )?;
-            (Some(cipher), name)
+            )?
         };
         let mut draft = VaultDraft::new(tool, String::new());
         draft.item_id = Some(id.to_owned());
@@ -753,17 +752,10 @@ impl ProdVaultFacade {
         // The unlock may have named the item after the draft was built.
         draft.item_name = approved.item_name.clone();
         // A reload between the pre-gate read and the gate's own read leaves
-        // `cipher` from the old account; the approval names it, so it must not
-        // be read by the new session.
+        // the card named from the old account; the approval names it, so the
+        // caller must not read anything with the new session.
         Self::guard_reload(&approved, &session)?;
-        let cipher = match cipher {
-            Some(cipher) => cipher,
-            None => match approved.session.get_cipher(id).await {
-                Ok(cipher) => cipher,
-                Err(error) => return approved.fail(VaultToolError::Vault(error)),
-            },
-        };
-        Ok((approved, cipher, draft))
+        Ok((approved, draft))
     }
 }
 
@@ -931,7 +923,7 @@ impl VaultFacade for ProdVaultFacade {
         let destination = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
         let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
         let label = fields_label.clone();
-        let (approved, _cipher, _draft) = self
+        let (approved, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, _origins, draft| {
                 draft.field.clone_from(&label);
                 draft.destination = destination.as_ref().map(|path| path.display().to_string());
@@ -1127,7 +1119,7 @@ impl VaultFacade for ProdVaultFacade {
         if changed.is_empty() {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
         }
-        let (approved, _cipher, draft) = self
+        let (approved, draft) = self
             .item_gate(caller, VaultTool::Update, id, |name, _origins, draft| {
                 draft.masked_diff = Some(masked_update_diff(&changed));
                 format!("change {} on '{}'", changed.join(", "), name.unwrap_or(id))
@@ -1167,7 +1159,7 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, _cipher, draft) = self
+        let (approved, draft) = self
             .item_gate(caller, VaultTool::Trash, id, |name, _origins, _draft| {
                 format!("move '{}' to the trash", name.unwrap_or(id))
             })
@@ -1183,7 +1175,7 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, _cipher, draft) = self
+        let (approved, draft) = self
             .item_gate(caller, VaultTool::Restore, id, |name, _origins, _draft| {
                 format!("restore '{}' from the trash", name.unwrap_or(id))
             })
@@ -1318,8 +1310,8 @@ impl VaultFacade for ProdVaultFacade {
         // and the reader must see where the file would land even on a locked
         // card that cannot name the item.
         let path = resolve_destination(host.as_ref(), caller, destination)?;
-        let (cipher, name, file_name, size) = if session.is_locked() {
-            (None, None, None, None)
+        let (name, file_name, size) = if session.is_locked() {
+            (None, None, None)
         } else {
             let cipher = session.get_cipher(item_id).await?;
             let keys = session.keys()?;
@@ -1327,7 +1319,7 @@ impl VaultFacade for ProdVaultFacade {
                 .map_err(|error| self.decrypt_failed(&session, caller, Some(item_id), error))?;
             let (file_name, size) = attachment_named(&keys, &cipher, attachment_id)
                 .map_err(|error| self.decrypt_failed(&session, caller, Some(item_id), error))?;
-            (Some(cipher), Some(name), Some(file_name), Some(size))
+            (Some(name), Some(file_name), Some(size))
         };
         let destination_shown = path.display().to_string();
         let mut draft = VaultDraft::new(
@@ -1367,9 +1359,13 @@ impl VaultFacade for ProdVaultFacade {
             .await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
-            let cipher = match cipher {
-                Some(cipher) => cipher,
-                None => approved.session.get_cipher(item_id).await?,
+            // **The item as it stands after the gate**, never the copy read
+            // before the card parked: an item moved to another organization
+            // while the card waited must not be downloaded against a stale
+            // key.
+            let cipher = match approved.session.get_cipher(item_id).await {
+                Ok(cipher) => cipher,
+                Err(error) => return approved.fail(VaultToolError::Vault(error)),
             };
             let meta = approved.session.get_attachment_meta(item_id, attachment_id).await?;
             let url = meta.url.clone().ok_or_else(|| {
@@ -1466,7 +1462,7 @@ impl VaultFacade for ProdVaultFacade {
         } else {
             None
         };
-        let (approved, _cipher, _draft) = self
+        let (approved, _draft) = self
             .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, _origins, draft| {
                 let replaced = replacement_label(replace_attachment_id, replaced_name.clone());
                 draft.attachment = Some(VaultAttachmentDraft {
@@ -6401,6 +6397,9 @@ mod tests {
         let (seen, seen_rx) = tokio::sync::oneshot::channel();
         let (release, release_rx) = tokio::sync::oneshot::channel();
         let address = serve_steps(vec![
+            // The pre-gate read names the card; the read after the gate is
+            // what the download is built from.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
             Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
             Step {
                 path: "/api/ciphers/item-1/attachment/att-1",
@@ -6474,6 +6473,9 @@ mod tests {
         })
         .to_string();
         let address = serve_steps(vec![
+            // The pre-gate read names the card; the read after the gate is
+            // what the download is built from.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
             Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
             Step {
                 path: "/api/ciphers/item-1/attachment/att-1",
@@ -6510,6 +6512,72 @@ mod tests {
             .filter(|name| name.contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "no temp file survives: {leftovers:?}");
+    }
+
+    /// **An attachment get reads the item after the gate.** An item moved to
+    /// an organization this session has no key for while the card waited must
+    /// not be downloaded against the pre-gate copy.
+    #[tokio::test]
+    async fn an_attachment_get_reads_the_item_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let file_name = encrypt_str("notes.txt", &user_key).expect("the file name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+            "attachments": [{ "id": "att-1", "fileName": file_name, "size": 4 }],
+        })
+        .to_string();
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "organizationId": "org-1",
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        // The metadata read happens before the key is unwrapped, so it is
+        // served; the unwrap is what fails on the fresh copy's organization.
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": "unused",
+            "size": 4,
+            "url": "/dl",
+            "key": "unused",
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(stale), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(fresh), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the fresh key is missing");
+
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "the download was built against the fresh copy: {error:?}",
+        );
     }
 
     /// The key comparison locks the session when the account's wrapped user
