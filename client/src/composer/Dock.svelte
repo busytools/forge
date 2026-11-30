@@ -1876,6 +1876,11 @@
       {#if ask.request.field !== null}
         <div class="desc">field: {ask.request.field}</div>
       {/if}
+      {#if ask.request.destination !== null}
+        <!-- Where the plaintext lands, named before the write: the person
+             approves a destination, not only a read. -->
+        <div class="desc mono">writes to: {ask.request.destination}</div>
+      {/if}
       {#if ask.request.maskedDiff !== null}
         <div class="desc">the change, with every secret value masked</div>
         {@render valueBlock('the change with every secret value masked', ask.request.maskedDiff)}

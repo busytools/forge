@@ -583,20 +583,6 @@ describe('the vault card', () => {
     expect(pairsOf(card)).toContainEqual(['id', 'i-1']);
   });
 
-  it('draws a TOTP code with its period and the time it has left', () => {
-    const card = forgeCardOf(
-      'mcp__forge__vault__totp_code',
-      { id: 'i-1' },
-      result(JSON.stringify({ code: '123456', period: 30, remaining: 21 })),
-    );
-    expect(card?.title).toBe('computed a TOTP code');
-    expect(card?.chips).toEqual([
-      { text: '123456', tone: 'plain' },
-      { text: 'period 30s', tone: 'dim' },
-    ]);
-    expect(card?.figure).toBe('21s left');
-  });
-
   it('draws the folder list as rows', () => {
     const card = forgeCardOf(
       'mcp__forge__vault__folder_list',

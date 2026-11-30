@@ -24,6 +24,7 @@ pub mod client;
 pub mod crypto;
 pub mod facade;
 pub mod models;
+pub mod reveal;
 pub mod session;
 pub mod tools;
 

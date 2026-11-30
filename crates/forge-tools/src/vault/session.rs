@@ -91,6 +91,10 @@ pub struct VaultSession {
     /// Bumped by every lock, so an unlock whose network work was overtaken by
     /// a lock does not install its keys under it.
     lock_generation: std::sync::atomic::AtomicU64,
+    /// The private directory a reveal writes its plaintext into. Cleared on
+    /// lock and removed when the session ends; the last handle's drop is the
+    /// process's own cleanup.
+    reveal: Arc<crate::vault::reveal::RevealDir>,
     audit: Option<VaultAudit>,
 }
 
@@ -127,8 +131,15 @@ impl VaultSession {
             idle_minutes: config.idle_minutes,
             last_used: parking_lot::Mutex::new(None),
             lock_generation: std::sync::atomic::AtomicU64::new(0),
+            reveal: Arc::new(crate::vault::reveal::RevealDir::new()),
             audit,
         })
+    }
+
+    /// The private directory a reveal writes into, shared with the facade
+    /// that serves the tool call.
+    pub(crate) fn reveal(&self) -> &Arc<crate::vault::reveal::RevealDir> {
+        &self.reveal
     }
 
     /// The idle bound the config set, for the settings card.
@@ -446,6 +457,9 @@ impl VaultSession {
             was_unlocked
         };
         *self.last_used.lock() = None;
+        // **A plaintext written for an approved read does not survive the
+        // session it was approved under.**
+        self.reveal.clear();
         if was_unlocked {
             let _ = self.emit.emit(VaultUpdate::LockChanged { locked: true });
         }
@@ -1302,6 +1316,38 @@ mod tests {
 
         assert!(refused.is_err(), "a refused password is an error");
         assert!(session.is_locked(), "and the session stays locked");
+    }
+
+    /// A lock clears the reveal directory: a plaintext written for an
+    /// approved read does not survive the session it was approved under.
+    #[test]
+    fn a_lock_removes_the_reveal_files() {
+        let session = test_session(&config(), None, "test").expect("a session");
+        let paths = session
+            .reveal()
+            .write(&[("password".to_owned(), b"secret".to_vec())])
+            .expect("the reveal writes");
+        let root = paths[0].parent().expect("a parent").to_path_buf();
+        assert!(root.exists());
+
+        session.lock();
+
+        assert!(!root.exists(), "the lock removed the reveal directory");
+    }
+
+    /// A session's end removes its reveal directory with it.
+    #[test]
+    fn a_session_end_removes_the_reveal_files() {
+        let root = {
+            let session = test_session(&config(), None, "test").expect("a session");
+            let paths = session
+                .reveal()
+                .write(&[("password".to_owned(), b"secret".to_vec())])
+                .expect("the reveal writes");
+            paths[0].parent().expect("a parent").to_path_buf()
+        };
+
+        assert!(!root.exists(), "dropping the session removed the reveal directory");
     }
 
     #[test]

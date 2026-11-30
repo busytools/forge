@@ -59,5 +59,8 @@ zeroize = "1"
 [dev-dependencies]
 bitwarden-random = "4.0.0"
 tempfile = { workspace = true }
+# `test-util` enables `#[tokio::test(start_paused = true)]`: the held-call
+# test advances a day to prove a parked call with no UI still waits.
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }

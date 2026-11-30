@@ -43,11 +43,18 @@ impl VaultTools {
             }
             VaultTool::Get => {
                 "Read one vault item. By default returns metadata only: id, name, type, \
-                 username, uris, folder_id, card brand, attachments and dates. Pass `reveal` to \
-                 return one selected value: password, notes, custom:<name>, card.cardholder, \
-                 card.number, card.expiry (an object of expMonth and expYear) or card.code. \
-                 The TOTP seed is never a reveal option; use vault__totp_code. The call is \
-                 held; the card names the item and the field and shows no value."
+                 username, uris, folder_id, card brand, attachments and dates. Pass `fields` to \
+                 write one or more selected values to private temp files and answer their \
+                 paths: password, notes, custom:<name>, card.cardholder, card.number, \
+                 card.expiry (JSON: expMonth and expYear) and card.code, plus totp (the \
+                 computed code; the seed itself is never revealed). \
+                 **The answer is a path, never a value. Hand the path to the program that \
+                 needs the secret. Do not open, cat or print the file yourself - anything you \
+                 read enters this conversation and is recorded.** The files sit in a private \
+                 per-process temp directory; the next read replaces them and the vault's lock \
+                 removes them. When a page needs the value typed, use vault__fill instead of \
+                 revealing and retyping. The call is held; the card names the item, the \
+                 fields and the destination."
             }
             VaultTool::Create => {
                 "Create a login, secure note or card. `type` defaults to login. A login sets \
@@ -74,11 +81,6 @@ impl VaultTools {
             }
             VaultTool::Restore => {
                 "Restore one item from the trash. The call is held; the card names the item."
-            }
-            VaultTool::TotpCode => {
-                "Compute the current TOTP code for one item, in process. Returns {code, \
-                 period, remaining}; the seed never leaves the process and is never returned. \
-                 The call is held; the card names the item."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
@@ -124,10 +126,14 @@ impl VaultTools {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The item's id." },
-                    "reveal": {
-                        "type": "string",
-                        "pattern": "^(password|notes|card\\.(cardholder|number|expiry|code)|custom:.+)$",
-                        "description": "One field to reveal: password, notes, custom:<name>, card.cardholder, card.number, card.expiry or card.code."
+                    "fields": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "string",
+                            "pattern": "^(password|notes|totp|card\\.(cardholder|number|expiry|code)|custom:.+)$"
+                        },
+                        "description": "Values to write to private temp files: password, notes, totp (the computed code), custom:<name>, card.cardholder, card.number, card.expiry or card.code. Each answers as its own path."
                     }
                 },
                 "required": ["id"],
@@ -237,7 +243,7 @@ impl VaultTools {
                 "required": ["id"],
                 "additionalProperties": false,
             }),
-            VaultTool::Trash | VaultTool::Restore | VaultTool::TotpCode => serde_json::json!({
+            VaultTool::Trash | VaultTool::Restore => serde_json::json!({
                 "type": "object",
                 "properties": { "id": { "type": "string", "description": "The item's id." } },
                 "required": ["id"],
@@ -307,7 +313,7 @@ impl VaultTools {
                     Ok(args) => args,
                     Err(output) => return output,
                 };
-                reply(self.facade.get(&self.slot, &args.id, args.reveal.as_deref()).await)
+                reply(self.facade.get(&self.slot, &args.id, &args.fields).await)
             }
             VaultTool::Create => {
                 let args = match parse::<CreateInput>(input) {
@@ -343,15 +349,14 @@ impl VaultTools {
                         .await,
                 )
             }
-            VaultTool::Trash | VaultTool::Restore | VaultTool::TotpCode => {
+            VaultTool::Trash | VaultTool::Restore => {
                 let args = match parse::<IdArgs>(input) {
                     Ok(args) => args,
                     Err(output) => return output,
                 };
                 reply(match tool {
                     VaultTool::Trash => self.facade.trash(&self.slot, &args.id).await,
-                    VaultTool::Restore => self.facade.restore(&self.slot, &args.id).await,
-                    _ => self.facade.totp_code(&self.slot, &args.id).await,
+                    _ => self.facade.restore(&self.slot, &args.id).await,
                 })
             }
             VaultTool::AttachmentGet => {
@@ -449,7 +454,7 @@ struct SearchArgs {
 struct GetArgs {
     id: String,
     #[serde(default)]
-    reveal: Option<String>,
+    fields: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -551,16 +556,30 @@ mod tests {
         assert!(text.contains("vault__search"), "{text}");
     }
 
-    /// The Get schema admits the `custom:<name>` reveal the tool promises;
-    /// an enum of the fixed names would reject it before the facade could.
+    /// The Get schema admits the `custom:<name>` and `totp` fields the tool
+    /// promises; an enum of the fixed names would reject them before the
+    /// facade could.
     #[test]
-    fn the_get_schema_admits_a_custom_reveal() {
+    fn the_get_schema_admits_a_custom_and_a_totp_field() {
         let schema = VaultTools::schema(VaultTool::Get);
-        let pattern = schema["properties"]["reveal"]["pattern"]
+        let pattern = schema["properties"]["fields"]["items"]["pattern"]
             .as_str()
-            .expect("the reveal carries a pattern");
-        assert!(pattern.contains("custom:"), "the custom reveal is admitted: {pattern}");
-        assert!(schema["properties"]["reveal"].get("enum").is_none());
+            .expect("the fields carry a pattern");
+        assert!(pattern.contains("custom:"), "the custom field is admitted: {pattern}");
+        assert!(pattern.contains("totp"), "the computed code is admitted: {pattern}");
+        assert!(schema["properties"]["fields"]["items"].get("enum").is_none());
+        assert!(schema["properties"].get("reveal").is_none(), "the single reveal is gone");
+    }
+
+    /// **The read tool carries the never-read-the-file rule**: the answer is
+    /// a path, the agent hands it on, and opening it would record the secret.
+    /// Behaviour an agent depends on and cannot infer, shipped as text.
+    #[test]
+    fn the_get_description_carries_the_never_read_rule() {
+        let description = VaultTools::describe(VaultTool::Get);
+        assert!(description.contains("path, never a value"), "{description}");
+        assert!(description.contains("Do not open, cat or print"), "{description}");
+        assert!(description.contains("recorded"), "{description}");
     }
 
     /// A seed reaches the facade only if the schema names it: the schemas are
@@ -677,10 +696,9 @@ mod tests {
         assert!(format!("{output:?}").contains("the vault is locked"), "{output:?}");
     }
 
-    /// The family registers all thirteen tools when the host asks what it
-    /// offers.
+    /// The family registers every tool when the host asks what it offers.
     #[test]
-    fn all_thirteen_tools_register() {
+    fn every_tool_registers() {
         let facade = Arc::new(MockVaultFacade::new());
         let family =
             VaultTools::new(facade as Arc<dyn VaultFacade>, SessionSlot::lead("Default", "forge"));

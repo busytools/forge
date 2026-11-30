@@ -1315,6 +1315,7 @@ fn frames_record() -> Value {
     vault_draft.item_id = Some("cipher-id".to_owned());
     vault_draft.item_name = Some("bank".to_owned());
     vault_draft.field = Some("password".to_owned());
+    vault_draft.destination = Some("/tmp/forge-vault-sample/password".to_owned());
     vault_draft.masked_diff = Some("password changed".to_owned());
     vault_draft.attachment = Some(forge_primitives::vault::VaultAttachmentDraft {
         name: "notes.txt".to_owned(),

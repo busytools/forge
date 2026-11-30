@@ -227,7 +227,7 @@ pub trait VaultFacade: Send + Sync {
         &self,
         caller: &SessionSlot,
         id: &str,
-        reveal: Option<&str>,
+        fields: &[String],
     ) -> Result<Value, VaultToolError>;
     async fn create(
         &self,
@@ -244,7 +244,6 @@ pub trait VaultFacade: Send + Sync {
     ) -> Result<Value, VaultToolError>;
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
-    async fn totp_code(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
     async fn attachment_get(
         &self,
         caller: &SessionSlot,
@@ -690,16 +689,26 @@ impl VaultFacade for ProdVaultFacade {
         &self,
         caller: &SessionSlot,
         id: &str,
-        reveal: Option<&str>,
+        fields: &[String],
     ) -> Result<Value, VaultToolError> {
-        validate_reveal(reveal)?;
+        for field in fields {
+            validate_reveal(Some(field))?;
+        }
+        // The destination is made before the card parks, so the person
+        // approves where the plaintext lands. It needs no keys, so a locked
+        // card names it too.
+        let session = self.session()?;
+        let destination = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
+        let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
+        let label = fields_label.clone();
         let (approved, cipher, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, draft| {
-                draft.field = reveal.map(str::to_owned);
-                match (name, reveal) {
-                    (Some(name), Some(field)) => format!("read {field} for '{name}'"),
+                draft.field = label;
+                draft.destination = destination.as_ref().map(|path| path.display().to_string());
+                match (name, fields_label.as_deref()) {
+                    (Some(name), Some(fields)) => format!("read {fields} for '{name}'"),
                     (Some(name), None) => format!("read metadata for '{name}'"),
-                    (None, Some(field)) => format!("read {field} for item {id}"),
+                    (None, Some(fields)) => format!("read {fields} for item {id}"),
                     (None, None) => format!("read metadata for item {id}"),
                 }
             })
@@ -707,9 +716,29 @@ impl VaultFacade for ProdVaultFacade {
         let keys = Arc::clone(&approved.keys);
         let result = async {
             let mut result = self.item_metadata(&approved, &keys, &cipher)?;
-            if let Some(reveal) = reveal {
-                let value = reveal_value(&keys, &cipher, reveal)?;
-                result["revealed"] = json!({ "field": reveal, "value": value });
+            if !fields.is_empty() {
+                let reveals = reveal_files(&keys, &cipher, fields)?;
+                let files: Vec<(String, Vec<u8>)> = reveals
+                    .iter()
+                    .map(|reveal| (reveal.name.clone(), reveal.bytes.clone()))
+                    .collect();
+                let paths = approved.session.reveal().write(&files)?;
+                let values: Vec<Value> = reveals
+                    .iter()
+                    .zip(paths)
+                    .map(|(reveal, path)| {
+                        let mut row = json!({
+                            "field": reveal.field,
+                            "path": path.display().to_string(),
+                        });
+                        if let Some((period, remaining)) = reveal.totp {
+                            row["period"] = json!(period);
+                            row["remaining"] = json!(remaining);
+                        }
+                        row
+                    })
+                    .collect();
+                result["values"] = json!(values);
             }
             Ok(result)
         }
@@ -892,27 +921,6 @@ impl VaultFacade for ProdVaultFacade {
             session.restore_cipher(id).await?;
             let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
             Ok(json!({ "id": id, "name": name, "restored": true }))
-        }
-        .await;
-        approved.done(result)
-    }
-
-    async fn totp_code(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, cipher, draft) = self
-            .item_gate(caller, VaultTool::TotpCode, id, |name, _draft| {
-                format!("compute a TOTP code for '{}'", name.unwrap_or(id))
-            })
-            .await?;
-        let keys = Arc::clone(&approved.keys);
-        let result = async move {
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
-            let seed = cipher
-                .pointer("/login/totp")
-                .and_then(Value::as_str)
-                .ok_or_else(|| VaultToolError::Message(format!("'{name}' has no TOTP seed")))?;
-            let seed = keys.decrypt_item_str(&cipher, seed)?;
-            let totp = crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?;
-            Ok(json!({ "code": totp.code, "period": totp.period, "remaining": totp.remaining }))
         }
         .await;
         approved.done(result)
@@ -1470,18 +1478,98 @@ fn attachment_named(
 
 fn validate_reveal(reveal: Option<&str>) -> Result<(), VaultToolError> {
     let Some(reveal) = reveal else { return Ok(()) };
+    if let Some(name) = reveal.strip_prefix("custom:") {
+        if name.trim().is_empty() {
+            return Err(VaultToolError::Message(
+                "the custom field has no name; pass custom:<name>".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
     let accepted = matches!(
         reveal,
-        "password" | "notes" | "card.cardholder" | "card.number" | "card.expiry" | "card.code"
-    ) || reveal.starts_with("custom:");
+        "password"
+            | "notes"
+            | "totp"
+            | "card.cardholder"
+            | "card.number"
+            | "card.expiry"
+            | "card.code"
+    );
     if accepted {
         Ok(())
     } else {
         Err(VaultToolError::Message(format!(
-            "unknown reveal '{reveal}'; use password, notes, custom:<name>, card.cardholder, \
-             card.number, card.expiry or card.code"
+            "unknown reveal '{reveal}'; use password, notes, totp, custom:<name>, \
+             card.cardholder, card.number, card.expiry or card.code"
         )))
     }
+}
+
+/// One field a reveal writes: the field it answers as, the plain name it
+/// lands under, its bytes, and the TOTP window when it is the computed code.
+struct RevealFile {
+    field: String,
+    name: String,
+    bytes: Vec<u8>,
+    totp: Option<(u64, u64)>,
+}
+
+/// Every field of one reveal, computed before the directory is touched so a
+/// field that cannot be read fails the call with nothing written.
+fn reveal_files(
+    keys: &Unlocked,
+    cipher: &Value,
+    fields: &[String],
+) -> Result<Vec<RevealFile>, VaultToolError> {
+    let mut taken = Vec::new();
+    let mut files = Vec::with_capacity(fields.len());
+    for field in fields {
+        let name = reveal_file_name(field, &mut taken);
+        if field == "totp" {
+            let enc = cipher.pointer("/login/totp").and_then(Value::as_str).ok_or_else(|| {
+                VaultToolError::Message(
+                    "the item has no TOTP seed, so it cannot produce a code".to_owned(),
+                )
+            })?;
+            let seed = keys.decrypt_item_str(cipher, enc)?;
+            let totp = crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?;
+            files.push(RevealFile {
+                field: field.clone(),
+                name,
+                bytes: totp.code.clone().into_bytes(),
+                totp: Some((totp.period, totp.remaining)),
+            });
+            continue;
+        }
+        let bytes = match reveal_value(keys, cipher, field)? {
+            Value::String(text) => text.into_bytes(),
+            // A structured value (the card expiry pair) lands as its JSON
+            // text: a file cannot carry a nested shape any better.
+            other => other.to_string().into_bytes(),
+        };
+        files.push(RevealFile { field: field.clone(), name, bytes, totp: None });
+    }
+    Ok(files)
+}
+
+/// The plain name one reveal field lands under: its own characters where
+/// they are safe, a dash elsewhere, and a suffix when two fields collide.
+fn reveal_file_name(field: &str, taken: &mut Vec<String>) -> String {
+    let base: String = field
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let base = base.trim_matches('-').to_owned();
+    let base = if base.is_empty() { "value".to_owned() } else { base };
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while taken.contains(&name) {
+        name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    taken.push(name.clone());
+    name
 }
 
 fn reveal_value(keys: &Unlocked, cipher: &Value, reveal: &str) -> Result<Value, VaultToolError> {
@@ -2018,7 +2106,7 @@ fn read_attachment(path: &Path, cap: u64) -> Result<Vec<u8>, VaultToolError> {
     Ok(data)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultToolError> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultToolError> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2176,7 +2264,7 @@ impl VaultFacade for MockVaultFacade {
         &self,
         _caller: &SessionSlot,
         _id: &str,
-        _reveal: Option<&str>,
+        _fields: &[String],
     ) -> Result<Value, VaultToolError> {
         self.record(VaultTool::Get)
     }
@@ -2206,9 +2294,6 @@ impl VaultFacade for MockVaultFacade {
     }
     async fn restore(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
         self.record(VaultTool::Restore)
-    }
-    async fn totp_code(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
-        self.record(VaultTool::TotpCode)
     }
     async fn attachment_get(
         &self,
@@ -2628,7 +2713,7 @@ mod tests {
             let f = Arc::clone(&facade);
             let c = caller.clone();
             held(&workspace, &caller, &mut rx, VaultTool::Get, async move {
-                f.get(&c, "item-1", Some("password")).await
+                f.get(&c, "item-1", &["password".to_owned()]).await
             })
             .await;
         }
@@ -2650,18 +2735,13 @@ mod tests {
             })
             .await;
         }
-        for (tool, id) in [
-            (VaultTool::Trash, "item-1"),
-            (VaultTool::Restore, "item-1"),
-            (VaultTool::TotpCode, "item-1"),
-        ] {
+        for (tool, id) in [(VaultTool::Trash, "item-1"), (VaultTool::Restore, "item-1")] {
             let f = Arc::clone(&facade);
             let c = caller.clone();
             held(&workspace, &caller, &mut rx, tool, async move {
                 match tool {
                     VaultTool::Trash => f.trash(&c, id).await,
-                    VaultTool::Restore => f.restore(&c, id).await,
-                    _ => f.totp_code(&c, id).await,
+                    _ => f.restore(&c, id).await,
                 }
             })
             .await;
@@ -2717,7 +2797,7 @@ mod tests {
 
         let audit = std::fs::read_to_string(dir.path().join("vault").join("audit-store.jsonl"))
             .expect("every decline wrote an audit line");
-        assert_eq!(audit.lines().count(), 13, "one line per decision");
+        assert_eq!(audit.lines().count(), 12, "one line per decision");
         assert!(
             audit.contains("\"field\":\"password\""),
             "the get's reveal field reaches the audit through the gate",
@@ -2780,7 +2860,7 @@ mod tests {
     async fn a_locked_get_parks_the_unlock_card_before_any_token_call() {
         let (workspace, facade, caller, mut rx) = locked_workspace();
         let asked = caller.clone();
-        let task = tokio::spawn(async move { facade.get(&asked, "item-1", None).await });
+        let task = tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await });
 
         let draft = parked_draft(&mut rx).await;
         assert!(draft.needs_unlock, "the card asks for the master password");
@@ -2792,6 +2872,119 @@ mod tests {
             matches!(task.await.expect("the call finishes"), Err(VaultToolError::Rejected)),
             "a decline runs nothing"
         );
+    }
+
+    /// **A read answers with paths, never values.** One card covers several
+    /// fields of one item; every value lands in its own 0600 file inside the
+    /// private temp root, the card names that destination, and neither the
+    /// result nor the audit carries the secret. The TOTP field is the
+    /// computed code, never the seed.
+    #[tokio::test]
+    async fn a_reveal_answers_paths_and_never_a_value() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "notes": unlocked.encrypt_item_str(&base, "the safe word is swordfish").expect("notes"),
+            "login": {
+                "password": unlocked.encrypt_item_str(&base, "hunter2").expect("password"),
+                "totp": unlocked.encrypt_item_str(&base, "JBSWY3DPEHPK3PXP").expect("seed"),
+            },
+        });
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let task = tokio::spawn(async move {
+            facade.get(&asked, "item-1", &["password".to_owned(), "totp".to_owned()]).await
+        });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.field.as_deref(), Some("password, totp"), "one card names both fields");
+        let destination =
+            draft.destination.clone().expect("the card names where the plaintext lands");
+        assert!(destination.contains("forge-vault-"), "{destination}");
+        approve(&workspace, &caller, draft.id);
+
+        let result = task.await.expect("the call finishes").expect("the reveal");
+        let text = result.to_string();
+        assert!(!text.contains("hunter2"), "the value never rides the result: {text}");
+        assert!(!text.contains("swordfish"), "{text}");
+        assert!(!text.contains("JBSWY3DPEHPK3PXP"), "the seed never rides the result: {text}");
+        let values = result["values"].as_array().expect("the values are a list");
+        assert_eq!(values.len(), 2);
+
+        assert_eq!(values[0]["field"], "password");
+        let password_path = values[0]["path"].as_str().expect("a path");
+        assert!(password_path.starts_with(&destination), "the file is where the card said");
+        assert_eq!(std::fs::read(password_path).expect("the file"), b"hunter2");
+        let mode = std::fs::metadata(password_path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the reveal file is private");
+
+        assert_eq!(values[1]["field"], "totp");
+        let code = std::fs::read_to_string(values[1]["path"].as_str().expect("a path"))
+            .expect("the code file");
+        assert_eq!(code.len(), 6, "the computed code, not the seed: {code}");
+        assert!(code.chars().all(|c| c.is_ascii_digit()), "{code}");
+        assert_eq!(values[1]["period"], 30);
+        assert!(values[1]["remaining"].as_u64().expect("remaining") >= 1);
+    }
+
+    /// A metadata read asks for no fields and writes nothing: no reveal
+    /// directory, no values, the metadata it always answered.
+    #[tokio::test]
+    async fn a_get_with_no_fields_answers_metadata_only() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+        });
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await });
+        let draft = parked_draft(&mut rx).await;
+        assert!(draft.destination.is_none(), "a metadata read writes nothing");
+        approve(&workspace, &caller, draft.id);
+
+        let result = task.await.expect("the call finishes").expect("metadata");
+        assert_eq!(result["name"], "bank");
+        assert!(result.get("values").is_none(), "no values were asked for: {result}");
+    }
+
+    /// A custom field named by nothing is refused before any card parks: an
+    /// empty name could only ever answer the wrong field.
+    #[tokio::test]
+    async fn a_custom_reveal_with_no_name_is_refused_before_parking() {
+        let (_workspace, facade, caller, mut rx) = locked_workspace();
+
+        let error = facade
+            .get(&caller, "item-1", &["custom:".to_owned()])
+            .await
+            .expect_err("an empty custom name is refused");
+        assert!(error.to_string().contains("custom field"), "{error}");
+        assert!(rx.try_recv().is_err(), "no card parked for a call that cannot run");
     }
 
     /// A send-back is not an approval: the note reaches the agent as the
@@ -3243,14 +3436,14 @@ mod tests {
         let first_facade = Arc::clone(&facade);
         let first_caller = caller.clone();
         let first =
-            tokio::spawn(async move { first_facade.get(&first_caller, "item-1", None).await });
+            tokio::spawn(async move { first_facade.get(&first_caller, "item-1", &[]).await });
         let first_draft = parked_draft(&mut rx).await;
         assert!(first_draft.needs_unlock, "the first card asks for the password");
 
         let second_facade = Arc::clone(&facade);
         let second_caller = caller.clone();
         let second =
-            tokio::spawn(async move { second_facade.get(&second_caller, "item-1", None).await });
+            tokio::spawn(async move { second_facade.get(&second_caller, "item-1", &[]).await });
         let second_draft = parked_draft(&mut rx).await;
         assert!(second_draft.needs_unlock, "the second card parks while locked too");
 
@@ -3347,7 +3540,7 @@ mod tests {
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
-        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", None).await });
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
         let draft = parked_draft(&mut rx).await;
         assert!(draft.needs_unlock, "the locked session asks for an unlock");
 
@@ -3389,7 +3582,7 @@ mod tests {
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
-        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", None).await });
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
         let draft = parked_draft(&mut rx).await;
 
         workspace.asks.resolve(
@@ -3605,7 +3798,7 @@ mod tests {
         let asked = caller.clone();
         let call = {
             let facade = Arc::clone(&facade);
-            tokio::spawn(async move { facade.get(&asked, "item-1", None).await })
+            tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await })
         };
         seen.await.expect("the pre-gate read reached the server");
 

@@ -358,7 +358,7 @@ and the vault when you carry it.\n\
 \n\
 Before any hand-off or ask that needs a login or a credential, search \
 the vault for the service when this session carries the vault family \
-and reveal what you need with `vault__get` (or `vault__totp_code`); \
+and reveal what you need with `vault__get`; \
 sign in with the stored item, and hand off only when the vault has no \
 entry or the step genuinely needs the person - a push approval, a device \
 confirmation, a CAPTCHA.\n\
@@ -3655,7 +3655,7 @@ mod tests {
                 "the rule, its moment and its guard",
             ),
             (
-                "reveal what you need with `vault__get` (or `vault__totp_code`)",
+                "reveal what you need with `vault__get`",
                 "a search answers metadata only, so the value needs its own call",
             ),
             (

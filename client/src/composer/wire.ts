@@ -277,6 +277,8 @@ export interface VaultDraft {
   itemName: string | null;
   /** The field a reveal names, or the field set a change touches. */
   field: string | null;
+  /** Where a reveal's plaintext will land, so the card names it before the write. */
+  destination: string | null;
   /** A diff with every secret value masked, when the call changes fields. */
   maskedDiff: string | null;
   /** The attachment a call gets or puts, when it names one. */
@@ -595,6 +597,7 @@ function vaultFrom(value: unknown): Ask {
       itemId: line(held['item_id']),
       itemName: line(held['item_name']),
       field: line(held['field']),
+      destination: line(held['destination']),
       maskedDiff: line(held['masked_diff']),
       attachment: vaultAttachmentFrom(held['attachment']),
       needsUnlock: held['needs_unlock'] === true,

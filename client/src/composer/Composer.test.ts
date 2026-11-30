@@ -7032,6 +7032,7 @@ describe('the dock', () => {
             summary: "change the login for 'bank'",
             masked_diff: 'password: ********',
             attachment: { name: 'notes.txt', size: 97, replaces: null },
+            destination: '/tmp/forge-vault-1/password',
             // **A value planted on an unknown key must never reach the card.**
             // The draft's contract is that it carries no secret, and drawing
             // only the fields the card names is what keeps that true whatever
@@ -7049,6 +7050,7 @@ describe('the dock', () => {
     expect(drawn(), 'the field').toContain('password');
     expect(drawn(), 'the masked diff').toContain('password: ********');
     expect(drawn(), 'the attachment').toContain('notes.txt (97 bytes)');
+    expect(drawn(), 'where the plaintext lands').toContain('/tmp/forge-vault-1/password');
     expect(drawn(), 'no secret planted beside the draft is drawn').not.toContain('hunter2');
     expect(
       document.querySelector('.dock input[type="password"]'),

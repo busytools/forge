@@ -1333,8 +1333,6 @@ function vaultSubject(verb: string, held: Record<string, unknown>, done: boolean
       return `${done ? 'moved' : 'moving'} ${item} to the trash`;
     case 'restore':
       return `${done ? 'restored' : 'restoring'} ${item}`;
-    case 'totp_code':
-      return `${done ? 'computed' : 'computing'} a TOTP code for ${item}`;
     case 'search': {
       const query = str(held, 'query');
       const forWhat = query === null || query.trim() === '' ? '' : ` for '${query}'`;
@@ -1469,20 +1467,6 @@ function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
         chips: [],
         figure: null,
         pieces: id === null ? [] : [{ kind: 'kv', pairs: [['id', id]] }],
-      };
-    }
-    case 'totp_code': {
-      const code = str(held, 'code');
-      if (code === null) return null;
-      const chips: ForgeChip[] = [{ text: code, tone: 'plain' }];
-      const period = countOf(held['period']);
-      if (period !== null) chips.push({ text: `period ${period}s`, tone: 'dim' });
-      const remaining = countOf(held['remaining']);
-      return {
-        title: 'computed a TOTP code',
-        chips,
-        figure: remaining === null ? null : `${remaining}s left`,
-        pieces: [],
       };
     }
     case 'attachment_get': {

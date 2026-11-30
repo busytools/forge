@@ -35,8 +35,6 @@ pub enum VaultTool {
     Trash,
     #[serde(rename = "vault__restore")]
     Restore,
-    #[serde(rename = "vault__totp_code")]
-    TotpCode,
     #[serde(rename = "vault__attachment_get")]
     AttachmentGet,
     #[serde(rename = "vault__attachment_put")]
@@ -53,14 +51,13 @@ pub enum VaultTool {
 
 impl VaultTool {
     /// Every tool the family exposes, in the order the plan lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Search,
         Self::Get,
         Self::Create,
         Self::Update,
         Self::Trash,
         Self::Restore,
-        Self::TotpCode,
         Self::AttachmentGet,
         Self::AttachmentPut,
         Self::FolderList,
@@ -79,7 +76,6 @@ impl VaultTool {
             Self::Update => "vault__update",
             Self::Trash => "vault__trash",
             Self::Restore => "vault__restore",
-            Self::TotpCode => "vault__totp_code",
             Self::AttachmentGet => "vault__attachment_get",
             Self::AttachmentPut => "vault__attachment_put",
             Self::FolderList => "vault__folder_list",
@@ -135,6 +131,10 @@ pub struct VaultDraft {
     /// The field a reveal names, or the field set a change touches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// Where a reveal's plaintext will land, so the card names the
+    /// destination before the write. Never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     /// A diff with every secret value masked, when the call changes fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked_diff: Option<String>,
@@ -161,6 +161,7 @@ impl VaultDraft {
             item_id: None,
             item_name: None,
             field: None,
+            destination: None,
             masked_diff: None,
             attachment: None,
             needs_unlock: false,
@@ -321,6 +322,7 @@ mod tests {
         draft.item_id = Some("cipher-id".to_owned());
         draft.item_name = Some("bank".to_owned());
         draft.field = Some("password".to_owned());
+        draft.destination = Some("/tmp/forge-vault-1/password".to_owned());
         draft.masked_diff = Some("password changed".to_owned());
         draft.attachment =
             Some(VaultAttachmentDraft { name: "notes.txt".to_owned(), size: 97, replaces: None });
@@ -332,6 +334,7 @@ mod tests {
             keys,
             [
                 "attachment",
+                "destination",
                 "field",
                 "id",
                 "item_id",
