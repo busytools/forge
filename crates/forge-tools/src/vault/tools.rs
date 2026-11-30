@@ -282,7 +282,7 @@ impl VaultTools {
                     "item_id": { "type": "string", "description": "The item's id." },
                     "field": {
                         "type": "string",
-                        "pattern": "^(password|notes|totp|card\\.(cardholder|number|expiry|code)|custom:.+)$",
+                        "pattern": "^(password|notes|totp|card\\.(cardholder|number|code)|custom:.+)$",
                         "description": "The value to type: password, notes, totp (the computed code), custom:<name>, card.cardholder, card.number or card.code. A card's expiry is two values and is not a fill field."
                     },
                     "target": {
@@ -730,6 +730,26 @@ mod tests {
         assert!(description.contains("issuer, account"), "{description}");
         assert!(description.contains("`2fa`"), "{description}");
         assert!(description.contains("recovery"), "{description}");
+    }
+
+    /// **The fill schema refuses what the fill cannot type.** A card's expiry
+    /// is two values, so the fill's pattern must not admit it while the
+    /// read's does - an admitted field only reaches a refusal the
+    /// description already states.
+    #[test]
+    fn the_fill_schema_refuses_the_card_expiry() {
+        let fill = VaultTools::schema(VaultTool::Fill);
+        let fill_pattern =
+            fill["properties"]["field"]["pattern"].as_str().expect("the field carries a pattern");
+        assert!(!fill_pattern.contains("expiry"), "the fill admits expiry: {fill_pattern}");
+        for admitted in ["password", "totp", "card.cardholder", "card.number", "card.code"] {
+            assert!(fill_pattern.contains(admitted), "the fill admits {admitted}: {fill_pattern}");
+        }
+        let get = VaultTools::schema(VaultTool::Get);
+        let get_pattern = get["properties"]["fields"]["items"]["pattern"]
+            .as_str()
+            .expect("the fields carry a pattern");
+        assert!(get_pattern.contains("expiry"), "the read admits expiry: {get_pattern}");
     }
 
     /// **The read tool carries the never-read-the-file rule**: the answer is
