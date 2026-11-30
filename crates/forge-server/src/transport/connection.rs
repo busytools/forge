@@ -1767,16 +1767,18 @@ where
                 }
                 // The fold is the transport's, not this connection's: it runs
                 // once for the whole socket in `transport::fold_the_stream`.
-                // **A rotation with no claimed connection reaches nobody.**
-                // The frame carries the token, so the drop is news at debug:
-                // a device that never claimed is a device that will fall back
-                // to its password.
+                // **A rotation this connection may not hear reaches nobody on
+                // it.** The frame carries the token, so the drop is news at
+                // debug: a device that never claimed, or whose claim the store
+                // no longer holds, falls back to its password. **The line is
+                // per connection**, so it says what THIS one did and names it.
                 if matches!(&*update, SessionUpdate::VaultRotated { .. })
                     && !rotation_visible
                 {
                     tracing::debug!(
                         event_name = "vault_rotation_unclaimed",
-                        "a vault rotation was emitted with no claimed connection"
+                        connection = me,
+                        "this connection has not claimed"
                     );
                 }
                 if forwards(&update, &watching.subjects, me, rotation_visible) {
