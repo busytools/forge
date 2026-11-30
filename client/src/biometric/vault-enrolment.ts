@@ -88,7 +88,10 @@ export type VaultRelease =
 /** What one enrol attempt ended as, as the settings card draws it. */
 export type VaultEnrolment =
   | { outcome: 'enrolled' }
-  | { outcome: 'needs_unlock' }
+  /// **The core answered no material.** That is a locked session or an
+  /// unlocked one with no refresh token to seal; the card says which it
+  /// finds from the live lock state, never a lock it cannot prove.
+  | { outcome: 'no_material' }
   | { outcome: 'unavailable'; reason: string }
   | { outcome: 'failed'; reason: string };
 
@@ -182,7 +185,10 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
   } catch (why) {
     return { outcome: 'failed', reason: reasonOf(why) };
   }
-  if (material === null) return { outcome: 'needs_unlock' };
+  // **Null is not always a lock.** The core answers null for a locked
+  // session and for an unlocked one that holds no refresh token; the card
+  // asks the live lock state which of the two it is.
+  if (material === null) return { outcome: 'no_material' };
   const key = newWrappingKey();
   if (key === null) {
     return { outcome: 'unavailable', reason: 'this browser cannot make a wrapping key' };

@@ -175,6 +175,20 @@ describe('enrolling this device', () => {
     expect(enrolmentId(), 'and no new id is minted').toBe(legacy);
   });
 
+  /// **A session that answers no material is not necessarily locked.** An
+  /// unlocked session with no refresh token answers the same null; the card
+  /// says what the state is rather than claiming a lock.
+  it('reports a session that answered no material as having none', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? null : true,
+    );
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'no_material' });
+    expect(gateStore, 'nothing was sealed from a missing material').not.toHaveBeenCalled();
+  });
+
   /// **A refused passkey prompt stops the core write.** A gate that cannot
   /// store the key must not leave a row no device key can open.
   it('writes no core row when the gate refuses the key', async () => {
