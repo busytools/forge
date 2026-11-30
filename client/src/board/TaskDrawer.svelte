@@ -88,17 +88,13 @@
     task.status !== 'completed' && task.status !== 'failed' && task.status !== 'canceled',
   );
 
-  /** A lead wait's ask leads, and a blank detail is no detail on either side. */
-  const leadQuestion = $derived(
-    task.waiting_on?.kind === 'lead' ? (task.waiting_on.question?.trim() ?? '') : '',
-  );
-  const waitAsk = $derived(task.waiting_on?.detail?.trim() ?? '');
+  /** The ask, worded once by the view's helper so no precedence drifts here. */
   const rowAsk = $derived(task.detail?.trim() ?? '');
   const ask = $derived(waitAskWords(task));
 
   /** The row's prose is the ask itself when the wait states none. */
   const detailIsAsk = $derived(
-    task.waiting_on !== null && leadQuestion === '' && waitAsk === '' && rowAsk !== '',
+    task.waiting_on !== null && rowAsk !== '' && waitAskWords(task) === rowAsk,
   );
 
   /** How many moves the row's own carry withholds, from its whole count. */
