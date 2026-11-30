@@ -76,11 +76,15 @@ pub struct ServerConfig {
     /// page in from the transcript as they always do. `0` means no total
     /// budget.
     ///
-    /// The default is 1 GiB. A fresh server of this build settles at a
-    /// ~470 MB current / ~624 MB peak footprint with no conversation
-    /// retention, and the live server this bound exists for reached a 3.0 GB
-    /// peak; 1 GiB puts the worst case near 1.7 GB and leaves the rest of the
-    /// line for allocator slack and everything that is not a seat's window.
+    /// The default is 1 GiB, chosen against a live server that reached a
+    /// 3.0 GB peak on 2026-11-25. **The budget charges serde_json wire bytes,
+    /// so it is not a memory ceiling.** Measured on a live server at the
+    /// budget on 2026-11-30: 1.8-1.95 GB of heap and 2.3-2.8 GB of physical
+    /// footprint, against a 687 MB boot footprint as the growth reference.
+    /// Eviction is the budget's release path, and a seat's ring also sheds
+    /// whole on an occupant change: as two `conversation_evicted` rows ran
+    /// the heap fell from 1.94 to 1.81 GB before refilling toward 1.94
+    /// across later passes, and `conversation_budget_unmet` did not occur.
     pub conversation_memory_budget_bytes: u64,
     /// Extra browser origins allowed to open the socket, beside the shell's
     /// own, the server's own, and any page served on the user's own machine -
