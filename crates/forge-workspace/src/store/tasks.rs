@@ -124,6 +124,7 @@ impl TaskRecord {
                 Some(Waiting {
                     kind: None,
                     detail: None,
+                    question: None,
                     on: None,
                     verification: false,
                     parked: false,
@@ -394,6 +395,7 @@ mod tests {
             Some(Waiting {
                 kind: None,
                 detail: None,
+                question: None,
                 on: None,
                 verification: false,
                 parked: false,

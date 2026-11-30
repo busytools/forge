@@ -13184,6 +13184,7 @@ mod tests {
         let question = || Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
+            question: None,
             on: None,
             verification: false,
             parked: false,

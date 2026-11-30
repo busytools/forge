@@ -163,6 +163,15 @@ pub(crate) enum MoveError {
     /// The archive could not be read, so the row it was asked about is
     /// unknown rather than absent. The read's own error rides it.
     ArchiveUnreadable(String),
+    /// A lead wait states no question: the ask is the whole wait, and
+    /// there is nothing to answer without it.
+    LeadWaitNeedsQuestion,
+    /// A lead wait's question is longer than a card can carry. Its length
+    /// rides it, as a request's own bound does.
+    LeadWaitQuestionTooLong(usize),
+    /// A question was attached to a wait that is not the lead's: only a
+    /// lead wait carries its ask as data.
+    QuestionNeedsALeadWait,
 }
 
 /// How long a terminal tree stays in the live set before the retention
@@ -181,6 +190,10 @@ pub(crate) const CONNECTOR_REFRESH_SECS: u64 = 300;
 /// **every item carries one**, and its named default is escalate - never
 /// approve, because consent by inattention is not consent.
 pub(crate) const USER_WAIT_DEADLINE_SECS: u64 = 24 * 3_600;
+
+/// The bound on the question a wait carries - an ask on the person's, or
+/// a lead wait's - so every card reads one screen.
+pub(crate) const MAX_QUESTION: usize = 280;
 
 /// The deadline every wait on the person is minted with when the asker
 /// names none. The default escalates to the lead, which raises the ask
@@ -292,6 +305,7 @@ fn wait_words(wait: Option<&Waiting>) -> String {
     let Some(wait) = wait else { return "a wait".to_owned() };
     let what = match wait.kind {
         Some(WaitingKind::User) => "a question for the user",
+        Some(WaitingKind::Lead) => "a question for the lead",
         Some(WaitingKind::Dependency) => "a dependency",
         Some(WaitingKind::Resource) => "a resource",
         None => "a wait",
@@ -560,6 +574,19 @@ impl std::fmt::Display for MoveError {
                 "the project's policy note for class \"{class}\" could not be stored, so the \
                  answer was not recorded and the row still waits. Retry once the store is \
                  writable"
+            ),
+            Self::LeadWaitNeedsQuestion => write!(
+                f,
+                "a lead wait needs `question`: the ask in one sentence, so the lead answers \
+                 rather than parses"
+            ),
+            Self::LeadWaitQuestionTooLong(len) => {
+                write!(f, "the question is {len} characters; keep it to {MAX_QUESTION}")
+            }
+            Self::QuestionNeedsALeadWait => write!(
+                f,
+                "`question` is a lead wait's ask; a dependency names its row in `on`, and a \
+                 resource states what it waits for in `detail`"
             ),
             Self::ArchiveUnreadable(reason) => write!(
                 f,
@@ -929,6 +956,7 @@ impl Workspace {
                     verification: true,
                     parked: false,
                     replan: false,
+                    question: None,
                     // A look carries a deadline too, and its default
                     // escalates: a look is never approved by a timer.
                     due: Some(default_user_deadline(at)),
@@ -1418,6 +1446,7 @@ impl Workspace {
                 verification: true,
                 parked: false,
                 replan: false,
+                question: None,
                 due: Some(default_user_deadline(at)),
                 acknowledged_at: None,
                 snoozed: None,
@@ -2149,7 +2178,30 @@ impl Workspace {
         detail: Option<String>,
         on: Option<&TaskId>,
     ) -> Result<Task, MoveError> {
-        self.wait_task_recording(project_name, id, slot, kind, detail, on, None, None, None)
+        self.wait_task_recording(project_name, id, slot, kind, detail, None, on, None, None, None)
+    }
+
+    /// The unversioned lead-wait door the tests drive: the question is the
+    /// ask, and the row is the caller's own.
+    #[cfg(test)]
+    pub(crate) fn wait_lead_task(
+        &self,
+        project_name: &str,
+        id: &TaskId,
+        slot: &SessionSlot,
+        question: Option<&str>,
+        expected: Option<u64>,
+    ) -> Result<Task, MoveError> {
+        self.wait_task_at_version(
+            project_name,
+            id,
+            slot,
+            WaitingKind::Lead,
+            None,
+            question.map(str::to_owned),
+            None,
+            expected,
+        )
     }
 
     /// `Workspace::wait_task` with the version the caller read.
@@ -2160,10 +2212,22 @@ impl Workspace {
         slot: &SessionSlot,
         kind: WaitingKind,
         detail: Option<String>,
+        question: Option<String>,
         on: Option<&TaskId>,
         expected: Option<u64>,
     ) -> Result<Task, MoveError> {
-        self.wait_task_recording(project_name, id, slot, kind, detail, on, None, None, expected)
+        self.wait_task_recording(
+            project_name,
+            id,
+            slot,
+            kind,
+            detail,
+            question,
+            on,
+            None,
+            None,
+            expected,
+        )
     }
 
     /// `Workspace::wait_request_task_at_version` for a decision, without a
@@ -2216,6 +2280,7 @@ impl Workspace {
             WaitingKind::User,
             detail,
             None,
+            None,
             Some(request),
             due,
             expected,
@@ -2229,11 +2294,34 @@ impl Workspace {
         slot: &SessionSlot,
         kind: WaitingKind,
         detail: Option<String>,
+        question: Option<String>,
         on: Option<&TaskId>,
         request: Option<Request>,
         due: Option<Deadline>,
         expected: Option<u64>,
     ) -> Result<Task, MoveError> {
+        // **A lead wait's ask is data.** The question is the whole wait:
+        // required, trimmed and bounded, and no other kind carries one.
+        let question = match kind {
+            WaitingKind::Lead => {
+                let Some(question) = question
+                    .map(|question| question.trim().to_owned())
+                    .filter(|question| !question.is_empty())
+                else {
+                    return Err(MoveError::LeadWaitNeedsQuestion);
+                };
+                if question.chars().count() > MAX_QUESTION {
+                    return Err(MoveError::LeadWaitQuestionTooLong(question.chars().count()));
+                }
+                Some(question)
+            }
+            _ => {
+                if question.is_some() {
+                    return Err(MoveError::QuestionNeedsALeadWait);
+                }
+                None
+            }
+        };
         let at = SystemTime::now();
         let outcome = self.with_tasks_mut(|tasks| {
             let index = find_task_index(tasks, project_name, id)?;
@@ -2268,6 +2356,7 @@ impl Workspace {
             let same = tasks[index].waiting_on.as_ref().filter(|wait| {
                 wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
+                    && wait.question.as_deref() == question.as_deref()
                     && wait.on.as_ref() == on.as_ref()
                     && !wait.verification
                     && request.as_ref().map(|r| (r.kind, r.question.as_str()))
@@ -2283,6 +2372,7 @@ impl Workspace {
                 // The same wait restated keeps its start and its origin: a
                 // re-plan park the owner re-states is still the chase's.
                 replan: same.is_some_and(|wait| wait.replan),
+                question,
                 // Every item carries a deadline: one the asker named, else
                 // the escalate default.
                 due: due.or_else(|| (kind == WaitingKind::User).then(|| default_user_deadline(at))),
@@ -2340,6 +2430,7 @@ impl Workspace {
                 verification: false,
                 parked: false,
                 replan: true,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -3030,6 +3121,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -3530,6 +3622,7 @@ mod tests {
                 verification: false,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -3626,6 +3719,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -3766,6 +3860,7 @@ mod tests {
                 verification: false,
                 parked: false,
                 replan: false,
+                question: None,
                 since: Some(SystemTime::now()),
                 due: None,
                 acknowledged_at: None,
@@ -5043,6 +5138,7 @@ mod tests {
                 verification: false,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -5086,6 +5182,7 @@ mod tests {
                 verification: true,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -5164,6 +5261,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -5177,11 +5275,107 @@ mod tests {
             "a question for the user",
             "the wait on the person a row can be parked on",
         );
+        assert_eq!(
+            wait_words(Some(&wait(Some(WaitingKind::Lead), None))),
+            "a question for the lead",
+            "the wait on the lead's answer names no row",
+        );
         assert_eq!(wait_words(Some(&wait(Some(WaitingKind::Resource), None))), "a resource");
         assert_eq!(
             wait_words(Some(&wait(Some(WaitingKind::Dependency), Some(TaskId::from("blocker"))))),
             "a dependency on blocker",
             "a dependency names its blocker",
+        );
+    }
+
+    /// A lead wait's ask is data, not prose: the question is required,
+    /// trimmed and bounded, and a question on any other kind is refused.
+    #[test]
+    fn a_lead_wait_carries_a_bounded_required_question() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-lead-wait");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let id = TaskId::from("t-1");
+
+        assert_eq!(
+            ws.wait_lead_task("proj", &id, &seat, None, None),
+            Err(MoveError::LeadWaitNeedsQuestion),
+            "a lead wait with no question is refused by name",
+        );
+        assert_eq!(
+            ws.wait_lead_task("proj", &id, &seat, Some("   "), None),
+            Err(MoveError::LeadWaitNeedsQuestion),
+            "blank words are no question",
+        );
+        let over = "q".repeat(MAX_QUESTION + 1);
+        assert_eq!(
+            ws.wait_lead_task("proj", &id, &seat, Some(&over), None),
+            Err(MoveError::LeadWaitQuestionTooLong(MAX_QUESTION + 1)),
+            "a question longer than a card can carry is refused with its length",
+        );
+
+        let waited = ws
+            .wait_lead_task("proj", &id, &seat, Some("  ship the additive shape?  "), None)
+            .expect("the owner may wait its own row");
+        let wait = waited.waiting_on.as_ref().expect("the wait it holds");
+        assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
+        assert_eq!(
+            wait.question.as_deref(),
+            Some("ship the additive shape?"),
+            "the question lands trimmed",
+        );
+        assert_eq!(wait.on, None, "a lead wait names no row");
+
+        let refused = ws
+            .wait_task_at_version(
+                "proj",
+                &id,
+                &seat,
+                WaitingKind::Resource,
+                None,
+                Some("only a lead wait asks this".to_owned()),
+                None,
+                None,
+            )
+            .expect_err("a question on another kind is refused");
+        assert_eq!(
+            refused,
+            MoveError::QuestionNeedsALeadWait,
+            "the refusal says which kind carries a question",
+        );
+    }
+
+    /// **A restated lead question is the same wait.** The question is part
+    /// of the identity, so the same sentence keeps the wait's start and a
+    /// different one is a new wait.
+    #[test]
+    fn a_restated_lead_question_keeps_the_waits_start() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-lead-restate");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let id = TaskId::from("t-1");
+
+        let first =
+            ws.wait_lead_task("proj", &id, &seat, Some("ship it?"), None).expect("a lead wait");
+        let started = first.waiting_on.as_ref().and_then(|wait| wait.since).expect("stamped");
+        let again =
+            ws.wait_lead_task("proj", &id, &seat, Some("ship it?"), None).expect("restated");
+        assert_eq!(
+            again.waiting_on.as_ref().and_then(|wait| wait.since),
+            Some(started),
+            "the same question keeps its start",
+        );
+        let other = ws
+            .wait_lead_task("proj", &id, &seat, Some("wait - rescope first?"), None)
+            .expect("a new wait");
+        assert_ne!(
+            other.waiting_on.as_ref().and_then(|wait| wait.since),
+            Some(started),
+            "a different question is a new wait",
         );
     }
 
@@ -5438,6 +5632,7 @@ mod tests {
                 verification: true,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -5714,6 +5909,7 @@ mod tests {
                 verification: false,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,

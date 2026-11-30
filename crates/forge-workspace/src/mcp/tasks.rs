@@ -744,6 +744,7 @@ fn waiting_kind_str(kind: WaitingKind) -> &'static str {
         WaitingKind::User => "user",
         WaitingKind::Dependency => "dependency",
         WaitingKind::Resource => "resource",
+        WaitingKind::Lead => "lead",
     }
 }
 
@@ -816,16 +817,21 @@ fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
     );
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
     if let Some(wait) = &row.task.waiting_on {
-        map.insert(
-            "waiting".to_owned(),
-            serde_json::json!({
-                "kind": wait.kind.map(waiting_kind_str),
-                "detail": wait.detail,
-                "on": wait.on.as_ref().map(TaskId::as_str),
-                "verification": wait.verification,
-                "parked": wait.parked,
-            }),
-        );
+        let mut waiting = serde_json::json!({
+            "kind": wait.kind.map(waiting_kind_str),
+            "detail": wait.detail,
+            "on": wait.on.as_ref().map(TaskId::as_str),
+            "verification": wait.verification,
+            "parked": wait.parked,
+        });
+        // A lead wait's ask is the wait itself, so it rides the row: absent
+        // for every other kind, which carry their words in `detail`.
+        if let Some(question) = &wait.question
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("question".to_owned(), serde_json::json!(question));
+        }
+        map.insert("waiting".to_owned(), waiting);
     }
     if let Some((done, total)) = row.rollup {
         map.insert("rollup".to_owned(), serde_json::json!(format!("{done}/{total}")));
@@ -861,15 +867,18 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
     }
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
     if let Some(wait) = &task.waiting_on {
-        map.insert(
-            "waiting".to_owned(),
-            serde_json::json!({
-                "kind": wait.kind.map(waiting_kind_str),
-                "on": wait.on.as_ref().map(TaskId::as_str),
-                "verification": wait.verification,
-                "parked": wait.parked,
-            }),
-        );
+        let mut waiting = serde_json::json!({
+            "kind": wait.kind.map(waiting_kind_str),
+            "on": wait.on.as_ref().map(TaskId::as_str),
+            "verification": wait.verification,
+            "parked": wait.parked,
+        });
+        if let Some(question) = &wait.question
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("question".to_owned(), serde_json::json!(question));
+        }
+        map.insert("waiting".to_owned(), waiting);
     }
     if let Some(evidence) = &task.evidence {
         map.insert("evidence".to_owned(), serde_json::json!(evidence_state(evidence)));
@@ -1268,7 +1277,8 @@ struct WaitArgs {
     /// exception or teaching. A look needs no `ask` (it is the gate's).
     #[serde(default)]
     ask: Option<forge_primitives::tasks::AskKind>,
-    /// The ask's question, one sentence: the card's headline.
+    /// The ask's question, one sentence: the card's headline for an ask on
+    /// the person, and the whole ask for a lead wait.
     #[serde(default)]
     question: Option<String>,
     /// A decision's enumerated options; empty for every other kind.
@@ -1315,7 +1325,9 @@ impl Tool for Wait {
          own review, or when the person should look at the work when they come back. Raise a \
          clarification for a fact only they have, an exception for a disposition on a fault, \
          and a teaching when a class keeps recurring and a lesson settles it. Do not use any of \
-         them to park work the decision model, your peers or the review can settle. A dependency wait is on the task it names, not on the user. A blocker parked on \
+         them to park work the decision model, your peers or the review can settle. A worker \
+         whose next step is blocked on its lead's answer parks the row with `kind: lead` and \
+         its `question` - the worker instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
          completion, not its dependency wait, so the row stays movable and deletable. Only the \
@@ -1339,10 +1351,10 @@ impl Tool for Wait {
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["user", "dependency", "resource"],
+                    "enum": ["user", "dependency", "resource", "lead"],
                     "description": "What it waits on: `user` is the person (an ask), \
                                     `dependency` another task, `resource` an account, CI or a \
-                                    machine.",
+                                    machine, and `lead` the project lead's answer.",
                 },
                 "detail": {
                     "type": "string",
@@ -1368,7 +1380,9 @@ impl Tool for Wait {
                 "question": {
                     "type": "string",
                     "description": "The ask's question, in one sentence. It becomes the card's \
-                                    headline, so state the ask rather than the background.",
+                                    headline for an ask on the person, so state the ask rather \
+                                    than the background. Required for `kind: lead`; refused for \
+                                    a dependency or resource.",
                 },
                 "options": {
                     "type": "array",
@@ -1419,9 +1433,23 @@ impl Tool for Wait {
             return tool_error("a dependency wait needs `on`, the task it waits on".to_owned());
         }
         let on = args.on.as_deref().map(TaskId::from);
+        // **A lead wait is answered, not timed or routed.** Its question is
+        // the ask; the timer fields only ride an ask on the person, so a
+        // lead wait naming one is refused rather than silently dropped.
+        if args.kind == WaitingKind::Lead
+            && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
+        {
+            return tool_error(
+                "a lead wait carries no `ask`, `due` or `default`: it is the lead's to answer, \
+                 not a timer's"
+                    .to_owned(),
+            );
+        }
+        let question = if args.kind == WaitingKind::Lead { args.question.clone() } else { None };
         // An ask on the person needs a kind; a decision without one is the
         // historical shape and reads as a decision.
         let ask = match (args.ask, args.question) {
+            _ if args.kind == WaitingKind::Lead => None,
             (None, None) => None,
             (kind, question) => Some(AskDraft {
                 kind: kind.unwrap_or_default(),
@@ -1437,6 +1465,7 @@ impl Tool for Wait {
             &TaskId::from(args.id.as_str()),
             args.kind,
             args.detail,
+            question,
             on.as_ref(),
             ask,
             args.version,
@@ -2838,6 +2867,7 @@ mod tests {
                 verification: true,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -2883,6 +2913,7 @@ mod tests {
                 verification: false,
                 parked: true,
                 replan: false,
+                question: None,
                 since: None,
                 due: None,
                 acknowledged_at: None,
@@ -3640,6 +3671,34 @@ mod tests {
         assert_eq!(calls[0].4, Some(TaskId::from("t-9")));
     }
 
+    /// The lead answers from the tool read: a lead wait's question rides
+    /// the row `tasks__get` and the list return, not only the store.
+    #[test]
+    fn a_lead_waits_question_crosses_in_the_tool_read() {
+        let row = board_row(Task {
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::Lead),
+                detail: None,
+                question: Some("ship the additive shape?".to_owned()),
+                on: None,
+                verification: false,
+                parked: false,
+                replan: false,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            }),
+            ..sample_task()
+        });
+        let detail = board_row_to_json(&row);
+        assert_eq!(detail["waiting"]["kind"], "lead", "{detail}");
+        assert_eq!(detail["waiting"]["question"], "ship the additive shape?", "{detail}");
+        let compact = board_row_compact(&row);
+        assert_eq!(compact["waiting"]["question"], "ship the additive shape?", "{compact}");
+    }
+
     #[tokio::test]
     async fn a_dependency_wait_without_on_is_refused() {
         let facade = Arc::new(MockTasksFacade::default());
@@ -3648,5 +3707,79 @@ mod tests {
             .await;
         assert!(out.is_error, "a dependency wait names its blocker");
         assert!(facade.waited.lock().is_empty(), "invalid input never reaches the facade");
+    }
+
+    /// The lead wait is stated where a worker reaches for the verb: the
+    /// kind, its required question, and the one-sentence rule.
+    #[test]
+    fn the_wait_description_states_the_lead_wait() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        for clause in [
+            "blocked on its lead's answer parks the row with `kind: lead`",
+            "the worker instructions carry the rest",
+        ] {
+            assert!(
+                wait.description().contains(clause),
+                "tasks__wait does not state the lead wait ({clause}): {}",
+                wait.description(),
+            );
+        }
+        let schema = wait.input_schema();
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            serde_json::json!(["user", "dependency", "resource", "lead"]),
+            "the schema names the lead kind",
+        );
+        let question = schema["properties"]["question"]["description"]
+            .as_str()
+            .expect("the question property carries a description");
+        for clause in ["Required for `kind: lead`", "refused for a dependency or resource"] {
+            assert!(
+                question.contains(clause),
+                "the question property does not state the lead rule ({clause}): {question}",
+            );
+        }
+    }
+
+    /// A lead wait threads its question to the facade as data, trimmed, and
+    /// builds no ask draft: the ask on the person has its own kind.
+    #[tokio::test]
+    async fn wait_threads_a_lead_question_to_the_facade() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out =
+            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
+                .call(input(serde_json::json!({
+                    "id": "t-1",
+                    "kind": "lead",
+                    "question": "ship it?",
+                    "version": 0,
+                })))
+                .await;
+        assert!(!out.is_error, "the lead wait is accepted: {out:?}");
+        let calls = facade.waited.lock();
+        assert_eq!(calls[0].2, WaitingKind::Lead);
+        assert_eq!(calls[0].3, None, "a lead wait carries no detail");
+        assert_eq!(calls[0].6.as_deref(), Some("ship it?"), "the question threads as data");
+        assert!(calls[0].5.is_none(), "a lead wait is not an ask draft");
+    }
+
+    /// A lead wait is the lead's to answer: the timer fields it never
+    /// carries are refused before anything reaches the facade.
+    #[tokio::test]
+    async fn a_lead_wait_refuses_the_timer_fields() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out =
+            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
+                .call(input(serde_json::json!({
+                    "id": "t-1",
+                    "kind": "lead",
+                    "question": "ship it?",
+                    "due": "30m",
+                    "default": "escalate",
+                    "version": 0,
+                })))
+                .await;
+        assert!(out.is_error, "a lead wait carries no timer");
+        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
     }
 }

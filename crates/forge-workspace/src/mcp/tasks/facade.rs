@@ -440,6 +440,7 @@ pub(crate) trait TasksFacade: Send + Sync {
         id: &TaskId,
         kind: WaitingKind,
         detail: Option<String>,
+        question: Option<String>,
         on: Option<&TaskId>,
         ask: Option<AskDraft>,
         version: u64,
@@ -617,6 +618,7 @@ impl TasksFacade for ProdTasksFacade {
                     verification: true,
                     parked: false,
                     replan: false,
+                    question: None,
                     due: Some(crate::tasks::default_user_deadline(now)),
                     acknowledged_at: None,
                     snoozed: None,
@@ -874,6 +876,7 @@ impl TasksFacade for ProdTasksFacade {
         id: &TaskId,
         kind: WaitingKind,
         detail: Option<String>,
+        question: Option<String>,
         on: Option<&TaskId>,
         ask: Option<AskDraft>,
         version: u64,
@@ -881,7 +884,6 @@ impl TasksFacade for ProdTasksFacade {
         // **The request rides every bulk row it is on**, so its record is
         // bounded where it enters: a question one sentence, its options a
         // few short phrases, its class a slug.
-        const MAX_QUESTION: usize = 280;
         const MAX_OPTION: usize = 120;
         const MAX_OPTIONS: usize = 8;
         const MAX_CLASS: usize = 64;
@@ -892,6 +894,30 @@ impl TasksFacade for ProdTasksFacade {
         // that is there.
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
+        }
+        // **A lead wait is a worker's block on its lead.** The lead cannot
+        // park a row on itself, and the kind names no row and carries no
+        // timer: it is answered, not waited out.
+        if kind == WaitingKind::Lead {
+            if caller.label() == crate::LEAD_LABEL {
+                return Err(TasksError::Refused(
+                    "a lead cannot wait on itself; a worker's block goes to its lead, and a \
+                     block on the person is a user wait"
+                        .to_owned(),
+                ));
+            }
+            if on.is_some() {
+                return Err(TasksError::Refused(
+                    "a lead wait names no row: the project has one lead".to_owned(),
+                ));
+            }
+            if ask.is_some() {
+                return Err(TasksError::Refused(
+                    "a lead wait carries no `ask`, `due` or `default`: it is the lead's to \
+                     answer, not a timer's"
+                        .to_owned(),
+                ));
+            }
         }
         // **An ask on the person is the lead's to raise.** The
         // instructions and the wait description both say so; a worker's
@@ -910,10 +936,11 @@ impl TasksFacade for ProdTasksFacade {
                     "an ask needs `question`: the ask in one sentence".to_owned(),
                 ));
             }
-            if question.chars().count() > MAX_QUESTION {
+            if question.chars().count() > crate::tasks::MAX_QUESTION {
                 return Err(TasksError::Refused(format!(
-                    "the question is {} characters; keep it to {MAX_QUESTION}",
+                    "the question is {} characters; keep it to {}",
                     question.chars().count(),
+                    crate::tasks::MAX_QUESTION,
                 )));
             }
             match draft.kind {
@@ -1026,7 +1053,16 @@ impl TasksFacade for ProdTasksFacade {
                 Some(version),
             )
         } else {
-            ws.wait_task_at_version(&cx.project_name, id, caller, kind, detail, on, Some(version))
+            ws.wait_task_at_version(
+                &cx.project_name,
+                id,
+                caller,
+                kind,
+                detail,
+                question,
+                on,
+                Some(version),
+            )
         };
         match waited {
             Ok(task) => Ok(task),
@@ -1235,10 +1271,18 @@ type AnswerCall =
     (SessionSlot, TaskId, Option<String>, Option<String>, Option<String>, Option<String>);
 
 /// One `tasks__wait` call: the caller, the row, the wait kind, the detail,
-/// the row waited on, and the ask draft when the wait is on the person.
+/// the row waited on, the ask draft when the wait is on the person, and a
+/// lead wait's question.
 #[cfg(test)]
-type WaitCall =
-    (SessionSlot, TaskId, WaitingKind, Option<String>, Option<TaskId>, Option<AskDraft>);
+type WaitCall = (
+    SessionSlot,
+    TaskId,
+    WaitingKind,
+    Option<String>,
+    Option<TaskId>,
+    Option<AskDraft>,
+    Option<String>,
+);
 
 /// Records calls + returns preloaded results so the tool tests can assert
 /// the tool correctly parses args, resolves the caller, and surfaces
@@ -1329,11 +1373,20 @@ impl TasksFacade for MockTasksFacade {
         id: &TaskId,
         kind: WaitingKind,
         detail: Option<String>,
+        question: Option<String>,
         on: Option<&TaskId>,
         ask: Option<AskDraft>,
         _version: u64,
     ) -> Result<Task, TasksError> {
-        self.waited.lock().push((caller.clone(), id.clone(), kind, detail, on.cloned(), ask));
+        self.waited.lock().push((
+            caller.clone(),
+            id.clone(),
+            kind,
+            detail,
+            on.cloned(),
+            ask,
+            question,
+        ));
         self.wait_result.lock().clone().unwrap_or_else(|| Ok(mock_task(caller)))
     }
 
@@ -1667,6 +1720,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
+                None,
                 Some(decision_ask("Which way?", &["this", "that"])),
                 row.version,
             )
@@ -1675,6 +1729,85 @@ mod prod_facade_tests {
             matches!(&refused, TasksError::Refused(said) if said.contains("only the project lead")),
             "the wait door says whose it is: {refused:?}",
         );
+    }
+
+    /// **A lead wait is a worker's block on its lead.** The lead cannot park
+    /// a row on itself, and the kind names no row and carries no timer.
+    #[test]
+    fn a_lead_wait_is_the_workers_and_carries_no_row_or_timer() {
+        let (_ws, facade, lead, worker) = fixture();
+
+        let own = facade.create_task(&lead, draft("the lead's own", None, None)).expect("create");
+        let refused = facade
+            .wait_task(
+                &lead,
+                &own.id,
+                WaitingKind::Lead,
+                None,
+                Some("should I?".to_owned()),
+                None,
+                None,
+                own.version,
+            )
+            .expect_err("a lead does not wait on itself");
+        assert!(
+            matches!(&refused, TasksError::Refused(said) if said.contains("a lead cannot wait on itself")),
+            "the refusal says whose block a lead wait is: {refused:?}",
+        );
+
+        let row = facade
+            .create_task(&lead, draft("the worker's", Some("reviewer"), None))
+            .expect("create");
+        let version = row.version;
+        let refused = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Lead,
+                None,
+                Some("should I?".to_owned()),
+                Some(&own.id),
+                None,
+                version,
+            )
+            .expect_err("a lead wait names no row");
+        assert!(
+            matches!(&refused, TasksError::Refused(said) if said.contains("a lead wait names no row")),
+            "the refusal says the kind names nothing: {refused:?}",
+        );
+
+        let refused = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Lead,
+                None,
+                Some("should I?".to_owned()),
+                None,
+                Some(decision_ask("should I?", &["yes"])),
+                version,
+            )
+            .expect_err("a lead wait carries no timer");
+        assert!(
+            matches!(&refused, TasksError::Refused(said) if said.contains("not a timer's")),
+            "the refusal separates the lead from a deadline: {refused:?}",
+        );
+
+        let waited = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Lead,
+                None,
+                Some("ship it?".to_owned()),
+                None,
+                None,
+                version,
+            )
+            .expect("a worker parks its block on the lead");
+        let wait = waited.waiting_on.as_ref().expect("the wait");
+        assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
+        assert_eq!(wait.question.as_deref(), Some("ship it?"), "and the ask rides as data");
     }
 
     /// The lead's verification is the lead's to write, not only to move a
@@ -2030,6 +2163,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
+                None,
                 Some(decision_ask(&long_question, &["this"])),
                 version,
             )
@@ -2044,6 +2178,7 @@ mod prod_facade_tests {
                 &lead,
                 &row.id,
                 WaitingKind::User,
+                None,
                 None,
                 None,
                 Some(decision_ask("Which way?", &[long_option.as_str()])),
@@ -2061,6 +2196,7 @@ mod prod_facade_tests {
                 WaitingKind::User,
                 None,
                 None,
+                None,
                 Some(decision_ask("  ", &["this"])),
                 version,
             )
@@ -2073,6 +2209,7 @@ mod prod_facade_tests {
                 &lead,
                 &row.id,
                 WaitingKind::User,
+                None,
                 None,
                 None,
                 Some(decision_ask("Which way?", &[])),
@@ -2264,7 +2401,16 @@ mod prod_facade_tests {
         ws.tasks_load_failed.store(true, std::sync::atomic::Ordering::Relaxed);
 
         assert_eq!(
-            facade.wait_task(&lead, &row.id, WaitingKind::Resource, None, None, None, row.version,),
+            facade.wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::Resource,
+                None,
+                None,
+                None,
+                None,
+                row.version,
+            ),
             Err(TasksError::Unavailable),
             "an unreadable board is not a row to wait on",
         );
@@ -2494,6 +2640,7 @@ mod prod_facade_tests {
                 None,
                 None,
                 None,
+                None,
                 0,
             ),
             Err(foreign()),
@@ -2504,6 +2651,7 @@ mod prod_facade_tests {
                 &lead,
                 &own.id,
                 WaitingKind::Dependency,
+                None,
                 None,
                 Some(&TaskId::from("other-1")),
                 None,
@@ -2530,6 +2678,7 @@ mod prod_facade_tests {
                 None,
                 None,
                 None,
+                None,
                 0,
             ),
             Err(TasksError::NoSuchTask { id: "nope".to_owned() }),
@@ -2540,6 +2689,7 @@ mod prod_facade_tests {
                 &lead,
                 &own.id,
                 WaitingKind::Dependency,
+                None,
                 None,
                 Some(&TaskId::from("nope")),
                 None,
@@ -2573,6 +2723,7 @@ mod prod_facade_tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,

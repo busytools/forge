@@ -6382,6 +6382,7 @@ provider = "anthropic"
                     verification: false,
                     parked: false,
                     replan: false,
+                    question: None,
                     since: Some(
                         std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5),
                     ),
