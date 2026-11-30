@@ -2,10 +2,11 @@
 //! one held for the reader's approval.
 //!
 //! The facade owns no session state: the process-wide `VaultSession` does.
-//! It parks a `VaultDraft` in the family's registry, awaits one answer, and
-//! only then unlocks (when the card asked for the master password) and runs
-//! the operation. The card draws only what the draft carries; no secret
-//! value is put on it.
+//! It parks a `VaultDraft` in the family's registry and awaits its answer -
+//! for a call parked against a locked session that is the unlock card and
+//! then the operation's own card - and only then unlocks (when the card
+//! asked for the master password) and runs the operation. The card draws
+//! only what the draft carries; no secret value is put on it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
