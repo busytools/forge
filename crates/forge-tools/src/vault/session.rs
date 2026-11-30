@@ -522,8 +522,10 @@ impl VaultSession {
         // **A plaintext written for an approved read does not survive the
         // session it was approved under.**
         self.reveal.clear();
-        self.audit_event("lock", serde_json::json!({ "reason": reason }));
+        // **A lock is recorded when it locked something**: a press on an
+        // already-locked session changed nothing.
         if was_unlocked {
+            self.audit_event("lock", serde_json::json!({ "reason": reason }));
             let _ = self.emit.emit(VaultUpdate::LockChanged { locked: true });
         }
     }
@@ -939,7 +941,7 @@ impl VaultSession {
 
 /// The failure's class, for an audit line: never its message, which can
 /// carry a server body or a signed URL.
-fn reason_class(error: &VaultError) -> &'static str {
+pub(crate) fn reason_class(error: &VaultError) -> &'static str {
     match error {
         VaultError::Http(_) => "http",
         VaultError::MissingKey(_) => "missing_key",
@@ -1545,6 +1547,18 @@ mod tests {
         assert_eq!(line["door"], "released");
         assert_eq!(line["outcome"], "ok");
         assert!(line.get("reason").is_none(), "a success names no reason");
+    }
+
+    /// A lock of an already-locked session records nothing: nothing locked.
+    #[test]
+    fn a_lock_of_a_locked_session_is_not_audited() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = test_session(&config(), Some(dir.path()), "store").expect("a session");
+
+        session.lock();
+
+        let events = audit_events(&dir);
+        assert!(!events.iter().any(|line| line["event"] == "lock"), "{events:?}");
     }
 
     /// **A lock records the door that closed it**: the person's own press or

@@ -25,6 +25,7 @@ use crate::vault::ask::VaultAsks;
 use crate::vault::crypto::Unlocked;
 use crate::vault::models::{Profile, SyncData};
 use crate::vault::session::VaultSession;
+use crate::vault::session::reason_class;
 
 /// The server's attachment ceiling, mirrored so forge refuses before a read
 /// or write buffers more than the vault accepts.
@@ -539,7 +540,7 @@ impl ProdVaultFacade {
                     draft.item_name.as_deref(),
                     field_label.as_deref(),
                     "approve",
-                    &format!("failed: {error}"),
+                    &format!("failed: {}", reason_class(&error)),
                 );
                 guard.armed = false;
                 self.asks.settle(id, caller, VaultAskEnding::Approved);
@@ -688,7 +689,7 @@ impl ProdVaultFacade {
                 draft.item_name.as_deref(),
                 field_label.as_deref(),
                 "approve",
-                &format!("failed: {error}"),
+                &format!("failed: {}", reason_class(&error)),
             );
             VaultToolError::Vault(error)
         })?;
@@ -777,6 +778,15 @@ enum Refill<'a> {
     Folder { id: &'a str },
 }
 
+/// The audit's failure words: a class for a connector failure, whose Display
+/// can carry a server body or a signed URL, and the fixed message otherwise.
+fn audit_outcome(error: &VaultToolError) -> String {
+    match error {
+        VaultToolError::Vault(error) => format!("failed: {}", reason_class(error)),
+        other => format!("failed: {other}"),
+    }
+}
+
 /// Wipe every secret an answer carries, whichever door it used.
 fn wipe_answer(answer: &mut VaultAskAnswer) {
     if let Some(mut password) = answer.master_password.take() {
@@ -840,7 +850,7 @@ impl Approved {
         }
         let outcome = match &result {
             Ok(_) => "ok".to_owned(),
-            Err(error) => format!("failed: {error}"),
+            Err(error) => audit_outcome(error),
         };
         self.session.audit(
             &self.caller,
@@ -3769,6 +3779,46 @@ mod tests {
             audit.contains("\"field\":\"password\""),
             "the get's reveal field reaches the audit through the gate",
         );
+    }
+
+    /// **An audit outcome names the failure's class, never its body.** A
+    /// server's words can carry a signed URL or a secret.
+    #[test]
+    fn an_audit_outcome_names_the_class_not_the_body() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (host, _rx) = test_host(dir.path());
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("a session"));
+        let approved = Approved {
+            asks: Arc::clone(&host.asks),
+            session,
+            keys: Arc::new(Unlocked {
+                user_key: crate::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            }),
+            caller: SessionSlot::lead("Default", "forge"),
+            tool: VaultTool::Get,
+            item_id: None,
+            item_name: None,
+            field: None,
+        };
+
+        let _ = approved.done::<()>(Err(VaultToolError::Vault(VaultError::Api {
+            status: 500,
+            body: "the body with a signed token".to_owned(),
+        })));
+
+        let audit = audit_text(&dir);
+        assert!(audit.contains("\"result\":\"failed: api\""), "{audit}");
+        assert!(!audit.contains("the body with a signed token"), "{audit}");
     }
 
     /// The line an approval leaves records the operation's own outcome, not
@@ -8188,8 +8238,8 @@ mod tests {
         let restamped = restamped.expect("the other card is restamped");
         assert!(restamped.needs_unlock, "the other card asks for the password again");
         assert!(
-            audit_text(&dir).contains("failed: vault request failed: crypto error: keys rotated"),
-            "{}",
+            audit_text(&dir).contains("\"result\":\"failed: crypto\""),
+            "the outcome names the class, never the chain: {}",
             audit_text(&dir),
         );
     }
