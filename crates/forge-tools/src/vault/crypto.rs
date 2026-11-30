@@ -108,6 +108,17 @@ impl Unlocked {
         Ok((wrapped, encrypted_name, blob))
     }
 
+    /// Unwrap one attachment's key with the item key, without decrypting the
+    /// blob: the streamed decrypt feeds the key to [`AttachmentDecryptor`].
+    pub fn open_attachment_key(
+        &self,
+        cipher: &serde_json::Value,
+        wrapped_key: &str,
+    ) -> Result<SymmetricCryptoKey, VaultError> {
+        let item_key = cipher_key(cipher, self.base_key(cipher)?)?;
+        unwrap_attachment_key(wrapped_key, &item_key, self.private_key.as_ref())
+    }
+
     /// Open one downloaded attachment: unwrap its key with the item key and
     /// decrypt the `0x02` blob.
     pub fn open_attachment(
@@ -645,6 +656,131 @@ pub fn sha256_hex(data: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(data))
 }
 
+/// The attachment format's fixed header: the `0x02` discriminator, the
+/// 16-byte IV and the 32-byte MAC.
+pub const ATTACHMENT_HEADER: usize = 49;
+
+/// A streamed decrypt of the attachment format: `0x02 | IV | MAC |
+/// ciphertext`, AES-256-CBC with HMAC-SHA256 over the IV and the ciphertext.
+///
+/// **The MAC is verified at the end, before the caller commits the file.**
+/// The plaintext written to the temp file is unauthenticated until `finish`
+/// answers; a caller that gets a refusal deletes it. Peak memory is one
+/// chunk: the ciphertext is fed in, blocks are decrypted in place, and only
+/// the last plaintext block is held back for the padding.
+pub struct AttachmentDecryptor {
+    cipher: cbc::Decryptor<aes::Aes256>,
+    mac: hmac::Hmac<Sha256>,
+    expected_mac: [u8; 32],
+    /// Ciphertext bytes that do not yet make a full block.
+    partial: Vec<u8>,
+    /// The newest plaintext block, held for the final unpadding.
+    held: Option<[u8; 16]>,
+    hasher: Sha256,
+}
+
+impl AttachmentDecryptor {
+    /// Build the decryptor from the blob's first [`ATTACHMENT_HEADER`] bytes
+    /// and the 64-byte attachment key (`enc || mac`, as the wrapped key
+    /// unwraps to).
+    pub fn new(header: &[u8], key: &[u8]) -> Result<Self> {
+        use aes::cipher::KeyIvInit;
+        if key.len() != 64 {
+            bail!(
+                "the attachment key is not an AES-256-CBC-HMAC key ({} bytes, expected 64)",
+                key.len()
+            );
+        }
+        if header.len() != ATTACHMENT_HEADER || header[0] != 0x02 {
+            bail!("the attachment blob does not carry the 0x02 header");
+        }
+        let iv: [u8; 16] = header[1..17].try_into().map_err(|_| anyhow!("bad IV length"))?;
+        let expected_mac: [u8; 32] =
+            header[17..49].try_into().map_err(|_| anyhow!("bad MAC length"))?;
+        let (enc_key, mac_key) = key.split_at(32);
+        let enc_key: &[u8; 32] =
+            enc_key.try_into().map_err(|_| anyhow!("bad encryption key length"))?;
+        let cipher = cbc::Decryptor::<aes::Aes256>::new(enc_key.into(), (&iv).into());
+        let mut mac = hmac::Hmac::<Sha256>::new_from_slice(mac_key)
+            .map_err(|error| anyhow!("HMAC init: {error}"))?;
+        mac.update(&iv);
+        Ok(Self {
+            cipher,
+            mac,
+            expected_mac,
+            partial: Vec::new(),
+            held: None,
+            hasher: Sha256::new(),
+        })
+    }
+
+    /// Decrypt one chunk of ciphertext, answering the plaintext that is safe
+    /// to write now: every block but the last, which is held for the final
+    /// unpadding.
+    pub fn push(&mut self, data: &[u8]) -> Vec<u8> {
+        use aes::cipher::{Block, BlockModeDecrypt};
+        type Cbc = cbc::Decryptor<aes::Aes256>;
+
+        self.mac.update(data);
+        let mut buffer = std::mem::take(&mut self.partial);
+        buffer.extend_from_slice(data);
+        let full = buffer.len() / 16 * 16;
+        if full == 0 {
+            self.partial = buffer;
+            return Vec::new();
+        }
+        let mut blocks: Vec<Block<Cbc>> = buffer[..full]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|chunk| Block::<Cbc>::from(*chunk))
+            .collect();
+        self.cipher.decrypt_blocks(&mut blocks);
+        let mut out = Vec::with_capacity(full);
+        for block in blocks {
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&block);
+            if let Some(previous) = self.held.replace(bytes) {
+                self.hasher.update(previous);
+                out.extend_from_slice(&previous);
+            }
+        }
+        self.partial = buffer[full..].to_vec();
+        out
+    }
+
+    /// Verify the MAC, unpad the last block, and answer it with the
+    /// plaintext's SHA-256. **The MAC is checked first**, so a tampered
+    /// stream never answers a tail.
+    pub fn finish(mut self) -> Result<(Vec<u8>, String)> {
+        if !self.partial.is_empty() {
+            bail!(
+                "the attachment blob ends mid-block ({} bytes over a 16-byte block)",
+                self.partial.len()
+            );
+        }
+        let Some(last) = self.held.take() else {
+            bail!("the attachment blob carries no ciphertext");
+        };
+        self.mac
+            .verify_slice(&self.expected_mac)
+            .map_err(|_| anyhow!("the attachment MAC did not verify"))?;
+        let unpadded = unpad_pkcs7(&last)?;
+        self.hasher.update(unpadded);
+        let hash = data_encoding::HEXLOWER.encode(&self.hasher.finalize());
+        Ok((unpadded.to_vec(), hash))
+    }
+}
+
+/// Strip PKCS#7 padding from the final block.
+fn unpad_pkcs7(block: &[u8; 16]) -> Result<&[u8]> {
+    let pad = usize::from(block[15]);
+    if pad == 0 || pad > 16 || block[16 - pad..].iter().any(|byte| usize::from(*byte) != pad) {
+        bail!("the attachment padding is invalid");
+    }
+    Ok(&block[..16 - pad])
+}
+
 /// A fresh symmetric key for one attachment, in the algorithm the live
 /// server stores its blobs with.
 pub fn make_symmetric_key() -> SymmetricCryptoKey {
@@ -997,6 +1133,61 @@ mod tests {
         assert_eq!(live_shape.len(), 97);
         assert_eq!(live_shape[0], 0x02);
         assert_eq!(decrypt_attachment_blob(&live_shape, &key).unwrap(), vec![b'x'; 47]);
+    }
+
+    /// **A streamed decrypt is chunk-boundary proof.** The wire is fed in
+    /// 5-byte pieces - so the 49-byte header and every 16-byte block land
+    /// across a chunk - and the plaintext and its hash come back whole.
+    #[test]
+    fn a_streamed_attachment_decrypts_across_chunk_boundaries() {
+        let key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
+        let plain: Vec<u8> = (0..1000u32).map(|at| (at % 251) as u8).collect();
+        let wire = encrypt_attachment_blob(&plain, &key).expect("encrypt");
+        let encoded = key.to_encoded().to_vec();
+
+        let mut decryptor = AttachmentDecryptor::new(&wire[..49], &encoded).expect("a decryptor");
+        let mut out = Vec::new();
+        for chunk in wire[49..].chunks(5) {
+            out.extend_from_slice(&decryptor.push(chunk));
+        }
+        let (tail, hash) = decryptor.finish().expect("the MAC verifies");
+        out.extend_from_slice(&tail);
+
+        assert_eq!(out, plain);
+        assert_eq!(hash, sha256_hex(&plain));
+    }
+
+    /// A tampered ciphertext fails the MAC at the end, and a truncated one is
+    /// refused as a partial block: neither may be written as plaintext.
+    #[test]
+    fn a_streamed_attachment_refuses_tampering_and_truncation() {
+        let key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
+        let encoded = key.to_encoded().to_vec();
+        let wire = encrypt_attachment_blob(b"authenticate me", &key).expect("encrypt");
+
+        let mut tampered = wire.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        let mut decryptor = AttachmentDecryptor::new(&tampered[..49], &encoded).expect("decryptor");
+        let _ = decryptor.push(&tampered[49..]);
+        let refused = decryptor.finish().expect_err("a tampered blob is refused");
+        assert!(refused.to_string().contains("MAC"), "{refused}");
+
+        let truncated = &wire[..wire.len() - 1];
+        let mut decryptor =
+            AttachmentDecryptor::new(&truncated[..49], &encoded).expect("decryptor");
+        let _ = decryptor.push(&truncated[49..]);
+        let refused = decryptor.finish().expect_err("a truncated blob is refused");
+        assert!(refused.to_string().contains("block"), "{refused}");
+    }
+
+    /// A key that is not an AES-256-CBC-HMAC key cannot open the format.
+    #[test]
+    fn a_streamed_attachment_refuses_a_foreign_key() {
+        let refused = AttachmentDecryptor::new(&[0u8; 49], &[0u8; 32])
+            .err()
+            .expect("a 32-byte key is not an attachment key");
+        assert!(refused.to_string().contains("key"), "{refused}");
     }
 
     #[test]

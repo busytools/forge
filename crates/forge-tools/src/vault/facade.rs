@@ -1326,29 +1326,46 @@ impl VaultFacade for ProdVaultFacade {
             let wrapped = meta.key.clone().ok_or_else(|| {
                 VaultToolError::Message("the vault did not return the attachment key".to_owned())
             })?;
-            let blob = approved.session.download_attachment(&url, MAX_ATTACHMENT_BYTES).await?;
-            let plain = approved.keys.open_attachment(&cipher, &wrapped, &blob)?;
-            let size = plain.len();
-            let sha256 = crate::vault::crypto::sha256_hex(&plain);
+            // **The key is unwrapped, never the blob decrypted whole**: the
+            // ciphertext streams through the decryptor into a temp file in
+            // the destination directory, the MAC is verified at the end, and
+            // only then is the file renamed into place.
+            let key = approved.keys.open_attachment_key(&cipher, &wrapped)?;
+            let key_bytes = key.to_encoded().to_vec();
+            let stream =
+                approved.session.download_attachment_stream(&url, MAX_ATTACHMENT_BYTES).await?;
             // The parent can be swapped at any point up to the write - the
             // gate wait, the metadata read, the download - so the path is
             // resolved and containment-checked inside the blocking closure
-            // that does the write, never before it.
+            // that creates the temp file, never before it.
             let write_host = Arc::clone(&host);
             let write_caller = caller.clone();
             let expected = path.clone();
             let destination = destination.to_owned();
-            tokio::task::spawn_blocking(move || {
+            let (temp, file) = tokio::task::spawn_blocking(move || {
                 let write_path = recheck_destination(
                     write_host.as_ref(),
                     &write_caller,
                     &destination,
                     &expected,
                 )?;
-                write_private(&write_path, &plain)
+                create_private_temp(&write_path)
             })
             .await
             .map_err(|error| VaultToolError::Io(format!("the attachment write: {error}")))??;
+            let file = tokio::fs::File::from_std(file);
+            let written = write_attachment_stream(stream, file, &key_bytes).await;
+            let (size, sha256) = match written {
+                Ok(done) => done,
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = tokio::fs::rename(&temp, &path).await {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(VaultToolError::Io(format!("the attachment rename: {error}")));
+            }
             Ok(json!({
                 "path": path.display().to_string(),
                 "size": size,
@@ -2799,6 +2816,85 @@ fn read_attachment(path: &Path, cap: u64) -> Result<Vec<u8>, VaultToolError> {
         )));
     }
     Ok(data)
+}
+
+/// Create a private temp file beside `final_path` for a streamed decrypt.
+/// The parent's descriptor is verified the way the final write's is, so a
+/// swapped parent cannot redirect it; the name carries a fresh UUID so only
+/// this call can own the file.
+fn create_private_temp(final_path: &Path) -> Result<(PathBuf, std::fs::File), VaultToolError> {
+    use rustix::fs::{Mode, OFlags};
+
+    let parent = final_path
+        .parent()
+        .ok_or_else(|| VaultToolError::Message("the destination has no parent".to_owned()))?;
+    let name = final_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| VaultToolError::Message("the destination has no file name".to_owned()))?;
+    let expected = std::fs::canonicalize(parent)?;
+    let dir = rustix::fs::open(&expected, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(errno_io)?;
+    let dir = std::fs::File::from(dir);
+    verify_dir_path(&dir, &expected)?;
+    let temp_name = format!(".{name}.forge-{}.tmp", uuid::Uuid::new_v4().simple());
+    let file = rustix::fs::openat(
+        &dir,
+        temp_name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    )
+    .map_err(errno_io)?;
+    Ok((expected.join(temp_name), std::fs::File::from(file)))
+}
+
+/// Stream one attachment's ciphertext through the decryptor into `file`,
+/// answering the plaintext's size and hash. Nothing is committed here: the
+/// caller renames on success and deletes the temp on failure.
+async fn write_attachment_stream<S>(
+    mut stream: S,
+    mut file: tokio::fs::File,
+    key: &[u8],
+) -> Result<(u64, String), VaultToolError>
+where
+    S: futures::Stream<Item = Result<Vec<u8>, VaultError>> + Unpin,
+{
+    use crate::vault::crypto::{ATTACHMENT_HEADER, AttachmentDecryptor};
+    use futures::StreamExt as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut header = Vec::with_capacity(ATTACHMENT_HEADER);
+    let mut pending = None;
+    while header.len() < ATTACHMENT_HEADER {
+        let Some(chunk) = stream.next().await else {
+            return Err(VaultToolError::Message(
+                "the attachment ended before its header".to_owned(),
+            ));
+        };
+        let chunk = chunk?;
+        let take = (ATTACHMENT_HEADER - header.len()).min(chunk.len());
+        header.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            pending = Some(chunk[take..].to_vec());
+        }
+    }
+    let mut decryptor = AttachmentDecryptor::new(&header, key)?;
+    let mut size = 0u64;
+    if let Some(rest) = pending {
+        let plain = decryptor.push(&rest);
+        size += plain.len() as u64;
+        file.write_all(&plain).await?;
+    }
+    while let Some(chunk) = stream.next().await {
+        let plain = decryptor.push(&chunk?);
+        size += plain.len() as u64;
+        file.write_all(&plain).await?;
+    }
+    let (tail, sha256) = decryptor.finish()?;
+    size += tail.len() as u64;
+    file.write_all(&tail).await?;
+    file.flush().await?;
+    Ok((size, sha256))
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultToolError> {
@@ -5913,6 +6009,85 @@ mod tests {
         let result = call.await.expect("the call finishes");
         assert!(result.is_err(), "the swapped destination is refused: {result:?}");
         assert!(!outside.path().join("out.bin").exists(), "nothing was written outside");
+    }
+
+    /// **The attachment streams through the decryptor into a private temp
+    /// file and is renamed into place**: the answer names the path, the
+    /// plaintext's size and hash, and no temp survives the call.
+    #[tokio::test]
+    async fn an_attachment_streams_to_a_private_file() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use std::os::unix::fs::PermissionsExt;
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the download");
+
+        assert_eq!(result["size"], plain.len() as u64);
+        assert_eq!(result["sha256"], sha256_hex(&plain));
+        let path = result["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), plain);
+        let mode = std::fs::metadata(path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the attachment is private");
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("the cwd")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp file survives: {leftovers:?}");
     }
 
     /// The key comparison locks the session when the account's wrapped user

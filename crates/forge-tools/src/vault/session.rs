@@ -829,16 +829,19 @@ impl VaultSession {
         }
     }
 
-    pub(crate) async fn download_attachment(
+    /// One attachment's body as the chunks the server sends: a 401 refreshes
+    /// and retries before the body starts.
+    pub(crate) async fn download_attachment_stream(
         &self,
         url: &str,
         max_bytes: u64,
-    ) -> Result<Vec<u8>, VaultError> {
+    ) -> Result<impl futures::Stream<Item = Result<Vec<u8>, VaultError>> + Send + use<>, VaultError>
+    {
         let token = self.access_token()?;
-        match self.client.download_attachment(&token, url, max_bytes).await {
+        match self.client.download_attachment_stream(&token, url, max_bytes).await {
             Err(VaultError::Unauthorized) => {
                 let token = self.refresh(&token).await?;
-                match self.client.download_attachment(&token, url, max_bytes).await {
+                match self.client.download_attachment_stream(&token, url, max_bytes).await {
                     Err(VaultError::Unauthorized) => {
                         self.lock_with("failure");
                         Err(VaultError::Locked)
