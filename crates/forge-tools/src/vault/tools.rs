@@ -41,13 +41,14 @@ impl VaultTools {
                 "Search the vault by item name, username or URI, case-insensitively. Returns \
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
                  updated_at}]}. The `collection` field is always null: this family does not \
-                 read collections. Passwords, notes, TOTP seeds and card numbers are never \
-                 decrypted by a search. The call is held for the reader's approval, and the \
-                 card shows the query and the hit count."
+                 read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
+                 never decrypted by a search. The call is held for the reader's approval, and \
+                 the card shows the query and the hit count."
             }
             VaultTool::Get => {
                 "Read one vault item. By default returns metadata only: id, name, type, \
-                 username, uris, folder_id, card brand, attachments and dates. Pass `fields` to \
+                 username, uris, folder_id, collection_ids, favorite, card brand, custom-field \
+                 names (never values), attachments and dates. Pass `fields` to \
                  write one or more selected values to private temp files and answer their \
                  paths: password, notes, custom:<name>, card.cardholder, card.number, \
                  card.expiry (JSON: expMonth and expYear) and card.code, plus totp (the \
@@ -118,8 +119,9 @@ impl VaultTools {
                 "Upload one file from `path`, which must resolve inside this session's working \
                  directory. Pass `replace_attachment_id` to replace an existing attachment as \
                  one held intent naming both files; the delete is never a separate tool. \
-                 Returns {id, name, size, sha256}. The card names the file, its size and \
-                 whether it replaces an attachment."
+                 Returns {id, name, size, sha256, replaced}; `replaced` is the removed \
+                 attachment's id, null when none was replaced. The card names the file, its \
+                 size and whether it replaces an attachment."
             }
             VaultTool::FolderList => {
                 "List the vault's folders as {folders: [{id, name}]}. The call is held."
@@ -128,7 +130,8 @@ impl VaultTools {
                 "Create a folder. The call is held; the card names the folder."
             }
             VaultTool::FolderUpdate => {
-                "Rename a folder. The call is held; the card names the folder and the new name."
+                "Rename a folder. The call is held; the card names the folder by its id and \
+                 the new name."
             }
             VaultTool::FolderDelete => {
                 "Delete a folder permanently. Its items are not deleted; they move to No \

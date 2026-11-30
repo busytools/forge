@@ -101,8 +101,8 @@ a private temp file, and the value reaches that file only after an approval. One
 one item read: `vault__get`'s `fields` list brings the password, the computed TOTP code and
 the notes under a single approval, each answered as its own path. A card parked while the
 session is locked carries what can be known without the keys - the item's id, the field or
-the masked diff, the reveal's destination, an attachment's name and size - and gains the
-item's name when the unlock re-parks it.
+the masked diff, the reveal's destination, an attachment's id and its destination - and
+gains the item's name, and an attachment's name and size, when the unlock re-parks it.
 
 **The unlock is the first of two phases.** Approving a locked card unlocks the shared session
 and nothing else: a fresh card comes back under a fresh id, now named with the item's

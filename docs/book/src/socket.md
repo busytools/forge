@@ -333,10 +333,13 @@ declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
 **A vault call parks the same way.** Every `vault__*` call parks as
-`vault_ask_pending` on the seat, carrying a draft that draws no secret: the
-tool, the item, the field or masked diff, where a reveal's plaintext will
-land (`destination`, the private temp directory), an attachment's name and
-size, and whether the shared session is locked. The blocked tool call waits
+`vault_ask_pending` on the seat - bar the refusals that need no person: an
+origin that differs from the item's URI, a `custom:` field with no name, and
+a field that cannot be typed are refused before any card exists. The draft
+draws no secret: the tool, the item, the field or masked diff, where a
+reveal's plaintext will land (`destination`, the private temp directory), an
+attachment's id and size (the name and size only once the session is open),
+and whether the shared session is locked. The blocked tool call waits
 for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
 `send_back` with a note, or `decline`, plus the unlock material when the card
 asked for it: the master password and 2FA code, or the refresh token and user
