@@ -476,12 +476,14 @@ pub fn unwrap_symmetric_key(
 ) -> Result<SymmetricCryptoKey> {
     let parsed: EncString =
         enc.parse().map_err(|e| anyhow!("wrapped key EncString parse failed: {e}"))?;
-    let raw = Zeroizing::<Vec<u8>>::new(
+    let mut raw = Zeroizing::<Vec<u8>>::new(
         parsed
             .decrypt_with_key(wrapping)
             .map_err(|e| anyhow!("wrapped key decrypt failed: {e}"))?,
     );
-    let legacy = BitwardenLegacyKeyBytes::from(raw.to_vec());
+    // The buffer moves into the vendored type rather than being copied; that
+    // one copy has no zeroizing Drop, so this removes the duplicate.
+    let legacy = BitwardenLegacyKeyBytes::from(std::mem::take(&mut *raw));
     SymmetricCryptoKey::try_from(&legacy)
         .map_err(|e| anyhow!("unwrapped key is not a symmetric key: {e}"))
 }
