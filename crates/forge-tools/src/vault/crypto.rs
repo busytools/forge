@@ -540,6 +540,60 @@ pub fn totp_from_uri(uri: &str, now: std::time::SystemTime) -> Result<Totp> {
     Ok(Totp { code: format!("{code:0width$}", width = digits as usize), period, remaining })
 }
 
+/// The non-secret facts an otpauth URI states: its issuer, its account and
+/// the parameters the code is computed with. **The seed is never part of
+/// this**: a bare base32 seed states none of the facts at all.
+pub struct TotpFacts {
+    pub issuer: Option<String>,
+    pub account: Option<String>,
+    pub digits: u32,
+    pub period: u64,
+    pub algorithm: String,
+}
+
+/// Parse an otpauth URI's non-secret facts, or `None` for a bare seed.
+pub fn totp_facts(seed: &str) -> Option<TotpFacts> {
+    let trimmed = seed.trim();
+    if !trimmed.starts_with("otpauth://") {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+    let label = percent_decode(parsed.path().trim_start_matches('/'));
+    let (issuer_prefix, account) = match label.split_once(':') {
+        Some((issuer, account)) => (Some(issuer.to_owned()), Some(account.to_owned())),
+        None => (None, Some(label)),
+    };
+    let issuer = pairs.get("issuer").cloned().or(issuer_prefix).filter(|value| !value.is_empty());
+    let account = account.filter(|value| !value.is_empty());
+    let digits = pairs.get("digits").and_then(|value| value.parse().ok()).unwrap_or(6u32);
+    let period = pairs.get("period").and_then(|value| value.parse().ok()).unwrap_or(30u64);
+    let algorithm =
+        pairs.get("algorithm").map_or_else(|| "SHA1".to_owned(), |value| value.to_uppercase());
+    Some(TotpFacts { issuer, account, digits, period, algorithm })
+}
+
+/// Percent-decode a URI path segment. A `+` stays literal here: it is a path,
+/// not a query, so it never means a space.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+            if let Some(byte) = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn decode_base32(secret: &str) -> Result<Vec<u8>> {
     let cleaned: String = secret
         .chars()

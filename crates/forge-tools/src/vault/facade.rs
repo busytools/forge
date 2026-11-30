@@ -1502,7 +1502,89 @@ impl ProdVaultFacade {
                 metadata["card_brand"] = json!(brand);
             }
         }
+        // **The TOTP block is non-secret**: presence, and the parameters an
+        // otpauth URI states. The seed itself never rides the metadata.
+        let mut totp = json!({ "present": false });
+        if let Some(enc) = cipher.pointer("/login/totp").and_then(Value::as_str) {
+            let seed = self.fallback_or_lock(
+                session,
+                caller,
+                item,
+                keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                String::new(),
+            )?;
+            if !seed.is_empty() {
+                let mut block = json!({ "present": true });
+                if let Some(facts) = crate::vault::crypto::totp_facts(&seed) {
+                    if let Some(issuer) = facts.issuer {
+                        block["issuer"] = json!(issuer);
+                    }
+                    if let Some(account) = facts.account {
+                        block["account"] = json!(account);
+                    }
+                    block["digits"] = json!(facts.digits);
+                    block["period"] = json!(facts.period);
+                    block["algorithm"] = json!(facts.algorithm);
+                }
+                totp = block;
+            }
+        }
+        metadata["totp"] = totp;
+        if let Some(factor) = self.factor_field(session, caller, item, keys, cipher)? {
+            metadata["factor"] = json!(factor);
+        }
         Ok(metadata)
+    }
+
+    /// **The site's real second factor**, by the documented custom-field
+    /// convention: a field named `2fa` whose value is one of the known
+    /// factors. An unknown value reports nothing rather than guessing.
+    fn factor_field(
+        &self,
+        session: &VaultSession,
+        caller: &SessionSlot,
+        item: Option<&str>,
+        keys: &Unlocked,
+        cipher: &Value,
+    ) -> Result<Option<String>, VaultToolError> {
+        let Some(fields) = cipher.get("fields").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        for field in fields {
+            let name = field
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|enc| {
+                    self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )
+                })
+                .transpose()?;
+            if name.as_deref() != Some("2fa") {
+                continue;
+            }
+            let value = field
+                .get("value")
+                .and_then(Value::as_str)
+                .map(|enc| {
+                    self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )
+                })
+                .transpose()?;
+            let factor = value.unwrap_or_default().trim().to_lowercase();
+            return Ok(matches!(factor.as_str(), "totp" | "sms" | "passkey" | "push" | "recovery")
+                .then_some(factor));
+        }
+        Ok(None)
     }
 
     fn attachment_rows(
@@ -3585,6 +3667,157 @@ mod tests {
         assert_eq!(out["key"], cipher["key"]);
         let name = out["name"].as_str().expect("the name is an EncString");
         assert_eq!(unlocked.decrypt_item_str(&out, name).expect("decrypt"), "renamed");
+    }
+
+    /// An approved call over one item, for the metadata tests.
+    fn metadata_approved(
+        dir: &Path,
+        keys: Arc<Unlocked>,
+        cipher: &Value,
+    ) -> (Arc<ProdVaultFacade>, Approved) {
+        let (host, _rx) = test_host(dir);
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("a session"));
+        *host.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&host);
+        let approved = Approved {
+            asks: Arc::clone(&host.asks),
+            session,
+            keys,
+            caller: SessionSlot::lead("Default", "forge"),
+            tool: VaultTool::Get,
+            item_id: cipher.get("id").and_then(Value::as_str).map(str::to_owned),
+            item_name: Some("bank".to_owned()),
+            field: None,
+        };
+        (facade, approved)
+    }
+
+    /// **The metadata carries a non-secret TOTP block**: the issuer, account,
+    /// digits, period and algorithm an otpauth URI states, and never the
+    /// seed.
+    #[test]
+    fn the_metadata_carries_a_non_secret_totp_block() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let seed = "otpauth://totp/Bank:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Bank&digits=8&period=60&algorithm=SHA256";
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": { "totp": keys.encrypt_item_str(&base, seed).expect("seed") },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"]["present"], true);
+        assert_eq!(metadata["totp"]["issuer"], "Bank");
+        assert_eq!(metadata["totp"]["account"], "me@example.com");
+        assert_eq!(metadata["totp"]["digits"], 8);
+        assert_eq!(metadata["totp"]["period"], 60);
+        assert_eq!(metadata["totp"]["algorithm"], "SHA256");
+        assert!(!metadata.to_string().contains("JBSWY3DPEHPK3PXP"), "the seed never rides it");
+    }
+
+    /// A bare base32 seed reports presence only: it declares no issuer,
+    /// account or parameters.
+    #[test]
+    fn a_bare_seed_reports_only_presence() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": { "totp": keys.encrypt_item_str(&base, "JBSWY3DPEHPK3PXP").expect("seed") },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], serde_json::json!({ "present": true }));
+    }
+
+    /// An item with no seed says so, so a caller never guesses from absence.
+    #[test]
+    fn an_item_without_a_seed_reports_totp_absent() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], serde_json::json!({ "present": false }));
+    }
+
+    /// **A custom field named `2fa` names the site's real second factor**,
+    /// by the documented convention; a value outside the set is ignored.
+    #[test]
+    fn the_factor_custom_field_names_the_sites_real_factor() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher_with = |value: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+                "login": {},
+                "fields": [{
+                    "name": keys.encrypt_item_str(&base, "2fa").expect("name"),
+                    "value": keys.encrypt_item_str(&base, value).expect("value"),
+                    "type": 0,
+                }],
+            })
+        };
+
+        let cipher = cipher_with("SMS");
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+        assert_eq!(metadata["factor"], "sms", "the value is normalised");
+
+        let cipher = cipher_with("carrier pigeon");
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+        assert!(metadata.get("factor").is_none(), "an unknown factor is not reported");
     }
 
     /// **A custom-field patch merges by the field's decrypted name**: the

@@ -49,7 +49,10 @@ impl VaultTools {
                  write one or more selected values to private temp files and answer their \
                  paths: password, notes, custom:<name>, card.cardholder, card.number, \
                  card.expiry (JSON: expMonth and expYear) and card.code, plus totp (the \
-                 computed code; the seed itself is never revealed). \
+                 computed code; the seed itself is never revealed). Metadata carries a \
+                 non-secret `totp` block (present, and an otpauth URI's issuer, account, \
+                 digits, period and algorithm) and `factor` when a custom field named `2fa` \
+                 holds the site's real second factor (totp, sms, passkey, push or recovery). \
                  **The answer is a path, never a value. Hand the path to the program that \
                  needs the secret. Do not open, cat or print the file yourself - anything you \
                  read enters this conversation and is recorded.** The files sit in a private \
@@ -590,6 +593,17 @@ mod tests {
         assert!(pattern.contains("totp"), "the computed code is admitted: {pattern}");
         assert!(schema["properties"]["fields"]["items"].get("enum").is_none());
         assert!(schema["properties"].get("reveal").is_none(), "the single reveal is gone");
+    }
+
+    /// The Get description names the non-secret TOTP block and the `2fa`
+    /// custom-field convention, so a caller knows what the metadata answers.
+    #[test]
+    fn the_get_description_names_the_totp_metadata_and_factor_convention() {
+        let description = VaultTools::describe(VaultTool::Get);
+        assert!(description.contains("`totp` block"), "{description}");
+        assert!(description.contains("issuer, account"), "{description}");
+        assert!(description.contains("`2fa`"), "{description}");
+        assert!(description.contains("recovery"), "{description}");
     }
 
     /// **The read tool carries the never-read-the-file rule**: the answer is
