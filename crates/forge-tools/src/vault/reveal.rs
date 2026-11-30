@@ -85,6 +85,11 @@ impl RevealDir {
         let held = self.root.lock();
         match held.as_ref() {
             Some(root) if root.generation == prepared.generation && root.path == prepared.path => {
+                // **The root is re-checked at the write, not only when the
+                // card parked.** A directory swapped for a symlink or
+                // loosened in mode while the card waited is refused, never
+                // written through.
+                verify_root(&root.path)?;
                 Self::write_locked(&root.path, files)
             }
             _ => Err(VaultToolError::Message(
@@ -373,6 +378,28 @@ mod tests {
                 .expect_err(&format!("'{name}' is refused"));
             assert!(refused.to_string().contains("not a plain name"), "{name}: {refused}");
         }
+    }
+
+    /// **The approved destination is re-checked at the write itself.**
+    /// `prepare` verified the root before the card parked; a root swapped for
+    /// a symlink in the window between the prepare and the approved write
+    /// must be refused, not written through.
+    #[test]
+    fn the_approved_destination_is_refused_when_swapped_after_prepare() {
+        let dir = RevealDir::new();
+        let prepared = dir.prepare().expect("the root");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::fs::remove_dir_all(&prepared.path).expect("remove the root");
+        std::os::unix::fs::symlink(elsewhere.path(), &prepared.path).expect("symlink");
+
+        let refused = dir
+            .write_at(&prepared, &[("password".to_owned(), b"secret".to_vec())])
+            .expect_err("a swapped root is refused at the approved write");
+        assert!(refused.to_string().contains("symlink"), "{refused}");
+        assert!(
+            std::fs::read_dir(elsewhere.path()).expect("the tempdir").next().is_none(),
+            "nothing was written through the symlink",
+        );
     }
 
     /// **The cached root is re-checked on every write.** A root that vanished
