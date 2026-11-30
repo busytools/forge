@@ -1826,27 +1826,32 @@ impl ProdVaultFacade {
         // otpauth URI states. The seed itself never rides the metadata.
         let mut totp = json!({ "present": false });
         if let Some(enc) = cipher.pointer("/login/totp").and_then(Value::as_str) {
-            let seed = self.fallback_or_lock(
-                session,
-                caller,
-                item,
-                keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
-                String::new(),
-            )?;
-            if !seed.is_empty() {
-                let mut block = json!({ "present": true });
-                if let Some(facts) = crate::vault::crypto::totp_facts(&seed) {
-                    if let Some(issuer) = facts.issuer {
-                        block["issuer"] = json!(issuer);
+            match keys.decrypt_item_str(cipher, enc) {
+                Ok(seed) if !seed.is_empty() => {
+                    let mut block = json!({ "present": true });
+                    if let Some(facts) = crate::vault::crypto::totp_facts(&seed) {
+                        if let Some(issuer) = facts.issuer {
+                            block["issuer"] = json!(issuer);
+                        }
+                        if let Some(account) = facts.account {
+                            block["account"] = json!(account);
+                        }
+                        block["digits"] = json!(facts.digits);
+                        block["period"] = json!(facts.period);
+                        block["algorithm"] = json!(facts.algorithm);
                     }
-                    if let Some(account) = facts.account {
-                        block["account"] = json!(account);
-                    }
-                    block["digits"] = json!(facts.digits);
-                    block["period"] = json!(facts.period);
-                    block["algorithm"] = json!(facts.algorithm);
+                    totp = block;
                 }
-                totp = block;
+                // An empty seed stores no second factor.
+                Ok(_) => {}
+                // **A seed this session cannot read is not "no second
+                // factor"**: a false absence would tell a caller the item has
+                // no TOTP when it has one it could not open. The rest of the
+                // metadata read the item with the same key, so a failure here
+                // is the field's own, not a stale-key lock.
+                Err(_) => {
+                    totp = json!({ "present": true, "unreadable": true });
+                }
             }
         }
         metadata["totp"] = totp;
@@ -4590,6 +4595,38 @@ mod tests {
         let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
         let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
         assert!(metadata.get("factor").is_none(), "an unknown factor is not reported");
+    }
+
+    /// **A TOTP seed this session cannot read reports unreadable**, never a
+    /// false "no second factor".
+    #[test]
+    fn an_unreadable_totp_seed_reports_unreadable() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        // The name reads with the session's key; the seed is sealed with a
+        // key the item does not hold, so the field alone is unreadable.
+        let foreign = crate::vault::crypto::make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {
+                "totp": crate::vault::crypto::encrypt_str("JBSWY3DPEHPK3PXP", &foreign)
+                    .expect("seed"),
+            },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], json!({ "present": true, "unreadable": true }));
     }
 
     /// **The metadata lists the custom-field names and never their values**:
