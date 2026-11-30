@@ -457,7 +457,17 @@ impl VaultTools {
                         .await,
                 )
             }
-            VaultTool::FolderList => reply(self.facade.folder_list(&self.slot).await),
+            VaultTool::FolderList => {
+                // **A folder list takes no arguments**, so an unknown one is
+                // refused by name rather than silently ignored.
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct NoArgs {}
+                if let Err(output) = parse::<NoArgs>(input) {
+                    return output;
+                }
+                reply(self.facade.folder_list(&self.slot).await)
+            }
             VaultTool::FolderCreate => {
                 let args = match parse::<FolderNameArgs>(input) {
                     Ok(args) => args,
@@ -821,6 +831,11 @@ mod tests {
             ),
             (VaultTool::AttachmentPut, json!({ "item_id": "i", "path": "p", "reveal": "x" })),
             (VaultTool::Trash, json!({ "id": "i", "reveal": "x" })),
+            // **The folder family too**, the list included: it takes no
+            // arguments, so an unknown one is refused rather than ignored.
+            (VaultTool::FolderList, json!({ "reveal": "x" })),
+            (VaultTool::FolderCreate, json!({ "name": "f", "reveal": "x" })),
+            (VaultTool::FolderUpdate, json!({ "id": "f", "name": "n", "reveal": "x" })),
         ] {
             let (output, calls) = call(tool, args).await;
             assert!(output.is_error, "{} accepts an unknown argument", tool.as_str());
