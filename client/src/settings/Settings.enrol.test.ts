@@ -26,6 +26,7 @@ const enrol = vi.hoisted(() => ({
   unlockVault: vi.fn(),
   remove: vi.fn(() => Promise.resolve()),
   forgetVaultMaterial: vi.fn(),
+  forgetVaultRotation: vi.fn(),
   mine: { id: null as string | null },
 }));
 vi.mock('../biometric', () => ({
@@ -38,6 +39,7 @@ vi.mock('../biometric/vault-enrolment', () => ({
   unlockVault: enrol.unlockVault,
   enrolmentIdIfMinted: () => enrol.mine.id,
   forgetVaultMaterial: enrol.forgetVaultMaterial,
+  forgetVaultRotation: enrol.forgetVaultRotation,
 }));
 
 const gate = vi.hoisted(() => ({ readDeviceGate: vi.fn() }));
@@ -183,6 +185,7 @@ beforeEach(() => {
   enrol.remove.mockReset();
   enrol.remove.mockResolvedValue(undefined);
   enrol.forgetVaultMaterial.mockReset();
+  enrol.forgetVaultRotation.mockReset();
   enrol.mine.id = null;
   dispatch.mockReset();
   dispatch.mockResolvedValue(undefined);
@@ -520,6 +523,7 @@ describe('the vault press', () => {
       biometric_revoke: { enrolment: 'device-1', purpose: 'vault' },
     });
     expect(enrol.forgetVaultMaterial, 'the held material goes').toHaveBeenCalled();
+    expect(enrol.forgetVaultRotation, 'and the kept rotation goes with it').toHaveBeenCalled();
     expect(enrol.remove, "and the gate's record goes").toHaveBeenCalledWith('vault');
   });
 
@@ -537,6 +541,10 @@ describe('the vault press', () => {
       biometric_revoke: { enrolment: 'device-2', purpose: 'vault' },
     });
     expect(enrol.forgetVaultMaterial).not.toHaveBeenCalled();
+    expect(
+      enrol.forgetVaultRotation,
+      "another device's revoke is not this run's",
+    ).not.toHaveBeenCalled();
     expect(enrol.remove).not.toHaveBeenCalled();
   });
 });

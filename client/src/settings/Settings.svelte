@@ -7,6 +7,7 @@
     enrolVault,
     enrolmentIdIfMinted,
     forgetVaultMaterial,
+    forgetVaultRotation,
     releaseVaultMaterial,
     unlockVault,
   } from '../biometric/vault-enrolment';
@@ -876,6 +877,10 @@
         // material a later rotation would rewrite the deleted row with.
         if (purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted()) {
           forgetVaultMaterial();
+          // **A kept rotation goes with it.** This device no longer holds the
+          // enrolment the token would be sealed into; leaving it in memory
+          // would outlive the row it belongs to.
+          forgetVaultRotation();
           void remove(VAULT_PURPOSE)
             .catch(() => {})
             .then(() => {

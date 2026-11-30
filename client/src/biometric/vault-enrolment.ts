@@ -64,9 +64,9 @@ let held: Held | null = null;
  * **A restarted client holds nothing until its next release**, so a rotation
  * that arrives first is kept here and sealed into the blob that release
  * opens. It survives a lock - the token is still the session's current one -
- * and is dropped when the core reports this device's row gone (a revocation,
- * pressed here or elsewhere) or when a release finds the core holds nothing
- * for it.
+ * and is dropped when the core reports this device's row gone, when the
+ * settings page revokes this client's own row, or when a release finds the
+ * core holds nothing for it.
  */
 let pendingRotation: string | null = null;
 
