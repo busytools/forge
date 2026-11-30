@@ -7123,14 +7123,45 @@ mod tests {
         to_server
             .send(claim_frame(&uuid::Uuid::new_v4().to_string(), "vault"))
             .expect("the claim goes");
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-        }
+        // **The claims-processed fence.** A second subscription's snapshot
+        // cannot be answered before the frames queued ahead of it have run,
+        // so once this seat's snapshot lands the refused claim has been
+        // handled - no yield counting.
+        let seat = SessionSlot::lead("TestOrg", "proj");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                })
+                .expect("the fence subscribe encodes")
+                .into(),
+            ))
+            .expect("the fence subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Snapshot { subject: Subject::Session(got), .. } if *got == seat
+            ))
+            .await,
+            "the claim fence's snapshot crossed",
+        );
 
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "next".to_owned() });
-        for _ in 0..40 {
-            tokio::task::yield_now().await;
-        }
+        // **The update-stream fence**: a lock is every view's news and rides
+        // the same stream, so once it is written any rotation ahead of it is
+        // already in the log.
+        fleet.emit(SessionUpdate::VaultLockChanged { locked: true });
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::VaultLockChanged { locked } if *locked)
+            ))
+            .await,
+            "the lock fence crossed",
+        );
 
         let rotated = {
             let frames = fed.lock().expect("the frame log");
