@@ -371,7 +371,9 @@ describe('the vault press', () => {
     expect(document.body.textContent).toContain(
       'the vault session has no enrolment material to hand over; retry',
     );
-    expect(document.body.textContent, 'the dialog is open').toContain('unlock to enrol this client');
+    expect(document.body.textContent, 'the dialog is open').toContain(
+      'unlock to enrol this client',
+    );
   });
 
   /// The other half of the same branch: a session that locks under the press
