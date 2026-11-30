@@ -673,7 +673,8 @@ impl Tool for Spawn {
          stops being offered until the worktree is back; passing \
          `resume_session` recreates that worktree and brings it back. \
          DESPAWNED A WORKER WHOSE CONTEXT YOU STILL WANT? Re-spawn \
-         the same label with `resume_session` set: it resumes the label's \
+         the same label with `resume_session` set and its `cwd` \
+         restated when the spawn named one: it resumes the label's \
          most recent prior session instead of starting fresh. When the \
          label has no prior session a fresh one starts and the response \
          says which session it landed on. \
@@ -720,15 +721,28 @@ impl Tool for Spawn {
          worker and survives restarts; revise it with agents__update. On \
          a resume or re-spawn that states no `mcp_families`, the \
          worker's stored selection applies; stating one then revises \
-         it. PASS `cwd` WHEN THE WORKER'S TREE IS NOT YOUR PROJECT'S: \
-         an absolute or `~`-prefixed path to the directory it should \
-         run in, for driving a sibling repo your project does not own. \
-         A subdirectory of a repo resolves to the repo root, and the \
-         resolved root is recorded on the worker's row so every resume \
-         lands back in it. A path inside a project declared in \
-         forge.toml is refused - that project is driven by its own \
-         agent, so message it instead. Omit `cwd` and the worker runs \
-         in your project exactly as before. PICK THE ENGINE FOR THIS ONE \
+         it. `cwd` - WHICH TREE THE WORKER RUNS IN. A worker's git \
+         worktree is created in the repository `cwd` names. Omit `cwd` \
+         for a worker whose work belongs to YOUR project: it runs in \
+         your project's own repo, which is the default and the right \
+         choice for almost every spawn. Pass `cwd` when the worker's \
+         work belongs to a DIFFERENT repository - a port repo, a \
+         sibling checkout, another tree your project does not own - \
+         and pass that repo's root: an absolute or `~`-prefixed path; \
+         a subdirectory resolves to its repo root. A port worker \
+         spawned without `cwd` lands in your project's worktree and \
+         edits the wrong tree, so when the worker's branch belongs in \
+         another repo, `cwd` is required. A path inside a project \
+         declared in forge.toml is refused when it is your own or \
+         another project's: another project is driven by its own \
+         agent, so message it instead; for your own project, omit \
+         `cwd`. The resolved root is recorded on the \
+         worker's row, so a resume of a worker whose row still exists \
+         lands back in it; a despawn deletes that row, so state the \
+         tree again when the spawn named one. While the row exists \
+         a DIFFERENT tree on a `resume_session` is refused - move a \
+         worker between trees by despawning and spawning fresh. PICK \
+         THE ENGINE FOR THIS ONE \
          WORKER WITH `engine`: `forge` runs the experimental \
          `claude-headless` port (it must be installed on PATH), and \
          `default` runs the `claude` CLI. A stated value beats the \
@@ -777,7 +791,7 @@ impl Tool for Spawn {
                 },
                 "resume_session": {
                     "type": "boolean",
-                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the worker continues where it left off. The natural move after despawning a worker whose context you still want: re-spawn the same label with this set. The session is resolved from what the label is registered under, or from its own transcripts by worker tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A live worker on the same label is still rejected; despawn or close it first. A git worker's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory.",
+                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the worker continues where it left off. The natural move after despawning a worker whose context you still want: re-spawn the same label with this set and its `cwd` restated when the spawn named one. The session is resolved from what the label is registered under, or from its own transcripts by worker tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A live worker on the same label is still rejected; despawn or close it first. A git worker's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the worker was spawned without `cwd` and so always ran in the caller's project; only a worker spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
                 },
                 "mcp_families": {
                     "type": "array",
@@ -786,7 +800,7 @@ impl Tool for Spawn {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional tree for this worker, when it should run somewhere other than your project's own directory - a sibling repo you are driving, for instance. Absolute or `~`-prefixed; a bare relative path is refused. A subdirectory of a repo resolves to the repo root. A path inside a project declared in forge.toml is refused when it is another project's: that project is driven by its own agent, so message it instead. Recorded on the worker's row, so the resume after a forge restart lands back in the same tree, and a resume may state that same tree again. State a DIFFERENT tree on a `resume_session` and it is refused, because a conversation is found by the tree it ran in - move a worker between trees by despawning it and spawning fresh. Omit `cwd` and the worker runs in your project exactly as before.",
+                    "description": "Optional. The repository tree the worker runs in. Omit it for a worker whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the worker's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port worker spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the worker's row, so a resume of a worker whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a worker between trees by despawning and spawning fresh. A despawn deletes the row, so state the tree again when the spawn named one.",
                 },
                 "engine": {
                     "type": "string",
