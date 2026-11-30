@@ -247,7 +247,12 @@ function chipsOf(row: BoardRow): BoardCardView['chips'] {
           ? { label: `on ${wait.on ?? 'another row'}`, tone: 'warn' }
           : wait.kind === 'resource'
             ? { label: 'waiting on a resource', tone: 'warn' }
-            : { label: 'waiting', tone: 'warn' },
+            : wait.kind === 'lead'
+              ? { label: 'waiting on the lead', tone: 'warn' }
+              : // A kind this client is older than keeps a chip rather than
+                // vanishing: a server adding a kind is drawn plainly until
+                // this page learns its words (the skew rule's fallback).
+                { label: 'waiting', tone: 'warn' },
     );
     if (marks.overdue) {
       // The wait's own age, from the server: an edit on a waiting row moves
@@ -299,7 +304,28 @@ export function waitSentence(task: Task): string {
   }
   if (wait.kind === 'dependency') return `Waiting on ${wait.on ?? 'another row'}.`;
   if (wait.kind === 'resource') return 'Waiting on a resource.';
+  if (wait.kind === 'lead') return "Waiting on the lead's answer.";
   return 'Waiting.';
+}
+
+/**
+ * The ask a waiting row states, in its own words: a lead wait's question,
+ * else the wait's own detail, else the row's. Empty when the row states
+ * none, so the caller can fall back to the state's sentence.
+ */
+export function waitAskWords(task: Task): string {
+  const wait = task.waiting_on;
+  const question = wait?.kind === 'lead' ? (wait.question?.trim() ?? '') : '';
+  if (question !== '') return question;
+  const waitDetail = wait?.detail?.trim() ?? '';
+  if (waitDetail !== '') return waitDetail;
+  return task.detail?.trim() ?? '';
+}
+
+/** The ask as a card or a row page leads with it, sentence included. */
+export function waitAsk(task: Task): string {
+  const words = waitAskWords(task);
+  return words !== '' ? words : waitSentence(task);
 }
 
 /**
@@ -458,10 +484,6 @@ export function boardView(
         entry.task.waiting_on?.verification === true && waitOnUser(entry.task)
           ? artifactOf(entry.task)
           : null;
-      // A blank detail is no detail: a send-back that once appended nothing
-      // must not turn into an empty ask.
-      const waitAsk = entry.task.waiting_on?.detail?.trim() ?? '';
-      const rowAsk = entry.task.detail?.trim() ?? '';
       return {
         id: entry.task.id,
         subject: entry.task.subject,
@@ -471,10 +493,12 @@ export function boardView(
           entry.task.waiting_on?.verification === true ? null : (entry.task.request?.kind ?? null),
         options: entry.task.request?.options ?? [],
         teachingClass: entry.task.request?.class ?? null,
-        // The ask is the wait's own detail where it states one, else the row's
-        // detail - a look parks with no wait detail, and its ask is the row's
-        // own words - else the state's sentence.
-        ask: waitAsk !== '' ? waitAsk : rowAsk !== '' ? rowAsk : waitSentence(entry.task),
+        // The ask leads with a lead wait's question, else the wait's own
+        // detail, else the row's - a look parks with no wait detail, and its
+        // ask is the row's own words - else the state's sentence. A blank
+        // detail is no detail: a send-back that once appended nothing must
+        // not turn into an empty ask.
+        ask: waitAsk(entry.task),
         // The artifact is a reference the row already carries, presented once:
         // the door is its only showing, so the links line keeps the others.
         links: linksOf(entry.task).filter(

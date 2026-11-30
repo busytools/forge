@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { boardWire, homeWire } from '../dev/fixture.data';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskStatus, TaskLinkWire } from '../wire/home';
-import { applyMoves, boardView, fmtSecs, landed } from './view';
+import { applyMoves, boardView, fmtSecs, landed, waitAsk, waitSentence } from './view';
 
 function task(id: string, subject: string, status: TaskStatus, over: Partial<Task> = {}): Task {
   return {
@@ -345,6 +345,46 @@ describe("one project's board", () => {
     expect(waits?.chips.map((chip) => chip.label)).toEqual(
       expect.arrayContaining(['waiting on a resource', 'waiting 5h']),
     );
+  });
+
+  /**
+   * **A lead wait names the lead, and its question is the ask.** It is not
+   * the reader's to answer, so it stays out of the waiting strip; the row
+   * page leads with the question rather than making the lead parse it out
+   * of prose.
+   */
+  it('words a lead wait', () => {
+    const lead = task('lead', 'blocked', 'waiting', {
+      waiting_on: {
+        kind: 'lead',
+        detail: null,
+        question: 'ship the additive shape?',
+        on: null,
+        verification: false,
+      },
+    });
+    const wire = wireWith([
+      row(lead, { updated_secs_ago: 18_000, marks: marks({ overdue: true }) }),
+    ]);
+    const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
+    const card = view.lanes.flatMap((lane) => lane.cards).find((entry) => entry.id === 'lead');
+    expect(card?.chips.map((chip) => chip.label)).toEqual(
+      expect.arrayContaining(['waiting on the lead', 'waiting 5h']),
+    );
+    expect(view.waiting.map((entry) => entry.id)).not.toContain('lead');
+    expect(waitSentence(lead)).toBe("Waiting on the lead's answer.");
+    expect(waitAsk(lead)).toBe('ship the additive shape?');
+    // With no question the existing detail path still leads.
+    const detailOnly = task('lead2', 'blocked too', 'waiting', {
+      waiting_on: {
+        kind: 'lead',
+        detail: 'the why it is blocked',
+        question: null,
+        on: null,
+        verification: false,
+      },
+    });
+    expect(waitAsk(detailOnly)).toBe('the why it is blocked');
   });
 
   /** A link's label, its href when followable, its tail otherwise. */

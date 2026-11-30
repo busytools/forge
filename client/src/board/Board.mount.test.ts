@@ -1118,6 +1118,41 @@ describe("the row's own page", () => {
   });
 
   /**
+   * **A lead wait's row page leads with its question.** The question is the
+   * whole ask: the lead should not have to parse it back out of prose, and
+   * the state sentence under it says who the answer belongs to. The wait is
+   * not the person's, so the card keeps it out of the waiting strip.
+   */
+  it("leads a lead wait's row page with the question", () => {
+    summon(
+      wireWith([
+        row(
+          task('l1', 'a block on the lead', 'waiting', {
+            waiting_on: {
+              kind: 'lead',
+              detail: null,
+              question: 'ship the additive shape?',
+              on: null,
+              verification: false,
+            },
+          }),
+        ),
+      ]),
+    );
+    const card = document.querySelector('.b-card[data-id="l1"]');
+    if (card === null) throw new Error('no card');
+    press(card);
+    const ask = document.querySelector('.dr .dr-ask');
+    expect(
+      ask?.textContent?.trim().startsWith('ship the additive shape?'),
+      'the ask is the question, first',
+    ).toBe(true);
+    expect(ask?.textContent, 'and the state sentence says whose answer it is').toContain(
+      "Waiting on the lead's answer.",
+    );
+  });
+
+  /**
    * An inherited park is not the reader's (#2423/A): its page says a plain
    * "Waiting." and offers no approve, never the look's sentence with no
    * control behind it.

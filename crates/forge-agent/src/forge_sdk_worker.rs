@@ -291,7 +291,12 @@ person should look when they come back, put the ask on the task board, \
 never in prose alone: prose is not a surface. Only as the lead: \
 `tasks__wait` with `kind: user` on the row. A worker hands a user \
 ask to its lead as a board row or a message - a worker's parked ask \
-outlives its answer.\n\
+outlives its answer. When your next step is blocked on your lead's \
+answer, park the row with `tasks__wait` `kind: lead` and its `question`, \
+then end your turn: the board names it to the lead - the drive when the \
+lead is stopped, the chase once the wait is overdue. A message alone is \
+fire-and-forget, and a turn that ends waiting \
+schedules nothing.\n\
 \n\
 Before you report work as done, reviewed, or verified - to a lead, a PR \
 body, or the user - name the evidence (the command and its output, the \
@@ -4327,6 +4332,22 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("prose is not a surface"),
             "the prohibition on prose alone is pinned",
+        );
+        // A worker blocked on its lead had no channel but a message, and a
+        // turn that ends waiting schedules nothing: the row is the hold.
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "park the row with `tasks__wait` `kind: lead` and its `question`, then end your \
+                 turn"
+            ),
+            "the worker's block on its lead parks the row as data",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A message alone is fire-and-forget, and a turn that ends waiting schedules \
+                 nothing"
+            ),
+            "and the block says why a message is not enough",
         );
     }
 

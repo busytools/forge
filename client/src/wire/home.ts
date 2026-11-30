@@ -93,9 +93,17 @@ export interface SnoozeWire {
 
 /** Why a row cannot proceed, when it is waiting. */
 export interface WaitingWire {
-  /** `null` only for a row migrated from the old `blocked` spelling. */
-  kind: 'user' | 'dependency' | 'resource' | null;
+  /**
+   * `null` for a row migrated from the old `blocked` spelling, and for a
+   * kind this client is older than - both draw the plain `waiting` chip.
+   */
+  kind: 'user' | 'dependency' | 'resource' | 'lead' | null;
   detail: string | null;
+  /**
+   * A lead wait's ask in one sentence. Null for every other kind, whose
+   * words ride `detail` (and, for an ask on the person, `request`).
+   */
+  question?: string | null;
   /** The task it waits on, for a dependency. */
   on: string | null;
   /** The verify gate: the board's action is approve / send back. */
@@ -1151,12 +1159,29 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
 
 /**
  * A row's wait, with `parked` defaulted: a server older than the field sends
- * none, and "not parked" is what its silence meant.
+ * none, and "not parked" is what its silence meant. `kind`, `detail` and
+ * `question` are narrowed here, at the boundary: a kind this client is
+ * older than reads as null and draws the chip chain's plain `waiting`
+ * fallback, and a field that is not a string reads as none - never as a
+ * value a renderer would throw on.
  */
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;
   const held = raw as WaitingWire;
-  return { ...held, parked: held.parked === true };
+  const kind =
+    held.kind === 'user' ||
+    held.kind === 'dependency' ||
+    held.kind === 'resource' ||
+    held.kind === 'lead'
+      ? held.kind
+      : null;
+  return {
+    ...held,
+    kind,
+    detail: typeof held.detail === 'string' ? held.detail : null,
+    question: typeof held.question === 'string' ? held.question : null,
+    parked: held.parked === true,
+  };
 }
 
 /**

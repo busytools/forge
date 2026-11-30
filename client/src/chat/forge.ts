@@ -1921,8 +1921,11 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     }
     // The words the caller left with the wait: the tool's echo carries the
     // record and not its `waiting_on`, so what the row now waits on is read
-    // off the call's own input - the same statement the server wrote.
-    const said = str(obj(input), 'detail');
+    // off the call's own input - the same statement the server wrote. A
+    // lead wait's words are its `question`; the record's own detail, drawn
+    // above, is the only why a lead wait has (its wait detail is refused).
+    const held = obj(input);
+    const said = str(held, 'kind') === 'lead' ? str(held, 'question') : str(held, 'detail');
     if (said !== null && said.trim() !== '') {
       pieces.push({ kind: 'tag', text: 'the wait' });
       pieces.push({ kind: 'quote', text: said });
@@ -2075,7 +2078,7 @@ function taskWhen(record: TaskRecord): string | null {
 /**
  * The chip a waiting row carries: what it waits on, in the board's own words.
  *
- * A test holds these three phrases equal to the board's (`board/view.ts`), so
+ * A test holds these four phrases equal to the board's (`board/view.ts`), so
  * one wait reads the same on either surface. A call whose kind the page
  * cannot read keeps the record's own state word, so the chip is never blank.
  */
@@ -2087,6 +2090,7 @@ function waitChip(input: unknown, record: TaskRecord): ForgeChip {
     return { text: `on ${str(held, 'on') ?? 'another row'}`, tone: 'warn' };
   }
   if (kind === 'resource') return { text: 'waiting on a resource', tone: 'warn' };
+  if (kind === 'lead') return { text: 'waiting on the lead', tone: 'warn' };
   return statusChip(record.status);
 }
 
