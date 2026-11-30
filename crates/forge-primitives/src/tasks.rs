@@ -53,7 +53,8 @@ impl TaskStatus {
 
 /// What a waiting row waits on. `user` routes to the person - a look, a
 /// decision, a clarification, an exception's disposition or a lesson; a
-/// dependency and a resource route to the lead.
+/// dependency and a resource route to the lead, and `lead` is the lead's
+/// own answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingKind {
@@ -64,6 +65,9 @@ pub enum WaitingKind {
     User,
     Dependency,
     Resource,
+    /// The project lead's answer: a worker's block that is the lead's to
+    /// release. It names no row, because the project has one lead.
+    Lead,
 }
 
 /// A lead's record of a look approval it witnessed, written when the lead
@@ -90,6 +94,11 @@ pub enum ReservedBy {
 pub struct Waiting {
     pub kind: Option<WaitingKind>,
     pub detail: Option<String>,
+    /// A lead wait's ask in one sentence: what the worker needs its lead to
+    /// answer. The ask on the person keeps its question on `request`, which
+    /// also carries its kind, options and class.
+    #[serde(default)]
+    pub question: Option<String>,
     /// The task this row waits on, for a dependency.
     pub on: Option<TaskId>,
     /// The verify gate: the board's action is approve / send back rather
@@ -949,6 +958,7 @@ mod tests {
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::Dependency),
                 detail: None,
+                question: None,
                 on: None,
                 verification: false,
                 parked: false,
@@ -977,6 +987,7 @@ mod tests {
         let waiting = |since: Option<SystemTime>| Waiting {
             kind: Some(WaitingKind::Resource),
             detail: Some("a CI run".to_owned()),
+            question: None,
             on: None,
             verification: false,
             parked: false,
@@ -1100,6 +1111,7 @@ mod tests {
         let waiting = Waiting {
             kind: Some(WaitingKind::Dependency),
             detail: Some("the board read has to land first".to_owned()),
+            question: None,
             on: Some(TaskId::from("t-9")),
             verification: false,
             parked: false,
@@ -1115,6 +1127,46 @@ mod tests {
         assert_eq!(back, waiting, "a dependency wait keeps its blocker");
     }
 
+    /// A worker's block on its lead is a wait of its own: it names no row,
+    /// and it carries its ask as a sentence the lead answers without
+    /// parsing prose out of `detail`.
+    #[test]
+    fn a_lead_wait_keeps_its_question() {
+        let waiting = Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("Should the wire stay additive?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            acknowledged_at: None,
+            due: None,
+            snoozed: None,
+            expired_at: None,
+        };
+        let json = serde_json::to_value(&waiting).expect("serialize");
+        assert_eq!(json["kind"], "lead", "the kind crosses the wire under its own name");
+        assert_eq!(
+            json["question"], "Should the wire stay additive?",
+            "the lead's ask is a field, not prose inside detail",
+        );
+        let back: Waiting = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, waiting, "the ask survives the store");
+
+        // A wait stored before the field existed reads with no question
+        // rather than failing the set.
+        let older: Waiting = serde_json::from_value(serde_json::json!({
+            "kind": "resource",
+            "detail": "a CI run",
+            "on": null,
+            "verification": false,
+        }))
+        .expect("a wait written before the question field still reads");
+        assert_eq!(older.question, None, "absence is no question");
+    }
+
     /// The migration's unstated wait: a stored `blocked` row lands here, and
     /// the board draws it as a miss rather than a blank.
     #[test]
@@ -1122,6 +1174,7 @@ mod tests {
         let waiting = Waiting {
             kind: None,
             detail: None,
+            question: None,
             on: None,
             verification: false,
             parked: false,
