@@ -6,8 +6,10 @@
 //! draft carries what a card draws: the call's id and tool, its one-line
 //! summary, the item's id and (once the session is open) an existing item's
 //! name, the field a reveal names, where a reveal's plaintext will land, a
-//! masked diff for a change, and - once its bytes are readable - an
-//! attachment's name, size and any attachment a replace would remove.
+//! masked diff for a change, and an attachment - a put's local file name and
+//! size from the start, and, when the session is already open as the call
+//! parks, a read's vault-side name and size and the attachment a replace
+//! would remove.
 //! Nothing here is a value a person would learn by reading it. A read
 //! answers a path - a private temp file for a reveal, the caller's own
 //! destination for an attachment - a write takes files, and a fill types the
