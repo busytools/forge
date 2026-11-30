@@ -761,6 +761,18 @@ impl TasksFacade for ProdTasksFacade {
                     .to_owned(),
             ));
         }
+        // **A wait's park is the lead's record of the user's deferral.** Any
+        // seat reaches this door, so the field is gated like the gate and
+        // the quote above: a worker parking a teammate's - or its own - wait
+        // would silence the drive, the chase and the overdue mark on a wait
+        // nobody deferred.
+        if patch.parked.is_some() && caller.label() != crate::LEAD_LABEL {
+            return Err(TasksError::Refused(
+                "only the project lead parks a wait: `parked` records the user's own deferral, \
+                 and the lead is the one who heard it"
+                    .to_owned(),
+            ));
+        }
         // The vouched-row restatement rule is the move's own (tasks.rs):
         // it runs inside the lock that resolved the row, so a stated
         // prefix cannot slip past a separate scan here.
@@ -2753,6 +2765,43 @@ mod prod_facade_tests {
             )
             .expect("the plain row is there");
         assert_eq!(untouched.waiting_on, None, "a row with no wait invents none");
+    }
+
+    /// **A park is the lead's record, not a worker's switch.** A worker
+    /// parking a wait - its own lead wait included - would silence the
+    /// drive, the chase and the overdue mark on a wait nobody deferred, so
+    /// the update door refuses it the way it refuses the gate and the
+    /// quote.
+    #[test]
+    fn a_worker_cannot_park_a_wait() {
+        let (_ws, facade, lead, worker) = fixture();
+        let row = facade
+            .create_task(&lead, draft("the worker's", Some("reviewer"), None))
+            .expect("the lead creates the row");
+        let version = row.version;
+        let waiting = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Lead,
+                None,
+                Some("ship it?".to_owned()),
+                None,
+                None,
+                version,
+            )
+            .expect("the worker parks its block on the lead");
+        let refused = facade
+            .update_task(&worker, &row.id, TaskPatch { parked: Some(true), ..TaskPatch::default() })
+            .expect_err("a worker does not park a wait");
+        assert!(
+            matches!(&refused, TasksError::Refused(said) if said.contains("only the project lead parks a wait")),
+            "the refusal says whose door it is: {refused:?}",
+        );
+        assert!(
+            !waiting.waiting_on.as_ref().is_some_and(|wait| wait.parked),
+            "and the wait is still live: {waiting:?}",
+        );
     }
 
     #[test]

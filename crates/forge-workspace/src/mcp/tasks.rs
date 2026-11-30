@@ -613,7 +613,8 @@ impl Tool for Update {
                     "type": "boolean",
                     "description": "Mark a waiting row's wait as parked by design - the user's \
                                     own deferral - so the chase leaves it alone. Only a \
-                                    waiting row takes it.",
+                                    waiting row takes it, and only the project lead writes \
+                                    it: the park records a deferral the lead heard.",
                 },
                 "links_add": {
                     "type": "array",
@@ -1313,7 +1314,8 @@ impl Tool for Wait {
          diagnose), or teaching (a lesson that becomes project policy for the `class` it \
          names). `question` is the ask in one sentence: for an ask on the person it becomes \
          the card's headline, and for a lead wait it is the whole ask; \
-         `detail` is the why. A teaching's class is what stops the trouble recurring: an ask \
+         `detail` is the why (not with `kind: lead`, whose `question` is the whole ask). A \
+         teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives the ask a deadline whose \
          NAMED default runs when it passes; the two arrive together, and there is no approve \
