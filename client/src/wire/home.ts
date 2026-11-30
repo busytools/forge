@@ -1159,11 +1159,11 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
 
 /**
  * A row's wait, with `parked` defaulted: a server older than the field sends
- * none, and "not parked" is what its silence meant. `kind` and `question`
- * are narrowed here, at the boundary: a kind this client is older than
- * reads as null and draws the chip chain's plain `waiting` fallback, and a
- * question that is not a string reads as none - never as a value a renderer
- * would throw on.
+ * none, and "not parked" is what its silence meant. `kind`, `detail` and
+ * `question` are narrowed here, at the boundary: a kind this client is
+ * older than reads as null and draws the chip chain's plain `waiting`
+ * fallback, and a field that is not a string reads as none - never as a
+ * value a renderer would throw on.
  */
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;
