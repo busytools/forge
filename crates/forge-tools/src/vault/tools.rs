@@ -3,8 +3,9 @@
 //! Thirteen tools, every one held for the reader's approval: the blocked
 //! handler parks a `VaultDraft` in the family's registry, the dock draws it,
 //! and no operation runs in the vault unless the answer approved it. The card
-//! never carries a secret value; a reveal happens only after approval and
-//! travels in the tool result.
+//! never carries a secret value, and neither does a result: a read answers
+//! with the path of a private temp file, and a fill types the value into the
+//! page without it ever crossing the call.
 //!
 //! The family describes itself through `forge_mcp::ToolProvider`, so the
 //! host registers it without this crate depending on the CLI subprocess
