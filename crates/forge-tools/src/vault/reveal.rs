@@ -282,4 +282,41 @@ mod tests {
     fn the_temp_root_is_the_platform_constant_not_tmpdir() {
         assert_eq!(system_temp_root(), std::path::Path::new("/tmp"));
     }
+
+    /// A file name that is not a plain name is refused rather than joined
+    /// into the root.
+    #[test]
+    fn a_reveal_file_name_must_be_a_plain_name() {
+        let dir = RevealDir::new();
+        for name in ["", "..", "a/b", "a\\b"] {
+            let refused = dir
+                .write(&[(name.to_owned(), b"x".to_vec())])
+                .expect_err(&format!("'{name}' is refused"));
+            assert!(refused.to_string().contains("not a plain name"), "{name}: {refused}");
+        }
+    }
+
+    /// **The cached root is re-checked on every write.** A root that vanished
+    /// is remade; one swapped for a symlink is refused rather than written
+    /// through.
+    #[test]
+    fn a_cached_root_is_remade_when_gone_and_refused_when_swapped() {
+        let dir = RevealDir::new();
+        let first = dir.write(&[("password".to_owned(), b"a".to_vec())]).expect("write");
+        let root = first[0].parent().expect("a parent").to_path_buf();
+        std::fs::remove_dir_all(&root).expect("remove the root");
+
+        let second =
+            dir.write(&[("password".to_owned(), b"b".to_vec())]).expect("a new root is made");
+        assert_ne!(second[0].parent(), Some(root.as_path()), "the vanished root is not reused");
+
+        let swapped = second[0].parent().expect("a parent").to_path_buf();
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::fs::remove_dir_all(&swapped).expect("remove the root");
+        std::os::unix::fs::symlink(elsewhere.path(), &swapped).expect("symlink");
+        let refused = dir
+            .write(&[("password".to_owned(), b"c".to_vec())])
+            .expect_err("a swapped root is refused");
+        assert!(refused.to_string().contains("symlink"), "{refused}");
+    }
 }

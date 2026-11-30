@@ -1181,6 +1181,25 @@ mod tests {
         assert!(refused.to_string().contains("block"), "{refused}");
     }
 
+    /// A header without the `0x02` discriminator is refused, and the padding
+    /// branch refuses a block that is not PKCS#7.
+    #[test]
+    fn a_streamed_attachment_refuses_a_bad_header_and_bad_padding() {
+        let refused = AttachmentDecryptor::new(&[0u8; 49], &[0u8; 64])
+            .err()
+            .expect("a header without 0x02 is refused");
+        assert!(refused.to_string().contains("0x02"), "{refused}");
+
+        let bad = unpad_pkcs7(&[b'x'; 16]).expect_err("a non-padding block is refused");
+        assert!(bad.to_string().contains("padding"), "{bad}");
+        let zero = unpad_pkcs7(&[0u8; 16]).expect_err("a zero pad byte is refused");
+        assert!(zero.to_string().contains("padding"), "{zero}");
+
+        let mut valid = [b'p'; 16];
+        valid[12..].fill(4);
+        assert_eq!(unpad_pkcs7(&valid).expect("a valid pad"), &b"pppppppppppp"[..]);
+    }
+
     /// A key that is not an AES-256-CBC-HMAC key cannot open the format.
     #[test]
     fn a_streamed_attachment_refuses_a_foreign_key() {

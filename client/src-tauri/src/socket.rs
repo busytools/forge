@@ -3355,6 +3355,23 @@ pub(crate) mod tests {
         assert_eq!(cleared["seat"], Value::Null, "nothing on screen crosses as null");
     }
 
+    /// **A vault enrolment claim crosses as its own frame**: the device id the
+    /// page minted and the purpose it sealed, which is what makes a rotation
+    /// reach this connection.
+    #[tokio::test]
+    async fn a_vault_enrolment_claim_crosses_as_its_own_frame() {
+        let mut stub = stub().await;
+        let (socket, _rx) = connected(&stub).await;
+
+        socket.claim_vault_enrolment(
+            "0192e1c0-0000-7000-8000-0000000000cc".to_owned(),
+            "vault".to_owned(),
+        );
+        let claim = stub.heard_until(|v| v["kind"] == "vault_enrolment_claim").await;
+        assert_eq!(claim["enrolment"], "0192e1c0-0000-7000-8000-0000000000cc");
+        assert_eq!(claim["purpose"], "vault");
+    }
+
     /// **A seat released after a resume has nothing on the wire to give back**
     /// until its click re-attached it: the drop took the server's entry, and
     /// the reconnect never asked for it again.

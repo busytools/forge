@@ -651,16 +651,28 @@ mod tests {
         assert!(description.contains("origin"), "{description}");
     }
 
-    /// The tool hands the facade the item, the field and the selector.
+    /// The tool hands the facade the item, the field and the selector: a
+    /// dropped target must fail here rather than type into the wrong element.
     #[tokio::test]
     async fn fill_forwards_its_arguments() {
-        let (output, calls) = call(
-            VaultTool::Fill,
-            json!({ "item_id": "item-1", "field": "password", "target": "#pw" }),
-        )
-        .await;
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            Arc::clone(&facade) as Arc<dyn VaultFacade>,
+            SessionSlot::lead("Default", "forge"),
+        );
+        let output = family
+            .call(
+                "vault__fill",
+                json!({ "item_id": "item-1", "field": "password", "target": "#pw" }),
+            )
+            .await
+            .expect("the family owns the tool")
+            .expect("the call answers");
         assert!(!output.is_error, "{output:?}");
-        assert_eq!(calls, vec!["vault__fill"]);
+        assert_eq!(
+            facade.fills(),
+            vec![("item-1".to_owned(), "password".to_owned(), Some("#pw".to_owned()))],
+        );
     }
 
     /// The Get schema admits the `custom:<name>` and `totp` fields the tool

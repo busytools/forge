@@ -3091,6 +3091,8 @@ pub struct MockVaultFacade {
     failure: parking_lot::Mutex<Option<String>>,
     creates: parking_lot::Mutex<Vec<CreateInput>>,
     update_files: parking_lot::Mutex<Vec<WriteFiles>>,
+    /// Every fill's `(item, field, target)`, so a dropped target fails a test.
+    fills: parking_lot::Mutex<Vec<(String, String, Option<String>)>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -3117,6 +3119,10 @@ impl MockVaultFacade {
 
     pub fn update_files(&self) -> Vec<WriteFiles> {
         self.update_files.lock().clone()
+    }
+
+    pub fn fills(&self) -> Vec<(String, String, Option<String>)> {
+        self.fills.lock().clone()
     }
 
     fn record(&self, tool: VaultTool) -> Result<Value, VaultToolError> {
@@ -3174,10 +3180,11 @@ impl VaultFacade for MockVaultFacade {
     async fn fill(
         &self,
         _caller: &SessionSlot,
-        _item_id: &str,
-        _field: &str,
-        _target: Option<&str>,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
     ) -> Result<Value, VaultToolError> {
+        self.fills.lock().push((item_id.to_owned(), field.to_owned(), target.map(str::to_owned)));
         self.record(VaultTool::Fill)
     }
     async fn attachment_get(
@@ -3865,6 +3872,114 @@ mod tests {
         assert!(code.chars().all(|c| c.is_ascii_digit()), "{code}");
         assert_eq!(values[1]["period"], 30);
         assert!(values[1]["remaining"].as_u64().expect("remaining") >= 1);
+    }
+
+    /// **A custom reveal answers the field it names, not the first one.** The
+    /// requested field is the second of two, so a prefix or ordering bug
+    /// cannot pass.
+    #[tokio::test]
+    async fn a_custom_reveal_answers_the_named_field() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": keys.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+                {
+                    "name": keys.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "recovery-code").expect("value"),
+                    "type": 1,
+                },
+            ],
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.get(&asked, "item-1", &["custom:recovery".to_owned()]).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the reveal");
+
+        let values = result["values"].as_array().expect("the values");
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0]["field"], "custom:recovery");
+        let path = values[0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"recovery-code");
+    }
+
+    /// A decline's audit line carries the ending and no note.
+    #[tokio::test]
+    async fn a_decline_audits_its_ending() {
+        let (workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.search(&asked, "bank", None).await });
+        let draft = parked_draft(&mut rx).await;
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(task.await.expect("finishes"), Err(VaultToolError::Rejected)));
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value =
+            serde_json::from_str(audit.lines().next().expect("a line")).expect("json");
+        assert_eq!(line["decision"], "decline");
+        assert_eq!(line["result"], "not run");
+        assert_eq!(line["tool"], "vault__search");
+    }
+
+    /// A send-back's audit line records the ending and never the note.
+    #[tokio::test]
+    async fn a_send_back_audits_its_ending() {
+        let (workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.search(&asked, "bank", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert!(
+            workspace.asks.resolve(
+                draft.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::SendBack {
+                        note: "the safe word is swordfish".to_owned()
+                    },
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                },
+            ),
+            "the answer lands",
+        );
+        assert!(matches!(task.await.expect("finishes"), Err(VaultToolError::SentBack { .. })));
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value =
+            serde_json::from_str(audit.lines().next().expect("a line")).expect("json");
+        assert_eq!(line["decision"], "send_back");
+        assert_eq!(line["result"], "not run");
+        assert!(!audit.contains("swordfish"), "the note never rides the audit: {audit}");
     }
 
     /// A metadata read asks for no fields and writes nothing: no reveal

@@ -6941,6 +6941,229 @@ mod tests {
         );
     }
 
+    /// A fake socket whose inbound is a channel and whose writes are logged.
+    struct Feeding {
+        inbound: mpsc::UnboundedReceiver<Message>,
+        fed: Arc<Mutex<Vec<Message>>>,
+    }
+
+    impl futures_util::Stream for Feeding {
+        type Item = Result<Message, axum::Error>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            self.inbound.poll_recv(cx).map(|next| next.map(Ok))
+        }
+    }
+
+    impl futures_util::Sink<Message> for Feeding {
+        type Error = axum::Error;
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Ok(mut held) = self.fed.lock() {
+                held.push(item);
+            }
+            Ok(())
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Drive one connection over a fake socket, answering its frames through
+    /// `to_server` and reading its writes from `fed`.
+    fn a_driven_connection(
+        state: &Arc<TransportState>,
+    ) -> (
+        mpsc::UnboundedSender<Message>,
+        Arc<Mutex<Vec<Message>>>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let mut socket = ClientSocket::new(
+            Feeding { inbound, fed: Arc::clone(&fed) },
+            false,
+            Arc::new(Progress::new()),
+        );
+        let settings = crate::transport::settings_channel();
+        let state = Arc::clone(state);
+        let driven = tokio::spawn(async move {
+            let receiver = settings.subscribe();
+            drive(
+                &mut socket,
+                &state,
+                attached_from(),
+                receiver,
+                None,
+                &mut ConnectionLife::new(mint_connection_id()),
+            )
+            .await
+        });
+        (to_server, fed, driven)
+    }
+
+    /// Wait until the log holds a frame matching `wanted`, bounded by a
+    /// deadline: a condition that never arrives fails the caller's assertion
+    /// instead of hanging the run.
+    async fn until_frame(
+        fed: &Arc<Mutex<Vec<Message>>>,
+        wanted: impl Fn(&ServerMessage) -> bool,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if fed.lock().is_ok_and(|frames| written_frame(&frames, &wanted).is_some()) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    fn claim_frame(enrolment: &str, purpose: &str) -> Message {
+        Message::Text(
+            serde_json::to_string(&ClientMessage::VaultEnrolmentClaim {
+                enrolment: enrolment.to_owned(),
+                purpose: purpose.to_owned(),
+            })
+            .expect("the claim encodes")
+            .into(),
+        )
+    }
+
+    /// **A refused claim hears no rotation.** An id the store does not hold,
+    /// or a purpose it does not hold, leaves the connection unclaimed - and a
+    /// handler that marked before the check would deliver the token here.
+    #[tokio::test]
+    async fn a_refused_claim_hears_no_rotation() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrol routes");
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        // **The subscribe's own answer first**: the claim must be processed
+        // by a loop that is already free, or this test proves nothing.
+        assert!(
+            until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
+            "the home snapshot crossed",
+        );
+        // The real id with another purpose, and an id the store never saw.
+        to_server.send(claim_frame(&id.to_string(), "sso")).expect("the claim goes");
+        to_server
+            .send(claim_frame(&uuid::Uuid::new_v4().to_string(), "vault"))
+            .expect("the claim goes");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        fleet.emit(SessionUpdate::VaultRotated { refresh_token: "next".to_owned() });
+        for _ in 0..40 {
+            tokio::task::yield_now().await;
+        }
+
+        let frames = fed.lock().expect("the frame log");
+        assert_eq!(
+            written_frame(
+                &frames,
+                |message| matches!(message, ServerMessage::Update { update, .. } if matches!(**update, SessionUpdate::VaultRotated { .. }))
+            ),
+            None,
+            "an unclaimed connection is never written a rotation",
+        );
+        drop(frames);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A matched claim marks the connection even when the session holds no
+    /// token**, so the next rotation reaches it: the common locked start.
+    #[tokio::test]
+    async fn a_matched_claim_hears_a_rotation_without_a_token() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrol routes");
+        let state = Arc::new(TransportState::for_workspace(&workspace));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(message, ServerMessage::Snapshot { .. })).await,
+            "the home snapshot crossed",
+        );
+        to_server.send(claim_frame(&id.to_string(), "vault")).expect("the claim goes");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        fleet.emit(SessionUpdate::VaultRotated { refresh_token: "next".to_owned() });
+        let seen = until_frame(&fed, |message| {
+            matches!(message, ServerMessage::Update { update, .. } if matches!(**update, SessionUpdate::VaultRotated { .. }))
+        })
+        .await;
+        assert!(seen, "a matched claim hears the next rotation even with no token");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// Where a frame the test is looking for crossed, in the order the sink
     /// was handed it.
     fn written_frame(frames: &[Message], wanted: impl Fn(&ServerMessage) -> bool) -> Option<usize> {
