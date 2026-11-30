@@ -341,13 +341,12 @@ export interface Connection {
    * The page's pulse, where the transport has one: "I am here, and drawing".
    *
    * **The shell parks a page whose pulse is stale and answers the spell with
-   * the drawn seat's whole record**, so the beat that ends a return names
-   * itself as a return: the shell then leaves the home, the board and the
-   * shown seat to the re-reads the page is sending at that moment, and
-   * reconciles only what nothing else will. A beat that went first would make
-   * the shell re-encode the home and the board beside the page's own reads
-   * (measured on this cut's review: two whole home and two whole board
-   * encodes on one return).
+   * the drawn seat's whole record.** The beat that ends a return names itself
+   * as a return so the shell leaves the shown seat to the re-read the page is
+   * sending at that moment - a wake with no such read is what the shell
+   * catches the seat up for. It also spends the home and board read the shell
+   * had been holding for that same return; the shell never re-encodes either
+   * on a spell.
    *
    * Absent where the page has no shell: the web transport's connection is the
    * socket itself, and nothing there reconciles a spell.
