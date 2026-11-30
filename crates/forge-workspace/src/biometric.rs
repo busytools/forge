@@ -14,6 +14,7 @@
 //! in this module changes. `a_second_consumer_needs_only_a_purpose` is the
 //! guard on that.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use uuid::Uuid;
@@ -323,6 +324,10 @@ impl Workspace {
         let password = password.map(Zeroizing::new);
         let two_factor = two_factor.map(Zeroizing::new);
         let session = self.vault.read().clone();
+        // **A settings unlock reaches the cards parked behind it**: each is
+        // an ordinary approve card from here, and a client that already drew
+        // one merges the restamped frame by id.
+        let asks = Arc::clone(&self.vault_asks);
         let Some(session) = session else {
             if let Some(respond) = respond {
                 let _ = respond.send(forge_primitives::vault::VaultUnlockOutcome::Refused {
@@ -365,6 +370,9 @@ impl Workspace {
                     }
                 }
             };
+            if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
+                asks.rebase(false);
+            }
             if let Some(respond) = respond {
                 let _ = respond.send(answer);
             }
@@ -458,6 +466,91 @@ mod tests {
             "another device is not this claim",
         );
         assert_eq!(workspace.vault_enrolment_claim("not-a-uuid", "vault"), None);
+    }
+
+    /// Serve the settings unlock's HTTP flow in order: the prelogin answer,
+    /// the token and the sync.
+    async fn serve_unlock(token: String) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for body in [
+                serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string(),
+                token,
+                r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned(),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    /// **A settings-page unlock restamps the parked cards**: a card parked on
+    /// the locked session is pushed back as an ordinary approve card, so a
+    /// client that already drew it stops asking for the password.
+    #[tokio::test]
+    async fn a_settings_unlock_rebases_the_parked_cards() {
+        use forge_primitives::vault::{VaultDraft, VaultTool, VaultUnlockOutcome};
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::session::test_session;
+
+        let pre = forge_tools::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address = serve_unlock(token).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        *workspace.vault.write() = Some(session);
+        let seat = SessionSlot::lead("Default", "forge");
+        let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
+        let (id, _held) = workspace.vault_asks.register(&seat, draft, true);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        workspace.start_vault_unlock(Some("open sesame".to_owned()), None, None, Some(tx));
+        let outcome = rx.await.expect("the unlock answers");
+        assert!(matches!(outcome, VaultUnlockOutcome::Unlocked), "{outcome:?}");
+
+        let restamped = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv())
+                .await
+                .expect("the unlock restamps the card")
+                .expect("the stream stays open");
+            if let crate::protocol::SessionUpdate::VaultAskPending { draft, .. } = &*frame.update
+                && draft.id == id
+                && !draft.needs_unlock
+            {
+                break draft.clone();
+            }
+        };
+        assert!(!restamped.needs_unlock, "the settings unlock makes it an ordinary card");
     }
 
     /// Enrol, release and revoke round-trip through the store the way the

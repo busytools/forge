@@ -1805,6 +1805,26 @@ impl ProdVaultFacade {
         if let Some(factor) = self.factor_field(session, caller, item, keys, cipher)? {
             metadata["factor"] = json!(factor);
         }
+        // **The custom-field names, never their values**: a caller can see
+        // what an item carries without a reveal.
+        let mut names = Vec::new();
+        if let Some(fields) = cipher.get("fields").and_then(Value::as_array) {
+            for field in fields {
+                if let Some(enc) = field.get("name").and_then(Value::as_str) {
+                    let name = self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )?;
+                    if !name.is_empty() {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        metadata["custom_fields"] = json!(names);
         Ok(metadata)
     }
 
@@ -4291,6 +4311,45 @@ mod tests {
         let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
         let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
         assert!(metadata.get("factor").is_none(), "an unknown factor is not reported");
+    }
+
+    /// **The metadata lists the custom-field names and never their values**:
+    /// a caller can see what an item carries without a reveal.
+    #[test]
+    fn the_metadata_lists_custom_field_names_without_values() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": keys.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "secret-a").expect("value"),
+                    "type": 1,
+                },
+                {
+                    "name": keys.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+            ],
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["custom_fields"], json!(["recovery", "pin"]));
+        assert!(!metadata.to_string().contains("secret-a"), "a value never rides the metadata");
     }
 
     /// **A custom-field patch merges by the field's decrypted name**: the

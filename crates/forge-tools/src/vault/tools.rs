@@ -39,7 +39,8 @@ impl VaultTools {
             VaultTool::Search => {
                 "Search the vault by item name, username or URI, case-insensitively. Returns \
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
-                 updated_at}]}. Passwords, notes, TOTP seeds and card numbers are never \
+                 updated_at}]}. The `collection` field is always null: this family does not \
+                 read collections. Passwords, notes, TOTP seeds and card numbers are never \
                  decrypted by a search. The call is held for the reader's approval, and the \
                  card shows the query and the hit count."
             }
@@ -623,6 +624,14 @@ mod tests {
         assert_eq!(calls, vec!["vault__search"]);
         let text = format!("{output:?}");
         assert!(text.contains("vault__search"), "{text}");
+    }
+
+    /// The search description says `collection` is always null, so a caller
+    /// does not go looking for a field this family never fills.
+    #[test]
+    fn the_search_description_says_collection_is_always_null() {
+        let description = VaultTools::describe(VaultTool::Search);
+        assert!(description.contains("always null"), "{description}");
     }
 
     /// The fill tool names its item, its field and an optional selector, and
