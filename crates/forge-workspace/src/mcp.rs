@@ -467,8 +467,8 @@ pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
 the epic can read `to close` (a verify=user child parks in waiting on the user \
 first). Read it \
-with tasks__list; tasks__get reads one whole. Claim an unassigned row \
-before working; one in progress per worker. \
+with tasks__list; tasks__get reads one row whole. Claim an unassigned row; \
+one in progress per worker. \
 Keep your row true: tasks__update on every \
 state change - the update is your alive signal, and every write names its \
 version - and attach the PR at once. If you cannot proceed, tasks__wait: `kind` is \
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn the_task_instructions_claim_only_an_unassigned_row() {
         assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row before working"),
+            TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row; one in progress per worker"),
             "the instructions scope the claim: {TASK_BOARD_INSTRUCTIONS}",
         );
     }
