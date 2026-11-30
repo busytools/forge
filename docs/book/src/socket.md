@@ -148,9 +148,10 @@ visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
 rail footer carries both halves' build and socket numbers, and a mismatch
 raises the notice beside them. Connection is never refused over a version.
-**One thing is gated on it**: a client sends no `ping` to a server older than
-the protocol that added the pair, because that server's answer would be taken
-for a subscribe refusal (see below).
+**Two things are gated on it**: a client sends no `ping` to a server older
+than the protocol that added the pair, and no `vault_enrolment_claim` to one
+older than the claim's, because either server would answer a message it does
+not know and the refusal would be taken for a subscribe refusal (see below).
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
@@ -685,12 +686,17 @@ connection holds the home.
 
 **`vault_enrolment_claim {enrolment, purpose}`** - this connection holds an
 enrolment's sealed blob: the device id the client minted and the purpose it
-sealed. The core checks that the purpose row exists and, when it does, marks
-this connection for `vault_rotated` - even while the vault is locked - and
-pushes the token the session holds now when it holds one. A refused claim is
-silence, and the client's next start falls back to the password. A client
-that holds an enrolment sends it once per connection, and the page re-sends
-it on every reconnect because the claim dies with the connection.
+sealed. The core checks that the vault purpose row exists and, when it does,
+marks this connection for `vault_rotated` - even while the vault is locked -
+and pushes the token the session holds now when it holds one. A refused claim
+is silence, and the client's next start falls back to the password. **The
+greeting decides**: a client sends the claim only once this connection's
+greeting reports the claim's protocol, because an older server would answer a
+message it does not know and the refusal would be booked on a subscription
+still waiting for its answer. The claim dies with the connection, so a client
+re-sends it on every reconnect, and it also re-states it when the session
+unlocks or the material is released - a claim only marks the connection it
+lands on.
 
 **`more {conversation, before, turns}`** - a page of a session's
 conversation, by turns. Each turn carries `key` and `messages`, which is
