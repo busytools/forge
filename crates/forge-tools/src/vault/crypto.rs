@@ -359,10 +359,10 @@ pub fn unwrap_attachment_key(
                     .decrypt_with_key(item_key)
                     .map_err(|e| anyhow!("attachment key decrypt failed: {e}"))?,
             );
-            // **The buffer moves, it is not copied.** The one copy handed to
-            // the vendored key type has no zeroizing Drop of its own, so
-            // this removes the duplicate rather than making the value
-            // unwiped-free.
+            // **The buffer moves, it is not copied.** The one buffer handed
+            // to the vendored key type has no zeroizing Drop, so the move
+            // removes a duplicate copy; the surviving buffer is still not
+            // zeroized.
             let legacy = BitwardenLegacyKeyBytes::from(std::mem::take(&mut *raw));
             SymmetricCryptoKey::try_from(&legacy).map_err(|e| {
                 VaultError::Crypto(anyhow!("unwrapped attachment key is not a symmetric key: {e}"))
@@ -447,10 +447,10 @@ pub fn cipher_key(
                     .decrypt_with_key(base)
                     .map_err(|e| anyhow!("cipher key decrypt failed: {e}"))?,
             );
-            // **The buffer moves, it is not copied.** The one copy handed to
-            // the vendored key type has no zeroizing Drop of its own, so
-            // this removes the duplicate rather than making the value
-            // unwiped-free.
+            // **The buffer moves, it is not copied.** The one buffer handed
+            // to the vendored key type has no zeroizing Drop, so the move
+            // removes a duplicate copy; the surviving buffer is still not
+            // zeroized.
             let legacy = BitwardenLegacyKeyBytes::from(std::mem::take(&mut *raw));
             SymmetricCryptoKey::try_from(&legacy)
                 .map_err(|e| anyhow!("cipher key is not a symmetric key: {e}"))
