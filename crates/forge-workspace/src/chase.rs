@@ -389,6 +389,28 @@ pub(crate) fn crossings(
                 ),
             });
         }
+        // Signal 4, lead: the row waits on the lead's answer, so the lead
+        // hears it. The drive covers the not-yet-overdue case while the
+        // lead is stopped; this covers the rest.
+        if row.marks.overdue
+            && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Lead)
+            && !parked
+            && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
+        {
+            out.push(Crossing {
+                rung: ChaseRung::WaitStall,
+                task_id: Some(id.clone()),
+                subject: None,
+                seat: Some(lead.clone()),
+                text: format!(
+                    "task board: \"{}\" has waited {} on your answer (\"{}\") - answer it, or \
+                     say why it has to stay open.",
+                    row.task.subject,
+                    fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
+                    wait.and_then(|wait| wait.question.as_deref()).unwrap_or("no question stated"),
+                ),
+            });
+        }
         // Signal 4, dependency: the chase goes to the BLOCKER's owner, who
         // is the one who can end it.
         if row.marks.overdue
@@ -1620,6 +1642,96 @@ mod tests {
         assert!(
             ws.chases_for_project(PROJECT).iter().all(|chase| chase.rung != ChaseRung::Escalate),
             "no escalation is logged for a dependency wait: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// **A lead wait is the lead's to answer.** Past its window the lead
+    /// hears the wait's own rung at the cadence, with the question, so the
+    /// ask is answered rather than hunted for in prose.
+    #[test]
+    fn a_lead_wait_is_chased_to_the_lead_at_the_cadence() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting);
+        row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+        });
+        row.updated_at = epoch(30);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 30);
+        let rows = ws.board_rows(PROJECT, epoch(WINDOW + 1), WINDOW);
+        let held = rows.iter().find(|held| held.task.id == TaskId::from("t-1")).expect("row");
+        assert!(held.marks.overdue, "the wait is past the window");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        let (seat, text) = seen.last().expect("the message");
+        assert_eq!(seat, &SessionSlot::lead("TestOrg", PROJECT), "the lead hears it");
+        assert!(text.contains("on your answer"), "the rung names whose ask it is: {text}");
+        assert!(text.contains("ship the additive shape?"), "and carries the question: {text}");
+        assert!(text.contains("or say why it has to stay open"), "and the reason door: {text}",);
+        drop(seen);
+        assert!(
+            ws.chases_for_project(PROJECT).iter().any(|chase| chase.rung == ChaseRung::WaitStall),
+            "the stall is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+        assert_eq!(
+            sweep(&ws, &deliver, WINDOW + 1 + CHASE_CADENCE_SECS - 1),
+            0,
+            "once per cadence",
+        );
+    }
+
+    /// A lead wait the lead parked by design is the lead's own deferral:
+    /// the chase leaves it alone.
+    #[test]
+    fn a_parked_lead_wait_is_not_stall_chased() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting);
+        row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: true,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+        });
+        row.updated_at = epoch(30);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 30);
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(
+            ws.chases_for_project(PROJECT).iter().all(|chase| chase.rung != ChaseRung::WaitStall),
+            "no stall for a parked wait: {:?}",
             ws.chases_for_project(PROJECT),
         );
     }
