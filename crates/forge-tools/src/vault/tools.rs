@@ -742,9 +742,10 @@ mod tests {
         let fill_pattern =
             fill["properties"]["field"]["pattern"].as_str().expect("the field carries a pattern");
         assert!(!fill_pattern.contains("expiry"), "the fill admits expiry: {fill_pattern}");
-        for admitted in ["password", "totp", "card.cardholder", "card.number", "card.code"] {
+        for admitted in ["password", "totp", "cardholder", "number", "code"] {
             assert!(fill_pattern.contains(admitted), "the fill admits {admitted}: {fill_pattern}");
         }
+        assert!(fill_pattern.contains("card\\."), "card fields are admitted: {fill_pattern}");
         let get = VaultTools::schema(VaultTool::Get);
         let get_pattern = get["properties"]["fields"]["items"]["pattern"]
             .as_str()
