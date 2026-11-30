@@ -717,7 +717,7 @@ impl AttachmentDecryptor {
     /// Decrypt one chunk of ciphertext, answering the plaintext that is safe
     /// to write now: every block but the last, which is held for the final
     /// unpadding.
-    pub fn push(&mut self, data: &[u8]) -> Vec<u8> {
+    pub fn push(&mut self, data: &[u8]) -> Zeroizing<Vec<u8>> {
         use aes::cipher::{Block, BlockModeDecrypt};
         type Cbc = cbc::Decryptor<aes::Aes256>;
 
@@ -727,7 +727,7 @@ impl AttachmentDecryptor {
         let full = buffer.len() / 16 * 16;
         if full == 0 {
             self.partial = buffer;
-            return Vec::new();
+            return Zeroizing::new(Vec::new());
         }
         let mut blocks: Vec<Block<Cbc>> = buffer[..full]
             .as_chunks::<16>()
@@ -736,7 +736,7 @@ impl AttachmentDecryptor {
             .map(|chunk| Block::<Cbc>::from(*chunk))
             .collect();
         self.cipher.decrypt_blocks(&mut blocks);
-        let mut out = Vec::with_capacity(full);
+        let mut out = Zeroizing::new(Vec::with_capacity(full));
         for block in blocks {
             let mut bytes = [0u8; 16];
             bytes.copy_from_slice(&block);
@@ -752,7 +752,7 @@ impl AttachmentDecryptor {
     /// Verify the MAC, unpad the last block, and answer it with the
     /// plaintext's SHA-256. **The MAC is checked first**, so a tampered
     /// stream never answers a tail.
-    pub fn finish(mut self) -> Result<(Vec<u8>, String)> {
+    pub fn finish(mut self) -> Result<(Zeroizing<Vec<u8>>, String)> {
         if !self.partial.is_empty() {
             bail!(
                 "the attachment blob ends mid-block ({} bytes over a 16-byte block)",
@@ -768,7 +768,7 @@ impl AttachmentDecryptor {
         let unpadded = unpad_pkcs7(&last)?;
         self.hasher.update(unpadded);
         let hash = data_encoding::HEXLOWER.encode(&self.hasher.finalize());
-        Ok((unpadded.to_vec(), hash))
+        Ok((Zeroizing::new(unpadded.to_vec()), hash))
     }
 }
 

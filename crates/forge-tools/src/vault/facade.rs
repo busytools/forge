@@ -130,7 +130,9 @@ pub struct WriteFiles {
 /// **A secret can only arrive as a path.** `password`, `notes`, `totp`,
 /// `number`, `code` and `custom_fields` are skipped by serde: they carry the
 /// values the facade resolved from their files, and an argument with that
-/// name is refused rather than silently ignored.
+/// name is refused rather than silently ignored. **The fields stay on the
+/// type for that resolved-value role**: a Rust caller may set one (in-crate
+/// tests do), and nothing crossing the tool schema can.
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInput {
@@ -226,6 +228,9 @@ impl std::fmt::Debug for CreateInput {
 ///
 /// **A secret can only arrive as a file** ([`WriteFiles`]); the value fields
 /// are skipped by serde, so an inline one is refused rather than ignored.
+/// **They stay on the type for their resolved-value role**: the facade
+/// writes the file's bytes into them before the card parks, and a Rust
+/// caller may set one directly (in-crate tests do).
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchInput {
@@ -1485,15 +1490,15 @@ impl VaultFacade for ProdVaultFacade {
             // The parent can be swapped at any point up to the write - the
             // gate wait, the metadata read, the download - so the path is
             // resolved and containment-checked inside the blocking closure
-            // that creates the temp file, never before it. **The guarantee
-            // ends at the temp's creation**: the rename into place is a
-            // pathname rename, so a same-uid process that swaps the parent
-            // after the temp exists is outside what this check covers.
+            // that creates the temp file, never before it. The directory
+            // descriptor that check covered is then held to the commit, so
+            // the guarantee covers the whole download, not just the temp's
+            // creation.
             let write_host = Arc::clone(&host);
             let write_caller = caller.clone();
             let expected = path.clone();
             let destination = destination.to_owned();
-            let (temp, file) = tokio::task::spawn_blocking(move || {
+            let temp = tokio::task::spawn_blocking(move || {
                 let write_path = recheck_destination(
                     write_host.as_ref(),
                     &write_caller,
@@ -1504,14 +1509,15 @@ impl VaultFacade for ProdVaultFacade {
             })
             .await
             .map_err(|error| VaultToolError::Io(format!("the attachment write: {error}")))??;
+            let PrivateTemp { path: temp_path, file, dir, name: temp_name, final_name } = temp;
             // **Every path out of here unlinks the temp**: an error, a failed
             // rename, or a future the caller dropped mid-download.
-            let guard = TempAttachment::new(temp);
+            let guard = TempAttachment::new(temp_path);
             let file = tokio::fs::File::from_std(file);
             let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
-            if let Err(error) = tokio::fs::rename(&guard.path, &path).await {
-                return Err(VaultToolError::Io(format!("the attachment rename: {error}")));
-            }
+            // **The commit goes through the verified directory descriptor**,
+            // so a parent swapped during the download cannot redirect it.
+            commit_private_temp(&dir, &temp_name, &final_name)?;
             guard.disarm();
             Ok(json!({
                 "path": path.display().to_string(),
@@ -2474,6 +2480,57 @@ fn check_create_fields(input: &CreateInput, kind: &str) -> Result<(), VaultToolE
     )))
 }
 
+/// **The create's item-type rule, on the item as it stands after the gate.**
+/// A login takes no card fields, a card no login fields, and a note neither;
+/// a file route and an inline value are the same field here, because both
+/// arrive in the patch by the time it is applied.
+fn check_patch_fields(cipher: &Value, patch: &PatchInput) -> Result<(), VaultToolError> {
+    let kind = match cipher.get("type").and_then(Value::as_u64) {
+        Some(1) => "login",
+        Some(2) => "note",
+        Some(3) => "card",
+        // An item whose type this session cannot read is left to the write's
+        // own refusal rather than guessed at.
+        _ => return Ok(()),
+    };
+    let login_only = [
+        ("username", patch.username.is_some()),
+        ("password", patch.password.is_some()),
+        ("uri", patch.uri.is_some()),
+        ("totp", patch.totp.is_some()),
+    ];
+    let card_only = [
+        ("cardholder_name", patch.cardholder_name.is_some()),
+        ("number", patch.number.is_some()),
+        ("exp_month", patch.exp_month.is_some()),
+        ("exp_year", patch.exp_year.is_some()),
+        ("code", patch.code.is_some()),
+        ("brand", patch.brand.is_some()),
+    ];
+    let misplaced: Vec<&str> = match kind {
+        "note" => login_only
+            .iter()
+            .chain(card_only.iter())
+            .filter(|(_, set)| *set)
+            .map(|(field, _)| *field)
+            .collect(),
+        "card" => login_only.iter().filter(|(_, set)| *set).map(|(field, _)| *field).collect(),
+        _ => card_only.iter().filter(|(_, set)| *set).map(|(field, _)| *field).collect(),
+    };
+    if misplaced.is_empty() {
+        return Ok(());
+    }
+    let type_name = match kind {
+        "note" => "a note",
+        "card" => "a card",
+        _ => "a login",
+    };
+    Err(VaultToolError::Message(format!(
+        "{type_name} takes no {}; pass the field only where it applies",
+        misplaced.join(", ")
+    )))
+}
+
 fn patch_fields(patch: &PatchInput) -> Vec<&'static str> {
     let mut fields = Vec::new();
     if patch.name.is_some() {
@@ -2660,10 +2717,8 @@ fn apply_patch(
     if !carried {
         cipher["encryptedFor"] = json!(user_id);
     }
+    check_patch_fields(&cipher, patch)?;
     if let Some(totp) = &patch.totp {
-        if cipher.get("type").and_then(Value::as_u64) != Some(1) {
-            return Err(VaultToolError::Message("a TOTP seed applies to a login item".to_owned()));
-        }
         check_totp_seed(totp)?;
     }
     if let Some(name) = &patch.name {
@@ -2929,6 +2984,12 @@ fn apply_generate(password: &mut Option<String>, generate: bool) -> Result<(), V
 /// a swap between a stat and a reopen cannot turn it into a blocking FIFO or
 /// a symlink out of the tree. The read stops one byte past the cap, so an
 /// oversized file is refused without being read whole.
+///
+/// **The answer is a plain `String` on purpose**: it becomes the request's
+/// resolved value and must live until the gate builds the body, so wrapping
+/// it would push `Zeroizing` through every write path for a copy that never
+/// outlives the call. The secret copies that exist only in flight - the
+/// attachment decrypt's chunks and its unpadded tail - are `Zeroizing`.
 fn read_credential(path: &Path, what: &str) -> Result<String, VaultToolError> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Read;
@@ -3069,11 +3130,28 @@ fn read_attachment(path: &Path, cap: u64) -> Result<Vec<u8>, VaultToolError> {
     Ok(data)
 }
 
+/// A streamed decrypt's temp file, with the verified parent's descriptor kept
+/// for the commit: **the final rename goes through this fd**, so a parent
+/// swapped for a symlink during a long download cannot redirect the
+/// plaintext.
+struct PrivateTemp {
+    /// The temp's full path, for the cleanup guard and the error text.
+    path: PathBuf,
+    /// The writer's handle.
+    file: std::fs::File,
+    /// The verified parent directory the temp was created in.
+    dir: std::fs::File,
+    /// The temp's name within `dir`.
+    name: String,
+    /// The destination's name within `dir`.
+    final_name: String,
+}
+
 /// Create a private temp file beside `final_path` for a streamed decrypt.
 /// The parent's descriptor is verified the way the final write's is, so a
 /// swapped parent cannot redirect it; the name carries a fresh UUID so only
 /// this call can own the file.
-fn create_private_temp(final_path: &Path) -> Result<(PathBuf, std::fs::File), VaultToolError> {
+fn create_private_temp(final_path: &Path) -> Result<PrivateTemp, VaultToolError> {
     use rustix::fs::{Mode, OFlags};
 
     let parent = final_path
@@ -3096,7 +3174,26 @@ fn create_private_temp(final_path: &Path) -> Result<(PathBuf, std::fs::File), Va
         Mode::from_bits_truncate(0o600),
     )
     .map_err(errno_io)?;
-    Ok((expected.join(temp_name), std::fs::File::from(file)))
+    Ok(PrivateTemp {
+        path: expected.join(&temp_name),
+        file: std::fs::File::from(file),
+        dir,
+        name: temp_name,
+        final_name: name.to_owned(),
+    })
+}
+
+/// Move the verified temp to its destination **through the directory
+/// descriptor it was created on**. A pathname rename would re-resolve the
+/// parent, so a parent swapped for a symlink while the download ran could
+/// redirect the plaintext; the fd pins the directory the check covered.
+fn commit_private_temp(dir: &std::fs::File, from: &str, to: &str) -> Result<(), VaultToolError> {
+    rustix::fs::renameat(dir, from, dir, to).map_err(|error| {
+        VaultToolError::Io(format!(
+            "the attachment rename: {}",
+            std::io::Error::from_raw_os_error(error.raw_os_error())
+        ))
+    })
 }
 
 /// Removes an attachment's temp file unless the rename consumed it. **A
@@ -4601,8 +4698,7 @@ mod tests {
         let (workspace, facade, caller, dir, mut rx, _session) =
             unlocked_worker_workspace(address, user_key, String::new());
         let asked = caller.clone();
-        let call =
-            tokio::spawn(async move { facade.trash(&asked, "item-1").await });
+        let call = tokio::spawn(async move { facade.trash(&asked, "item-1").await });
         let draft = parked_draft(&mut rx).await;
         approve(&workspace, &caller, draft.id);
         let trashed = call.await.expect("the call finishes").expect("the trash");
@@ -4614,7 +4710,11 @@ mod tests {
             .filter_map(|line| serde_json::from_str(line).ok())
             .find(|line: &serde_json::Value| line.get("tool").is_some())
             .expect("the call's audit line");
-        assert_eq!(line["item_name"], serde_json::Value::Null, "no stale name in the audit: {audit}");
+        assert_eq!(
+            line["item_name"],
+            serde_json::Value::Null,
+            "no stale name in the audit: {audit}"
+        );
     }
 
     /// An item deleted while the card waited fails the update rather than
@@ -5337,6 +5437,32 @@ mod tests {
             .expect_err("an unreadable field name fails the patch");
         assert!(matches!(refused, VaultToolError::Message(_)), "{refused:?}");
         assert!(refused.to_string().contains("could not be read"), "{refused}");
+    }
+
+    /// **An update applies the create's item-type rule.** A login can be
+    /// given no card fields and a card no login fields, whether the fields
+    /// arrive from a file or inline.
+    #[test]
+    fn an_update_refuses_fields_the_item_type_does_not_take() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let login = serde_json::json!({ "id": "c", "type": 1, "name": "bank", "login": {} });
+        let patch =
+            PatchInput { number: Some("4111111111111111".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", login, &patch)
+            .expect_err("a login takes no card number");
+        assert!(refused.to_string().contains("a login takes no number"), "{refused}");
+
+        let card = serde_json::json!({ "id": "c", "type": 3, "name": "travel card", "card": {} });
+        let patch = PatchInput { username: Some("someone".to_owned()), ..Default::default() };
+        let refused =
+            apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no username");
+        assert!(refused.to_string().contains("a card takes no username"), "{refused}");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
@@ -7559,6 +7685,38 @@ mod tests {
 
     /// **A cancelled download leaves no plaintext.** The temp is removed when
     /// the future is dropped, not only when an error is returned.
+    /// **The commit is a renameat through the held directory fd.** A parent
+    /// swapped for a symlink while the download ran cannot redirect the
+    /// plaintext: the temp lands in the directory the containment check
+    /// covered, and nothing lands through the symlink.
+    #[test]
+    fn the_attachment_temp_commits_through_its_directory_fd() {
+        let outer = tempfile::tempdir().expect("outer");
+        let dir = outer.path().join("work");
+        std::fs::create_dir(&dir).expect("the work dir");
+        let elsewhere = outer.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("the elsewhere dir");
+        let temp = create_private_temp(&dir.join("dl.txt")).expect("the temp");
+        std::fs::write(&temp.path, b"plaintext").expect("the bytes");
+
+        // The parent is swapped for a symlink after the temp exists.
+        let moved = outer.path().join("moved");
+        std::fs::rename(&dir, &moved).expect("the swap");
+        std::os::unix::fs::symlink(&elsewhere, &dir).expect("the symlink");
+
+        commit_private_temp(&temp.dir, &temp.name, &temp.final_name).expect("the commit");
+
+        assert_eq!(
+            std::fs::read(moved.join("dl.txt")).expect("the plaintext"),
+            b"plaintext",
+            "the temp landed in the directory the check covered",
+        );
+        assert!(
+            std::fs::read_dir(&elsewhere).expect("elsewhere").next().is_none(),
+            "nothing landed through the symlink",
+        );
+    }
+
     #[tokio::test]
     async fn a_cancelled_download_leaves_no_plaintext() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key};
