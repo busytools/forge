@@ -11646,6 +11646,7 @@ mod tests {
                 verification: false,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,

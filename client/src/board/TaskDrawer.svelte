@@ -9,6 +9,7 @@
     artifactOf,
     DISPOSITIONS,
     fmtSecs,
+    waitAskWords,
     waitOnUser,
     waitSentence,
     type WaitingView,
@@ -87,13 +88,14 @@
     task.status !== 'completed' && task.status !== 'failed' && task.status !== 'canceled',
   );
 
-  /** A blank detail is no detail, on either side of the wait. */
-  const waitAsk = $derived(task.waiting_on?.detail?.trim() ?? '');
+  /** The ask, worded once by the view's helper so no precedence drifts here. */
   const rowAsk = $derived(task.detail?.trim() ?? '');
-  const ask = $derived(waitAsk !== '' ? waitAsk : rowAsk);
+  const ask = $derived(waitAskWords(task));
 
   /** The row's prose is the ask itself when the wait states none. */
-  const detailIsAsk = $derived(task.waiting_on !== null && waitAsk === '' && rowAsk !== '');
+  const detailIsAsk = $derived(
+    task.waiting_on !== null && rowAsk !== '' && waitAskWords(task) === rowAsk,
+  );
 
   /** How many moves the row's own carry withholds, from its whole count. */
   const withheld = $derived(Math.max(0, row.history_total - row.history.length));
@@ -309,10 +311,11 @@
         {#if waitOnUser(task)}Waiting on you{:else}What it waits on{/if}
       </h3>
       <div class="dr-ask">
-        <!-- The ASK leads: the wait's own detail where it states one, else
-             the row's detail - a look parks with no wait detail, and its ask
-             is the row's own words - else the state's own sentence. A seeded
-             or legacy wait with no detail keeps that sentence. -->
+        <!-- The ASK leads: a lead wait's question, else the wait's own
+             detail, else the row's detail - a look parks with no wait
+             detail, and its ask is the row's own words - else the state's
+             own sentence. A seeded or legacy wait with no detail keeps that
+             sentence. -->
         <div class="q">
           {ask !== '' ? ask : waitSentence(task)}
         </div>

@@ -16,6 +16,22 @@ use crate::workspace::Workspace;
 /// The no-estimate no-movement window when `forge.toml` says nothing.
 pub const DEFAULT_STALE_SECS: u64 = 4 * 3600;
 
+/// How long a live worker's ended turn may leave a row it owns untouched
+/// before the drive names it. A turn ends between steps, so a fresh
+/// assignment must not look stalled; a false name costs one look, and the
+/// missed one cost 99 minutes.
+pub const STALLED_WORKER_SECS: u64 = 10 * 60;
+
+/// A live worker whose turn has ended while a row it owns has not moved:
+/// distinct from `unaccounted`'s "holds no row", because this worker does
+/// hold one and would otherwise read as progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StalledWorker {
+    pub label: String,
+    pub subject: String,
+    pub untouched_secs: u64,
+}
+
 /// How many of a row's own transitions a board row carries.
 ///
 /// The newest this many, at a measured ~250 bytes per transition - so a
@@ -507,6 +523,69 @@ impl Workspace {
         labels.sort();
         labels
     }
+
+    /// Live workers of `project` whose turn has ended with a Pending or
+    /// InProgress row they own untouched past `threshold_secs`. The join
+    /// sits here beside `unaccounted` so the worker-to-row facts share one
+    /// home, and the two stay distinct: that one answers "holds no row",
+    /// this one "idle with a row that has not moved".
+    pub(crate) fn stalled_workers(
+        &self,
+        project: &str,
+        now: SystemTime,
+        threshold_secs: u64,
+    ) -> Vec<StalledWorker> {
+        let key =
+            self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
+        let Some(key) = key else { return Vec::new() };
+        let tasks = self.tasks_for_project(project);
+        let mut stalled: Vec<StalledWorker> = self
+            .list_live_workers(&key)
+            .into_iter()
+            .filter(crate::WorkerEntry::is_live)
+            .filter(|entry| {
+                self.session_activity(&entry.slot) == forge_primitives::SessionLifecycleState::Idle
+            })
+            .filter_map(|entry| {
+                // The longest-untouched row is the one the lead hears
+                // about: a worker with two unmoved rows is one stall, not
+                // two facts.
+                let (task, untouched) = tasks
+                    .iter()
+                    .filter(|task| task.owner.as_ref() == Some(&entry.slot))
+                    .filter(|task| {
+                        matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress)
+                    })
+                    .filter_map(|task| {
+                        // A stamp ahead of the pass's own clock is one of
+                        // two things: a write that landed after `now` was
+                        // captured - fresh, the common case - or a clock
+                        // skewed by more than the window, which must not
+                        // silence a stall. Only the latter reads past the
+                        // threshold.
+                        let untouched = now.duration_since(task.updated_at).map_or_else(
+                            |err| {
+                                if err.duration() > std::time::Duration::from_secs(threshold_secs) {
+                                    threshold_secs.saturating_add(1)
+                                } else {
+                                    0
+                                }
+                            },
+                            |age| age.as_secs(),
+                        );
+                        (untouched > threshold_secs).then_some((task, untouched))
+                    })
+                    .max_by_key(|(_, untouched)| *untouched)?;
+                Some(StalledWorker {
+                    label: entry.label.clone(),
+                    subject: task.subject.clone(),
+                    untouched_secs: untouched,
+                })
+            })
+            .collect();
+        stalled.sort_by(|a, b| a.label.cmp(&b.label));
+        stalled
+    }
 }
 
 #[cfg(test)]
@@ -832,6 +911,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -861,6 +941,7 @@ mod tests {
             verification: false,
             parked,
             replan: false,
+            question: None,
             since: Some(epoch(0)),
             due: None,
             acknowledged_at: None,
@@ -1016,6 +1097,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1114,6 +1196,7 @@ mod tests {
                 verification: true,
                 parked: false,
                 replan: false,
+                question: None,
                 due: None,
                 acknowledged_at: None,
                 snoozed: None,
@@ -1153,6 +1236,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1168,6 +1252,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1205,6 +1290,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1239,6 +1325,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1270,6 +1357,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1287,6 +1375,7 @@ mod tests {
             verification: true,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1303,6 +1392,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1322,6 +1412,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1360,6 +1451,293 @@ mod tests {
         held.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
         ws.seed_test_task(held);
         assert!(ws.unaccounted(PROJECT).is_empty(), "a held row accounts for its worker");
+    }
+
+    /// **A live worker whose turn ended while its row has not moved is
+    /// stalled.** `unaccounted` deliberately says nothing here - the worker
+    /// holds a row - and this is the fact the 99-minute wait left missing.
+    #[test]
+    fn a_live_idle_worker_on_an_unmoved_row_is_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&worker);
+        live_worker(&ws, "w-1");
+        let mut held = task("t-1", TaskStatus::Pending);
+        held.owner = Some(worker.clone());
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+
+        let stalled_at = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        assert_eq!(
+            ws.stalled_workers(PROJECT, stalled_at, STALLED_WORKER_SECS),
+            vec![StalledWorker {
+                label: "w-1".to_owned(),
+                subject: "subject t-1".to_owned(),
+                untouched_secs: STALLED_WORKER_SECS + 1,
+            }],
+            "an idle worker on a row untouched past the window is named with it",
+        );
+        assert!(
+            ws.stalled_workers(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+                .is_empty(),
+            "a row inside the window is not a stall",
+        );
+        assert!(
+            ws.unaccounted(PROJECT).is_empty(),
+            "the worker holds a row; the unaccounted fact is a different one",
+        );
+
+        // A turn in flight is the worker working, not stalled.
+        let running = SessionSlot::worker("TestOrg", PROJECT, "w-2");
+        let _rx2 = ws.install_testing_stub(&running);
+        live_worker(&ws, "w-2");
+        let mut held_by_runner = task("t-2", TaskStatus::Pending);
+        held_by_runner.owner = Some(running.clone());
+        held_by_runner.updated_at = epoch(1_000);
+        ws.seed_test_task(held_by_runner);
+        ws.domain_session_for(&running).expect("domain").lock().commit_turn();
+        let stalled = ws.stalled_workers(PROJECT, stalled_at, STALLED_WORKER_SECS);
+        assert!(
+            stalled.iter().all(|entry| entry.label != "w-2"),
+            "a running worker is not stalled: {stalled:?}",
+        );
+        assert!(
+            stalled.iter().any(|entry| entry.label == "w-1"),
+            "the idle one is still named: {stalled:?}",
+        );
+    }
+
+    /// Fresh work is not a stall: an idle worker whose row moved inside the
+    /// window is between steps, and naming it would cost a look per step.
+    #[test]
+    fn a_moved_row_is_not_a_stall() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&worker);
+        live_worker(&ws, "w-1");
+        let mut held = task("t-1", TaskStatus::InProgress);
+        held.owner = Some(worker);
+        held.updated_at = epoch(1_000 + STALLED_WORKER_SECS);
+        ws.seed_test_task(held);
+        assert!(
+            ws.stalled_workers(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+                .is_empty(),
+            "a row the worker moved inside the window is not stalled",
+        );
+    }
+
+    /// **An in-progress row stalls like a pending one**: a worker that
+    /// started the row and then went quiet is the same 99-minute hole, and
+    /// the filter accepts both statuses.
+    #[test]
+    fn an_in_progress_row_stalls_like_a_pending_one() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&worker);
+        live_worker(&ws, "w-1");
+        let mut held = task("t-1", TaskStatus::InProgress);
+        held.owner = Some(worker);
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        assert_eq!(
+            ws.stalled_workers(
+                PROJECT,
+                epoch(1_000 + STALLED_WORKER_SECS + 1),
+                STALLED_WORKER_SECS,
+            ),
+            vec![StalledWorker {
+                label: "w-1".to_owned(),
+                subject: "subject t-1".to_owned(),
+                untouched_secs: STALLED_WORKER_SECS + 1,
+            }],
+            "a started row that stopped moving names its worker",
+        );
+    }
+
+    /// **A parked row is not a stall.** A worker legitimately waiting on the
+    /// user holds an old, unmoved row by design; a terminal row is ended,
+    /// not stalled. Neither is named, so the claim does not double-name a
+    /// worker the wait facts already account for.
+    #[test]
+    fn a_waiting_or_terminal_row_is_not_a_stall() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&worker);
+        live_worker(&ws, "w-1");
+        let mut held = task("t-1", TaskStatus::Waiting);
+        held.owner = Some(worker.clone());
+        held.updated_at = epoch(1_000);
+        held.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("a question only the person can answer".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(held);
+        let at = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        assert!(
+            ws.stalled_workers(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            "a row parked on the user is a wait, not a stall",
+        );
+
+        let mut ended = task("t-2", TaskStatus::Completed);
+        ended.owner = Some(worker);
+        ended.updated_at = epoch(1_000);
+        ws.seed_test_task(ended);
+        assert!(
+            ws.stalled_workers(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            "an ended row is not a stall",
+        );
+    }
+
+    /// **A registered worker with no session behind it has no turn that
+    /// ended.** The claim is an `Idle` session only; a worker between spawn
+    /// and connect reads `Sleeping` and stays out.
+    #[test]
+    fn a_worker_with_no_session_is_not_named_as_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        live_worker(&ws, "w-1");
+        let mut held = task("t-1", TaskStatus::Pending);
+        held.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        assert!(
+            ws.stalled_workers(
+                PROJECT,
+                epoch(1_000 + STALLED_WORKER_SECS + 1),
+                STALLED_WORKER_SECS,
+            )
+            .is_empty(),
+            "a seat with no domain has no ended turn to name",
+        );
+    }
+
+    /// **A stamp in the future is a skewed clock, not freshness**: it reads
+    /// as just past the threshold, the trade the chase's own age takes, so
+    /// a backwards step never silences the stall.
+    #[test]
+    fn a_future_stamp_is_not_freshness() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&worker);
+        live_worker(&ws, "w-1");
+        let now = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        // A clock skewed by more than the window is a stall, not freshness.
+        let mut skewed = task("t-1", TaskStatus::Pending);
+        skewed.owner = Some(worker.clone());
+        skewed.updated_at = epoch(1_000 + 2 * STALLED_WORKER_SECS + 2);
+        ws.seed_test_task(skewed);
+        assert_eq!(
+            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS),
+            vec![StalledWorker {
+                label: "w-1".to_owned(),
+                subject: "subject t-1".to_owned(),
+                untouched_secs: STALLED_WORKER_SECS + 1,
+            }],
+            "a stamp farther ahead than the window is a skew, not freshness",
+        );
+
+        // A write that lands inside the pass's own window is fresh: the
+        // stamp is milliseconds ahead of `now`, not a stalled row.
+        let mut fresh = task("t-2", TaskStatus::Pending);
+        fresh.owner = Some(worker);
+        fresh.updated_at = epoch(1_000 + STALLED_WORKER_SECS + 2);
+        ws.seed_test_task(fresh);
+        assert!(
+            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS)
+                .iter()
+                .all(|entry| entry.subject != "subject t-2"),
+            "a stamp just ahead of the pass is a write that just landed",
+        );
+    }
+
+    /// **The join is per worker and takes its oldest row.** Two idle workers
+    /// are each named against their own row, never the other's; the older of
+    /// a worker's rows is the one named; and a registry entry that is not
+    /// live is not named at all.
+    #[test]
+    fn each_stalled_worker_is_named_against_its_own_oldest_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let key = ws
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == PROJECT)
+            .expect("seeded project")
+            .key
+            .clone();
+        for label in ["w-1", "w-2"] {
+            let worker = SessionSlot::worker("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&worker);
+            live_worker(&ws, label);
+        }
+        let mut old = task("t-old", TaskStatus::Pending);
+        old.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        old.updated_at = epoch(1_000);
+        ws.seed_test_task(old);
+        let mut older = task("t-older", TaskStatus::InProgress);
+        older.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        older.updated_at = epoch(500);
+        ws.seed_test_task(older);
+        let mut two = task("t-two", TaskStatus::Pending);
+        two.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-2"));
+        two.updated_at = epoch(700);
+        ws.seed_test_task(two);
+
+        // A dead worker's old row is not a stall: there is no live seat to
+        // name.
+        ws.insert_live_worker(
+            &key,
+            crate::WorkerEntry {
+                label: "w-dead".to_owned(),
+                charter: "charter".to_owned(),
+                slot: SessionSlot::worker("TestOrg", PROJECT, "w-dead"),
+                session_id: None,
+                status: forge_primitives::WorkerLiveness::Failed,
+                spawned_at: epoch(0),
+                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                needs_tag: false,
+                is_git_repo_at_spawn: false,
+                cwd: None,
+                diagnostic: None,
+                kick: None,
+            },
+        );
+        let mut dead = task("t-dead", TaskStatus::Pending);
+        dead.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-dead"));
+        dead.updated_at = epoch(0);
+        ws.seed_test_task(dead);
+
+        assert_eq!(
+            ws.stalled_workers(PROJECT, epoch(2_000), STALLED_WORKER_SECS),
+            vec![
+                StalledWorker {
+                    label: "w-1".to_owned(),
+                    subject: "subject t-older".to_owned(),
+                    untouched_secs: 1_500,
+                },
+                StalledWorker {
+                    label: "w-2".to_owned(),
+                    subject: "subject t-two".to_owned(),
+                    untouched_secs: 1_300,
+                },
+            ],
+            "each idle worker is named against its own oldest row",
+        );
     }
 
     /// An epic whose children have all stopped - completed and canceled

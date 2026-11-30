@@ -705,7 +705,7 @@ describe('the tasks card', () => {
   });
 
   it("spells each wait kind in the board's own words", () => {
-    // The board's own three phrases, so one wait is not described two ways.
+    // The board's own four phrases, so one wait is not described two ways.
     const chips = (input: Record<string, unknown>) => {
       const card = forgeCardOf(
         'mcp__forge__tasks__wait',
@@ -723,6 +723,28 @@ describe('the tasks card', () => {
     expect(chips({ id: 't-1', kind: 'dependency' }), 'a blocker none named').toEqual([
       { text: 'on another row', tone: 'warn' },
     ]);
+    expect(chips({ id: 't-1', kind: 'lead' }), "a worker's block on its lead").toEqual([
+      { text: 'waiting on the lead', tone: 'warn' },
+    ]);
+  });
+
+  it("draws a lead wait's question as the words it waits on", () => {
+    // The tool's echo carries no `waiting_on`, so the question has to come
+    // off the call's own input - the same statement the server wrote.
+    const card = forgeCardOf(
+      'mcp__forge__tasks__wait',
+      { id: 't-1', kind: 'lead', question: 'ship the additive shape?' },
+      result(JSON.stringify({ ...RECORD, status: 'waiting' })),
+    );
+    expect(card?.chips).toEqual([{ text: 'waiting on the lead', tone: 'warn' }]);
+    expect(card?.pieces, 'the question is the wait, labelled apart').toContainEqual({
+      kind: 'tag',
+      text: 'the wait',
+    });
+    expect(card?.pieces).toContainEqual({
+      kind: 'quote',
+      text: 'ship the additive shape?',
+    });
   });
 
   it('draws the record own state word when a wait kind is unreadable', () => {
@@ -755,9 +777,11 @@ describe('the tasks card', () => {
     const onYou = labels.find((label) => label === 'waiting on you') ?? '';
     const template = labels.find((label) => label.includes('${')) ?? '';
     const resource = labels.find((label) => label.includes('resource')) ?? '';
+    const lead = labels.find((label) => label === 'waiting on the lead') ?? '';
     expect(onYou, 'the board arm was found and read').toBe('waiting on you');
     expect(template, 'the dependency template was found').not.toBe('');
     expect(resource, 'the resource word was found').toBe('waiting on a resource');
+    expect(lead, 'the lead word was found').toBe('waiting on the lead');
     const withBlocker = template.replace(/\$\{[^}]*\}/g, 't-9');
     const withoutBlocker = template.replace(/\$\{[^}]*\?\?\s*'([^']*)'\}/g, '$1');
     expect(withoutBlocker, "the board's own fallback phrase, read rather than assumed").not.toBe(
@@ -781,6 +805,7 @@ describe('the tasks card', () => {
       "the board's dependency word, with its own fallback",
     ).toBe(withoutBlocker);
     expect(chatWord({ id: 't-1', kind: 'resource' }), "the board's resource word").toBe(resource);
+    expect(chatWord({ id: 't-1', kind: 'lead' }), "the board's lead word").toBe(lead);
   });
 
   it('names a delete by the removed subject and counts the subtasks that went', () => {

@@ -6,8 +6,11 @@
 //! - a row it owns sits in progress (it should be working it, or hand it
 //!   on);
 //! - the project has ready, unowned work (dispatch is the lead's job);
-//! - a row waits on a row the lead owns (the blocker is the lead's);
-//! - a live worker holds no row (feed it or despawn it).
+//! - a row waits on the lead's answer, or on a row the lead owns (the
+//!   blocker is the lead's);
+//! - a live worker holds no row (feed it or despawn it);
+//! - a live worker's turn ended with a row it owns not moving (name the
+//!   stall).
 //!
 //! The nudge carries those facts and one ask: continue, hand off, or say
 //! why not. It is never sent for a project whose only claim on the lead is
@@ -20,7 +23,9 @@
 //! when the claim set empties - the lead acted, or the board moved - and a
 //! fresh claim starts its own clock. A sleeping lead is never woken: its
 //! next session start reads the board, and the clock is dropped so that
-//! start is fresh.
+//! start is fresh. A lead in a turn is working, so the stall fact waits
+//! for the next stop - this pass owns the stopped lead, and nothing
+//! interrupts a turn in flight.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -81,14 +86,22 @@ fn age_secs(since: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(since).map_or(0, |d| d.as_secs())
 }
 
+/// One row blocked on the lead: either it waits on a row the lead owns, or
+/// it is a lead wait whose ask the lead answers directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockedOnLead {
+    Row { waiting: String, blocker: String },
+    Answer { waiting: String, question: String },
+}
+
 /// What the board owes a stopped lead, as the nudge states it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Claims {
     owned_running: Vec<String>,
     ready: Vec<String>,
-    /// `(waiting row, the lead's row it waits on)`.
-    blocked_on_lead: Vec<(String, String)>,
+    blocked_on_lead: Vec<BlockedOnLead>,
     stopped_workers: Vec<String>,
+    stalled_workers: Vec<crate::board::StalledWorker>,
 }
 
 impl Claims {
@@ -97,6 +110,38 @@ impl Claims {
             && self.ready.is_empty()
             && self.blocked_on_lead.is_empty()
             && self.stopped_workers.is_empty()
+            && self.stalled_workers.is_empty()
+    }
+
+    /// The claim set's identity: what the nudge names, without the ages the
+    /// rendered sentence carries. `claim_stamp` hashes this, so a stall that
+    /// holds keeps one stamp - the nudge's `untouched 12m` is a clock, not a
+    /// change - while a claim that actually changed speaks again.
+    fn identity(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for subject in &self.owned_running {
+            parts.push(format!("owned:{subject}"));
+        }
+        for subject in &self.ready {
+            parts.push(format!("ready:{subject}"));
+        }
+        for blocked in &self.blocked_on_lead {
+            parts.push(match blocked {
+                BlockedOnLead::Row { waiting, blocker } => {
+                    format!("blocked-row:{waiting}:{blocker}")
+                }
+                BlockedOnLead::Answer { waiting, question } => {
+                    format!("blocked-answer:{waiting}:{question}")
+                }
+            });
+        }
+        for label in &self.stopped_workers {
+            parts.push(format!("stopped:{label}"));
+        }
+        for worker in &self.stalled_workers {
+            parts.push(format!("stalled:{}:{}", worker.label, worker.subject));
+        }
+        parts.join("\n")
     }
 
     /// The nudge: the board's facts over [`DRIVE_NAMES`] named each, one
@@ -129,7 +174,14 @@ impl Claims {
                 .blocked_on_lead
                 .iter()
                 .take(DRIVE_NAMES)
-                .map(|(waiting, blocker)| format!("\"{waiting}\" on \"{blocker}\""))
+                .map(|blocked| match blocked {
+                    BlockedOnLead::Row { waiting, blocker } => {
+                        format!("\"{waiting}\" on \"{blocker}\"")
+                    }
+                    BlockedOnLead::Answer { waiting, question } => {
+                        format!("\"{waiting}\" on your answer (\"{question}\")")
+                    }
+                })
                 .collect();
             let rest = self.blocked_on_lead.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
@@ -149,6 +201,29 @@ impl Claims {
                 self.stopped_workers.len(),
                 if self.stopped_workers.len() == 1 { "" } else { "s" },
                 labels.join(", "),
+            ));
+        }
+        if !self.stalled_workers.is_empty() {
+            let shown: Vec<String> = self
+                .stalled_workers
+                .iter()
+                .take(DRIVE_NAMES)
+                .map(|worker| {
+                    format!(
+                        "{} on \"{}\", untouched {}",
+                        worker.label,
+                        worker.subject,
+                        crate::board::fmt_secs(worker.untouched_secs),
+                    )
+                })
+                .collect();
+            let rest = self.stalled_workers.len().saturating_sub(DRIVE_NAMES);
+            let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+            facts.push(format!(
+                "{} worker{} idle with a row that has not moved ({}{more})",
+                self.stalled_workers.len(),
+                if self.stalled_workers.len() == 1 { "" } else { "s" },
+                shown.join(", "),
             ));
         }
         format!(
@@ -172,7 +247,7 @@ impl Workspace {
     /// What the board owes `lead` right now. A wait on the user is not in
     /// this set: a decision or a look is the user's to give, and a project
     /// whose only claim is one is never driven.
-    fn claims_on(&self, lead: &SessionSlot) -> Claims {
+    fn claims_on(&self, lead: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(lead.project());
         let mut claims = Claims::default();
         for task in &tasks {
@@ -181,6 +256,20 @@ impl Workspace {
             }
             if task.is_ready() && task.owner.is_none() {
                 claims.ready.push(task.subject.clone());
+            }
+            // A lead wait is the direct claim: the row's ask is the lead's
+            // to answer, and there is no row to follow to a blocker. The
+            // wait is read once, so the question renders through the same
+            // helper as the chase's and the two passes cannot drift.
+            if task.status == TaskStatus::Waiting
+                && let Some(wait) = task.waiting_on.as_ref()
+                && crate::tasks::parked_on_lead(task)
+                && !wait.parked
+            {
+                claims.blocked_on_lead.push(BlockedOnLead::Answer {
+                    waiting: task.subject.clone(),
+                    question: crate::tasks::lead_question(wait),
+                });
             }
             if task.status == TaskStatus::Waiting
                 && let Some(blocker_id) = task.waiting_on.as_ref().and_then(|wait| wait.on.as_ref())
@@ -194,10 +283,15 @@ impl Workspace {
                     tasks.iter().find(|candidate| candidate.id == *id)
                 })
             {
-                claims.blocked_on_lead.push((task.subject.clone(), blocker.subject.clone()));
+                claims.blocked_on_lead.push(BlockedOnLead::Row {
+                    waiting: task.subject.clone(),
+                    blocker: blocker.subject.clone(),
+                });
             }
         }
         claims.stopped_workers = self.unaccounted(lead.project());
+        claims.stalled_workers =
+            self.stalled_workers(lead.project(), now, crate::board::STALLED_WORKER_SECS);
         claims
     }
 
@@ -380,7 +474,7 @@ impl Workspace {
             if self.domain_session_for(&lead).is_some_and(|domain| domain.lock().turn_in_flight()) {
                 continue;
             }
-            let claims = self.claims_on(&lead);
+            let claims = self.claims_on(&lead, now);
             if claims.is_empty() {
                 // Nothing claims the lead: the nudge is answered or moot,
                 // and a fresh claim starts its own clock.
@@ -388,7 +482,11 @@ impl Workspace {
                 continue;
             }
             let text = claims.nudge(&view.name);
-            let stamp = claim_stamp(&text);
+            // The stamp is the claim set's identity, never the rendered
+            // sentence: the stalled fact's age moves every minute, and a
+            // stamp over the text would turn one standing stall into a
+            // fresh claim every half hour.
+            let stamp = claim_stamp(&claims.identity());
             let due = {
                 let mut clocks = self.drive_clocks.lock();
                 let clock = clocks.entry(lead.clone()).or_default();
@@ -426,6 +524,7 @@ impl Workspace {
                         ready = claims.ready.len(),
                         blocked_on_lead = claims.blocked_on_lead.len(),
                         stopped_workers = claims.stopped_workers.len(),
+                        stalled_workers = claims.stalled_workers.len(),
                         "nudged a stopped lead",
                     );
                     if recovered {
@@ -739,6 +838,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -768,6 +868,160 @@ mod tests {
         assert!(text.contains("1 live worker holding no row (w-1)"), "{text}");
     }
 
+    /// **A live worker whose row has not moved is named**, even though it
+    /// holds a row and `unaccounted` therefore stays quiet: this is the
+    /// 99-minute hole the incident left.
+    #[test]
+    fn a_stopped_lead_with_a_stalled_worker_is_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 worker idle with a row that has not moved"), "{text}");
+        assert!(text.contains("w-1 on \"subject t-1\""), "{text}");
+        assert!(text.contains("untouched"), "{text}");
+    }
+
+    /// **A standing stall is one claim.** The nudge names the age, which
+    /// moves every minute; the stamp must not, or a held stall re-nudges a
+    /// stopped lead every `DRIVE_MIN_GAP_SECS` for as long as it holds.
+    #[test]
+    fn a_held_stall_is_one_claim_however_the_age_moves() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1);
+        assert_eq!(deliver.seen.lock()[0].0, lead(), "the nudge goes to the lead");
+        // A minute later the rendered age has moved; the claim has not.
+        assert_eq!(pass(&ws, &deliver, now + 60), 0, "the age is a clock, not a new claim");
+        assert_eq!(
+            pass(&ws, &deliver, now + 60 + DRIVE_MIN_GAP_SECS),
+            0,
+            "and the gap does not re-open it",
+        );
+        assert_eq!(deliver.seen.lock().len(), 1);
+    }
+
+    /// A worker mid-turn is not a stall: it is working, not waiting.
+    #[test]
+    fn a_running_worker_is_not_named_as_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let mut held = task("t-1", TaskStatus::Pending, Some(worker.clone()));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        ws.domain_session_for(&worker).expect("domain").lock().commit_turn();
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 0, "a running worker is not a stall");
+    }
+
+    /// A row the worker moved inside the window is between steps, not a
+    /// stall: the threshold is what keeps a fresh assignment quiet.
+    #[test]
+    fn a_fresh_row_is_not_named_as_stalled() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        live_worker(&ws, "w-1");
+        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&worker);
+        let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
+        let mut held = task("t-1", TaskStatus::InProgress, Some(worker));
+        held.updated_at = epoch(now - 60);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, now), 0, "a moved row is not a stall");
+    }
+
+    /// A row parked on the lead's answer is the direct claim: the nudge
+    /// carries the question, so the lead answers rather than hunts for it.
+    #[test]
+    fn a_stopped_lead_is_nudged_for_a_row_waiting_on_its_answer() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        let mut row =
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waiting on yours"), "{text}");
+        assert!(text.contains("on your answer"), "{text}");
+        assert!(text.contains("ship the additive shape?"), "{text}");
+    }
+
+    /// A lead wait the lead parked by design is the lead's own deferral:
+    /// the drive leaves it alone.
+    #[test]
+    fn a_parked_lead_wait_never_drives_the_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        let mut row =
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: true,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0);
+        assert!(deliver.seen.lock().is_empty(), "a parked wait is not driven");
+    }
+
     /// **A wait on the user is not a cause.** A project whose only row is
     /// a decision left for Ved is never driven - the agent does not chase
     /// his answer - and a look is the same.
@@ -784,6 +1038,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -800,6 +1055,7 @@ mod tests {
             verification: true,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -825,6 +1081,7 @@ mod tests {
             verification: false,
             parked,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -851,6 +1108,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             due: None,
             acknowledged_at: None,
             snoozed: None,
@@ -1089,6 +1347,7 @@ mod tests {
             verification: false,
             parked: false,
             replan: false,
+            question: None,
             since: Some(epoch(0)),
             due,
             acknowledged_at,
