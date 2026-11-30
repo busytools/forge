@@ -266,7 +266,7 @@ impl VaultTools {
                     "field": {
                         "type": "string",
                         "pattern": "^(password|notes|totp|card\\.(cardholder|number|expiry|code)|custom:.+)$",
-                        "description": "The value to type: password, notes, totp (the computed code), custom:<name>, card.cardholder, card.number, card.expiry or card.code."
+                        "description": "The value to type: password, notes, totp (the computed code), custom:<name>, card.cardholder, card.number or card.code. A card's expiry is two values and is not a fill field."
                     },
                     "target": {
                         "type": "string",

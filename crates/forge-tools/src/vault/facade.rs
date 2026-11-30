@@ -1211,6 +1211,16 @@ impl VaultFacade for ProdVaultFacade {
         target: Option<&str>,
     ) -> Result<Value, VaultToolError> {
         validate_reveal(Some(field))?;
+        // A card's expiry is a month and a year; stringifying the pair into
+        // one page field would type something no form reads. Refused before
+        // any card parks or any page call runs.
+        if field == "card.expiry" {
+            return Err(VaultToolError::Message(
+                "a card's expiry is two values (month and year) and cannot be typed as one; \
+                 type it yourself"
+                    .to_owned(),
+            ));
+        }
         let host = self.host()?;
         let session = self.session()?;
         // The tab's origin needs no keys, so it is read before the card parks
@@ -5875,6 +5885,21 @@ mod tests {
         assert!(error.to_string().contains("URI"), "{error}");
         assert!(workspace.fills.lock().is_empty());
         assert!(rx.try_recv().is_err());
+    }
+
+    /// A card's expiry is two values and is refused as a fill field before
+    /// any card parks.
+    #[tokio::test]
+    async fn a_fill_refuses_a_card_expiry() {
+        let (_workspace, facade, caller, mut rx) = locked_workspace();
+
+        let error = facade
+            .fill(&caller, "item-1", "card.expiry", None)
+            .await
+            .expect_err("a card's expiry is not a fill field");
+
+        assert!(error.to_string().contains("expiry"), "{error}");
+        assert!(rx.try_recv().is_err(), "no card parked for a field that cannot be typed");
     }
 
     /// **The origin is re-checked immediately before the typing**: a tab that
