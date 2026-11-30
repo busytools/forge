@@ -101,17 +101,8 @@ impl RevealDir {
     /// Remove the directory and everything in it.
     pub fn clear(&self) {
         let mut held = self.root.lock();
-        if let Some(root) = held.take()
-            && let Err(error) = std::fs::remove_dir_all(&root.path)
-        {
-            // **Plaintext left under the temp root is forge's own problem**,
-            // so the failure is said out loud, value-free.
-            tracing::debug!(
-                event_name = "vault_reveal_cleanup_failed",
-                path = %root.path.display(),
-                %error,
-                "a reveal directory could not be removed"
-            );
+        if let Some(root) = held.take() {
+            discard_plaintext(&root.path);
         }
     }
 
@@ -207,15 +198,36 @@ impl Default for RevealDir {
 
 impl Drop for RevealDir {
     fn drop(&mut self) {
-        if let Some(root) = self.root.get_mut().take()
-            && let Err(error) = std::fs::remove_dir_all(&root.path)
-        {
-            tracing::debug!(
-                event_name = "vault_reveal_cleanup_failed",
-                path = %root.path.display(),
+        if let Some(root) = self.root.get_mut().take() {
+            discard_plaintext(&root.path);
+        }
+    }
+}
+
+/// Remove a forge-made plaintext, file or directory, answering whether it is
+/// gone.
+///
+/// **A cleanup that fails is forge's own problem**: the plaintext is still on
+/// disk, and a silent `let _` is the one way nobody learns it is there. A
+/// path already gone is the outcome asked for, not a failure.
+pub(crate) fn discard_plaintext(path: &Path) -> bool {
+    let removed = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => Err(error),
+    };
+    match removed {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            tracing::warn!(
+                event_name = "vault_plaintext_cleanup_failed",
+                path = %path.display(),
                 %error,
-                "a reveal directory could not be removed as the session ended"
+                "a vault plaintext could not be removed"
             );
+            false
         }
     }
 }
@@ -365,6 +377,85 @@ mod tests {
     #[test]
     fn the_temp_root_is_the_platform_constant_not_tmpdir() {
         assert_eq!(system_temp_root(), std::path::Path::new("/tmp"));
+    }
+
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// **A cleanup that fails is forge's own problem, said out loud.** A path
+    /// already gone is the outcome asked for; a removal that fails warns with
+    /// the path and the error, because a silent `let _` is the one way nobody
+    /// learns the plaintext is still on disk.
+    #[test]
+    fn a_failed_cleanup_warns_with_its_path_and_error() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let gone = std::path::Path::new("/tmp/forge-not-a-real-reveal-root-8d1f0a");
+        assert!(discard_plaintext(gone), "a path already gone is success");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        assert!(log.is_empty(), "a gone path says nothing: {log}");
+
+        let outer = tempfile::tempdir().expect("tempdir");
+        let held = outer.path().join("held");
+        std::fs::create_dir(&held).expect("the dir");
+        std::fs::write(held.join("plaintext"), b"secret").expect("the file");
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).expect("mode");
+        let removed = discard_plaintext(&held);
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).expect("restore");
+
+        assert!(!removed, "a removal that fails answers false");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        assert!(log.contains("vault_plaintext_cleanup_failed"), "{log}");
+        assert!(log.contains("held"), "the warning names the path: {log}");
+        assert!(log.contains("denied"), "the warning carries the error: {log}");
+    }
+
+    /// The session's clear() goes through the same helper: a root that cannot
+    /// be removed warns instead of vanishing into a debug line.
+    #[test]
+    fn clearing_a_root_that_cannot_be_removed_warns() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let dir = RevealDir::new();
+        let prepared = dir.prepare().expect("the root");
+        dir.write_at(&prepared, &[("password".to_owned(), b"secret".to_vec())])
+            .expect("the plaintext lands");
+        std::fs::set_permissions(&prepared.path, std::fs::Permissions::from_mode(0o500))
+            .expect("mode");
+        dir.clear();
+        std::fs::set_permissions(&prepared.path, std::fs::Permissions::from_mode(0o700))
+            .expect("restore");
+        let _ = std::fs::remove_dir_all(&prepared.path);
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        assert!(log.contains("vault_plaintext_cleanup_failed"), "{log}");
     }
 
     /// A file name that is not a plain name is refused rather than joined

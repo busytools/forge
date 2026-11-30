@@ -3073,7 +3073,7 @@ impl TempAttachment {
 impl Drop for TempAttachment {
     fn drop(&mut self) {
         if self.armed {
-            let _ = std::fs::remove_file(&self.path);
+            crate::vault::reveal::discard_plaintext(&self.path);
         }
     }
 }
