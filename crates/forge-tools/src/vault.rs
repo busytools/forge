@@ -108,8 +108,9 @@ pub trait VaultEmit: Send + Sync {
     /// site - a rebase - emits while it holds the registry's lock, so a
     /// restamp cannot overtake a settle; an implementation that read
     /// `VaultAsks` from inside `emit` would deadlock that thread. Every other
-    /// call site emits after releasing the lock, and the production emit is a
-    /// channel send that reads nothing.
+    /// call site emits after releasing the lock. The production emit takes
+    /// the fanout's own state under its own lock and never reaches the ask
+    /// registry.
     fn emit(&self, update: VaultUpdate) -> bool;
 }
 
