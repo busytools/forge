@@ -13,7 +13,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use forge_primitives::SessionSlot;
 use forge_primitives::vault::{
-    VaultAskDecision, VaultAskEnding, VaultAttachmentDraft, VaultDraft, VaultTool,
+    VaultAskAnswer, VaultAskDecision, VaultAskEnding, VaultAttachmentDraft, VaultDraft, VaultTool,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -417,16 +417,20 @@ impl ProdVaultFacade {
         approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()))
     }
 
-    /// Park the draft, await one answer, settle it, and unlock the shared
-    /// session when the card asked for the password. Decline and send-back
+    /// Park the draft, await one answer, and settle it. Decline and send-back
     /// are audited here and returned as the tool's refusal; an approval
     /// returns the session and its keys, and the caller audits the outcome.
+    ///
+    /// **The unlock gesture never approves the operation.** A card parked on
+    /// a locked session unlocks here, then comes back under the same id as
+    /// the operation's own card, and only that second approval runs anything.
     async fn gate(
         &self,
         caller: &SessionSlot,
-        draft: VaultDraft,
+        mut draft: VaultDraft,
         tool: VaultTool,
         field: Option<&str>,
+        refill: Refill<'_>,
     ) -> Result<Approved, VaultToolError> {
         let session = self.session()?;
         let (id, receiver) = self.asks.register(caller, draft.clone(), session.is_locked());
@@ -435,26 +439,36 @@ impl ProdVaultFacade {
         let Ok(mut answer) = receiver.await else {
             return Err(VaultToolError::Abandoned);
         };
-        let ending = match &answer.decision {
-            VaultAskDecision::Approve => VaultAskEnding::Approved,
-            VaultAskDecision::SendBack { .. } => VaultAskEnding::SentBack,
-            VaultAskDecision::Decline => VaultAskEnding::Declined,
-        };
-        guard.armed = false;
-        self.asks.settle(id, caller, ending);
-
-        let item_id = draft.item_id.as_deref();
-        let item_name = draft.item_name.as_deref();
         // A call that names a field on its draft (a reveal) must audit it even
         // when the gate's own argument is empty.
-        let field = field.or(draft.field.as_deref());
+        let mut field_label = field.or(draft.field.as_deref()).map(str::to_owned);
         match &answer.decision {
             VaultAskDecision::Decline => {
-                session.audit(caller, tool, item_id, item_name, field, "decline", "not run");
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Declined);
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "decline",
+                    "not run",
+                );
                 return Err(VaultToolError::Rejected);
             }
             VaultAskDecision::SendBack { note } => {
-                session.audit(caller, tool, item_id, item_name, field, "send_back", "not run");
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::SentBack);
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "send_back",
+                    "not run",
+                );
                 return Err(VaultToolError::SentBack { note: note.clone() });
             }
             VaultAskDecision::Approve => {}
@@ -463,30 +477,23 @@ impl ProdVaultFacade {
         // A `[vault]` reload builds a new session. The answer was drawn against
         // the old account, so running it would send the old account's password
         // hash to the old URL - or spend a password on a session that is gone.
-        let current = self.session();
-        let reloaded = match current {
-            Ok(current) => !Arc::ptr_eq(&current, &session),
-            Err(_) => true,
-        };
-        if reloaded {
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
-            }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
-            }
+        if self.reloaded(&session) {
+            wipe_answer(&mut answer);
             session.audit(
                 caller,
                 tool,
-                item_id,
-                item_name,
-                field,
+                draft.item_id.as_deref(),
+                draft.item_name.as_deref(),
+                field_label.as_deref(),
                 "approve",
                 "failed: the vault configuration changed",
             );
+            guard.armed = false;
+            self.asks.settle(id, caller, VaultAskEnding::Approved);
             return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
         }
 
+        let mut unlocked_now = false;
         if session.is_locked() {
             // The card offers both paths: the material a platform
             // authenticator released, or the master password. Either one
@@ -498,62 +505,143 @@ impl ProdVaultFacade {
                 let Some(password) =
                     answer.master_password.as_deref().filter(|password| !password.is_empty())
                 else {
+                    wipe_answer(&mut answer);
                     session.audit(
                         caller,
                         tool,
-                        item_id,
-                        item_name,
-                        field,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
                         "approve",
                         "failed: a locked session was approved without the master password",
                     );
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Approved);
                     return Err(VaultToolError::Locked);
                 };
                 let two_factor = answer.two_factor.as_deref().filter(|code| !code.is_empty());
                 session.unlock(password, two_factor).await
             };
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
-            }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
-            }
-            if let Some(mut released) = answer.released.take() {
-                released.refresh_token.zeroize();
-                released.user_key.zeroize();
-            }
+            wipe_answer(&mut answer);
             if let Err(error) = unlocked {
                 session.audit(
                     caller,
                     tool,
-                    item_id,
-                    item_name,
-                    field,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
                     "approve",
                     &format!("failed: {error}"),
                 );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
                 return Err(VaultToolError::Vault(error));
             }
+            unlocked_now = true;
             // One unlock serves every card parked behind this one: each is an
             // ordinary approve card now, and a client that already drew it
             // merges the restamped frame by id.
             self.asks.rebase(false);
         } else {
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
+            wipe_answer(&mut answer);
+        }
+
+        if unlocked_now {
+            // **The operation's own card.** The unlock approved a door, not
+            // this call: the same card re-parks, named with the item the
+            // unlock just made readable, and waits for its own approval.
+            if let Refill::Item { id: item_id, summary } = refill {
+                if let Ok(cipher) = session.get_cipher(item_id).await
+                    && let Ok(keys) = session.keys()
+                    && let Ok(name) = decrypt_name(&keys, &cipher)
+                {
+                    draft.item_name = Some(name);
+                }
+                let name = draft.item_name.clone();
+                draft.summary = summary(name.as_deref(), &mut draft);
             }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
+            draft.needs_unlock = false;
+            let Some(receiver) = self.asks.rearm(id, caller, draft.clone()) else {
+                return Err(VaultToolError::Abandoned);
+            };
+            let Ok(mut answer) = receiver.await else {
+                return Err(VaultToolError::Abandoned);
+            };
+            field_label = field.or(draft.field.as_deref()).map(str::to_owned);
+            match &answer.decision {
+                VaultAskDecision::Decline => {
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Declined);
+                    session.audit(
+                        caller,
+                        tool,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
+                        "decline",
+                        "not run",
+                    );
+                    return Err(VaultToolError::Rejected);
+                }
+                VaultAskDecision::SendBack { note } => {
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::SentBack);
+                    session.audit(
+                        caller,
+                        tool,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
+                        "send_back",
+                        "not run",
+                    );
+                    return Err(VaultToolError::SentBack { note: note.clone() });
+                }
+                VaultAskDecision::Approve => {}
+            }
+            wipe_answer(&mut answer);
+            // The same two checks the first card ran: a reload between the
+            // parks, or a session that re-locked under the card (the idle
+            // bound, a failed refresh), leaves the call with nothing to run.
+            if self.reloaded(&session) {
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "approve",
+                    "failed: the vault configuration changed",
+                );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
+                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+            }
+            if session.is_locked() {
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "approve",
+                    "failed: the session locked before the operation was approved",
+                );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
+                return Err(VaultToolError::Locked);
             }
         }
 
+        guard.armed = false;
+        self.asks.settle(id, caller, VaultAskEnding::Approved);
         let keys = session.keys().map_err(|error| {
             session.audit(
                 caller,
                 tool,
-                item_id,
-                item_name,
-                field,
+                draft.item_id.as_deref(),
+                draft.item_name.as_deref(),
+                field_label.as_deref(),
                 "approve",
                 &format!("failed: {error}"),
             );
@@ -565,10 +653,18 @@ impl ProdVaultFacade {
             keys,
             caller: caller.clone(),
             tool,
-            item_id: item_id.map(str::to_owned),
-            item_name: item_name.map(str::to_owned),
-            field: field.map(str::to_owned),
+            item_id: draft.item_id.clone(),
+            item_name: draft.item_name.clone(),
+            field: field_label,
         })
+    }
+
+    /// Whether a `[vault]` reload swapped the session under a call.
+    fn reloaded(&self, session: &Arc<VaultSession>) -> bool {
+        match self.session() {
+            Ok(current) => !Arc::ptr_eq(&current, session),
+            Err(_) => true,
+        }
     }
 
     /// Gate one item operation. When the session is unlocked the item is
@@ -584,7 +680,7 @@ impl ProdVaultFacade {
         summary: F,
     ) -> Result<(Approved, Value, VaultDraft), VaultToolError>
     where
-        F: FnOnce(Option<&str>, &mut VaultDraft) -> String,
+        F: Fn(Option<&str>, &mut VaultDraft) -> String + Send + Sync,
     {
         let session = self.session()?;
         let (cipher, name) = if session.is_locked() {
@@ -606,7 +702,11 @@ impl ProdVaultFacade {
         draft.item_name = name;
         let item_name = draft.item_name.clone();
         draft.summary = summary(item_name.as_deref(), &mut draft);
-        let approved = self.gate(caller, draft.clone(), tool, None).await?;
+        let approved = self
+            .gate(caller, draft.clone(), tool, None, Refill::Item { id, summary: &summary })
+            .await?;
+        // The unlock may have named the item after the draft was built.
+        draft.item_name = approved.item_name.clone();
         // A reload between the pre-gate read and the gate's own read leaves
         // `cipher` from the old account; the approval names it, so it must not
         // be read by the new session.
@@ -619,6 +719,32 @@ impl ProdVaultFacade {
             },
         };
         Ok((approved, cipher, draft))
+    }
+}
+
+/// What a gate's second card needs to name itself after an unlock.
+enum Refill<'a> {
+    /// The call names no item; the card is already complete.
+    None,
+    /// The call names an item: after the unlock, fetch it, name it, and
+    /// rebuild the summary with the caller's own closure.
+    Item {
+        id: &'a str,
+        summary: &'a (dyn Fn(Option<&str>, &mut VaultDraft) -> String + Send + Sync),
+    },
+}
+
+/// Wipe every secret an answer carries, whichever door it used.
+fn wipe_answer(answer: &mut VaultAskAnswer) {
+    if let Some(mut password) = answer.master_password.take() {
+        password.zeroize();
+    }
+    if let Some(mut code) = answer.two_factor.take() {
+        code.zeroize();
+    }
+    if let Some(mut released) = answer.released.take() {
+        released.refresh_token.zeroize();
+        released.user_key.zeroize();
     }
 }
 
@@ -720,7 +846,8 @@ impl VaultFacade for ProdVaultFacade {
                 None => format!("search for '{query}'"),
             },
         );
-        let approved = self.gate(caller, draft.clone(), VaultTool::Search, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::Search, None, Refill::None).await?;
         Self::guard_reload(&approved, &session)?;
         let session = Arc::clone(&approved.session);
         let result = async move {
@@ -755,7 +882,7 @@ impl VaultFacade for ProdVaultFacade {
         let label = fields_label.clone();
         let (approved, _cipher, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, draft| {
-                draft.field = label;
+                draft.field = label.clone();
                 draft.destination = destination.as_ref().map(|path| path.display().to_string());
                 match (name, fields_label.as_deref()) {
                     (Some(name), Some(fields)) => format!("read {fields} for '{name}'"),
@@ -864,7 +991,8 @@ impl VaultFacade for ProdVaultFacade {
         );
         draft.item_name = Some(input.name.clone());
         draft.masked_diff = Some(masked_create_diff(input, kind));
-        let approved = self.gate(caller, draft.clone(), VaultTool::Create, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::Create, None, Refill::None).await?;
         let sync = self.ensure_keys_current(&approved, None).await?;
         let user_id = match account_user_id(&sync.profile) {
             Ok(user_id) => user_id,
@@ -1061,7 +1189,23 @@ impl VaultFacade for ProdVaultFacade {
             draft.attachment =
                 Some(VaultAttachmentDraft { name: file_name.clone(), size, replaces: None });
         }
-        let approved = self.gate(caller, draft.clone(), VaultTool::AttachmentGet, None).await?;
+        let summary = |name: Option<&str>, _draft: &mut VaultDraft| match name {
+            Some(name) => {
+                format!("download attachment {attachment_id} from '{name}' to {destination_shown}")
+            }
+            None => format!(
+                "download attachment {attachment_id} from item {item_id} to {destination_shown}"
+            ),
+        };
+        let approved = self
+            .gate(
+                caller,
+                draft.clone(),
+                VaultTool::AttachmentGet,
+                None,
+                Refill::Item { id: item_id, summary: &summary },
+            )
+            .await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
             let cipher = match cipher {
@@ -1148,7 +1292,7 @@ impl VaultFacade for ProdVaultFacade {
         };
         let (approved, _cipher, _draft) = self
             .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, draft| {
-                let replaced = replacement_label(replace_attachment_id, replaced_name);
+                let replaced = replacement_label(replace_attachment_id, replaced_name.clone());
                 draft.attachment = Some(VaultAttachmentDraft {
                     name: file_name.clone(),
                     size,
@@ -1220,7 +1364,8 @@ impl VaultFacade for ProdVaultFacade {
 
     async fn folder_list(&self, caller: &SessionSlot) -> Result<Value, VaultToolError> {
         let draft = VaultDraft::new(VaultTool::FolderList, "list folders");
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderList, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderList, None, Refill::None).await?;
         self.ensure_keys_current(&approved, None).await?;
         let result = async {
             let folders = approved.session.list_folders().await?;
@@ -1248,7 +1393,8 @@ impl VaultFacade for ProdVaultFacade {
     ) -> Result<Value, VaultToolError> {
         let mut draft = VaultDraft::new(VaultTool::FolderCreate, format!("create folder '{name}'"));
         draft.item_name = Some(name.to_owned());
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderCreate, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderCreate, None, Refill::None).await?;
         self.ensure_keys_current(&approved, None).await?;
         let result = async {
             let encrypted = approved.keys.encrypt_user_str(name)?;
@@ -1271,7 +1417,8 @@ impl VaultFacade for ProdVaultFacade {
         let mut draft =
             VaultDraft::new(VaultTool::FolderUpdate, format!("rename a folder to '{name}'"));
         draft.item_id = Some(id.to_owned());
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderUpdate, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderUpdate, None, Refill::None).await?;
         self.ensure_keys_current(&approved, Some(id)).await?;
         let result = async {
             let encrypted = approved.keys.encrypt_user_str(name)?;
@@ -1309,7 +1456,8 @@ impl VaultFacade for ProdVaultFacade {
         );
         draft.item_id = Some(id.to_owned());
         draft.item_name = name;
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderDelete, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderDelete, None, Refill::None).await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
             approved.session.delete_folder(id).await?;
@@ -4305,6 +4453,7 @@ mod tests {
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
         ])
         .await;
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
@@ -4343,21 +4492,38 @@ mod tests {
             },
         );
 
+        // The first card comes back for the operation's own approval, and the
+        // second card is restamped as an ordinary approve card.
+        let mut operation = None;
         let mut restamped = None;
-        while restamped.is_none() {
+        while operation.is_none() || restamped.is_none() {
             let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
                 .await
-                .expect("the unlock pushes a restamp")
+                .expect("the unlock pushes the cards")
                 .expect("the seat stream stays open");
-            if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == second_draft.id
-            {
-                restamped = Some(draft);
+            if let VaultUpdate::AskPending { draft, .. } = frame {
+                if draft.id == first_draft.id && draft.item_name.is_some() {
+                    operation = Some(draft.clone());
+                }
+                if draft.id == second_draft.id && !draft.needs_unlock {
+                    restamped = Some(*draft);
+                }
             }
         }
+        let operation = operation.expect("the first card re-parks for its operation");
         let restamped = restamped.expect("the second card was restamped");
         assert!(!restamped.needs_unlock, "the unlock restamps the other card");
 
+        workspace.asks.resolve(
+            operation.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
         let decoded = first.await.expect("the first call finishes").expect("the first read");
         assert_eq!(decoded["name"], "bank");
 
@@ -4411,6 +4577,7 @@ mod tests {
             ("/api/sync", sync),
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
         ])
         .await;
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
@@ -4444,9 +4611,315 @@ mod tests {
             },
         );
 
+        // The gesture unlocked the session; the operation still waits for its
+        // own approval.
+        let operation = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft: reparked, .. } = frame
+                && reparked.id == draft.id
+                && reparked.item_name.is_some()
+            {
+                break reparked;
+            }
+        };
+        workspace.asks.resolve(
+            operation.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+
         let decoded = call.await.expect("the call finishes").expect("the item is read");
         assert_eq!(decoded["name"], "bank");
         assert!(!session.is_locked(), "the session unlocked from the released material");
+    }
+
+    /// **The unlock gesture never approves the operation.** A locked card's
+    /// approval unlocks, then the same card re-parks with the decrypted name
+    /// and waits for the operation's own approval.
+    #[tokio::test]
+    async fn a_locked_approval_unlocks_then_reparks_before_the_operation() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The card is named after the unlock, the item is fetched for the
+            // call, and the operation re-reads it once its own approval lands.
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id == first.id
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert!(!second.needs_unlock, "the second card is an ordinary approval");
+        assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
+        assert!(second.summary.contains("password"), "the operation is named: {}", second.summary);
+        assert!(!call.is_finished(), "the operation waits for its own approval");
+
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+    }
+
+    /// **The released door is the same two phases**: a gesture's material
+    /// unlocks, and the operation still waits for its own approval.
+    #[tokio::test]
+    async fn a_released_approval_unlocks_then_reparks_before_the_operation() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "released",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: Some(VaultReleased {
+                    refresh_token: "released".to_owned(),
+                    user_key: user_key.0.to_base64().to_string(),
+                }),
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id == first.id
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert!(!second.needs_unlock);
+        assert_eq!(second.item_name.as_deref(), Some("bank"));
+        assert!(!call.is_finished(), "the gesture never approves the operation");
+
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        assert!(result["values"][0]["path"].is_string());
+    }
+
+    /// A decline at the second card runs nothing, and the unlock it followed
+    /// is not undone.
+    #[tokio::test]
+    async fn a_decline_at_the_operation_card_runs_nothing() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id == first.id
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        decline(&workspace, &caller, second.id);
+
+        assert!(matches!(call.await.expect("the call finishes"), Err(VaultToolError::Rejected)));
+        assert!(!session.is_locked(), "the unlock the person gave stands");
     }
 
     /// A release the account refuses leaves the session locked, so the card

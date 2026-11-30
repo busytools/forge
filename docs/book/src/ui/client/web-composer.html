@@ -835,7 +835,38 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A locked card cannot name the item - naming it needs
       the keys - so it draws the id, the masked diff and an attachment's name, then the masked
       master-password field and the optional 2FA code. Approve waits, drawn unavailable, until the
-      password is entered. The draft carries no secret value; the password rides only the approval.</p>
+      password is entered. The draft carries no secret value; the password rides only the unlock.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held vault call, the operation <span class="h">386px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__get</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q">read password, totp for 'bank'</div>
+          <div class="desc">item: bank</div>
+          <div class="desc mono">id: cipher-id</div>
+          <div class="desc">field: password, totp</div>
+          <div class="desc mono">writes to: /tmp/forge-vault-1/password</div>
+          <div class="acts"><span class="btn p">Approve</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> between the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">The unlock was the first phase: the same card comes
+      back under the same id, named with the item the unlock made readable, and this approval is
+      the one that runs the read. One card carries the whole field list, and the destination is
+      named before any plaintext is written.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; enrolled device <span class="h">340px</span></div>
@@ -868,8 +899,8 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
       the card's primary action and Enter runs it; the master password is one link beneath it, so
-      a broken sensor is a working path away. The approve verb is the gesture itself, and the
-      unlock material it releases rides only the approval.</p>
+      a broken sensor is a working path away. The gesture is the first phase: the unlock material
+      it releases rides only that approval, and the operation is a second card.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>

@@ -93,32 +93,37 @@ down on the answer the way a post's does. Every write is held, whether the key b
 project or another.
 
 **A held vault call draws the act, never a secret.** The card leads with the tool's own name
-and the core's one-line summary, then names the item and its id, the field the call reveals or
-changes, the diff with every secret value masked, and the attachment's name and size when the
-call moves one. The draft carries no secret value at all, so nothing the card draws can reveal
-one; the value reaches the tool's result only after an approval. A card parked while the
-session is locked carries only what the call's arguments already say - the item's id, the field
-or the masked diff, an attachment's name and size - because naming the item needs the keys; the
-name appears on a card parked after an unlock.
+and the core's one-line summary, then names the item and its id, the field or field list the
+call reads or changes, where a reveal's plaintext will land, the diff with every secret value
+masked, and the attachment's name and size when the call moves one. The draft carries no
+secret value at all, so nothing the card draws can reveal one; a read answers with the path of
+a private temp file, and the value reaches that file only after an approval. One card covers
+one item read: `vault__get`'s `fields` list brings the password, the computed TOTP code and
+the notes under a single approval, each answered as its own path. A card parked while the
+session is locked carries only what the call's arguments already say - the item's id, the
+field or the masked diff, an attachment's name and size - because naming the item needs the
+keys.
 
-Where the device holds a biometric enrolment, the locked card leads with the gesture -
-`Unlock with this device`, or `Unlock with the device password` where the gate's fallback is
-the password - with `use the Vaultwarden password` one link beneath it. Enter runs the
-gesture, the way Enter submits the other cards. The gesture is the approve: the unlock
-material it releases rides only an approval, and a send-back or a decline runs nothing. **A
-refused gesture never settles the call**: the card stands, says the platform's own reason
-under the button, and the password it offers is still one click away. **A lock frame turns an
-open card back into the unlock card**: where the device holds an enrolment it offers the
-gesture again with the Vaultwarden password one link beneath, and otherwise it asks for the
-password. The frame is the only announcement the idle lock makes: a quiet session with no
-read in between has no frame yet, so its first approve can still answer Locked, and the call
-returns on its next attempt as the unlock card. Without an enrolment, or where the platform
-has no gate,
-the card is the password one: a masked master-password field and an optional 2FA code, with
-`Approve` unavailable until the password is entered, because the approval is what performs the
-unlock. Its verbs are `Approve`, `Send back with a note` and `Decline` - the gesture taking the
-Approve's place where it leads - and the send-back opens the same words field a held post's
-does.
+**The unlock is the first of two phases.** Approving a locked card unlocks the shared session
+and nothing else: the same card comes back under the same id, now named with the item's
+decrypted name and carrying the fields and the destination, and its own `Approve` is what runs
+the operation. A decline or a send-back at either phase runs nothing, and a decline of the
+operation leaves the unlock the person gave standing. Where the device holds a biometric
+enrolment the locked card leads with the gesture - `Unlock with this device`, or `Unlock with
+the device password` where the gate's fallback is the password - with `use the Vaultwarden
+password` one link beneath it; the gesture is the first phase like any other unlock, and Enter
+runs it. **A refused gesture never settles the call**: the card stands, says the platform's
+own reason under the button, and the password it offers is still one click away. **A lock
+frame turns an open card back into the unlock card**: where the device holds an enrolment it
+offers the gesture again with the Vaultwarden password one link beneath, and otherwise it asks
+for the password. The frame is the only announcement the idle lock makes: a quiet session with
+no read in between has no frame yet, so its first approve can still answer Locked, and the
+call returns on its next attempt as the unlock card. Without an enrolment, or where the
+platform has no gate, the card is the password one: a masked master-password field and an
+optional 2FA code, with `Approve` unavailable until the password is entered, because the
+approval is what performs the unlock. Its verbs are `Approve`, `Send back with a note` and
+`Decline` - the gesture taking the Approve's place where it leads - and the send-back opens
+the same words field a held post's does.
 
 ## The five lists
 

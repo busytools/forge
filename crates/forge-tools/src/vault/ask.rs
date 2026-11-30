@@ -103,6 +103,30 @@ impl VaultAsks {
         true
     }
 
+    /// **Re-park a held call under the same id after its unlock**: the card
+    /// the person just approved becomes the operation's own card, and the
+    /// next answer is the one that runs it. `None` when the call is no longer
+    /// this seat's to answer.
+    pub fn rearm(
+        &self,
+        id: Uuid,
+        caller: &SessionSlot,
+        draft: VaultDraft,
+    ) -> Option<tokio::sync::oneshot::Receiver<VaultAskAnswer>> {
+        let mut asks = self.parked.lock();
+        let held = asks.get_mut(&id)?;
+        if &held.seat != caller {
+            return None;
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        held.sender = Some(sender);
+        held.draft = draft.clone();
+        drop(asks);
+        let _ =
+            self.emit.emit(VaultUpdate::AskPending { key: caller.clone(), draft: Box::new(draft) });
+        Some(receiver)
+    }
+
     /// Settle an answered or abandoned call: remove the entry and emit the
     /// ending every view reads. Idempotent, because the caller's drop guard
     /// and the answer path both reach it and only the first has an entry.
@@ -499,6 +523,54 @@ mod tests {
         );
         assert!(asks.settle(id, &caller(), VaultAskEnding::Approved));
         assert!(!asks.is_waiting(id, &caller()));
+    }
+
+    /// **A re-parked call keeps its id and takes a second answer.** The card
+    /// the person approved for an unlock comes back as the operation's own
+    /// card, and the next answer is the one that runs it.
+    #[test]
+    fn a_rearmed_call_keeps_its_id_and_takes_a_second_answer() {
+        let (asks, emit, _sink) = harness();
+        let draft = a_draft();
+        let (id, mut first) = asks.register(&caller(), draft.clone(), true);
+        let approve = VaultAskAnswer {
+            decision: VaultAskDecision::Approve,
+            master_password: Some("open sesame".to_owned()),
+            two_factor: None,
+            released: None,
+        };
+        assert!(asks.resolve(id, &caller(), approve.clone()));
+        assert_eq!(first.try_recv(), Ok(approve));
+        emit.take();
+
+        let mut second_draft = draft.clone();
+        second_draft.needs_unlock = false;
+        second_draft.item_name = Some("bank".to_owned());
+        let mut second = asks
+            .rearm(id, &caller(), second_draft.clone())
+            .expect("the call is still parked for this seat");
+        assert!(asks.is_waiting(id, &caller()), "the same id is still held");
+
+        let frames: Vec<VaultDraft> = emit
+            .take()
+            .into_iter()
+            .filter_map(|update| match update {
+                VaultUpdate::AskPending { draft, .. } => Some(*draft),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames.len(), 1, "the re-park is pushed");
+        assert_eq!(frames[0].id, id, "the card keeps its identity");
+        assert!(!frames[0].needs_unlock, "the second card is an ordinary approval");
+
+        let decline = VaultAskAnswer {
+            decision: VaultAskDecision::Decline,
+            master_password: None,
+            two_factor: None,
+            released: None,
+        };
+        assert!(asks.resolve(id, &caller(), decline.clone()));
+        assert_eq!(second.try_recv(), Ok(decline), "the second answer reaches the call");
     }
 
     /// A call held for this seat is not another seat's to answer.

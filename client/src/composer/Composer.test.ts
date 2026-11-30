@@ -7111,6 +7111,76 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([vaultAnswerFrames.approve]);
   });
 
+  it('re-parks a locked vault card as the operation approval after the unlock', () => {
+    const harness = open({
+      record: record({
+        pending_asks: [
+          vaultAsk({
+            needs_unlock: true,
+            item_name: null,
+            summary: 'read password for item cipher-id',
+          }),
+        ],
+      }),
+    });
+
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the locked card drew no masked password field');
+    }
+    password.value = 'open sesame';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
+    if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
+    twoFactor.value = '123456';
+    twoFactor.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    action('Approve').click();
+    flushSync();
+    expect(commands(harness), 'the unlock answer crosses first').toEqual([
+      vaultAnswerFrames.approve,
+    ]);
+
+    // The core unlocks, names the item and re-parks the same card.
+    const reparked = vaultAsk({
+      needs_unlock: false,
+      item_name: 'bank',
+      summary: "read password for 'bank'",
+      destination: '/tmp/forge-vault-1/password',
+    }) as { request: Record<string, unknown> };
+    harness.say({
+      kind: 'update',
+      update: { vault_ask_pending: { key: SLOT, draft: reparked.request } },
+    });
+    harness.page.record = record({ pending_asks: [reparked] });
+    flushSync();
+
+    expect(
+      document.querySelector('.dock input[type="password"]'),
+      'the operation card asks for no unlock',
+    ).toBeNull();
+    expect(drawn(), 'the operation card names the item').toContain('bank');
+    const approve = action('Approve');
+    expect(
+      approve.hasAttribute('disabled'),
+      'the operation approval is available without the password',
+    ).toBe(false);
+    approve.click();
+    flushSync();
+
+    expect(commands(harness), 'the second answer carries no unlock material').toEqual([
+      vaultAnswerFrames.approve,
+      {
+        respond_vault_ask: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          answer: { decision: 'approve' },
+        },
+      },
+    ]);
+  });
+
   it('declines a locked vault call with Escape in a masked field', () => {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
