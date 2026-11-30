@@ -822,7 +822,7 @@ mod tests {
     /// manage their own project's reviews, crons, tasks, subscriptions and
     /// decisions. The browser's own names are read off its table instead -
     /// one list per family, so a tool added there cannot leave this behind.
-    const ANY_CALLER_TOOLS: [&str; 52] = [
+    const ANY_CALLER_TOOLS: [&str; 51] = [
         "review__list",
         "review__get",
         "review__reply",

@@ -19,7 +19,9 @@ use forge_primitives::vault::VaultTool;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::vault::facade::{CreateInput, PatchInput, VaultFacade, VaultToolError};
+use crate::vault::facade::{
+    CreateInput, CustomFieldFileInput, PatchInput, VaultFacade, VaultToolError, WriteFiles,
+};
 
 /// The vault family, bound to the session whose dock answers its calls.
 pub struct VaultTools {
@@ -58,22 +60,29 @@ impl VaultTools {
             }
             VaultTool::Create => {
                 "Create a login, secure note or card. `type` defaults to login. A login sets \
-                 username, password, uri and totp (an otpauth:// URI or the bare base32 seed); \
-                 a card sets cardholder_name, number, exp_month, exp_year, code and optionally \
-                 brand; a note uses notes. Pass `custom_fields` as [{name, value, type?}] with \
-                 type text, hidden or boolean. Pass `password_file` or `notes_file` instead of \
-                 the inline value to read it from a file inside this session's working \
-                 directory, so the secret never crosses this call. The call is held; the card \
-                 says what is being created and masks every secret value."
+                 username and uri; a card sets cardholder_name, number, exp_month, exp_year, \
+                 code and optionally brand; a note uses notes. **Every secret is a file**: \
+                 `password_file`, `notes_file`, `totp_file` (an otpauth:// URI or the bare \
+                 base32 seed) and `custom_fields_files` ([{name, path, type?}] with type text, \
+                 hidden or boolean), each read from a file inside this session's working \
+                 directory; the inline password, notes, totp and custom value arguments are \
+                 gone. `generate: true` mints the password in process and never answers it, \
+                 which is the normal way to create a login. **Never place a secret in an \
+                 argument, a command line or your own prose, and never write a secret into a \
+                 shell command to create the file - shell arguments are recorded.** The call \
+                 is held; the card says what is being created and masks every secret value."
             }
             VaultTool::Update => {
-                "Change fields on one item. `patch` accepts name, username, password, uri, \
-                 totp, notes, cardholder_name, number, exp_month, exp_year, code, brand, \
-                 folder_id and custom_fields; only the fields present are changed. Pass \
-                 `password_file` or `notes_file` at the top level instead of the inline value \
-                 to read it from a file inside this session's working directory, so the secret \
-                 never crosses this call. The call is held; the card names the item and a \
-                 masked diff, never the values."
+                "Change fields on one item. `patch` accepts name, username, uri, \
+                 cardholder_name, number, exp_month, exp_year, code, brand and folder_id; only \
+                 the fields present are changed. **Every secret is a file**: `password_file`, \
+                 `notes_file`, `totp_file` and `custom_fields_files` at the top level, each \
+                 read from a file inside this session's working directory; the inline \
+                 password, notes, totp and custom value arguments are gone. `generate: true` \
+                 mints the password in process and never answers it. **Never place a secret in \
+                 an argument, a command line or your own prose, and never write a secret into \
+                 a shell command to create the file - shell arguments are recorded.** The \
+                 call is held; the card names the item and a masked diff, never the values."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
@@ -145,19 +154,21 @@ impl VaultTools {
                 properties.insert("name".to_owned(), serde_json::json!({ "type": "string" }));
                 for (key, description) in [
                     ("username", "Login username."),
-                    ("password", "Login password."),
                     (
                         "password_file",
                         "A path to a file holding the password, inside this session's working \
-                         directory. Mutually exclusive with password.",
+                         directory.",
                     ),
                     ("uri", "Login URI."),
-                    ("totp", "Login TOTP seed: an otpauth:// URI or the bare base32 seed."),
-                    ("notes", "Notes for any type."),
+                    (
+                        "totp_file",
+                        "A path to a file holding the TOTP seed (an otpauth:// URI or the bare \
+                         base32 seed), inside this session's working directory.",
+                    ),
                     (
                         "notes_file",
                         "A path to a file holding the note body, inside this session's working \
-                         directory. Mutually exclusive with notes.",
+                         directory.",
                     ),
                     ("cardholder_name", "Card cardholder."),
                     ("number", "Card number."),
@@ -172,20 +183,12 @@ impl VaultTools {
                         serde_json::json!({ "type": "string", "description": description }),
                     );
                 }
+                properties.insert("custom_fields_files".to_owned(), custom_fields_files_schema());
                 properties.insert(
-                    "custom_fields".to_owned(),
+                    "generate".to_owned(),
                     serde_json::json!({
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "value": { "type": "string" },
-                                "type": { "type": "string", "enum": ["text", "hidden", "boolean"] }
-                            },
-                            "required": ["name", "value"],
-                            "additionalProperties": false,
-                        }
+                        "type": "boolean",
+                        "description": "Mint the password in process; the result never answers it."
                     }),
                 );
                 serde_json::json!({
@@ -201,41 +204,34 @@ impl VaultTools {
                     "id": { "type": "string", "description": "The item's id." },
                     "password_file": {
                         "type": "string",
-                        "description": "A path to a file holding the password, inside this session's working directory. Mutually exclusive with patch.password."
+                        "description": "A path to a file holding the password, inside this session's working directory."
                     },
                     "notes_file": {
                         "type": "string",
-                        "description": "A path to a file holding the note body, inside this session's working directory. Mutually exclusive with patch.notes."
+                        "description": "A path to a file holding the note body, inside this session's working directory."
+                    },
+                    "totp_file": {
+                        "type": "string",
+                        "description": "A path to a file holding the TOTP seed (an otpauth:// URI or the bare base32 seed), inside this session's working directory."
+                    },
+                    "custom_fields_files": custom_fields_files_schema(),
+                    "generate": {
+                        "type": "boolean",
+                        "description": "Mint the password in process; the result never answers it."
                     },
                     "patch": {
                         "type": "object",
                         "properties": {
                             "name": { "type": "string" },
                             "username": { "type": "string" },
-                            "password": { "type": "string" },
                             "uri": { "type": "string" },
-                            "totp": { "type": "string" },
-                            "notes": { "type": "string" },
                             "cardholder_name": { "type": "string" },
                             "number": { "type": "string" },
                             "exp_month": { "type": "string" },
                             "exp_year": { "type": "string" },
                             "code": { "type": "string" },
                             "brand": { "type": "string" },
-                            "folder_id": { "type": "string" },
-                            "custom_fields": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "name": { "type": "string" },
-                                        "value": { "type": "string" },
-                                        "type": { "type": "string", "enum": ["text", "hidden", "boolean"] }
-                                    },
-                                    "required": ["name", "value"],
-                                    "additionalProperties": false,
-                                }
-                            }
+                            "folder_id": { "type": "string" }
                         },
                         "additionalProperties": false,
                     }
@@ -324,6 +320,7 @@ impl VaultTools {
             }
             VaultTool::Update => {
                 #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
                 struct Args {
                     id: String,
                     #[serde(default)]
@@ -332,22 +329,25 @@ impl VaultTools {
                     password_file: Option<String>,
                     #[serde(default)]
                     notes_file: Option<String>,
+                    #[serde(default)]
+                    totp_file: Option<String>,
+                    #[serde(default)]
+                    custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+                    #[serde(default)]
+                    generate: bool,
                 }
                 let args = match parse::<Args>(input) {
                     Ok(args) => args,
                     Err(output) => return output,
                 };
-                reply(
-                    self.facade
-                        .update(
-                            &self.slot,
-                            &args.id,
-                            &args.patch,
-                            args.password_file.as_deref(),
-                            args.notes_file.as_deref(),
-                        )
-                        .await,
-                )
+                let files = WriteFiles {
+                    password_file: args.password_file,
+                    notes_file: args.notes_file,
+                    totp_file: args.totp_file,
+                    custom_fields_files: args.custom_fields_files,
+                    generate: args.generate,
+                };
+                reply(self.facade.update(&self.slot, &args.id, &args.patch, &files).await)
             }
             VaultTool::Trash | VaultTool::Restore => {
                 let args = match parse::<IdArgs>(input) {
@@ -490,6 +490,27 @@ struct FolderUpdateArgs {
     name: String,
 }
 
+/// The schema of a custom-field file route: the name and type are not
+/// secrets, the value is read from `path`.
+fn custom_fields_files_schema() -> Value {
+    serde_json::json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "path": {
+                    "type": "string",
+                    "description": "A file inside this session's working directory."
+                },
+                "type": { "type": "string", "enum": ["text", "hidden", "boolean"] }
+            },
+            "required": ["name", "path"],
+            "additionalProperties": false,
+        }
+    })
+}
+
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ToolOutput> {
     serde_json::from_value(value)
         .map_err(|error| ToolOutput::error(format!("invalid arguments: {error}")))
@@ -582,30 +603,64 @@ mod tests {
         assert!(description.contains("recorded"), "{description}");
     }
 
-    /// A seed reaches the facade only if the schema names it: the schemas are
-    /// closed, so an unnamed argument is refused by the CLI before the call.
+    /// **Every secret is a file on create and update.** The schemas name the
+    /// file routes and the generate flag, and no inline password, notes, seed
+    /// or custom value can arrive at all.
     #[test]
-    fn the_create_and_update_schemas_accept_a_totp_seed() {
+    fn the_write_schemas_take_secret_files_only() {
         let create = VaultTools::schema(VaultTool::Create);
         let update = VaultTools::schema(VaultTool::Update);
 
-        assert!(create["properties"].get("totp").is_some(), "create names totp");
-        assert!(
-            update["properties"]["patch"]["properties"].get("totp").is_some(),
-            "update names totp",
-        );
+        for (schema, patch) in [(&create, false), (&update, true)] {
+            for field in
+                ["password_file", "notes_file", "totp_file", "custom_fields_files", "generate"]
+            {
+                assert!(schema["properties"].get(field).is_some(), "{field} is named");
+            }
+            assert!(schema["properties"].get("password").is_none(), "no inline password");
+            assert!(schema["properties"].get("notes").is_none(), "no inline notes");
+            assert!(schema["properties"].get("totp").is_none(), "no inline seed");
+            assert!(schema["properties"].get("custom_fields").is_none(), "no inline custom values");
+            if patch {
+                for field in ["password", "notes", "totp", "custom_fields"] {
+                    assert!(
+                        schema["properties"]["patch"]["properties"].get(field).is_none(),
+                        "patch names no inline {field}",
+                    );
+                }
+            }
+        }
     }
 
-    /// A secret can arrive as a path, so both schemas name the file inputs;
-    /// a closed schema that omits one refuses the call before the facade.
-    #[test]
-    fn the_create_and_update_schemas_accept_credential_files() {
-        let create = VaultTools::schema(VaultTool::Create);
-        let update = VaultTools::schema(VaultTool::Update);
+    /// An inline secret is refused before the facade runs, naming the field:
+    /// silently ignoring it would record the secret and write nothing.
+    #[tokio::test]
+    async fn an_inline_secret_argument_is_refused() {
+        let (output, calls) =
+            call(VaultTool::Create, json!({ "name": "bank", "password": "hunter2" })).await;
+        assert!(output.is_error);
+        assert!(format!("{output:?}").contains("password"), "{output:?}");
+        assert!(calls.is_empty(), "the facade must not run for an inline secret");
 
-        for field in ["password_file", "notes_file"] {
-            assert!(create["properties"].get(field).is_some(), "create names {field}");
-            assert!(update["properties"].get(field).is_some(), "update names {field}");
+        let (output, calls) =
+            call(VaultTool::Update, json!({ "id": "item-1", "patch": { "password": "hunter2" } }))
+                .await;
+        assert!(output.is_error);
+        assert!(format!("{output:?}").contains("password"), "{output:?}");
+        assert!(calls.is_empty());
+    }
+
+    /// The write tools carry the file rule as shipped text: the secret is a
+    /// path, and a shell command that creates the file is recorded.
+    #[test]
+    fn the_write_descriptions_carry_the_file_rule() {
+        for tool in [VaultTool::Create, VaultTool::Update] {
+            let description = VaultTools::describe(tool);
+            assert!(description.contains("password_file"), "{description}");
+            assert!(description.contains("totp_file"), "{description}");
+            assert!(description.contains("custom_fields_files"), "{description}");
+            assert!(description.contains("Never place a secret in an argument"), "{description}");
+            assert!(description.contains("shell"), "shell arguments are recorded: {description}");
         }
     }
 
@@ -665,7 +720,11 @@ mod tests {
 
         assert_eq!(
             facade.update_files(),
-            vec![(Some("pw.txt".to_owned()), Some("note.txt".to_owned()))],
+            vec![WriteFiles {
+                password_file: Some("pw.txt".to_owned()),
+                notes_file: Some("note.txt".to_owned()),
+                ..Default::default()
+            }],
         );
     }
 

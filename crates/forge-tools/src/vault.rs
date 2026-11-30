@@ -57,8 +57,9 @@ pub enum VaultUpdate {
     /// A call is held; the draft is the card a view draws. The emit's
     /// report says whether an answering subscriber took it; the call parks
     /// either way, and a client that attaches later reads it from
-    /// `pending_asks`.
-    AskPending { key: SessionSlot, draft: VaultDraft },
+    /// `pending_asks`. Boxed because the draft is far larger than any other
+    /// variant, and every update crosses this enum.
+    AskPending { key: SessionSlot, draft: Box<VaultDraft> },
     /// A held call ended, with the ending every client draws.
     AskResolved { key: SessionSlot, id: Uuid, ending: VaultAskEnding },
     /// The shared session locked or unlocked, which every vault card reads.

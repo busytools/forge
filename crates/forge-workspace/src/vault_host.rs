@@ -48,7 +48,7 @@ impl VaultEmit for VaultPorts {
             // The answering send reports whether a dock took the card; the
             // call parks either way, so the report ends nothing.
             VaultUpdate::AskPending { key, draft } => {
-                self.updates.send_answering(SessionUpdate::VaultAskPending { key, draft })
+                self.updates.send_answering(SessionUpdate::VaultAskPending { key, draft: *draft })
             }
             VaultUpdate::AskResolved { key, id, ending } => {
                 self.updates.send(SessionUpdate::VaultAskResolved { key, id, ending })
@@ -231,7 +231,8 @@ mod tests {
 
         let mut observer = updates.subscribe(SubscriberRole::Observing);
         assert!(
-            !ports.emit(VaultUpdate::AskPending { key: key.clone(), draft: draft.clone() }),
+            !ports
+                .emit(VaultUpdate::AskPending { key: key.clone(), draft: Box::new(draft.clone()) }),
             "an observer alone cannot answer a parked call",
         );
         // The frame still reaches the observer - it draws no dock, and the
@@ -240,7 +241,8 @@ mod tests {
 
         let mut answerer = updates.subscribe(SubscriberRole::Answering);
         assert!(
-            ports.emit(VaultUpdate::AskPending { key: key.clone(), draft: draft.clone() }),
+            ports
+                .emit(VaultUpdate::AskPending { key: key.clone(), draft: Box::new(draft.clone()) }),
             "an answering subscriber makes the call answerable",
         );
         match std::sync::Arc::unwrap_or_clone(answerer.try_recv().expect("the card").update) {

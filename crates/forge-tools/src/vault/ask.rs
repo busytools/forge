@@ -75,7 +75,9 @@ impl VaultAsks {
         // answering subscriber took it no longer decides the call. It stays
         // parked until the person answers or the session goes, and a client
         // that attaches later reads it from `pending_asks`.
-        let _ = self.emit.emit(VaultUpdate::AskPending { key: caller.clone(), draft: stamped });
+        let _ = self
+            .emit
+            .emit(VaultUpdate::AskPending { key: caller.clone(), draft: Box::new(stamped) });
         self.sink.note(caller, PendingInteractionKind::Vault);
         (id, receiver)
     }
@@ -150,7 +152,7 @@ impl VaultAsks {
         for held in asks.values() {
             let _ = self.emit.emit(VaultUpdate::AskPending {
                 key: held.seat.clone(),
-                draft: held.draft.clone().with_unlock_state(needs_unlock),
+                draft: Box::new(held.draft.clone().with_unlock_state(needs_unlock)),
             });
         }
     }

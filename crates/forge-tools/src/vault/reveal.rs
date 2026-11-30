@@ -44,14 +44,14 @@ impl RevealDir {
     /// a card parks, so the card names where the plaintext will land.
     pub fn prepare(&self) -> Result<PathBuf, VaultToolError> {
         let mut root = self.root.lock();
-        self.prepare_locked(&mut root)
+        Self::prepare_locked(&mut root)
     }
 
     /// Replace the previous reveal's files with `files`, each written 0600,
     /// answering their paths in the order given.
     pub fn write(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, VaultToolError> {
         let mut held = self.root.lock();
-        let root = self.prepare_locked(&mut held)?;
+        let root = Self::prepare_locked(&mut held)?;
         // The directory the card named is emptied rather than a second one
         // created: a plaintext never outlives the call that wrote it by more
         // than the next one.
@@ -99,7 +99,7 @@ impl RevealDir {
         }
     }
 
-    fn prepare_locked(&self, root: &mut Option<PathBuf>) -> Result<PathBuf, VaultToolError> {
+    fn prepare_locked(root: &mut Option<PathBuf>) -> Result<PathBuf, VaultToolError> {
         if let Some(path) = root.as_ref() {
             match std::fs::symlink_metadata(path) {
                 Ok(_) => {

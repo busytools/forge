@@ -89,28 +89,68 @@ impl std::fmt::Debug for CustomFieldInput {
     }
 }
 
+/// One custom field whose value arrives from a file. The path is not a
+/// secret; the value never crosses the call.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomFieldFileInput {
+    pub name: String,
+    pub path: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+/// The file routes a write's secrets arrive by. **Every secret is a file**:
+/// an inline value would be recorded in the call, the transcript and the
+/// shell history that produced it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteFiles {
+    #[serde(default)]
+    pub password_file: Option<String>,
+    #[serde(default)]
+    pub notes_file: Option<String>,
+    #[serde(default)]
+    pub totp_file: Option<String>,
+    #[serde(default)]
+    pub custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+    /// Mint the password in process and never answer it back.
+    #[serde(default)]
+    pub generate: bool,
+}
+
 /// The arguments `vault_create` accepts.
+///
+/// **A secret can only arrive as a path.** `password`, `notes`, `totp` and
+/// `custom_fields` are skipped by serde: they carry the values the facade
+/// resolved from their files, and an argument with that name is refused
+/// rather than silently ignored.
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateInput {
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
     pub name: String,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub password: Option<String>,
     /// A path to a file holding the password, resolved inside the session's
-    /// working directory. Mutually exclusive with `password`.
+    /// working directory.
     #[serde(default)]
     pub password_file: Option<String>,
     #[serde(default)]
     pub uri: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub totp: Option<String>,
+    /// A path to a file holding the TOTP seed (an otpauth:// URI or the bare
+    /// base32 seed), resolved inside the session's working directory.
     #[serde(default)]
+    pub totp_file: Option<String>,
+    #[serde(skip)]
     pub notes: Option<String>,
     /// A path to a file holding the note body, resolved inside the session's
-    /// working directory. Mutually exclusive with `notes`.
+    /// working directory.
     #[serde(default)]
     pub notes_file: Option<String>,
     #[serde(default)]
@@ -127,8 +167,14 @@ pub struct CreateInput {
     pub brand: Option<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub custom_fields: Option<Vec<CustomFieldInput>>,
+    /// Custom fields whose values arrive from their own files.
+    #[serde(default)]
+    pub custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+    /// Mint the password in process and never answer it back.
+    #[serde(default)]
+    pub generate: bool,
 }
 
 /// Hand-written because its password, card number, CVV and custom values are
@@ -143,6 +189,7 @@ impl std::fmt::Debug for CreateInput {
             .field("password_file", &self.password_file)
             .field("uri", &self.uri)
             .field("totp", &self.totp.as_ref().map(|_| "[redacted]"))
+            .field("totp_file", &self.totp_file)
             .field("notes", &self.notes.as_ref().map(|_| "[redacted]"))
             .field("notes_file", &self.notes_file)
             .field("cardholder_name", &self.cardholder_name)
@@ -153,24 +200,30 @@ impl std::fmt::Debug for CreateInput {
             .field("brand", &self.brand)
             .field("folder_id", &self.folder_id)
             .field("custom_fields", &self.custom_fields)
+            .field("custom_fields_files", &self.custom_fields_files)
+            .field("generate", &self.generate)
             .finish()
     }
 }
 
 /// The fields `vault_update` may change.
+///
+/// **A secret can only arrive as a file** ([`WriteFiles`]); the value fields
+/// are skipped by serde, so an inline one is refused rather than ignored.
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchInput {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub password: Option<String>,
     #[serde(default)]
     pub uri: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub totp: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub notes: Option<String>,
     #[serde(default)]
     pub cardholder_name: Option<String>,
@@ -186,7 +239,7 @@ pub struct PatchInput {
     pub brand: Option<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub custom_fields: Option<Vec<CustomFieldInput>>,
 }
 
@@ -239,8 +292,7 @@ pub trait VaultFacade: Send + Sync {
         caller: &SessionSlot,
         id: &str,
         patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError>;
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
@@ -752,33 +804,42 @@ impl VaultFacade for ProdVaultFacade {
         input: &CreateInput,
     ) -> Result<Value, VaultToolError> {
         // The file inputs are read before the card parks: the value reaches
-        // the vault from the file itself, so it never crosses the call. An
-        // inline-only call takes the same path it always did.
-        let resolved;
-        let input = if input.password_file.is_some() || input.notes_file.is_some() {
-            let host = self.host()?;
-            let mut copy = input.clone();
-            copy.password = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.password.as_deref(),
-                copy.password_file.as_deref(),
-                "password",
-            )
-            .await?;
-            copy.notes = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.notes.as_deref(),
-                copy.notes_file.as_deref(),
-                "notes",
-            )
-            .await?;
-            resolved = copy;
-            &resolved
-        } else {
-            input
-        };
+        // the vault from the file itself, so it never crosses the call.
+        let host = self.host()?;
+        let mut resolved = input.clone();
+        resolved.password = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.password.as_deref(),
+            resolved.password_file.as_deref(),
+            "password",
+        )
+        .await?;
+        resolved.notes = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.notes.as_deref(),
+            resolved.notes_file.as_deref(),
+            "notes",
+        )
+        .await?;
+        resolved.totp = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.totp.as_deref(),
+            resolved.totp_file.as_deref(),
+            "totp",
+        )
+        .await?;
+        resolved.custom_fields = resolve_custom_field_files(
+            host.as_ref(),
+            caller,
+            resolved.custom_fields.as_ref(),
+            resolved.custom_fields_files.as_ref(),
+        )
+        .await?;
+        apply_generate(&mut resolved.password, resolved.generate)?;
+        let input = &resolved;
         let kind = input.kind.as_deref().unwrap_or("login");
         if !matches!(kind, "login" | "note" | "card") {
             return Err(VaultToolError::Message(format!(
@@ -836,37 +897,45 @@ impl VaultFacade for ProdVaultFacade {
         caller: &SessionSlot,
         id: &str,
         patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError> {
         // The file inputs are read before the card parks, as on create: the
-        // value never crosses the call. An inline-only patch takes the same
-        // path it always did.
-        let resolved;
-        let patch = if password_file.is_some() || notes_file.is_some() {
-            let host = self.host()?;
-            let mut copy = patch.clone();
-            copy.password = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.password.as_deref(),
-                password_file,
-                "password",
-            )
-            .await?;
-            copy.notes = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.notes.as_deref(),
-                notes_file,
-                "notes",
-            )
-            .await?;
-            resolved = copy;
-            &resolved
-        } else {
-            patch
-        };
+        // value never crosses the call.
+        let host = self.host()?;
+        let mut resolved = patch.clone();
+        resolved.password = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.password.as_deref(),
+            files.password_file.as_deref(),
+            "password",
+        )
+        .await?;
+        resolved.notes = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.notes.as_deref(),
+            files.notes_file.as_deref(),
+            "notes",
+        )
+        .await?;
+        resolved.totp = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.totp.as_deref(),
+            files.totp_file.as_deref(),
+            "totp",
+        )
+        .await?;
+        resolved.custom_fields = resolve_custom_field_files(
+            host.as_ref(),
+            caller,
+            resolved.custom_fields.as_ref(),
+            files.custom_fields_files.as_ref(),
+        )
+        .await?;
+        apply_generate(&mut resolved.password, files.generate)?;
+        let patch = &resolved;
         let changed = patch_fields(patch);
         if changed.is_empty() {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
@@ -1962,6 +2031,59 @@ async fn resolve_credential_file(
     }
 }
 
+/// Resolve custom fields whose values arrive from their own files. A value
+/// comes from the file through the same reader and the same size cap the
+/// other credentials use; the field's name and type are not secrets.
+async fn resolve_custom_field_files(
+    host: &dyn VaultHost,
+    caller: &SessionSlot,
+    inline: Option<&Vec<CustomFieldInput>>,
+    files: Option<&Vec<CustomFieldFileInput>>,
+) -> Result<Option<Vec<CustomFieldInput>>, VaultToolError> {
+    match (inline, files) {
+        (Some(_), Some(_)) => Err(VaultToolError::Message(
+            "`custom_fields` and `custom_fields_files` are both set; pass one".to_owned(),
+        )),
+        (Some(fields), None) => Ok(Some(fields.clone())),
+        (None, Some(files)) => {
+            let mut resolved = Vec::with_capacity(files.len());
+            for field in files {
+                let what = format!("custom field '{}' file", field.name);
+                let path = resolve_source(host, caller, &field.path, &what)?;
+                let read = tokio::task::spawn_blocking(move || read_credential(&path, &what))
+                    .await
+                    .map_err(|error| {
+                        VaultToolError::Io(format!("the {} read: {error}", field.name))
+                    })?;
+                resolved.push(CustomFieldInput {
+                    name: field.name.clone(),
+                    value: read?,
+                    kind: field.kind.clone(),
+                });
+            }
+            Ok(Some(resolved))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// Mint a password in process when the call asks for one. **The value never
+/// exists in the caller's context**: it is stored, and the result does not
+/// answer it. A generated password and a password source are two answers to
+/// one question, refused together.
+fn apply_generate(password: &mut Option<String>, generate: bool) -> Result<(), VaultToolError> {
+    if !generate {
+        return Ok(());
+    }
+    if password.is_some() {
+        return Err(VaultToolError::Message(
+            "`generate` and a password source are both set; pass one".to_owned(),
+        ));
+    }
+    *password = Some(bitwarden_crypto::generate_random_alphanumeric(24));
+    Ok(())
+}
+
 /// A credential file is a small regular file. The path is opened once, with
 /// `O_NOFOLLOW | O_NONBLOCK`, and the handle is what is checked and read, so
 /// a swap between a stat and a reopen cannot turn it into a blocking FIFO or
@@ -2211,7 +2333,7 @@ pub struct MockVaultFacade {
     calls: parking_lot::Mutex<Vec<String>>,
     failure: parking_lot::Mutex<Option<String>>,
     creates: parking_lot::Mutex<Vec<CreateInput>>,
-    update_files: parking_lot::Mutex<Vec<(Option<String>, Option<String>)>>,
+    update_files: parking_lot::Mutex<Vec<WriteFiles>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -2236,7 +2358,7 @@ impl MockVaultFacade {
         self.creates.lock().clone()
     }
 
-    pub fn update_files(&self) -> Vec<(Option<String>, Option<String>)> {
+    pub fn update_files(&self) -> Vec<WriteFiles> {
         self.update_files.lock().clone()
     }
 
@@ -2281,12 +2403,9 @@ impl VaultFacade for MockVaultFacade {
         _caller: &SessionSlot,
         _id: &str,
         _patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError> {
-        self.update_files
-            .lock()
-            .push((password_file.map(str::to_owned), notes_file.map(str::to_owned)));
+        self.update_files.lock().push(files.clone());
         self.record(VaultTool::Update)
     }
     async fn trash(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
@@ -2630,7 +2749,7 @@ mod tests {
                 .expect("the locked call parks a card")
                 .expect("the update stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = update {
-                return draft;
+                return *draft;
             }
         }
     }
@@ -2731,7 +2850,7 @@ mod tests {
             let c = caller.clone();
             let patch = PatchInput { password: Some("x".to_owned()), ..Default::default() };
             held(&workspace, &caller, &mut rx, VaultTool::Update, async move {
-                f.update(&c, "item-1", &patch, None, None).await
+                f.update(&c, "item-1", &patch, &WriteFiles::default()).await
             })
             .await;
         }
@@ -4474,7 +4593,7 @@ mod tests {
             let facade = Arc::clone(&facade);
             tokio::spawn(async move {
                 let patch = PatchInput { password: Some("new".to_owned()), ..Default::default() };
-                facade.update(&asked, "item-1", &patch, None, None).await
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
             })
         };
         let draft = parked_draft(&mut rx).await;
@@ -4636,6 +4755,188 @@ mod tests {
         );
     }
 
+    /// **The TOTP seed is a file too.** The stored seed decrypts to the
+    /// file's content, and the card names the field without ever drawing it.
+    #[tokio::test]
+    async fn a_totp_file_reaches_the_vault_from_the_file() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const SEED: &str = "JBSWY3DPEHPK3PXP";
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("totp.txt"), format!("{SEED}\n")).expect("the seed file");
+
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            totp_file: Some("totp.txt".to_owned()),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new login: name, totp"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
+        assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
+    /// A custom field's value arrives from its own file, with the field's
+    /// type kept, and the card lists custom fields without drawing values.
+    #[tokio::test]
+    async fn custom_field_files_reach_the_vault_with_their_type() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("recovery.txt"), b"recovery-code\n").expect("the file");
+
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            custom_fields_files: Some(vec![CustomFieldFileInput {
+                name: "recovery".to_owned(),
+                path: "recovery.txt".to_owned(),
+                kind: Some("hidden".to_owned()),
+            }]),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new login: name, custom fields"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let field = &body["fields"][0];
+        assert_eq!(field["type"], 1, "a hidden field keeps its kind");
+        let name = field["name"].as_str().expect("a name landed");
+        assert_eq!(decrypt_str(name, &user_key).expect("the name decrypts"), "recovery");
+        let value = field["value"].as_str().expect("a value landed");
+        assert_eq!(
+            decrypt_str(value, &user_key).expect("the value decrypts"),
+            "recovery-code",
+            "the file's value, with its trailing newline stripped",
+        );
+    }
+
+    /// **A generated password never exists in anyone's context.** It is
+    /// minted in process, stored, and the result does not carry it.
+    #[tokio::test]
+    async fn generate_mints_a_password_without_answering_it() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+
+        let input = CreateInput { name: "bank".to_owned(), generate: true, ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let created = call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body["login"]["password"].as_str().expect("a password landed");
+        let minted = decrypt_str(stored, &user_key).expect("the password decrypts");
+        assert!(minted.len() >= 16, "a generated password is long enough: {minted:?}");
+        assert!(!created.to_string().contains(&minted), "the result never answers the password");
+    }
+
+    /// A generated password and a password file are two answers to one
+    /// question, refused together before any card parks.
+    #[tokio::test]
+    async fn generate_and_a_password_file_are_refused_together() {
+        let (_workspace, facade, caller, dir, _rx) = locked_worker_workspace();
+        std::fs::write(dir.path().join("pw.txt"), b"x").expect("the file");
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            password_file: Some("pw.txt".to_owned()),
+            generate: true,
+            ..Default::default()
+        };
+
+        let error = facade
+            .create(&caller, &input)
+            .await
+            .expect_err("generate and a file are refused together");
+        assert!(error.to_string().contains("generate"), "{error}");
+    }
+
+    /// An update's TOTP seed is a file too: the stored seed decrypts to the
+    /// file's content.
+    #[tokio::test]
+    async fn an_update_reads_a_totp_file() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const SEED: &str = "JBSWY3DPEHPK3PXP";
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": crate::vault::crypto::encrypt_str("bank", &user_key).expect("name"),
+            "login": {},
+        });
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("totp.txt"), format!("{SEED}\n")).expect("the seed file");
+
+        let files = WriteFiles { totp_file: Some("totp.txt".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &PatchInput::default(), &files).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("totp"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
+        assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
     /// The newline rule over every branch that matters: a CRLF is one
     /// newline, a value without one is unchanged, and only one is dropped.
     #[tokio::test]
@@ -4788,7 +5089,12 @@ mod tests {
 
         let patch = PatchInput { notes: Some("inline".to_owned()), ..Default::default() };
         let error = facade
-            .update(&caller, "item-1", &patch, None, Some("pw.txt"))
+            .update(
+                &caller,
+                "item-1",
+                &patch,
+                &WriteFiles { notes_file: Some("pw.txt".to_owned()), ..Default::default() },
+            )
             .await
             .expect_err("both is refused");
         let text = error.to_string();
@@ -4825,7 +5131,7 @@ mod tests {
     async fn an_update_with_no_field_and_no_file_changes_nothing() {
         let (_workspace, facade, caller, _dir, _rx) = locked_worker_workspace();
         let error = facade
-            .update(&caller, "item-1", &PatchInput::default(), None, None)
+            .update(&caller, "item-1", &PatchInput::default(), &WriteFiles::default())
             .await
             .expect_err("an empty patch is refused");
         assert!(
@@ -4866,8 +5172,11 @@ mod tests {
                         &asked,
                         "item-1",
                         &PatchInput::default(),
-                        Some("pw.txt"),
-                        Some("note.txt"),
+                        &WriteFiles {
+                            password_file: Some("pw.txt".to_owned()),
+                            notes_file: Some("note.txt".to_owned()),
+                            ..Default::default()
+                        },
                     )
                     .await
             })
@@ -4910,7 +5219,7 @@ mod tests {
             let facade = Arc::clone(&facade);
             tokio::spawn(async move {
                 let patch = PatchInput { password: Some("new".to_owned()), ..Default::default() };
-                facade.update(&asked, "item-1", &patch, None, None).await
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
             })
         };
         let draft = parked_draft(&mut rx).await;
