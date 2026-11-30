@@ -30,7 +30,6 @@ import {
 import { onRefusal, type Refusal } from './refusals';
 import {
   PROTOCOL_VERSION,
-  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   slotOf,
   subjectKey,
   type ClientMessage,
@@ -1380,7 +1379,9 @@ describe('the connection', () => {
     // refusal on a subscription still waiting for its own answer.
     server.send({
       kind: 'greeting',
-      version: VAULT_ENROLMENT_CLAIM_PROTOCOL - 1,
+      // Hardcoded rather than derived from the constant under test: the
+      // server on the other end is 39, and the test proves the hold.
+      version: 39,
       settings: DEFAULT_SETTINGS,
     });
     await quiet(ABSENCE_MS);

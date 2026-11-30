@@ -450,7 +450,7 @@ describe('what the shell is told', () => {
     expect(showing, 'Showing crossed before the seat was re-subscribed').toBeGreaterThan(relist);
   });
 
-  it('claims the enrolment it holds, and re-sends it on a reconnect', async () => {
+  it('holds the enrolment claim for a v40 greeting, and re-sends it after a reconnect', async () => {
     const shell: State = { status: 'open', generation: 1, greeting: null };
     const connection = await opened(shell);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
@@ -458,18 +458,36 @@ describe('what the shell is told', () => {
       enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
       purpose: 'vault',
     };
+    const claimed = (): boolean =>
+      invoke.mock.calls.some(([command]) => command === 'client_vault_enrolment_claim');
 
+    // **A greeting decides, not the open.** The claim is a v40 message, and a
+    // v39 server answers it as an unknown one whose refusal is booked on a
+    // subscription still waiting for its own answer - so it waits.
     connection.claimVaultEnrolment(claim.enrolment, claim.purpose);
+    expect(claimed(), 'the claim crossed before any greeting').toBe(false);
+
+    fire('client://inbound', { kind: 'greeting', version: 39, settings: DEFAULT_SETTINGS });
+    expect(claimed(), 'a v39 server was sent the claim').toBe(false);
+
+    fire('client://inbound', { kind: 'greeting', version: 40, settings: DEFAULT_SETTINGS });
+    expect(claimed(), 'the v40 greeting did not send the claim').toBe(true);
     expect(invoke).toHaveBeenCalledWith('client_vault_enrolment_claim', claim);
 
+    // **A reconnect starts ungreeted**: leaving open drops the greeting, so a
+    // page that states its claim again while the new socket is open still
+    // waits for that socket's own greeting.
+    const seen: string[] = [];
+    connection.onStatus((status) => seen.push(status));
     invoke.mockClear();
     shell.generation = 2;
-    fire('client://inbound', { kind: 'greeting', version: 12, settings: DEFAULT_SETTINGS });
     fire('client://connection', undefined);
+    await vi.waitFor(() => expect(seen).toEqual(['connecting', 'open']));
+    connection.claimVaultEnrolment(claim.enrolment, claim.purpose);
+    expect(claimed(), 'the claim crossed an ungreeted connection').toBe(false);
 
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_vault_enrolment_claim', claim),
-    );
+    fire('client://inbound', { kind: 'greeting', version: 40, settings: DEFAULT_SETTINGS });
+    expect(claimed(), 'the reconnect did not re-send the claim').toBe(true);
   });
 
   /**

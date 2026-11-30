@@ -31,6 +31,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 import {
   MORE_TURNS,
+  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   skewOf,
   slotOf,
   subjectFromKey,
@@ -559,6 +560,10 @@ class RustConnection implements Connection {
     // generation it belongs to is recorded.
     if (next !== 'open') {
       this.transition = true;
+      // **A connection's greeting dies with it.** The claim is a v40 message
+      // decided by the greeting, so a reconnect must re-hold rather than
+      // inherit the dead socket's version.
+      this.heldProtocol = null;
       // **A link that went down settles every send still crossing it.** The
       // refusal is the same one a throw makes, so the row it belongs to keeps
       // its words with the reason and a retry - never a `sending` card that
@@ -596,9 +601,6 @@ class RustConnection implements Connection {
     // then `Showing`, and the web's `onopen` keeps the same one.
     for (const fn of this.statuses) fn(next);
     if (next === 'open' && this.shown !== null) this.sendShowing(this.shown);
-    if (next === 'open' && this.claimedEnrolment !== null) {
-      this.sendClaim(this.claimedEnrolment.enrolment, this.claimedEnrolment.purpose);
-    }
   }
 
   private refuse(payload: DesktopRefusal): void {
@@ -662,6 +664,17 @@ class RustConnection implements Connection {
         this.heldSettings = settingsFrom(message.settings);
         this.heldSkew = skewOf(message);
         this.heldProtocol = typeof message.version === 'number' ? message.version : null;
+        // **The claim is a v40 message, and the greeting decides.** A server
+        // below that version answers it as one it does not know, and the
+        // refusal is booked on a subscription still waiting for its answer -
+        // so the claim is sent from here, never from the open.
+        if (this.claimedEnrolment !== null) {
+          if (this.heldProtocol !== null && this.heldProtocol >= VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+            this.sendClaim(this.claimedEnrolment.enrolment, this.claimedEnrolment.purpose);
+          } else {
+            report('the server does not speak the vault enrolment claim', this.heldProtocol);
+          }
+        }
         break;
       }
       case 'settings':
@@ -842,7 +855,16 @@ class RustConnection implements Connection {
    */
   claimVaultEnrolment(enrolment: string, purpose: string): void {
     this.claimedEnrolment = { enrolment, purpose };
-    if (this.state === 'open') this.sendClaim(enrolment, purpose);
+    // **A greeting decides, not the open.** The claim is a v40 message; a
+    // v39 server answers it as unknown and the refusal lands on a
+    // subscription still waiting for its answer. Before a greeting there is
+    // nothing to decide, and the greeting sends it.
+    if (this.state !== 'open' || this.heldProtocol === null) return;
+    if (this.heldProtocol < VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+      report('the server does not speak the vault enrolment claim', this.heldProtocol);
+      return;
+    }
+    this.sendClaim(enrolment, purpose);
   }
 
   private sendClaim(enrolment: string, purpose: string): void {
