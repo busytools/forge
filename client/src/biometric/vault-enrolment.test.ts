@@ -580,6 +580,48 @@ describe('a rotation', () => {
   });
 
   /**
+   * **A kept rotation that cannot be sealed locks the vault instead.** The
+   * release opens the blob but the rewrite answering false means the token
+   * cannot land in it; the release answers the material it opened - never one
+   * the row does not hold - and locks rather than let the next start
+   * discover a stale blob.
+   */
+  it('locks and returns the opened material when the kept rotation cannot be sealed', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+    await enrolVault(connection);
+    const [, key] = gateStore.mock.calls[0] ?? [];
+    const enrolled = connection.calls.find(
+      (command) => commandName(command) === 'biometric_enrol',
+    ) as { biometric_enrol: { blob: string } };
+    // A restart: the row and the gate key are there, this run holds nothing.
+    forgetVaultMaterial();
+
+    const live = aConnection((command) => {
+      const name = commandName(command);
+      if (name === 'biometric_release') return { blob: enrolled.biometric_enrol.blob };
+      if (name === 'biometric_rewrite') return false;
+      return true;
+    });
+    watchVaultEnrolment(live);
+    live.listeners[0]?.({
+      kind: 'update',
+      update: { vault_rotated: { refresh_token: 'refresh-2' } },
+    });
+    await settled();
+
+    gateRelease.mockResolvedValue({ outcome: 'released', blob: key as string });
+    const answer = await releaseVaultMaterial(live);
+
+    expect(answer).toEqual({ outcome: 'released', material: MATERIAL });
+    expect(
+      live.calls.some((command) => commandName(command) === 'vault_lock'),
+      'an unsealable rotation locks the vault',
+    ).toBe(true);
+  });
+
+  /**
    * **A refused write leaves nothing held.** A rotation after it must not
    * rewrite a row that was never stored, and must not lock the vault for a
    * failure it did not cause.
