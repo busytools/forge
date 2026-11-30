@@ -1471,7 +1471,10 @@ impl VaultFacade for ProdVaultFacade {
             // The parent can be swapped at any point up to the write - the
             // gate wait, the metadata read, the download - so the path is
             // resolved and containment-checked inside the blocking closure
-            // that creates the temp file, never before it.
+            // that creates the temp file, never before it. **The guarantee
+            // ends at the temp's creation**: the rename into place is a
+            // pathname rename, so a same-uid process that swaps the parent
+            // after the temp exists is outside what this check covers.
             let write_host = Arc::clone(&host);
             let write_caller = caller.clone();
             let expected = path.clone();
