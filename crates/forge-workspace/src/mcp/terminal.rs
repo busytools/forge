@@ -149,8 +149,9 @@ impl TerminalTool {
                  can do: a password the vault does not hold, a sudo confirmation, a Y/N prompt, \
                  a device sign-in. \
                  Before any hand-off or ask that needs a login or a credential, search the \
-                 vault for the service when this session carries the vault family and reveal \
-                 what you need with `vault__get`; sign in with the \
+                 vault for the service when this session carries the vault family, type a \
+                 login's value into the page with `vault__fill`, and reveal what you need \
+                 with `vault__get`; sign in with the \
                  stored item, and hand off only when the vault has no entry or the step \
                  genuinely needs the person - a push approval, a device confirmation, a \
                  CAPTCHA. The \
@@ -697,6 +698,7 @@ mod tests {
         for phrase in [
             "Before any hand-off or ask that needs a login or a credential, search the vault for \
              the service when this session carries the vault family",
+            "type a login's value into the page with `vault__fill`",
             "reveal what you need with `vault__get`",
             "sign in with the stored item, and hand off only when the vault has no entry",
             "the step genuinely needs the person - a push approval, a device confirmation, a \
