@@ -1401,19 +1401,15 @@ impl VaultFacade for ProdVaultFacade {
             })
             .await
             .map_err(|error| VaultToolError::Io(format!("the attachment write: {error}")))??;
+            // **Every path out of here unlinks the temp**: an error, a failed
+            // rename, or a future the caller dropped mid-download.
+            let guard = TempAttachment::new(temp);
             let file = tokio::fs::File::from_std(file);
-            let written = write_attachment_stream(stream, file, &key_bytes).await;
-            let (size, sha256) = match written {
-                Ok(done) => done,
-                Err(error) => {
-                    let _ = tokio::fs::remove_file(&temp).await;
-                    return Err(error);
-                }
-            };
-            if let Err(error) = tokio::fs::rename(&temp, &path).await {
-                let _ = tokio::fs::remove_file(&temp).await;
+            let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
+            if let Err(error) = tokio::fs::rename(&guard.path, &path).await {
                 return Err(VaultToolError::Io(format!("the attachment rename: {error}")));
             }
+            guard.disarm();
             Ok(json!({
                 "path": path.display().to_string(),
                 "size": size,
@@ -2934,6 +2930,34 @@ fn create_private_temp(final_path: &Path) -> Result<(PathBuf, std::fs::File), Va
     )
     .map_err(errno_io)?;
     Ok((expected.join(temp_name), std::fs::File::from(file)))
+}
+
+/// Removes an attachment's temp file unless the rename consumed it. **A
+/// dropped future unlinks nothing by itself**, and the plaintext in the temp
+/// is unauthenticated until the MAC verifies, so the file goes on every path
+/// out of the download.
+struct TempAttachment {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempAttachment {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    /// The rename landed: the temp is the destination now.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempAttachment {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Stream one attachment's ciphertext through the decryptor into `file`,
@@ -6627,6 +6651,193 @@ mod tests {
             .filter(|name| name.contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "no temp file survives: {leftovers:?}");
+    }
+
+    /// **A tampered attachment leaves neither a temp nor a destination.** The
+    /// MAC is checked before the rename, and the temp goes with the refusal.
+    #[tokio::test]
+    async fn a_tampered_attachment_leaves_no_file() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"tamper me".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, mut blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let last = blob.len() - 1;
+        blob[last] ^= 0x01;
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the MAC refuses it");
+
+        assert!(error.to_string().contains("MAC"), "{error}");
+        assert!(!dir.path().join("out.bin").exists(), "nothing was committed");
+        let temps: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("the cwd")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(temps.is_empty(), "the temp went with the refusal: {temps:?}");
+    }
+
+    /// **A cancelled download leaves no plaintext.** The temp is removed when
+    /// the future is dropped, not only when an error is returned.
+    #[tokio::test]
+    async fn a_cancelled_download_leaves_no_plaintext() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"paused download".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        // **The pause is inside the body**, after the response head: the
+        // facade creates the temp only once the headers arrive, so a pause
+        // before the reply would leave nothing to cancel.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let download = blob.clone();
+        tokio::spawn(async move {
+            for reply in [cipher.clone(), cipher, meta] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let half = download.len() / 2;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                download.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&download[..half]).await;
+            let _ = seen.send(());
+            let _ = release_rx.await;
+            let _ = socket.write_all(&download[half..]).await;
+        });
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let temps = || {
+            std::fs::read_dir(dir.path())
+                .expect("the cwd")
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains(".tmp"))
+                .count()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the download reached the server");
+        // The temp is made after the request is sent, so wait for it.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while temps() == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(temps(), 1, "the temp exists while the download is paused");
+
+        call.abort();
+        let _ = call.await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(temps(), 0, "a cancelled download leaves no plaintext");
+        assert!(!dir.path().join("out.bin").exists(), "nothing was committed");
+        let _ = release.send(());
     }
 
     /// **An attachment get reads the item after the gate.** An item moved to
