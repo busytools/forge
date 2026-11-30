@@ -8510,7 +8510,13 @@ mod tests {
             resolve_credential_file(workspace.as_ref(), &caller, None, Some("big.txt"), "password")
                 .await
                 .expect_err("over the cap is refused");
-        assert!(error.to_string().contains("cap"), "the cap is named: {error}");
+        // **The exact sentence, and the size is not in it**: a credential's
+        // length is a hint about its content, so the refusal names the cap
+        // and nothing the file itself said.
+        assert_eq!(
+            error.to_string(),
+            format!("the password file is over the {MAX_CREDENTIAL_BYTES} byte cap"),
+        );
 
         let fifo = dir.path().join("pipe");
         let status = std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs");
