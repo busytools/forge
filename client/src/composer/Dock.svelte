@@ -72,7 +72,7 @@
     slot: SessionSlot;
     /** `onMessage` carries the live lock frame: a vault card follows the
      *  session's lock state, not only the stamp it parked with. */
-    connection: Pick<Connection, 'dispatch' | 'onMessage'>;
+    connection: Pick<Connection, 'dispatch' | 'onMessage' | 'claimVaultEnrolment'>;
     /** How many prompts wait behind this one, which the queue line states. */
     depth?: number;
     /** Why the core refused an answer to this prompt, when it did. */

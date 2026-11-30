@@ -125,6 +125,7 @@ export type ComposerConnection = Pick<
   | 'subscribe'
   | 'unsubscribe'
   | 'refresh'
+  | 'claimVaultEnrolment'
 >;
 
 export interface ComposerProps {

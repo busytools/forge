@@ -77,6 +77,7 @@ function mountDock(ask: Ask): void {
       ask,
       slot: SLOT,
       connection: {
+        claimVaultEnrolment: () => {},
         dispatch: (command: unknown, slot: unknown) => {
           dispatched.push([command, slot]);
           return Promise.resolve();
