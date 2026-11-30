@@ -1366,9 +1366,10 @@ impl Tool for Wait {
                                     why it needs the user specifically, what is already decided, \
                                     what is open, what their answer changes, and the links to \
                                     read - a bare question with no why is its own failure, and \
-                                    the flag exists to make the return cheap. A wait is a flag, \
-                                    not a stop: carry on with your next held row and let the \
-                                    answer resume this one, unless the user asked for a stop.",
+                                    the flag exists to make the return cheap. Refused for \
+                                    `kind: lead`: its `question` is the whole ask. A wait is a \
+                                    flag, not a stop: carry on with your next held row and let \
+                                    the answer resume this one, unless the user asked for a stop.",
                 },
                 "on": {
                     "type": "string",

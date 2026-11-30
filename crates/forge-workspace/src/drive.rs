@@ -258,20 +258,17 @@ impl Workspace {
                 claims.ready.push(task.subject.clone());
             }
             // A lead wait is the direct claim: the row's ask is the lead's
-            // to answer, and there is no row to follow to a blocker.
+            // to answer, and there is no row to follow to a blocker. The
+            // wait is read once, so the question renders through the same
+            // helper as the chase's and the two passes cannot drift.
             if task.status == TaskStatus::Waiting
+                && let Some(wait) = task.waiting_on.as_ref()
                 && crate::tasks::parked_on_lead(task)
-                && !task.waiting_on.as_ref().is_some_and(|wait| wait.parked)
+                && !wait.parked
             {
                 claims.blocked_on_lead.push(BlockedOnLead::Answer {
                     waiting: task.subject.clone(),
-                    // The chase renders the same absence with the same
-                    // words: one helper, so the two pass can never drift.
-                    question: task
-                        .waiting_on
-                        .as_ref()
-                        .map(crate::tasks::lead_question)
-                        .unwrap_or_default(),
+                    question: crate::tasks::lead_question(wait),
                 });
             }
             if task.status == TaskStatus::Waiting
