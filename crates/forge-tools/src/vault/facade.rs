@@ -1233,12 +1233,20 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, draft) = self
+        let (mut approved, draft) = self
             .item_gate(caller, VaultTool::Trash, id, |name, _origins, _draft| {
                 format!("move '{}' to the trash", name.unwrap_or(id))
             })
             .await?;
+        // **A best-effort name never fails the operation.** A deleted item
+        // fails at `trash_cipher` itself, so a successful trash with an
+        // unreadable name answers the card's label - but the audit records
+        // no name rather than one a rename may have made stale, and the
+        // read's own event says why.
         let name = self.current_name(&approved, id).await;
+        if name.is_none() {
+            approved.item_name = None;
+        }
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.trash_cipher(id).await?;
@@ -1250,12 +1258,18 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, draft) = self
+        let (mut approved, draft) = self
             .item_gate(caller, VaultTool::Restore, id, |name, _origins, _draft| {
                 format!("restore '{}' from the trash", name.unwrap_or(id))
             })
             .await?;
+        // The same rule the trash keeps: a deleted item fails at the
+        // operation, and an unconfirmed name is answered from the card but
+        // never audited as confirmed.
         let name = self.current_name(&approved, id).await;
+        if name.is_none() {
+            approved.item_name = None;
+        }
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.restore_cipher(id).await?;
@@ -1873,6 +1887,14 @@ impl ProdVaultFacade {
     /// would otherwise echo the card's pre-gate read. A name that cannot be
     /// re-read falls back to the card's own, which is the name the person
     /// approved; the failure is said at debug, value-free.
+    /// The item's name as it stands after the gate, for a result's label.
+    ///
+    /// **The label is best-effort; the operation is the truth.** An item
+    /// deleted while the card waited fails at the operation itself, so a
+    /// failure here is a transient read or an item this session cannot
+    /// decrypt, never a reason to report a successful trash or restore as a
+    /// failure. The caller answers the card's name then, and keeps it out of
+    /// the audit: an unconfirmed name is not recorded as a confirmed one.
     async fn current_name(&self, approved: &Approved, id: &str) -> Option<String> {
         let cipher = match approved.session.get_cipher(id).await {
             Ok(cipher) => cipher,
@@ -4532,6 +4554,67 @@ mod tests {
         let restored = call.await.expect("the call finishes").expect("the restore");
         assert_eq!(restored["name"], "renamed", "the current name is answered");
         assert_eq!(restored["restored"], true);
+    }
+
+    /// **An unconfirmed name is not audited as a confirmed one.** A trash
+    /// whose post-gate read cannot decrypt the name still runs and answers
+    /// the card's label, but the audit records no name rather than one a
+    /// rename may have made stale.
+    #[tokio::test]
+    async fn a_trash_with_an_unreadable_fresh_name_audits_no_name() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let foreign = make_symmetric_key();
+        let readable = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let unreadable = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("renamed", &foreign).expect("a foreign name"),
+            "login": {},
+        });
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(readable("bank").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(unreadable.to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/delete",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call =
+            tokio::spawn(async move { facade.trash(&asked, "item-1").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let trashed = call.await.expect("the call finishes").expect("the trash");
+        assert_eq!(trashed["name"], "bank", "the card's label answers");
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value = audit
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .find(|line: &serde_json::Value| line.get("tool").is_some())
+            .expect("the call's audit line");
+        assert_eq!(line["item_name"], serde_json::Value::Null, "no stale name in the audit: {audit}");
     }
 
     /// An item deleted while the card waited fails the update rather than
