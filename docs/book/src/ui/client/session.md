@@ -99,9 +99,10 @@ read as one system.
   names one (`created login 'bank'`, `moved item ... to the trash`,
   `searched the vault for 'bank'`), chips a parked call `waiting for your
   approval` and a find by its count,
-  draws a search's rows and a folder list's names, and draws the one value a
-  reveal asked for - the card replaces the raw body, so a value left out of
-  the card would be a value the reader cannot find. A settings call has no
+  draws a search's rows and a folder list's names, and for a reveal draws the
+  paths a read answered - one row per field, the field's name and the private
+  temp file it landed in - because a read answers a path and never a value:
+  the value never reaches the client at all. A settings call has no
   success card, so its open is the payload the tool answered with,
   unchanged: collapsed it says which way the call went and what it touched -
   `settings · read gotify.url`, `settings · write gotify.url, client.theme`,
