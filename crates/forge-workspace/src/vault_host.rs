@@ -269,6 +269,10 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
         .collect()
 }
 
+/// The purpose a rotation claim is checked against, whichever purpose the
+/// client's wire field names: the token a claim answers is the vault's.
+const VAULT_PURPOSE: &str = "vault";
+
 impl Workspace {
     /// The material a client wraps to enrol this device, from the shared
     /// session - or `None` when it is locked or no `[vault]` is configured.
@@ -276,9 +280,14 @@ impl Workspace {
         self.vault.read().as_ref()?.enrolment_material()
     }
 
-    /// **An enrolment claim**: `Some` whenever this device's purpose row
-    /// exists, with the refresh token the session holds now when it holds
+    /// **An enrolment claim**: `Some` whenever this device's vault purpose
+    /// row exists, with the refresh token the session holds now when it holds
     /// one.
+    ///
+    /// **The vault purpose is the check, whatever the wire names.** The
+    /// client's `purpose` field still crosses for its own reasons, but the
+    /// token this answers is the vault's refresh token, so a device enrolled
+    /// only for another purpose must not receive it.
     ///
     /// **Row-verified and token-available are different facts.** A claim
     /// that lands while the vault is locked must still mark the connection:
@@ -295,9 +304,9 @@ impl Workspace {
     /// `VaultEnrolmentMaterial` door already answers the token to any socket
     /// client while the session is unlocked, so this does not widen access
     /// and does not close it.
-    pub fn vault_enrolment_claim(&self, enrolment: &str, purpose: &str) -> Option<VaultClaim> {
+    pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
-        if !self.biometric_holds_purpose(id, purpose) {
+        if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {
             return None;
         }
         Some(VaultClaim {

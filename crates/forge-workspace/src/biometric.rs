@@ -420,11 +420,11 @@ mod tests {
         BiometricBlob::encode(bytes).blob
     }
 
-    /// **A rotation claim is checked against the purpose row.** An accepted
-    /// claim answers the session's current refresh token; another purpose,
-    /// another device or a malformed id claims nothing.
+    /// **A claim is checked against the vault purpose row, never the purpose
+    /// the client names**: the token a claim answers is the vault's refresh
+    /// token, so a device enrolled only for another purpose receives nothing.
     #[test]
-    fn a_claim_requires_the_purpose_row_and_answers_the_token() {
+    fn a_claim_requires_the_vault_purpose_row_and_answers_the_token() {
         use forge_tools::vault::VaultConfig;
         use forge_tools::vault::crypto::{Unlocked, make_symmetric_key};
         use forge_tools::vault::session::{test_install_unlocked, test_session};
@@ -432,6 +432,8 @@ mod tests {
         let (workspace, _dir) = workspace();
         let id = Uuid::new_v4();
         workspace.enrol_biometric(id, "this device", "vault", &blob(b"wrapped")).expect("enrol");
+        let sso_id = Uuid::new_v4();
+        workspace.enrol_biometric(sso_id, "sso device", "sso", &blob(b"other")).expect("enrol");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
             email: "hi@vedhavyas.dev".to_owned(),
@@ -460,8 +462,16 @@ mod tests {
             "an unlocked session's token rides the claim",
         );
         assert!(
-            workspace.vault_enrolment_claim(&id.to_string(), "sso").is_none(),
-            "another purpose is not this device's claim",
+            workspace.vault_enrolment_claim(&id.to_string(), "sso").is_some(),
+            "the wire's purpose field is not the check: the vault row is",
+        );
+        assert!(
+            workspace.vault_enrolment_claim(&sso_id.to_string(), "sso").is_none(),
+            "an sso-only enrolment receives no vault token",
+        );
+        assert!(
+            workspace.vault_enrolment_claim(&sso_id.to_string(), "vault").is_none(),
+            "an sso-only enrolment holds no vault row",
         );
         assert!(
             workspace.vault_enrolment_claim(&Uuid::new_v4().to_string(), "vault").is_none(),
