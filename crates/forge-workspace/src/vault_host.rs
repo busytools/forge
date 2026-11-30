@@ -515,6 +515,19 @@ mod tests {
         }
     }
 
+    /// **A claim's Debug never carries the token.** The claim crosses the
+    /// transport and lands in logs; the refresh token is a secret, and the
+    /// hand-written Debug is the one thing between it and a log line.
+    #[test]
+    fn a_claim_debug_redacts_the_token() {
+        let claim = VaultClaim {
+            refresh_token: Some(zeroize::Zeroizing::new("token-secret".to_owned())),
+        };
+        let text = format!("{claim:?}");
+        assert!(!text.contains("token-secret"), "the token reached Debug: {text}");
+        assert!(text.contains("[redacted]"), "the redaction is visible: {text}");
+    }
+
     /// **An evaluate answer is read by its result block, never its
     /// dressing**, and no fill refusal carries page text: the dressing holds
     /// the script, and the script holds the secret.
