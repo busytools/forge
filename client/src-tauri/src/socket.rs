@@ -439,6 +439,13 @@ enum Outbound {
     Showing {
         seat: Option<Value>,
     },
+    /// **This connection holds an enrolment's sealed blob.** The core checks
+    /// the device id and purpose against its store; an accepted claim is what
+    /// makes a rotated refresh token reach this connection and no other.
+    VaultEnrolmentClaim {
+        enrolment: String,
+        purpose: String,
+    },
     /// Give a subject back entirely: every subscription this connection
     /// holds for it, from the wire's own count rather than the page's
     /// readers - a relist raises that count without raising them.
@@ -704,6 +711,12 @@ impl Socket {
     /// Say which seat the page has on screen; `None` for none.
     pub fn showing(&self, seat: Option<Value>) {
         let _ = self.tx.send(Outbound::Showing { seat });
+    }
+
+    /// Claim this connection as one holding an enrolment, so a rotation
+    /// reaches it and no other.
+    pub fn claim_vault_enrolment(&self, enrolment: String, purpose: String) {
+        let _ = self.tx.send(Outbound::VaultEnrolmentClaim { enrolment, purpose });
     }
 
     /// Probe the link now: the page's half of a return from the background,
@@ -1089,6 +1102,7 @@ fn apply_offline(next: Outbound, held: &mut Vec<Held>, awaiting: &mut Vec<String
         // while down is dropped rather than queued; the rest below has
         // nowhere to go either.
         Outbound::Showing { .. }
+        | Outbound::VaultEnrolmentClaim { .. }
         | Outbound::SettingsEdit { .. }
         | Outbound::More { .. }
         | Outbound::CommitDiff { .. }
@@ -1436,6 +1450,19 @@ async fn run(
                             let _ = writer
                                 .send(Message::Text(
                                     json!({ "kind": "showing", "seat": seat }).to_string().into(),
+                                ))
+                                .await;
+                        }
+                        Outbound::VaultEnrolmentClaim { enrolment, purpose } => {
+                            let _ = writer
+                                .send(Message::Text(
+                                    json!({
+                                        "kind": "vault_enrolment_claim",
+                                        "enrolment": enrolment,
+                                        "purpose": purpose,
+                                    })
+                                    .to_string()
+                                    .into(),
                                 ))
                                 .await;
                         }
