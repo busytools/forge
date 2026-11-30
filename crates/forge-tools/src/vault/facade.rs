@@ -6609,13 +6609,15 @@ mod tests {
     async fn a_refused_release_leaves_the_session_locked() {
         // A token answer with no access token: the redemption is refused.
         let address = serve_vault(vec![("/identity/connect/token", "{}".to_owned())]).await;
-        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
         let config = VaultConfig {
             url: format!("http://{address}"),
             email: "hi@vedhavyas.dev".to_owned(),
             idle_minutes: None,
         };
-        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
         let caller = SessionSlot::lead("Default", "forge");
@@ -6641,6 +6643,102 @@ mod tests {
 
         assert!(call.await.expect("the call finishes").is_err(), "the call is refused");
         assert!(session.is_locked(), "a refused release leaves the session locked");
+        // **The refused release is audited with its class**, not just an
+        // "error": the line says what kind of failure the account answered.
+        let audit = audit_text(&dir);
+        assert!(audit.contains("\"result\":\"failed: invalid_response\""), "{audit}");
+    }
+
+    /// **An operation card answered after the vault re-locked is refused and
+    /// audited.** The unlock card's answer was fine; the session moved under
+    /// the operation between the two cards, and the audit names that failure.
+    #[tokio::test]
+    async fn an_operation_card_answered_after_the_vault_locked_is_audited() {
+        use crate::vault::crypto::derive_master_key;
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+            {
+                break draft;
+            }
+        };
+
+        // The vault locks while the operation card waits.
+        session.lock();
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes");
+        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
+        let audit = audit_text(&dir);
+        assert!(
+            audit.contains("failed: the session locked before the operation was approved"),
+            "{audit}"
+        );
     }
 
     /// The command inputs carry secret values, so their Debug lines must not.
