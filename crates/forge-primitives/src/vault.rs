@@ -2,11 +2,15 @@
 //! reader's approval, the answer a person gives it, and the tools those
 //! calls name.
 //!
-//! **No secret value is a field here.** The draft carries what a card draws:
-//! the tool, the item, the field being revealed or changed, a masked diff, and
-//! an attachment's name and size. Nothing here is a value a person would learn
-//! by reading it. The value itself never leaves the process except through the
-//! tool's own result after an approval.
+//! **No secret value is a field here, and none crosses a tool result.** The
+//! draft carries what a card draws: the call's id and tool, its one-line
+//! summary, the item's id and (once the session is open) its name, the field
+//! a reveal names, where a reveal's plaintext will land, a masked diff for a
+//! change, and - once its bytes are readable - an attachment's name, size and
+//! any attachment a replace would remove. Nothing here is a value a person
+//! would learn by reading it. A read answers a private temp-file path, a
+//! write takes files, and a fill types the value into the page in process, so
+//! the only copy of a secret a caller ever sees is the one it supplied.
 //!
 //! The shared session's lock state is not frozen into the draft: the core
 //! fills [`VaultDraft::needs_unlock`] when it builds the card from the live
