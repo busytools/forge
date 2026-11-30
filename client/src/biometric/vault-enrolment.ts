@@ -64,11 +64,13 @@ let held: Held | null = null;
  * **A restarted client holds nothing until its next release**, so a rotation
  * that arrives first is kept here and sealed into the blob that release
  * opens. It survives a lock - the token is still the session's current one -
- * and is dropped by an enrol, by a revocation and by a sign-out.
+ * and is dropped when the core reports this device's row gone (a revocation,
+ * pressed here or elsewhere) or when a release finds the core holds nothing
+ * for it.
  */
 let pendingRotation: string | null = null;
 
-/** Drop a kept rotation: a revocation or a sign-out. */
+/** Drop a kept rotation: a revocation this client learns of. */
 export function forgetVaultRotation(): void {
   pendingRotation = null;
 }
