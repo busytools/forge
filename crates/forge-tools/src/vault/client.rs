@@ -428,9 +428,13 @@ impl VaultClient {
         }))
     }
 
-    /// One attachment's whole body. The streamed read is what the vault uses;
-    /// this convenience keeps one copy of the URL and cap rules for callers
-    /// that want the bytes.
+    /// One attachment's whole body, for this module's own tests.
+    ///
+    /// **Test-only**: the vault streams an attachment through
+    /// [`Self::download_attachment_stream`], and no production caller wants
+    /// the ciphertext whole. The stream is where the URL and cap rules live,
+    /// so the tests below pin the real path.
+    #[cfg(test)]
     pub async fn download_attachment(
         &self,
         token: &str,

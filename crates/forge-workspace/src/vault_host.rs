@@ -27,14 +27,26 @@ use crate::update_fanout::UpdateFanout;
 use crate::workspace::Workspace;
 
 /// What an enrolment claim answered when the purpose row matched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The hand-written `Debug` below redacts the token, and the field is
+/// `Zeroizing` so a claim that is never sent wipes its copy when it drops.
+#[derive(Clone)]
 pub struct VaultClaim {
     /// Always true for a claim the core answers: the row is what it matched.
     pub enrolled: bool,
     /// The refresh token the session holds now, when it holds one. A locked
     /// session has none, and the connection is still marked: the next
     /// rotation reaches it once the session opens.
-    pub refresh_token: Option<String>,
+    pub refresh_token: Option<zeroize::Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for VaultClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultClaim")
+            .field("enrolled", &self.enrolled)
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 /// The family's updates mapped onto the workspace's wire, plus the ask

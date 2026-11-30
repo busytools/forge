@@ -455,21 +455,19 @@ mod tests {
             .expect("a matched row claims the connection");
         assert!(claim.enrolled);
         assert_eq!(
-            claim.refresh_token.as_deref(),
+            claim.refresh_token.as_ref().map(|token| token.as_str()),
             Some("test-refresh"),
             "an unlocked session's token rides the claim",
         );
-        assert_eq!(
-            workspace.vault_enrolment_claim(&id.to_string(), "sso"),
-            None,
+        assert!(
+            workspace.vault_enrolment_claim(&id.to_string(), "sso").is_none(),
             "another purpose is not this device's claim",
         );
-        assert_eq!(
-            workspace.vault_enrolment_claim(&Uuid::new_v4().to_string(), "vault"),
-            None,
+        assert!(
+            workspace.vault_enrolment_claim(&Uuid::new_v4().to_string(), "vault").is_none(),
             "another device is not this claim",
         );
-        assert_eq!(workspace.vault_enrolment_claim("not-a-uuid", "vault"), None);
+        assert!(workspace.vault_enrolment_claim("not-a-uuid", "vault").is_none());
 
         // **A locked session still claims**: the row is the match, and the
         // token arrives with the next rotation.

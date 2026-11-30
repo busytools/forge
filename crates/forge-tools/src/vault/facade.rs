@@ -591,7 +591,7 @@ impl ProdVaultFacade {
                             .and_then(|folder| keys.decrypt_user_str(&folder.name).ok()),
                         _ => None,
                     };
-                    draft.item_name = name.clone();
+                    draft.item_name.clone_from(&name);
                     draft.summary = match name {
                         Some(name) => {
                             format!("delete folder '{name}' (its items move to No Folder)")
@@ -751,7 +751,7 @@ impl ProdVaultFacade {
             .gate(caller, draft.clone(), tool, None, Refill::Item { id, summary: &summary })
             .await?;
         // The unlock may have named the item after the draft was built.
-        draft.item_name = approved.item_name.clone();
+        draft.item_name.clone_from(&approved.item_name);
         // A reload between the pre-gate read and the gate's own read leaves
         // the card named from the old account; the approval names it, so the
         // caller must not read anything with the new session.
@@ -1828,17 +1828,15 @@ impl ProdVaultFacade {
                 return None;
             }
         };
-        match decrypt_name(&approved.keys, &cipher) {
-            Ok(name) => Some(name),
-            Err(_) => {
-                tracing::debug!(
-                    event_name = "vault_item_name_unreadable",
-                    id,
-                    "the item's name could not be read after the gate; the card's name is answered"
-                );
-                None
-            }
+        if let Ok(name) = decrypt_name(&approved.keys, &cipher) {
+            return Some(name);
         }
+        tracing::debug!(
+            event_name = "vault_item_name_unreadable",
+            id,
+            "the item's name could not be read after the gate; the card's name is answered"
+        );
+        None
     }
 
     fn item_metadata(
@@ -4068,7 +4066,7 @@ mod tests {
         approve(&workspace, &caller, draft.id);
 
         let error = call.await.expect("the call finishes").expect_err("the directory moved");
-        assert!(error.to_string().contains("the vault locked while the card waited"), "{error}",);
+        assert!(error.to_string().contains("the vault locked while the card waited"), "{error}");
         assert!(
             !std::path::Path::new(&destination).exists(),
             "nothing was written under the card's directory",
@@ -5720,7 +5718,7 @@ mod tests {
         assert!(!second.needs_unlock, "the second card is an ordinary approval");
         assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
         assert!(second.summary.contains("password"), "the operation is named: {}", second.summary);
-        assert!(!workspace.asks.is_waiting(first.id, &caller), "the unlock card's id is spent",);
+        assert!(!workspace.asks.is_waiting(first.id, &caller), "the unlock card's id is spent");
         // **A press still in flight for the unlock card cannot approve the
         // operation**: its id is settled, so the answer is refused by name.
         assert!(
@@ -7143,6 +7141,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_download_leaves_no_plaintext() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let user_key = make_symmetric_key();
         let preparer = Unlocked {
@@ -7179,7 +7178,6 @@ mod tests {
         // **The pause is inside the body**, after the response head: the
         // facade creates the temp only once the headers arrive, so a pause
         // before the reply would leave nothing to cancel.
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("addr");
         let (seen, seen_rx) = tokio::sync::oneshot::channel();

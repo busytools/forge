@@ -3925,7 +3925,9 @@ where
                     send(
                         socket,
                         ServerMessage::Update {
-                            update: Box::new(SessionUpdate::VaultRotated { refresh_token }),
+                            update: Box::new(SessionUpdate::VaultRotated {
+                                refresh_token: refresh_token.to_string(),
+                            }),
                             seq: None,
                             span: 1,
                         },
@@ -6985,15 +6987,17 @@ mod tests {
         }
     }
 
-    /// Drive one connection over a fake socket, answering its frames through
-    /// `to_server` and reading its writes from `fed`.
-    fn a_driven_connection(
-        state: &Arc<TransportState>,
-    ) -> (
+    /// A claim-test connection's handles: the sender into its socket, the
+    /// frames it wrote, and its task.
+    type ClaimConnection = (
         mpsc::UnboundedSender<Message>,
         Arc<Mutex<Vec<Message>>>,
         tokio::task::JoinHandle<anyhow::Result<()>>,
-    ) {
+    );
+
+    /// Drive one connection over a fake socket, answering its frames through
+    /// `to_server` and reading its writes from `fed`.
+    fn a_driven_connection(state: &Arc<TransportState>) -> ClaimConnection {
         let (to_server, inbound) = mpsc::unbounded_channel();
         let fed = Arc::new(Mutex::new(Vec::new()));
         let mut socket = ClientSocket::new(
@@ -7100,16 +7104,14 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        let frames = fed.lock().expect("the frame log");
-        assert_eq!(
+        let rotated = {
+            let frames = fed.lock().expect("the frame log");
             written_frame(
                 &frames,
-                |message| matches!(message, ServerMessage::Update { update, .. } if matches!(**update, SessionUpdate::VaultRotated { .. }))
-            ),
-            None,
-            "an unclaimed connection is never written a rotation",
-        );
-        drop(frames);
+                |message| matches!(message, ServerMessage::Update { update, .. } if matches!(**update, SessionUpdate::VaultRotated { .. })),
+            )
+        };
+        assert_eq!(rotated, None, "an unclaimed connection is never written a rotation");
         drop(to_server);
         let _ = driven.await;
     }

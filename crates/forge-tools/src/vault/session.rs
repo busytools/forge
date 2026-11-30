@@ -191,9 +191,9 @@ impl VaultSession {
 
     /// **The refresh token the session holds now**, for a claimed
     /// connection's catch-up: a device that was offline across a rotation
-    /// reseals its blob from this. A secret, so the caller sends it and drops
-    /// it; no store keeps it.
-    pub fn current_refresh_token(&self) -> Option<String> {
+    /// reseals its blob from this. A secret, so the copy is `Zeroizing` and
+    /// the caller drops it once it is sent; no store keeps it.
+    pub fn current_refresh_token(&self) -> Option<Zeroizing<String>> {
         self.lock_if_idle();
         self.state
             .read()
@@ -201,6 +201,7 @@ impl VaultSession {
             .as_ref()
             .and_then(|tokens| tokens.refresh.clone())
             .filter(|token| !token.is_empty())
+            .map(Zeroizing::new)
     }
 
     /// The unlocked keys. A caller that needs crypto reads these; a locked
@@ -242,8 +243,8 @@ impl VaultSession {
     /// rides the live socket for the client that owns an enrolment to rewrite
     /// its blob, and no store keeps it. The audit records that it happened,
     /// never the token.
-    fn announce_rotation(&self, refresh_token: String) {
-        let _ = self.emit.emit(VaultUpdate::Rotated { refresh_token });
+    fn announce_rotation(&self, refresh_token: &str) {
+        let _ = self.emit.emit(VaultUpdate::Rotated { refresh_token: refresh_token.to_owned() });
         self.audit_event("token_rotation", serde_json::json!({}));
     }
 
@@ -408,8 +409,12 @@ impl VaultSession {
         }
         // **News only when the token moved**: a redemption that answers the
         // released token again leaves the client's blob correct, so there is
-        // nothing to rewrite.
-        let rotated = token.refresh_token.clone().filter(|next| next != refresh_token);
+        // nothing to rewrite. The transient copy is zeroized when it drops.
+        let rotated = token
+            .refresh_token
+            .as_ref()
+            .filter(|next| next.as_str() != refresh_token)
+            .map(|next| Zeroizing::new(next.clone()));
         state.tokens = Some(Tokens {
             access: std::mem::take(&mut token.access_token),
             refresh: token.refresh_token.take(),
@@ -419,7 +424,7 @@ impl VaultSession {
         self.touch();
         let _ = self.emit.emit(VaultUpdate::LockChanged { locked: false });
         if let Some(refresh_token) = rotated {
-            self.announce_rotation(refresh_token);
+            self.announce_rotation(refresh_token.as_str());
         }
         Ok(())
     }
@@ -459,14 +464,16 @@ impl VaultSession {
         }
         let Some(mut refresh) = ({
             let state = self.state.read();
-            state.tokens.as_ref().and_then(|tokens| tokens.refresh.clone())
+            state.tokens.as_ref().and_then(|tokens| tokens.refresh.clone()).map(Zeroizing::new)
         }) else {
             self.lock_with("failure");
             return Err(VaultError::Locked);
         };
-        match self.client.refresh(&refresh).await {
+        match self.client.refresh(refresh.as_str()).await {
             Ok(mut token) => {
                 let access = Zeroizing::new(token.access_token.clone());
+                // **Every transient copy is zeroized**: the previous token and
+                // the announced rotation live only on this stack.
                 let previous = refresh.clone();
                 let next_refresh =
                     token.refresh_token.take().or_else(|| Some(std::mem::take(&mut refresh)));
@@ -474,7 +481,10 @@ impl VaultSession {
                 // **A rotation is news only when the token moved.** An
                 // endpoint that answers the same refresh token again would
                 // otherwise make every client rewrite a blob nothing changed.
-                let rotated = next_refresh.clone().filter(|next| next != &previous);
+                let rotated = next_refresh
+                    .as_ref()
+                    .filter(|next| next.as_str() != previous.as_str())
+                    .map(|next| Zeroizing::new(next.clone()));
                 if let Some(tokens) = self.state.write().tokens.as_mut() {
                     tokens.access.zeroize();
                     if let Some(mut old) = tokens.refresh.take() {
@@ -484,7 +494,7 @@ impl VaultSession {
                     tokens.refresh = next_refresh;
                 }
                 if let Some(refresh_token) = rotated {
-                    self.announce_rotation(refresh_token);
+                    self.announce_rotation(refresh_token.as_str());
                 }
                 Ok(access)
             }
