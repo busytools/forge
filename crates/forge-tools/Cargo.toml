@@ -20,6 +20,11 @@ workspace = true
 testing = []
 
 [dependencies]
+# The streamed attachment decrypt: AES-256-CBC with HMAC-SHA256, the format
+# Vaultwarden stores blobs in. The versions match bitwarden-crypto's own so a
+# key it unwraps feeds these primitives unchanged.
+aes = "0.9"
+cbc = "0.2"
 forge-primitives = { workspace = true }
 # The tool-provider seam: an owning crate describes its MCP tools and
 # answers calls through a trait the SDK host consumes, so it never depends
@@ -59,5 +64,8 @@ zeroize = "1"
 [dev-dependencies]
 bitwarden-random = "4.0.0"
 tempfile = { workspace = true }
+# `test-util` enables `#[tokio::test(start_paused = true)]`: the held-call
+# test advances a day to prove a parked call with no UI still waits.
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }

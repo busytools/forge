@@ -15,6 +15,7 @@ import { refused } from './refusals';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
+  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   skewOf,
   slotOf,
   subjectFromKey,
@@ -106,6 +107,16 @@ export interface Connection {
    * screen", not "I am not attached".
    */
   showing(seat: SessionSlot | null): void;
+  /**
+   * Claim this connection as the one holding an enrolment's sealed blob.
+   *
+   * **The claim is per connection and re-sent on every reconnect**: the
+   * core's registry of claims lives on the connection, so a device that holds
+   * an enrolment states it once and this transport re-states it whenever the
+   * socket opens. A refused claim is silence; the next start falls back to
+   * the password.
+   */
+  claimVaultEnrolment(enrolment: string, purpose: string): void;
   /**
    * Ask again for a subject whose store this client still holds.
    *
@@ -867,6 +878,8 @@ export function connect(
    * "nothing of mine is on screen" rather than "not attached".
    */
   let shown: SessionSlot | null = null;
+  /** The enrolment this connection claimed, re-sent on every open. */
+  let claimedEnrolment: { enrolment: string; purpose: string } | null = null;
   let nextReplyId = 1;
   /** The wire sequence the viewer's gestures carry, minted per connection. */
   let inputSeq = 0;
@@ -1118,6 +1131,22 @@ export function connect(
         protocolSkew = skewOf(message);
         greetingProtocol = typeof message.version === 'number' ? message.version : null;
         greeted = true;
+        // **The claim is a v40 message, and the greeting decides.** A server
+        // below that version answers it as one it does not know, and the
+        // refusal is booked on a subscription still waiting for its own
+        // answer - so the claim is sent from here, never from the open, and a
+        // held claim against an older server is dropped with a warning.
+        if (claimedEnrolment !== null) {
+          if (greetingProtocol !== null && greetingProtocol >= VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+            sendNow({
+              kind: 'vault_enrolment_claim',
+              enrolment: claimedEnrolment.enrolment,
+              purpose: claimedEnrolment.purpose,
+            });
+          } else {
+            report('the server does not speak the vault enrolment claim', greetingProtocol);
+          }
+        }
         return;
       }
       case 'settings':
@@ -1633,6 +1662,24 @@ export function connect(
   }
 
   /**
+   * Claim this connection as one holding an enrolment, so a rotation reaches
+   * it and no other. Remembered and re-sent on every reconnect.
+   */
+  function claimVaultEnrolment(enrolment: string, purpose: string): void {
+    claimedEnrolment = { enrolment, purpose };
+    // **A greeting decides, not the open.** The claim is a v40 message; a
+    // v39 server answers it as unknown and the refusal lands on a
+    // subscription still waiting for its answer. Before a greeting there is
+    // nothing to decide, and the greeting sends it.
+    if (!isOpen() || !greeted || greetingProtocol === null) return;
+    if (greetingProtocol < VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+      report('the server does not speak the vault enrolment claim', greetingProtocol);
+      return;
+    }
+    sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
+  }
+
+  /**
    * Ask again for a subject whose store this client still holds.
    *
    * **A subscription's two halves die differently.** A socket drop takes the
@@ -1774,6 +1821,7 @@ export function connect(
     holds,
     refresh,
     showing,
+    claimVaultEnrolment,
     relist,
     declare,
     release,

@@ -26,6 +26,27 @@ use crate::protocol::SessionUpdate;
 use crate::update_fanout::UpdateFanout;
 use crate::workspace::Workspace;
 
+/// What an enrolment claim answered when the purpose row matched.
+///
+/// The hand-written `Debug` below redacts the token, and the field is
+/// `Zeroizing` so a claim that is never sent wipes its copy when it drops.
+#[derive(Clone)]
+pub struct VaultClaim {
+    /// The refresh token the session holds now, when it holds one. A locked
+    /// session has none, and the connection is still marked: the next
+    /// rotation reaches it once the session opens. **`Some` is the whole
+    /// row-match fact**: the claim exists only when the purpose row did.
+    pub refresh_token: Option<zeroize::Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for VaultClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultClaim")
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
 /// The family's updates mapped onto the workspace's wire, plus the ask
 /// numbering its registry reports through.
 pub(crate) struct VaultPorts {
@@ -48,7 +69,7 @@ impl VaultEmit for VaultPorts {
             // The answering send reports whether a dock took the card; the
             // call parks either way, so the report ends nothing.
             VaultUpdate::AskPending { key, draft } => {
-                self.updates.send_answering(SessionUpdate::VaultAskPending { key, draft })
+                self.updates.send_answering(SessionUpdate::VaultAskPending { key, draft: *draft })
             }
             VaultUpdate::AskResolved { key, id, ending } => {
                 self.updates.send(SessionUpdate::VaultAskResolved { key, id, ending })
@@ -57,7 +78,9 @@ impl VaultEmit for VaultPorts {
                 self.updates.send(SessionUpdate::VaultLockChanged { locked })
             }
             VaultUpdate::Rotated { refresh_token } => {
-                self.updates.send(SessionUpdate::VaultRotated { refresh_token })
+                self.updates.send(SessionUpdate::VaultRotated {
+                    refresh_token: refresh_token.as_str().to_owned(),
+                })
             }
         }
     }
@@ -79,6 +102,7 @@ impl AskSink for VaultPorts {
     }
 }
 
+#[async_trait::async_trait]
 impl VaultHost for Workspace {
     fn session(&self) -> Option<Arc<VaultSession>> {
         self.vault.read().clone()
@@ -87,13 +111,230 @@ impl VaultHost for Workspace {
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf> {
         self.cwd_for_session(seat).map(PathBuf::from)
     }
+
+    /// The origin of the seat's current tab, read through the browser family
+    /// the same way a session's own `browser_evaluate` call is.
+    ///
+    /// **Only the evaluate's `### Result` block is read.** The family dresses
+    /// an evaluate answer with the result, the code it ran and more, so the
+    /// raw text is never the value; taking it whole read the dressing as an
+    /// origin and the comparison then failed on every call.
+    async fn browser_origin(&self, seat: &SessionSlot) -> Result<String, String> {
+        let parts = self
+            .browser_call(
+                seat,
+                "browser_evaluate",
+                serde_json::json!({ "function": "() => location.origin" }),
+            )
+            .await
+            .map_err(|why| {
+                tracing::debug!(
+                    event_name = "vault_origin_call_failed",
+                    seat = %seat.display(),
+                    reason = %why,
+                    "a vault fill's origin read failed"
+                );
+                // **The failure's own words ride the refusal.** A missing
+                // browser host and a driver error are different problems with
+                // different fixes, so neither is folded into "no origin" -
+                // that sentence is kept for the answer that truly had none.
+                format!("the tab's origin could not be read: {why}")
+            })?;
+        let text = browser_text(&parts);
+        let origin = evaluate_string(&text);
+        if origin.is_empty() {
+            tracing::debug!(
+                event_name = "vault_fill_no_origin",
+                seat = %seat.display(),
+                "the tab answered an evaluate without a result block"
+            );
+            return Err("the tab reports no origin".to_owned());
+        }
+        Ok(origin)
+    }
+
+    /// **Type the value into the seat's tab, in process.** Both paths are one
+    /// `browser_evaluate`: the function checks the tab's origin first, so a
+    /// page that navigated between the card and the typing takes nothing, and
+    /// then sets the value through the platform's own setter. The value rides
+    /// the call's arguments - it is embedded as a JSON string literal - and
+    /// crosses no tool result and no model context.
+    ///
+    /// **No failure message carries page text.** The function answers a fixed
+    /// sentinel, and every error below is a fixed sentence, because the
+    /// driver's dressing includes the script it ran - the script that holds
+    /// the secret.
+    async fn browser_fill(
+        &self,
+        seat: &SessionSlot,
+        target: Option<&str>,
+        value: &str,
+        expected_origin: &str,
+    ) -> Result<(), String> {
+        let literal =
+            serde_json::to_string(value).map_err(|_| "the value did not encode".to_owned())?;
+        let expected = serde_json::to_string(expected_origin)
+            .map_err(|_| "the origin did not encode".to_owned())?;
+        let function = format!(
+            "(el) => {{ if (location.origin !== {expected}) return 'origin moved'; const node = \
+             el ?? document.activeElement; if (node === null || node === undefined) return 'no \
+             focused element'; const proto = node instanceof HTMLTextAreaElement ? \
+             HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = \
+             Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter === undefined) \
+             return 'no value setter'; setter.call(node, {literal}); \
+             node.dispatchEvent(new Event('input', {{ bubbles: true }})); \
+             node.dispatchEvent(new Event('change', {{ bubbles: true }})); return 'filled'; }}"
+        );
+        let mut args = serde_json::json!({ "function": function });
+        if let Some(target) = target {
+            args["target"] = serde_json::json!(target);
+        }
+        let parts = self.browser_call(seat, "browser_evaluate", args).await.map_err(|_why| {
+            // **The driver's own words are not passed on**: its failure
+            // text can carry the script it ran, and the script holds the
+            // value. The detail is not logged either, for the same
+            // reason.
+            tracing::debug!(
+                event_name = "vault_fill_call_failed",
+                seat = %seat.display(),
+                "a vault fill's page call failed"
+            );
+            "the page did not take the value; nothing was typed".to_owned()
+        })?;
+        let text = browser_text(&parts);
+        fill_sentinel(&text).map_err(|error| {
+            tracing::debug!(
+                event_name = "vault_fill_refused",
+                seat = %seat.display(),
+                reason = %error,
+                "a vault fill's page call did not take the value"
+            );
+            error
+        })
+    }
 }
+
+impl Workspace {
+    async fn browser_call(
+        &self,
+        seat: &SessionSlot,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<Vec<forge_primitives::browser::BrowserPart>, String> {
+        let host = self.browser_host().ok_or_else(|| crate::browser::NO_BROWSER_HOST.to_owned())?;
+        host.call(seat, tool, args).await
+    }
+}
+
+/// **The evaluate's own result, never its dressing.** The family answers a
+/// page call as `### Result\n<value>\n### Ran Playwright code\n<script>`; the
+/// value is the first block, and the script after it is never read.
+fn evaluate_result(text: &str) -> &str {
+    let result = text.split_once("### Result\n").map_or(text, |(_, rest)| rest);
+    result.split("\n### ").next().unwrap_or(result).trim()
+}
+
+/// **A result block as its value.** The pinned driver JSON-encodes an
+/// evaluate result, so a function that answers a string crosses as the
+/// quoted block (`"filled"`), not the bare word. A block that is not a JSON
+/// string is answered unchanged, so a non-string result still reaches the
+/// caller's own match rather than being lost.
+fn evaluate_string(text: &str) -> String {
+    let block = evaluate_result(text);
+    serde_json::from_str::<String>(block).unwrap_or_else(|_| block.to_owned())
+}
+
+/// Map a fill's evaluate answer to its outcome, **in fixed sentences**: the
+/// answer's own text is never interpolated, because the dressing holds the
+/// script and the script holds the secret.
+fn fill_sentinel(text: &str) -> Result<(), String> {
+    let answer = evaluate_string(text);
+    match answer.as_str() {
+        "filled" => Ok(()),
+        "origin moved" => {
+            Err("the tab's origin moved while the card waited; nothing was typed".to_owned())
+        }
+        "no focused element" => {
+            Err("the focused element takes no value; focus the field first".to_owned())
+        }
+        "no value setter" => Err("the focused element takes no value".to_owned()),
+        _ => Err("the page did not take the value".to_owned()),
+    }
+}
+
+/// The text parts a browser call answered, joined.
+fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
+            forge_primitives::browser::BrowserPart::Image { .. } => None,
+        })
+        .collect()
+}
+
+/// The purpose a rotation claim is checked against, whichever purpose the
+/// client's wire field names: the token a claim answers is the vault's.
+const VAULT_PURPOSE: &str = "vault";
 
 impl Workspace {
     /// The material a client wraps to enrol this device, from the shared
     /// session - or `None` when it is locked or no `[vault]` is configured.
     pub(crate) fn vault_enrolment_material(&self) -> Option<VaultReleased> {
         self.vault.read().as_ref()?.enrolment_material()
+    }
+
+    /// **An enrolment claim**: `Some` whenever this device's vault purpose
+    /// row exists, with the refresh token the session holds now when it holds
+    /// one.
+    ///
+    /// **The vault purpose is the check, whatever the wire names.** The
+    /// client's `purpose` field still crosses for its own reasons, but the
+    /// token this answers is the vault's refresh token, so a device enrolled
+    /// only for another purpose must not receive it.
+    ///
+    /// **Row-verified and token-available are different facts.** A claim
+    /// that lands while the vault is locked must still mark the connection:
+    /// the token arrives with the next rotation, and a claim refused for a
+    /// locked session would mean the common start - locked, claimed, then
+    /// unlocked - drops every rotation for the only device that needed it.
+    ///
+    /// **The claim is a routing signal inside the socket's trust boundary,
+    /// not proof of possession.** The enrolment id rides the home snapshot
+    /// and every `BiometricEnrolmentsChanged` frame to every view, so any
+    /// socket peer can name it; what the claim adds is the core's purpose
+    /// row check, and what bounds it is the socket's bind (TLS and
+    /// authorisation are row ab4a02a7). The pre-existing
+    /// `VaultEnrolmentMaterial` door already answers the token to any socket
+    /// client while the session is unlocked, so this does not widen access
+    /// and does not close it.
+    pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
+        let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
+        if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {
+            return None;
+        }
+        Some(VaultClaim {
+            refresh_token: self
+                .vault
+                .read()
+                .as_ref()
+                .and_then(|session| session.current_refresh_token()),
+        })
+    }
+
+    /// Whether a connection's claimed enrolment still holds the vault
+    /// purpose row - the re-check each rotation delivery makes, so a revoked
+    /// device's open connection stops hearing tokens at once.
+    pub fn vault_claim_holds(&self, id: &str) -> bool {
+        uuid::Uuid::parse_str(id.trim())
+            .is_ok_and(|id| self.biometric_holds_purpose(id, VAULT_PURPOSE))
+    }
+
+    /// Install a shared vault session for tests: compiled for this crate's
+    /// own tests and for the `testing` feature a consumer's tests build with.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_install_vault_session(&self, session: Arc<forge_tools::vault::VaultSession>) {
+        *self.vault.write() = Some(session);
     }
 
     /// The shared vault session as a view draws it - `None` when no `[vault]`
@@ -231,7 +472,8 @@ mod tests {
 
         let mut observer = updates.subscribe(SubscriberRole::Observing);
         assert!(
-            !ports.emit(VaultUpdate::AskPending { key: key.clone(), draft: draft.clone() }),
+            !ports
+                .emit(VaultUpdate::AskPending { key: key.clone(), draft: Box::new(draft.clone()) }),
             "an observer alone cannot answer a parked call",
         );
         // The frame still reaches the observer - it draws no dock, and the
@@ -240,7 +482,8 @@ mod tests {
 
         let mut answerer = updates.subscribe(SubscriberRole::Answering);
         assert!(
-            ports.emit(VaultUpdate::AskPending { key: key.clone(), draft: draft.clone() }),
+            ports
+                .emit(VaultUpdate::AskPending { key: key.clone(), draft: Box::new(draft.clone()) }),
             "an answering subscriber makes the call answerable",
         );
         match std::sync::Arc::unwrap_or_clone(answerer.try_recv().expect("the card").update) {
@@ -271,11 +514,276 @@ mod tests {
             other => panic!("the lock crossed as {other:?}"),
         }
 
-        assert!(ports.emit(VaultUpdate::Rotated { refresh_token: "next".to_owned() }));
+        assert!(ports.emit(VaultUpdate::Rotated {
+            refresh_token: zeroize::Zeroizing::new("next".to_owned()),
+        }));
         match std::sync::Arc::unwrap_or_clone(answerer.try_recv().expect("the rotation").update) {
             SessionUpdate::VaultRotated { refresh_token } => assert_eq!(refresh_token, "next"),
             other => panic!("the rotation crossed as {other:?}"),
         }
+    }
+
+    /// **A claim's Debug never carries the token.** The claim crosses the
+    /// transport and lands in logs; the refresh token is a secret, and the
+    /// hand-written Debug is the one thing between it and a log line.
+    #[test]
+    fn a_claim_debug_redacts_the_token() {
+        let claim =
+            VaultClaim { refresh_token: Some(zeroize::Zeroizing::new("token-secret".to_owned())) };
+        let text = format!("{claim:?}");
+        assert!(!text.contains("token-secret"), "the token reached Debug: {text}");
+        assert!(text.contains("[redacted]"), "the redaction is visible: {text}");
+    }
+
+    /// **An evaluate answer is read by its result block, never its
+    /// dressing**, and no fill refusal carries page text: the dressing holds
+    /// the script, and the script holds the secret.
+    #[test]
+    fn an_evaluate_answer_is_read_by_its_result_block() {
+        // The pinned driver JSON-encodes its evaluate result: a function that
+        // answers a string crosses as the quoted block.
+        let dressed = "### Result\n\"https://bank.example\"\n### Ran Playwright code\nawait page.evaluate('() => location.origin');";
+        assert_eq!(evaluate_string(dressed), "https://bank.example");
+        // A plain driver that answers no dressing and no quoting still reads.
+        assert_eq!(evaluate_string("filled"), "filled");
+        // A non-string result is left as the block, never decoded away.
+        assert_eq!(evaluate_string("### Result\nnull\n### Ran Playwright code"), "null");
+
+        let filled = "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }";
+        assert!(fill_sentinel(filled).is_ok());
+
+        let moved =
+            "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
+        let refused = fill_sentinel(moved).expect_err("a moved origin refuses");
+        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed");
+        assert!(!refused.contains("hunter2"), "the refusal never carries the script: {refused}");
+
+        let other =
+            "### Result\n\"something else\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
+        let refused = fill_sentinel(other).expect_err("an unknown answer refuses");
+        assert_eq!(refused, "the page did not take the value");
+        assert!(!refused.contains("hunter2"), "{refused}");
+    }
+
+    /// A browser host whose evaluate answers whatever the test set, so the
+    /// vault host's own parse and refusal mapping run through the real seam.
+    struct FakeBrowser {
+        answer: parking_lot::Mutex<Result<String, String>>,
+        calls: parking_lot::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl FakeBrowser {
+        fn answering(text: &str) -> Arc<Self> {
+            Arc::new(Self {
+                answer: parking_lot::Mutex::new(Ok(text.to_owned())),
+                calls: parking_lot::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn failing(why: &str) -> Arc<Self> {
+            Arc::new(Self {
+                answer: parking_lot::Mutex::new(Err(why.to_owned())),
+                calls: parking_lot::Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::browser::BrowserHost for FakeBrowser {
+        async fn call(
+            &self,
+            _seat: &SessionSlot,
+            tool: &str,
+            args: serde_json::Value,
+        ) -> Result<Vec<forge_primitives::browser::BrowserPart>, String> {
+            assert_eq!(tool, "browser_evaluate");
+            self.calls.lock().push(args);
+            match &*self.answer.lock() {
+                Ok(text) => {
+                    Ok(vec![forge_primitives::browser::BrowserPart::Text { text: text.clone() }])
+                }
+                Err(why) => Err(why.clone()),
+            }
+        }
+
+        async fn attach(
+            &self,
+            _viewer: u64,
+            _seat: &SessionSlot,
+            _tab: Option<u16>,
+        ) -> Result<crate::browser::BrowserAttachment, String> {
+            Err("unused".to_owned())
+        }
+        async fn detach(&self, _viewer: u64) {}
+        async fn input(
+            &self,
+            _profile: &str,
+            _tab: u16,
+            _viewer: u64,
+            _seq: u64,
+            _event: &forge_primitives::browser::BrowserInputEvent,
+        ) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        async fn answer_files(
+            &self,
+            _profile: &str,
+            _tab: u16,
+            _id: u64,
+            _files: Vec<forge_primitives::browser::BrowserUpload>,
+        ) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        async fn take_control(
+            &self,
+            _profile: &str,
+            _tab: u16,
+            _viewer: u64,
+        ) -> Result<(), String> {
+            Err("unused".to_owned())
+        }
+        async fn resize(
+            &self,
+            _profile: &str,
+            _tab: u16,
+            _viewer: u64,
+            _width: u32,
+            _height: u32,
+            _scale: f64,
+        ) {
+        }
+        async fn release_control(&self, _profile: &str, _tab: u16, _viewer: u64) {}
+        async fn nav(
+            &self,
+            _profile: &str,
+            _tab: u16,
+            _viewer: u64,
+            _back: bool,
+        ) -> Result<forge_primitives::browser::BrowserNavState, String> {
+            Err("unused".to_owned())
+        }
+        async fn nav_state(
+            &self,
+            _profile: &str,
+            _tab: u16,
+        ) -> Option<forge_primitives::browser::BrowserNavState> {
+            None
+        }
+        async fn tabs(
+            &self,
+            _seat: &SessionSlot,
+        ) -> Result<forge_primitives::browser::BrowserTabList, String> {
+            Err("unused".to_owned())
+        }
+        async fn tab_stream(
+            &self,
+            _seat: &SessionSlot,
+        ) -> Result<tokio::sync::watch::Receiver<forge_primitives::browser::BrowserTabList>, String>
+        {
+            Err("unused".to_owned())
+        }
+        async fn sweep_sessions(&self, _seats: &[SessionSlot], _generation: u64) {}
+        async fn replace_seat(&self, _seat: &SessionSlot) {}
+        fn session_ended(&self, _seat: &SessionSlot) {}
+        async fn hand_off_started(
+            &self,
+            _seat: &SessionSlot,
+            _target: &str,
+        ) -> Result<u16, String> {
+            Err("unused".to_owned())
+        }
+        async fn hand_off_finished(&self, _seat: &SessionSlot, _tab: u16) {}
+        async fn warm(&self, _seat: &SessionSlot) {}
+        async fn stop(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// **The fill host reads the dressed result and types with the origin**
+    /// the card approved, in one evaluate call.
+    #[tokio::test]
+    async fn the_fill_host_reads_the_result_block_and_types_with_the_origin() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let host = FakeBrowser::answering(
+            "### Result\n\"https://bank.example\"\n### Ran Playwright code\nawait page.evaluate('() => location.origin');",
+        );
+        workspace.install_browser_host(host.clone());
+        let seat = SessionSlot::lead("TestOrg", "proj");
+
+        assert_eq!(
+            workspace.browser_origin(&seat).await.expect("the origin parses"),
+            "https://bank.example",
+        );
+
+        *host.answer.lock() = Ok(
+            "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }"
+                .to_owned(),
+        );
+        workspace
+            .browser_fill(&seat, Some("#password"), "hunter2", "https://bank.example")
+            .await
+            .expect("the fill lands");
+
+        let args = host.calls.lock().last().cloned().expect("the fill's call");
+        let function = args["function"].as_str().expect("a function");
+        assert!(
+            function.contains("location.origin !=="),
+            "the typing call carries the origin comparison itself: {function}"
+        );
+        assert!(function.contains("https://bank.example"), "the expected origin rides the call");
+        assert!(function.contains("hunter2"), "the value rides the call's arguments");
+        assert_eq!(args["target"], "#password", "the selector rides the call");
+    }
+
+    /// **A failed page call answers a fixed sentence.** The driver's failure
+    /// text can carry the script it ran, and the script holds the value.
+    #[tokio::test]
+    async fn a_fill_call_failure_never_carries_the_page_text() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let host =
+            FakeBrowser::failing("page.evaluate: Error: setter.call(el, \"hunter2\") failed");
+        workspace.install_browser_host(host);
+        let seat = SessionSlot::lead("TestOrg", "proj");
+
+        let refused = workspace
+            .browser_fill(&seat, None, "hunter2", "https://bank.example")
+            .await
+            .expect_err("the call failed");
+
+        assert_eq!(refused, "the page did not take the value; nothing was typed");
+        assert!(!refused.contains("hunter2"), "{refused}");
+    }
+
+    /// **A browser failure's own words ride the origin refusal.** A missing
+    /// host and a driver error are told apart instead of both reading as a
+    /// tab with no origin.
+    #[tokio::test]
+    async fn a_browser_failure_names_its_reason_in_the_origin_refusal() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let host = FakeBrowser::failing("the browser host is not installed");
+        workspace.install_browser_host(host);
+        let seat = SessionSlot::lead("TestOrg", "proj");
+
+        let refused = workspace.browser_origin(&seat).await.expect_err("the read failed");
+        assert!(refused.contains("the browser host is not installed"), "{refused}");
+    }
+
+    /// A tab that moved between the card and the typing types nothing.
+    #[tokio::test]
+    async fn a_moved_origin_refuses_with_its_own_sentence() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let host = FakeBrowser::answering(
+            "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }",
+        );
+        workspace.install_browser_host(host);
+        let seat = SessionSlot::lead("TestOrg", "proj");
+
+        let refused = workspace
+            .browser_fill(&seat, None, "hunter2", "https://bank.example")
+            .await
+            .expect_err("the origin moved");
+
+        assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed",);
     }
 
     /// The production clients are the ones the vault session uses, and they

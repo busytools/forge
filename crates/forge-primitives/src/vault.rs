@@ -2,11 +2,21 @@
 //! reader's approval, the answer a person gives it, and the tools those
 //! calls name.
 //!
-//! **No secret value is a field here.** The draft carries what a card draws:
-//! the tool, the item, the field being revealed or changed, a masked diff, and
-//! an attachment's name and size. Nothing here is a value a person would learn
-//! by reading it. The value itself never leaves the process except through the
-//! tool's own result after an approval.
+//! **No secret value is a field here, and none crosses a tool result.** The
+//! draft carries what a card draws: the call's id and tool, its one-line
+//! summary, the item's id and (once the session is open) an existing item's
+//! name, the field a reveal names, where a reveal's plaintext will land, a
+//! masked diff for a change, and an attachment - a put's local file name and
+//! size from the start, and, when the session is already open as the call
+//! parks, a read's vault-side name and size and the attachment a replace
+//! would remove.
+//! Nothing here is a value a person would learn by reading it. A read
+//! answers a path - a private temp file for a reveal, the caller's own
+//! destination for an attachment - a write takes files, and a fill types the
+//! value into the page in process. The path is a way to the plaintext, not
+//! the value: the shipped rule is that the caller hands the path on and does
+//! not open it, so the discipline is the instruction's, never an
+//! impossibility this module could enforce.
 //!
 //! The shared session's lock state is not frozen into the draft: the core
 //! fills [`VaultDraft::needs_unlock`] when it builds the card from the live
@@ -35,8 +45,8 @@ pub enum VaultTool {
     Trash,
     #[serde(rename = "vault__restore")]
     Restore,
-    #[serde(rename = "vault__totp_code")]
-    TotpCode,
+    #[serde(rename = "vault__fill")]
+    Fill,
     #[serde(rename = "vault__attachment_get")]
     AttachmentGet,
     #[serde(rename = "vault__attachment_put")]
@@ -60,7 +70,7 @@ impl VaultTool {
         Self::Update,
         Self::Trash,
         Self::Restore,
-        Self::TotpCode,
+        Self::Fill,
         Self::AttachmentGet,
         Self::AttachmentPut,
         Self::FolderList,
@@ -79,7 +89,7 @@ impl VaultTool {
             Self::Update => "vault__update",
             Self::Trash => "vault__trash",
             Self::Restore => "vault__restore",
-            Self::TotpCode => "vault__totp_code",
+            Self::Fill => "vault__fill",
             Self::AttachmentGet => "vault__attachment_get",
             Self::AttachmentPut => "vault__attachment_put",
             Self::FolderList => "vault__folder_list",
@@ -135,6 +145,10 @@ pub struct VaultDraft {
     /// The field a reveal names, or the field set a change touches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// Where a reveal's plaintext will land, so the card names the
+    /// destination before the write. Never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     /// A diff with every secret value masked, when the call changes fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked_diff: Option<String>,
@@ -161,6 +175,7 @@ impl VaultDraft {
             item_id: None,
             item_name: None,
             field: None,
+            destination: None,
             masked_diff: None,
             attachment: None,
             needs_unlock: false,
@@ -321,6 +336,7 @@ mod tests {
         draft.item_id = Some("cipher-id".to_owned());
         draft.item_name = Some("bank".to_owned());
         draft.field = Some("password".to_owned());
+        draft.destination = Some("/tmp/forge-vault-1/password".to_owned());
         draft.masked_diff = Some("password changed".to_owned());
         draft.attachment =
             Some(VaultAttachmentDraft { name: "notes.txt".to_owned(), size: 97, replaces: None });
@@ -332,6 +348,7 @@ mod tests {
             keys,
             [
                 "attachment",
+                "destination",
                 "field",
                 "id",
                 "item_id",

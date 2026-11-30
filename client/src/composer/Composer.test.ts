@@ -7032,6 +7032,7 @@ describe('the dock', () => {
             summary: "change the login for 'bank'",
             masked_diff: 'password: ********',
             attachment: { name: 'notes.txt', size: 97, replaces: null },
+            destination: '/tmp/forge-vault-1/password',
             // **A value planted on an unknown key must never reach the card.**
             // The draft's contract is that it carries no secret, and drawing
             // only the fields the card names is what keeps that true whatever
@@ -7049,6 +7050,7 @@ describe('the dock', () => {
     expect(drawn(), 'the field').toContain('password');
     expect(drawn(), 'the masked diff').toContain('password: ********');
     expect(drawn(), 'the attachment').toContain('notes.txt (97 bytes)');
+    expect(drawn(), 'where the plaintext lands').toContain('/tmp/forge-vault-1/password');
     expect(drawn(), 'no secret planted beside the draft is drawn').not.toContain('hunter2');
     expect(
       document.querySelector('.dock input[type="password"]'),
@@ -7107,6 +7109,114 @@ describe('the dock', () => {
     flushSync();
 
     expect(commands(harness)).toEqual([vaultAnswerFrames.approve]);
+  });
+
+  it('re-parks a locked vault card as the operation approval after the unlock', () => {
+    const harness = open({
+      record: record({
+        pending_asks: [
+          vaultAsk({
+            needs_unlock: true,
+            item_name: null,
+            summary: 'read password for item cipher-id',
+          }),
+        ],
+      }),
+    });
+
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the locked card drew no masked password field');
+    }
+    password.value = 'open sesame';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
+    if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
+    twoFactor.value = '123456';
+    twoFactor.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    action('Approve').click();
+    flushSync();
+    expect(commands(harness), 'the unlock answer crosses first').toEqual([
+      vaultAnswerFrames.approve,
+    ]);
+
+    // **The unlock card's id is spent and the operation gets a fresh one**:
+    // a press still in flight for the old card cannot approve the operation.
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_resolved: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          ending: 'approved',
+        },
+      },
+    });
+    const operation = vaultAsk({
+      id: '0192e1c0-0000-7000-8000-0000000000dd',
+      needs_unlock: false,
+      item_name: 'bank',
+      summary: "read password for 'bank'",
+      destination: '/tmp/forge-vault-1',
+    }) as { request: Record<string, unknown> };
+    harness.say({
+      kind: 'update',
+      update: { vault_ask_pending: { key: SLOT, draft: operation.request } },
+    });
+    harness.page.record = record({ pending_asks: [operation] });
+    flushSync();
+
+    expect(
+      document.querySelector('.dock input[type="password"]'),
+      'the operation card asks for no unlock',
+    ).toBeNull();
+    expect(drawn(), 'the operation card names the item').toContain('bank');
+    const approve = action('Approve');
+    expect(
+      approve.hasAttribute('disabled'),
+      'the operation approval is available without the password',
+    ).toBe(false);
+    approve.click();
+    flushSync();
+
+    expect(commands(harness), 'the second answer carries no unlock material').toEqual([
+      vaultAnswerFrames.approve,
+      {
+        respond_vault_ask: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000dd',
+          answer: { decision: 'approve' },
+        },
+      },
+    ]);
+  });
+
+  /**
+   * **An answered card never goes live again.** Another call's unlock
+   * restamps a card this composer already answered; the answer stands, and
+   * the card must not take a second one.
+   */
+  it('does not bring an answered card back when a restamp arrives', () => {
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
+    action('Approve').click();
+    flushSync();
+    expect(document.querySelector('.dock'), 'the dock goes with the answer').toBeNull();
+
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_pending: {
+          key: SLOT,
+          draft: (vaultAsk({ needs_unlock: false }) as { request: unknown }).request,
+        },
+      },
+    });
+    harness.page.record = record({ pending_asks: [vaultAsk({ needs_unlock: false })] });
+    flushSync();
+
+    expect(document.querySelector('.dock'), 'an answered card stays answered').toBeNull();
   });
 
   it('declines a locked vault call with Escape in a masked field', () => {

@@ -1333,8 +1333,10 @@ function vaultSubject(verb: string, held: Record<string, unknown>, done: boolean
       return `${done ? 'moved' : 'moving'} ${item} to the trash`;
     case 'restore':
       return `${done ? 'restored' : 'restoring'} ${item}`;
-    case 'totp_code':
-      return `${done ? 'computed' : 'computing'} a TOTP code for ${item}`;
+    case 'fill': {
+      const field = str(held, 'field');
+      return `${done ? 'filled' : 'filling'} ${field ?? 'a value'} into the page`;
+    }
     case 'search': {
       const query = str(held, 'query');
       const forWhat = query === null || query.trim() === '' ? '' : ` for '${query}'`;
@@ -1376,25 +1378,14 @@ function itemKind(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** One revealed field's value as words: a value, or a card's expiry pair. */
-function shownValue(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number') return String(value);
-  const held = obj(value);
-  const month = str(held, 'expMonth');
-  const year = str(held, 'expYear');
-  return month === null || year === null ? null : `${month}/${year}`;
-}
-
 /**
  * The vault family's card: which item a call touched, and what it found.
  *
  * The result's own fields name the subject, so the card is built from the
  * ANSWER and never the input: an update's input is a patch, whose values are
  * the secrets a card must not draw. `search` and `folder_list` answer rows
- * and draw them as the family's list; a reveal draws the one value the caller
- * asked for, because a card replaces the raw body that would otherwise hold
- * it.
+ * and draw them as the family's list; a reveal's answer is paths, never
+ * values, and the card draws which fields went where.
  */
 function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | null {
   const asked = obj(input);
@@ -1448,11 +1439,29 @@ function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
       }
       const pieces: ForgePiece[] = [];
       if (pairs.length > 0) pieces.push({ kind: 'kv', pairs });
-      const revealed = obj(held['revealed']);
-      const field = str(revealed, 'field');
-      const value = shownValue(revealed['value']);
-      if (field !== null && value !== null) pieces.push({ kind: 'kv', pairs: [[field, value]] });
+      // A reveal answers paths, never values: the card draws where each one
+      // landed, and the file itself is the caller's to read.
+      const values = held['values'];
+      if (Array.isArray(values)) {
+        const paths: [string, string][] = [];
+        for (const raw of values) {
+          const value = obj(raw);
+          const field = str(value, 'field');
+          const path = str(value, 'path');
+          if (field !== null && path !== null) paths.push([field, path]);
+        }
+        if (paths.length > 0) pieces.push({ kind: 'kv', pairs: paths });
+      }
       return { title: `read '${name}'`, chips, figure: null, pieces };
+    }
+    case 'fill': {
+      const field = str(held, 'field');
+      return {
+        title: `filled ${field ?? 'a value'} into the page`,
+        chips: [],
+        figure: null,
+        pieces: [],
+      };
     }
     case 'create':
     case 'update':
@@ -1469,20 +1478,6 @@ function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
         chips: [],
         figure: null,
         pieces: id === null ? [] : [{ kind: 'kv', pairs: [['id', id]] }],
-      };
-    }
-    case 'totp_code': {
-      const code = str(held, 'code');
-      if (code === null) return null;
-      const chips: ForgeChip[] = [{ text: code, tone: 'plain' }];
-      const period = countOf(held['period']);
-      if (period !== null) chips.push({ text: `period ${period}s`, tone: 'dim' });
-      const remaining = countOf(held['remaining']);
-      return {
-        title: 'computed a TOTP code',
-        chips,
-        figure: remaining === null ? null : `${remaining}s left`,
-        pieces: [],
       };
     }
     case 'attachment_get': {

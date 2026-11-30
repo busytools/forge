@@ -3466,10 +3466,9 @@ fix the parser, then the client row.";
             ("`ask_secret` in the terminal", "then hidden entry"),
             ("Never ask for a secret in chat", "no secret in chat"),
             ("never embedded in the script", "a found value is not written into the script"),
-            (
-                "the agent types it at the stage's own prompt with `terminal__write`",
-                "the prompt's answer",
-            ),
+            ("The answer is a path, never a value", "the vault answers paths, not values"),
+            ("never open, cat or print the file yourself", "the never-read-the-file rule"),
+            ("`vault__fill`", "the in-place typing path"),
             ("`gh variable`", "the CI destination set"),
             ("`wizards/<slug>.md`", "the stage file a handoff resumes"),
             ("a worker in its own `workers/<label>.md`", "the seat rule in the opening"),

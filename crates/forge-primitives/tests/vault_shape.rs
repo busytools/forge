@@ -6,11 +6,16 @@
 use forge_primitives::vault::{VaultDraft, VaultTool};
 
 #[test]
-fn the_thirteen_tools_name_themselves_and_parse_back() {
+fn every_tool_names_itself_and_parses_back() {
     assert_eq!(VaultTool::ALL.len(), 13);
     for tool in VaultTool::ALL {
         assert_eq!(VaultTool::parse(tool.as_str()), Some(tool));
     }
+    assert_eq!(
+        VaultTool::parse("vault__totp_code"),
+        None,
+        "the computed code is a `fields` entry on vault__get, not its own tool",
+    );
 }
 
 #[test]

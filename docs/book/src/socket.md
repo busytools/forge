@@ -148,9 +148,10 @@ visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
 rail footer carries both halves' build and socket numbers, and a mismatch
 raises the notice beside them. Connection is never refused over a version.
-**One thing is gated on it**: a client sends no `ping` to a server older than
-the protocol that added the pair, because that server's answer would be taken
-for a subscribe refusal (see below).
+**Two things are gated on it**: a client sends no `ping` to a server older
+than the protocol that added the pair, and no `vault_enrolment_claim` to one
+older than the claim's, because either server would answer a message it does
+not know and the refusal would be taken for a subscribe refusal (see below).
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
@@ -332,19 +333,27 @@ declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
 **A vault call parks the same way.** Every `vault__*` call parks as
-`vault_ask_pending` on the seat, carrying a draft that draws no secret: the
-tool, the item, the field or masked diff, an attachment's name and size,
-and whether the shared session is locked. The blocked tool call waits for
-`respond_vault_ask { key, id, answer }`; the answer is `approve`,
+`vault_ask_pending` on the seat - bar the refusals that need no person: an
+origin that differs from the item's URI, a `custom:` field with no name, and
+a field that cannot be typed are refused before any card exists. The draft
+draws no secret: the tool, the item, the field or masked diff, where a
+reveal's plaintext will land (`destination`, the private temp directory), an
+attachment read's id (its vault-side name and size only once the session is
+open), an attachment put's local file name and size (the replaced
+attachment's name only once the session is open), and whether the shared
+session is locked. The blocked tool call waits
+for `respond_vault_ask { key, id, answer }`; the answer is `approve`,
 `send_back` with a note, or `decline`, plus the unlock material when the card
 asked for it: the master password and 2FA code, or the refresh token and user
-key a platform authenticator released. An approval unlocks the one shared
-session and runs the call; `needs_unlock` is stamped from the live session
-on every read, so the other parked cards re-base to ordinary approve cards.
-The unlock pushes a restamped `vault_ask_pending` for each card still
-parked, so a dock that already drew one merges the frame by id; a call that
-then re-locks the session (a failed refresh, or a decryption that means the
-keys rotated) pushes the restamped frame the other way. `vault_ask_resolved`
+key a platform authenticator released. **The unlock never approves the
+operation**: a locked card's approval unlocks the one shared session, settles
+that card, and registers the operation as a fresh `vault_ask_pending` under a
+new id - named with what the unlock made readable - and only its own approval
+runs the call. `needs_unlock` is stamped from the live session on every read,
+so the other parked cards re-base to ordinary approve cards, and the unlock
+pushes a restamped `vault_ask_pending` for each card still parked; a call
+that then re-locks the session (a failed refresh, or a decryption that means
+the keys rotated) pushes the restamped frame the other way. `vault_ask_resolved`
 names the ending. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
@@ -357,13 +366,19 @@ current refresh token and the account's user key, or `null` while it is
 locked; the client wraps them under its platform authenticator and registers
 the blob with `biometric_enrol`. When the session's refresh token rotates -
 the release redemption or the session's own refresh - it pushes the
-slot-less `vault_rotated` with the new token, and the client holding the
-enrolment rewrites its blob through the update-only `biometric_rewrite` (a
-row the person created, never a new one); a client that cannot falls back to
-the password. **The frame is live-socket-only**: a device that was disconnected
-when the token rotated keeps the spent token, and its next gesture start
-falls back to the password once - enrolling that device again is the
-settings card's `enrol`, which needs the vault open.
+slot-less `vault_rotated` with the new token to **claimed connections only**:
+a client that holds an enrolment sends `vault_enrolment_claim` with the
+device id and purpose it sealed, the core checks the row, marks the
+connection even while the vault is locked, and hands it the token the session
+holds now when it has one. A client holding this run's material rewrites its
+blob through the update-only `biometric_rewrite` (a row the person created,
+never a new one); one that restarted without material keeps the token for its
+next release, which seals the blob it opens; one that never releases falls
+back to the password once. The claim is a routing signal inside the socket's
+trust boundary, not proof of possession: the enrolment id rides the home
+snapshot to every view, and the pre-existing `vault_enrolment_material`
+command already answers the token to any socket client while the session is
+unlocked.
 
 ## Subjects
 
@@ -673,6 +688,20 @@ prompt the reader themself sent, while a cron's, a peer's or forge's own does
 not count as looking. Subscribing a seat does not show it. Nothing answers it,
 but a `home` patch may follow unsolicited when it spent a mark and this
 connection holds the home.
+
+**`vault_enrolment_claim {enrolment, purpose}`** - this connection holds an
+enrolment's sealed blob: the device id the client minted and the purpose it
+sealed. The core checks that the vault purpose row exists and, when it does,
+marks this connection for `vault_rotated` - even while the vault is locked -
+and pushes the token the session holds now when it holds one. A refused claim
+is silence, and the client's next start falls back to the password. **The
+greeting decides**: a client sends the claim only once this connection's
+greeting reports the claim's protocol, because an older server would answer a
+message it does not know and the refusal would be booked on a subscription
+still waiting for its answer. The claim dies with the connection, so a client
+re-sends it on every reconnect, and it also re-states it when the session
+unlocks or the material is released - a claim only marks the connection it
+lands on.
 
 **`more {conversation, before, turns}`** - a page of a session's
 conversation, by turns. Each turn carries `key` and `messages`, which is

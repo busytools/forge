@@ -381,32 +381,18 @@ impl VaultClient {
     /// route and takes the bearer; an absolute one is signed and does not, and
     /// may only name this vault's own host. `max_bytes` bounds the body while it
     /// streams, so an endless response cannot buffer past the cap.
-    pub async fn download_attachment(
+    /// **One attachment's body as the chunks the server sends**, so a
+    /// download never holds the ciphertext whole. The URL is checked and the
+    /// status handled here; the cap is enforced on the chunks as they pass.
+    pub async fn download_attachment_stream(
         &self,
         token: &str,
         url: &str,
         max_bytes: u64,
-    ) -> Result<Vec<u8>, VaultError> {
+    ) -> Result<impl futures::Stream<Item = Result<Vec<u8>, VaultError>> + Send + use<>, VaultError>
+    {
         let absolute = url.starts_with("http://") || url.starts_with("https://");
-        // A leading slash is this vault's own path, so appending it cannot
-        // change the authority. Anything else is resolved by the URL parser:
-        // joined as a path, never concatenated as `base` followed by userinfo.
-        let target = if url.starts_with('/') {
-            url::Url::parse(&format!("{}{}", self.base, url))
-                .map_err(|error| VaultError::InvalidUrl(error.to_string()))?
-        } else if absolute {
-            url::Url::parse(url).map_err(|error| VaultError::InvalidUrl(error.to_string()))?
-        } else {
-            self.base_url.join(url).map_err(|error| VaultError::InvalidUrl(error.to_string()))?
-        };
-        if target.scheme() != self.base_url.scheme()
-            || target.host_str() != self.base_url.host_str()
-            || target.port_or_known_default() != self.base_url.port_or_known_default()
-        {
-            return Err(VaultError::InvalidUrl(
-                "the attachment URL points at a different host".to_owned(),
-            ));
-        }
+        let target = self.attachment_target(url, absolute)?;
         let mut request = self
             .download_http
             .get(target)
@@ -431,17 +417,60 @@ impl VaultClient {
         {
             return Err(VaultError::AttachmentTooLarge { size: declared, cap: max_bytes });
         }
-        let mut body = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
+        let mut seen = 0u64;
+        Ok(resp.bytes_stream().map(move |chunk| {
             let chunk = chunk.map_err(|error| VaultError::Http(error.without_url()))?;
-            let size = body.len() as u64 + chunk.len() as u64;
-            if size > max_bytes {
-                return Err(VaultError::AttachmentTooLarge { size, cap: max_bytes });
+            seen = seen.saturating_add(chunk.len() as u64);
+            if seen > max_bytes {
+                return Err(VaultError::AttachmentTooLarge { size: seen, cap: max_bytes });
             }
-            body.extend_from_slice(&chunk);
+            Ok(chunk.to_vec())
+        }))
+    }
+
+    /// One attachment's whole body, for this module's own tests.
+    ///
+    /// **Test-only**: the vault streams an attachment through
+    /// [`Self::download_attachment_stream`], and no production caller wants
+    /// the ciphertext whole. The stream is where the URL and cap rules live,
+    /// so the tests below pin the real path.
+    #[cfg(test)]
+    pub async fn download_attachment(
+        &self,
+        token: &str,
+        url: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, VaultError> {
+        let mut stream = self.download_attachment_stream(token, url, max_bytes).await?;
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk?);
         }
         Ok(body)
+    }
+
+    /// The URL an attachment download targets, refused unless it is this
+    /// vault's own host. A leading slash is this vault's own path, so
+    /// appending it cannot change the authority; anything else is resolved
+    /// by the URL parser, never concatenated as `base` followed by userinfo.
+    fn attachment_target(&self, url: &str, absolute: bool) -> Result<url::Url, VaultError> {
+        let target = if url.starts_with('/') {
+            url::Url::parse(&format!("{}{}", self.base, url))
+                .map_err(|error| VaultError::InvalidUrl(error.to_string()))?
+        } else if absolute {
+            url::Url::parse(url).map_err(|error| VaultError::InvalidUrl(error.to_string()))?
+        } else {
+            self.base_url.join(url).map_err(|error| VaultError::InvalidUrl(error.to_string()))?
+        };
+        if target.scheme() != self.base_url.scheme()
+            || target.host_str() != self.base_url.host_str()
+            || target.port_or_known_default() != self.base_url.port_or_known_default()
+        {
+            return Err(VaultError::InvalidUrl(
+                "the attachment URL points at a different host".to_owned(),
+            ));
+        }
+        Ok(target)
     }
 }
 

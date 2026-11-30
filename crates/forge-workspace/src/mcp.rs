@@ -872,7 +872,7 @@ mod tests {
         "vault__update",
         "vault__trash",
         "vault__restore",
-        "vault__totp_code",
+        "vault__fill",
         "vault__attachment_get",
         "vault__attachment_put",
         "vault__folder_list",

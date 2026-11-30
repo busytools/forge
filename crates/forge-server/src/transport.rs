@@ -360,10 +360,24 @@ pub mod wire;
 /// halves move together.
 /// `baselines/socket/39/` is the record a v39 server emitted.
 ///
+/// **v40 is the vault cut's.** A held vault call's draft gains `destination`
+/// (where a reveal's plaintext lands), the family's tool list loses
+/// `vault__totp_code` (a computed code is a `fields` entry on `vault__get`)
+/// and gains `vault__fill`, and the socket gains `vault_enrolment_claim`: a
+/// client that holds an enrolment names the device id and purpose it sealed,
+/// the server checks that row, marks the connection even while the session is
+/// locked, and delivers `vault_rotated` only to claimed connections. A claim
+/// that lands while the session holds a token is handed it, so a client
+/// holding this run's material reseals from it and one that restarted
+/// without material keeps it for its next release. A v39 client would never
+/// rewrite a rotated sealed blob, so it would fall back to the password on
+/// its next start; the two halves move together.
+/// `baselines/socket/40/` is the record a v40 server emitted.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 39;
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

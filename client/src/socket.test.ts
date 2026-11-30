@@ -1362,6 +1362,51 @@ describe('the connection', () => {
   });
 
   /**
+   * **A rotation claim is remembered and re-sent on every reconnect**, because
+   * the server's claim is per connection: a device that holds an enrolment
+   * states it once, and a drop must not silently stop its rotations arriving.
+   */
+  it('holds the enrolment claim for a v40 greeting, and re-sends it after a reconnect', async () => {
+    const { server, conn } = await connected();
+    const claims = (): Extract<ClientMessage, { kind: 'vault_enrolment_claim' }>[] =>
+      server.received.filter(
+        (message): message is Extract<ClientMessage, { kind: 'vault_enrolment_claim' }> =>
+          message.kind === 'vault_enrolment_claim',
+      );
+
+    conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000cc', 'vault');
+    // **A v39 server does not speak the claim**, and sending it would book a
+    // refusal on a subscription still waiting for its own answer.
+    server.send({
+      kind: 'greeting',
+      // Hardcoded rather than derived from the constant under test: the
+      // server on the other end is 39, and the test proves the hold.
+      version: 39,
+      settings: DEFAULT_SETTINGS,
+    });
+    await quiet(ABSENCE_MS);
+    expect(claims(), 'a v39 server was sent a claim').toHaveLength(0);
+
+    // The v40 greeting is what sends it.
+    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
+    await until(() => claims().length === 1, 'the claim to arrive');
+
+    server.drop();
+    await untilStatus(conn, 'open', 'the reconnect');
+    // **The server has the new socket before the greeting goes out**: a
+    // status of `open` can beat the server's own connection handler.
+    await until(() => server.dials.length === 2, 'the second dial');
+    // **A reconnect starts ungreeted**: the claim waits for the new greeting.
+    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
+    await until(() => claims().length === 2, 'the reconnect to re-send the claim');
+    expect(claims().at(-1), 'the reconnect did not re-send the claim').toEqual({
+      kind: 'vault_enrolment_claim',
+      enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
+      purpose: 'vault',
+    });
+  });
+
+  /**
    * **A seat is the client's own to re-open.** A reconnect re-asks the
    * subjects whose stores this client still holds, but a seat subject is left
    * out: only the shown seat re-attaches (through `session/live.ts`), and the

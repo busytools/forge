@@ -2029,11 +2029,13 @@ dependencies = [
 name = "forge-tools"
 version = "1.2.22"
 dependencies = [
+ "aes",
  "anyhow",
  "async-trait",
  "base64 0.23.1",
  "bitwarden-crypto",
  "bitwarden-random",
+ "cbc",
  "chrono",
  "croner",
  "data-encoding",

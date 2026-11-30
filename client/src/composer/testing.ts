@@ -291,6 +291,7 @@ export interface Wire {
     | 'subscribe'
     | 'unsubscribe'
     | 'refresh'
+    | 'claimVaultEnrolment'
   >;
   /** Say something to every composer attached, as the server would. */
   say(message: ServerMessage): void;
@@ -327,6 +328,10 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
     down: false,
     dead: false,
     connection: {
+      claimVaultEnrolment() {
+        // The dock's release path claims; this fake's connection is not a
+        // device that holds one.
+      },
       dispatch(command: Record<string, Record<string, unknown>>) {
         // **A closed socket throws rather than answering**, which is what the
         // composer's send paths guard against; one that died out of sight

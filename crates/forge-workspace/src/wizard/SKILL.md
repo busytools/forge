@@ -67,8 +67,11 @@ Before a stage asks the person for a value, look for it in this order:
    exists and `settings__get` answers the effective value; use it for anything forge itself is
    configured with.
 2. **`vault__search`, then `vault__get`**, when it is a stored credential and your tool list
-   carries the vault family. The search answers metadata only, so reveal the one field you need
-   with `vault__get`. If the family was withheld from this session, ask your lead for it. If
+   carries the vault family. The search answers metadata only; `vault__get` writes the field you
+   name to a private temp file and answers its path. The answer is a path, never a value: hand
+   it to the stage that needs it, and never open, cat or print the file yourself - anything you
+   read enters the conversation and is recorded. When a page needs the value typed, `vault__fill`
+   types it in place. If the family was withheld from this session, ask your lead for it. If
    forge has no `[vault]` configured, the vault is not a path for this value at all and hidden
    entry is.
 3. **`ask_secret` in the terminal** when it is in neither. Hidden entry, in the seat's terminal,
@@ -77,7 +80,8 @@ Before a stage asks the person for a value, look for it in this order:
 Never ask for a secret in chat, and never write one into a file that is not its destination: a
 key goes to `.env`, to `gh secret`, to `gh variable`, or to the vault, and nowhere else. A value
 found in settings or the vault is written to its real destination by its stage, never embedded
-in the script.
+in the script: a vault value travels as the file path `vault__get` answered, and the stage reads
+that file itself.
 
 ## A wizard that outlives the session
 
@@ -114,9 +118,10 @@ may add, drop, or reorder.
 **Done when:** every stage is named in order, and for each captured value you know (a) where the
 person gets it, (b) where it is written (`.env`, a GitHub secret, both, or nowhere - some stages
 are pure actions), and (c) whether it is secret, for hidden entry, or public. A value that
-already exists in settings or the vault needs no prompt from the person: the agent types it at
-the stage's own prompt with `terminal__write`, and the stage writes it to its destination as
-usual.
+already exists in settings or the vault needs no prompt from the person: a settings key is used
+as `settings__get` answers it, and a vault value reaches its stage as the path `vault__get`
+answered - or in place through `vault__fill` when a page needs it typed - and the stage writes it
+to its destination as usual. The agent never types a vault secret and never opens the file.
 
 ### 2. Map each stage's journey
 

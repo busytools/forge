@@ -439,6 +439,13 @@ enum Outbound {
     Showing {
         seat: Option<Value>,
     },
+    /// **This connection holds an enrolment's sealed blob.** The core checks
+    /// the device id and purpose against its store; an accepted claim is what
+    /// makes a rotated refresh token reach this connection and no other.
+    VaultEnrolmentClaim {
+        enrolment: String,
+        purpose: String,
+    },
     /// Give a subject back entirely: every subscription this connection
     /// holds for it, from the wire's own count rather than the page's
     /// readers - a relist raises that count without raising them.
@@ -704,6 +711,12 @@ impl Socket {
     /// Say which seat the page has on screen; `None` for none.
     pub fn showing(&self, seat: Option<Value>) {
         let _ = self.tx.send(Outbound::Showing { seat });
+    }
+
+    /// Claim this connection as one holding an enrolment, so a rotation
+    /// reaches it and no other.
+    pub fn claim_vault_enrolment(&self, enrolment: String, purpose: String) {
+        let _ = self.tx.send(Outbound::VaultEnrolmentClaim { enrolment, purpose });
     }
 
     /// Probe the link now: the page's half of a return from the background,
@@ -1089,6 +1102,7 @@ fn apply_offline(next: Outbound, held: &mut Vec<Held>, awaiting: &mut Vec<String
         // while down is dropped rather than queued; the rest below has
         // nowhere to go either.
         Outbound::Showing { .. }
+        | Outbound::VaultEnrolmentClaim { .. }
         | Outbound::SettingsEdit { .. }
         | Outbound::More { .. }
         | Outbound::CommitDiff { .. }
@@ -1436,6 +1450,19 @@ async fn run(
                             let _ = writer
                                 .send(Message::Text(
                                     json!({ "kind": "showing", "seat": seat }).to_string().into(),
+                                ))
+                                .await;
+                        }
+                        Outbound::VaultEnrolmentClaim { enrolment, purpose } => {
+                            let _ = writer
+                                .send(Message::Text(
+                                    json!({
+                                        "kind": "vault_enrolment_claim",
+                                        "enrolment": enrolment,
+                                        "purpose": purpose,
+                                    })
+                                    .to_string()
+                                    .into(),
                                 ))
                                 .await;
                         }
@@ -3326,6 +3353,23 @@ pub(crate) mod tests {
         socket.showing(None);
         let cleared = stub.heard_until(|v| v["kind"] == "showing").await;
         assert_eq!(cleared["seat"], Value::Null, "nothing on screen crosses as null");
+    }
+
+    /// **A vault enrolment claim crosses as its own frame**: the device id the
+    /// page minted and the purpose it sealed, which is what makes a rotation
+    /// reach this connection.
+    #[tokio::test]
+    async fn a_vault_enrolment_claim_crosses_as_its_own_frame() {
+        let mut stub = stub().await;
+        let (socket, _rx) = connected(&stub).await;
+
+        socket.claim_vault_enrolment(
+            "0192e1c0-0000-7000-8000-0000000000cc".to_owned(),
+            "vault".to_owned(),
+        );
+        let claim = stub.heard_until(|v| v["kind"] == "vault_enrolment_claim").await;
+        assert_eq!(claim["enrolment"], "0192e1c0-0000-7000-8000-0000000000cc");
+        assert_eq!(claim["purpose"], "vault");
     }
 
     /// **A seat released after a resume has nothing on the wire to give back**

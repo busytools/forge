@@ -25,7 +25,17 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 39;
+export const PROTOCOL_VERSION = 40;
+
+/**
+ * The protocol that added `vault_enrolment_claim`.
+ *
+ * **A client holds its claim until a greeting reports this version or later.**
+ * A server below it refuses the frame as a message it does not know, and the
+ * refusal is booked on a subscription that is still waiting for its own
+ * answer - so the claim waits for the greeting rather than the open.
+ */
+export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
 
 /**
  * The release this client was built from, baked in by the build.
@@ -348,6 +358,13 @@ export type ClientMessage =
    * visited seat subscribed spends nothing until the reader opens one.
    */
   | { kind: 'showing'; seat: SessionSlot | null }
+  /**
+   * **This connection holds an enrolment's sealed blob.** The core checks the
+   * device id and purpose against its store before trusting it; an accepted
+   * claim is what makes a rotated refresh token reach this connection and no
+   * other, and the answer carries the token the session holds now.
+   */
+  | { kind: 'vault_enrolment_claim'; enrolment: string; purpose: string }
   | { kind: 'command'; command: Command; reply_to: number | null }
   | { kind: 'more'; conversation: SessionSlot; before: string | null; turns: number }
   /**

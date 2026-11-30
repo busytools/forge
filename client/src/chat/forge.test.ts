@@ -554,23 +554,36 @@ describe('the vault card', () => {
     expect(itemsOf(card)).toMatchObject([{ text: 'bank', tag: 'me' }]);
   });
 
-  it('draws the revealed value, which the card replaces the body to show', () => {
+  it('draws the reveal paths, never the values the files hold', () => {
     const card = forgeCardOf(
       'mcp__forge__vault__get',
-      { id: 'i-1', reveal: 'password' },
+      { id: 'i-1', fields: ['password', 'totp'] },
       result(
         JSON.stringify({
           id: 'i-1',
           name: 'bank',
           type: 1,
           folder_id: 'f-1',
-          revealed: { field: 'password', value: 's3cret' },
+          values: [
+            { field: 'password', path: '/tmp/forge-vault-1/password' },
+            { field: 'totp', path: '/tmp/forge-vault-1/totp', period: 30, remaining: 12 },
+          ],
         }),
       ),
     );
     expect(card?.title).toBe("read 'bank'");
     expect(pairsOf(card)).toContainEqual(['folder id', 'f-1']);
-    expect(pairsOf(card)).toContainEqual(['password', 's3cret']);
+    expect(pairsOf(card)).toContainEqual(['password', '/tmp/forge-vault-1/password']);
+    expect(pairsOf(card)).toContainEqual(['totp', '/tmp/forge-vault-1/totp']);
+  });
+
+  it('draws a fill by its field, not by the value it typed', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__fill',
+      { item_id: 'i-1', field: 'password' },
+      result(JSON.stringify({ filled: true, field: 'password' })),
+    );
+    expect(card?.title).toBe('filled password into the page');
   });
 
   it('names a write by its result and keeps the id a reader acts on', () => {
@@ -581,20 +594,6 @@ describe('the vault card', () => {
     );
     expect(card?.title).toBe("created login 'bank'");
     expect(pairsOf(card)).toContainEqual(['id', 'i-1']);
-  });
-
-  it('draws a TOTP code with its period and the time it has left', () => {
-    const card = forgeCardOf(
-      'mcp__forge__vault__totp_code',
-      { id: 'i-1' },
-      result(JSON.stringify({ code: '123456', period: 30, remaining: 21 })),
-    );
-    expect(card?.title).toBe('computed a TOTP code');
-    expect(card?.chips).toEqual([
-      { text: '123456', tone: 'plain' },
-      { text: 'period 30s', tone: 'dim' },
-    ]);
-    expect(card?.figure).toBe('21s left');
   });
 
   it('draws the folder list as rows', () => {

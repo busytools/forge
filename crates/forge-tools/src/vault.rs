@@ -24,6 +24,7 @@ pub mod client;
 pub mod crypto;
 pub mod facade;
 pub mod models;
+pub mod reveal;
 pub mod session;
 pub mod tools;
 
@@ -56,16 +57,18 @@ pub enum VaultUpdate {
     /// A call is held; the draft is the card a view draws. The emit's
     /// report says whether an answering subscriber took it; the call parks
     /// either way, and a client that attaches later reads it from
-    /// `pending_asks`.
-    AskPending { key: SessionSlot, draft: VaultDraft },
+    /// `pending_asks`. Boxed because the draft is far larger than any other
+    /// variant, and every update crosses this enum.
+    AskPending { key: SessionSlot, draft: Box<VaultDraft> },
     /// A held call ended, with the ending every client draws.
     AskResolved { key: SessionSlot, id: Uuid, ending: VaultAskEnding },
     /// The shared session locked or unlocked, which every vault card reads.
     LockChanged { locked: bool },
     /// The refresh token rotated and a client holding an enrolment must
     /// rewrite its blob from this. The token is a secret: the update rides
-    /// the live socket and no store keeps it.
-    Rotated { refresh_token: String },
+    /// the live socket, no store keeps it, and the copy is zeroized on drop
+    /// like the session's own.
+    Rotated { refresh_token: zeroize::Zeroizing<String> },
 }
 
 /// Hand-written because a rotated refresh token is a secret and must never
@@ -100,10 +103,19 @@ pub trait VaultEmit: Send + Sync {
     /// Emit one update, reporting whether a subscriber that can answer it
     /// took it. The report does not decide a parked call: the call waits
     /// for the person however many subscribers are attached.
+    ///
+    /// **The implementation must not re-enter the ask registry.** One call
+    /// site - a rebase - emits while it holds the registry's lock, so a
+    /// restamp cannot overtake a settle; an implementation that read
+    /// `VaultAsks` from inside `emit` would deadlock that thread. Every other
+    /// call site emits after releasing the lock. The production emit takes
+    /// the fanout's own state under its own lock and never reaches the ask
+    /// registry.
     fn emit(&self, update: VaultUpdate) -> bool;
 }
 
 /// What the vault family needs from the host it is registered on.
+#[async_trait::async_trait]
 pub trait VaultHost: Send + Sync {
     /// The live machine-wide session, or `None` when `[vault]` is not
     /// configured. The session is swapped on a `[vault]` reload, so a
@@ -113,6 +125,24 @@ pub trait VaultHost: Send + Sync {
     /// The calling seat's working directory, which an attachment path must
     /// resolve inside.
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf>;
+
+    /// The origin of the seat's current browser tab, for a fill's check.
+    /// The value is a URL's origin (`https://bank.example`), never a path.
+    async fn browser_origin(&self, seat: &SessionSlot) -> Result<String, String>;
+
+    /// **Type a secret into the seat's current tab, in process.** `target`
+    /// is a selector; `None` means the focused element. `expected_origin` is
+    /// the tab's origin as the facade read it after the card's approval -
+    /// never the card's pre-gate copy - and the page checks it in the same
+    /// call that types, so a navigation between that read and the typing
+    /// types nothing. The value crosses no tool result and no model context.
+    async fn browser_fill(
+        &self,
+        seat: &SessionSlot,
+        target: Option<&str>,
+        value: &str,
+        expected_origin: &str,
+    ) -> Result<(), String>;
 }
 
 /// Everything the connector can fail with, named so the facade can branch on it

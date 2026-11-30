@@ -26,6 +26,7 @@ const enrol = vi.hoisted(() => ({
   unlockVault: vi.fn(),
   remove: vi.fn(() => Promise.resolve()),
   forgetVaultMaterial: vi.fn(),
+  forgetVaultRotation: vi.fn(),
   mine: { id: null as string | null },
 }));
 vi.mock('../biometric', () => ({
@@ -38,6 +39,7 @@ vi.mock('../biometric/vault-enrolment', () => ({
   unlockVault: enrol.unlockVault,
   enrolmentIdIfMinted: () => enrol.mine.id,
   forgetVaultMaterial: enrol.forgetVaultMaterial,
+  forgetVaultRotation: enrol.forgetVaultRotation,
 }));
 
 const gate = vi.hoisted(() => ({ readDeviceGate: vi.fn() }));
@@ -183,6 +185,7 @@ beforeEach(() => {
   enrol.remove.mockReset();
   enrol.remove.mockResolvedValue(undefined);
   enrol.forgetVaultMaterial.mockReset();
+  enrol.forgetVaultRotation.mockReset();
   enrol.mine.id = null;
   dispatch.mockReset();
   dispatch.mockResolvedValue(undefined);
@@ -355,6 +358,50 @@ describe('the vault press', () => {
     expect(document.body.textContent).toContain('the core did not store the enrolment');
   });
 
+  /**
+   * **No material is two states, and the card says which.** An unlocked
+   * session with nothing to seal is not a lock, so the dialog must not claim
+   * a relock it cannot prove.
+   */
+  it('draws an unlocked no-material outcome as missing material, not a lock', async () => {
+    enrol.enrolVault.mockResolvedValue({ outcome: 'no_material' });
+    draw({ locked: false, idle_minutes: 15 });
+    await settled();
+
+    button('enrol this client')?.click();
+    await settled();
+
+    expect(document.body.textContent).toContain(
+      'the vault session has no enrolment material to hand over; retry',
+    );
+    expect(document.body.textContent, 'the dialog is open').toContain(
+      'unlock to enrol this client',
+    );
+  });
+
+  /// The other half of the same branch: a session that locks under the press
+  /// says so, not that material was missing.
+  it('draws a locked no-material outcome as the relock', async () => {
+    let finish: (answer: unknown) => void = () => {};
+    enrol.enrolVault.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const home = read({ locked: false, idle_minutes: 15 });
+    drawHome(home);
+    await settled();
+    button('enrol this client')?.click();
+    await settled();
+
+    // The vault locks while the press is in flight.
+    if (home.wire !== null) home.wire.vault = { locked: true, idle_minutes: 15 };
+    finish({ outcome: 'no_material' });
+    await settled();
+
+    expect(document.body.textContent).toContain('the vault locked again; unlock it to enrol');
+  });
+
   it('draws no door when no vault is configured', async () => {
     draw(null);
     await settled();
@@ -476,6 +523,7 @@ describe('the vault press', () => {
       biometric_revoke: { enrolment: 'device-1', purpose: 'vault' },
     });
     expect(enrol.forgetVaultMaterial, 'the held material goes').toHaveBeenCalled();
+    expect(enrol.forgetVaultRotation, 'and the kept rotation goes with it').toHaveBeenCalled();
     expect(enrol.remove, "and the gate's record goes").toHaveBeenCalledWith('vault');
   });
 
@@ -493,6 +541,10 @@ describe('the vault press', () => {
       biometric_revoke: { enrolment: 'device-2', purpose: 'vault' },
     });
     expect(enrol.forgetVaultMaterial).not.toHaveBeenCalled();
+    expect(
+      enrol.forgetVaultRotation,
+      "another device's revoke is not this run's",
+    ).not.toHaveBeenCalled();
     expect(enrol.remove).not.toHaveBeenCalled();
   });
 });

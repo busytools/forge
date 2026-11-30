@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use forge_primitives::vault::{VaultAskAnswer, VaultAskEnding, VaultDraft};
+use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultAskEnding, VaultDraft};
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::{Mutex, RwLock};
 use uuid::Uuid;
@@ -32,6 +32,15 @@ struct ParkedVaultAsk {
     seat: SessionSlot,
     draft: VaultDraft,
     sender: Option<tokio::sync::oneshot::Sender<VaultAskAnswer>>,
+}
+
+/// The ending an answer states, emitted when the answer takes the entry.
+fn ending_of(answer: &VaultAskAnswer) -> VaultAskEnding {
+    match &answer.decision {
+        VaultAskDecision::Approve => VaultAskEnding::Approved,
+        VaultAskDecision::SendBack { .. } => VaultAskEnding::SentBack,
+        VaultAskDecision::Decline => VaultAskEnding::Declined,
+    }
 }
 
 /// Every vault call currently held, in the registry the host reads.
@@ -75,7 +84,9 @@ impl VaultAsks {
         // answering subscriber took it no longer decides the call. It stays
         // parked until the person answers or the session goes, and a client
         // that attaches later reads it from `pending_asks`.
-        let _ = self.emit.emit(VaultUpdate::AskPending { key: caller.clone(), draft: stamped });
+        let _ = self
+            .emit
+            .emit(VaultUpdate::AskPending { key: caller.clone(), draft: Box::new(stamped) });
         self.sink.note(caller, PendingInteractionKind::Vault);
         (id, receiver)
     }
@@ -89,21 +100,38 @@ impl VaultAsks {
     /// Answer a held vault call, returning whether one was waiting for THIS
     /// caller. True exactly once, for the entry that was there; a call held
     /// for another session is refused rather than answered.
+    ///
+    /// **The entry leaves with the answer.** Taking the sender and leaving
+    /// the entry in place let the session's abandonment sweep run between
+    /// this answer and the handler's own settle: the sweep removed the entry
+    /// and emitted `Abandoned` while the approved operation went on to run.
+    /// The id is spent here, and the ending is emitted here, so exactly one
+    /// ending crosses for it - the answer's, or `Abandoned` when the
+    /// handler's receiver was already gone.
     pub fn resolve(&self, id: Uuid, caller: &SessionSlot, answer: VaultAskAnswer) -> bool {
         let mut asks = self.parked.lock();
-        let Some(held) = asks.get_mut(&id) else { return false };
-        if &held.seat != caller {
+        if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
             return false;
         }
-        let Some(sender) = held.sender.take() else { return false };
+        let Some(held) = asks.remove(&id) else { return false };
         drop(asks);
-        let _ = sender.send(answer);
+        let ending = ending_of(&answer);
+        let delivered = match held.sender {
+            Some(sender) => sender.send(answer).is_ok(),
+            None => false,
+        };
+        let ending = if delivered { ending } else { VaultAskEnding::Abandoned };
+        let _ = self.emit.emit(VaultUpdate::AskResolved { key: held.seat.clone(), id, ending });
+        self.sink.resolve(&held.seat, id);
         true
     }
 
-    /// Settle an answered or abandoned call: remove the entry and emit the
-    /// ending every view reads. Idempotent, because the caller's drop guard
-    /// and the answer path both reach it and only the first has an entry.
+    /// End a call that was never answered: remove the entry and emit the
+    /// ending every view reads. **The answer path does not come here** -
+    /// [`Self::resolve`] takes the entry and emits its own ending - so this
+    /// is the abandonment sweep's and the drop guard's, and a call whose
+    /// answer already landed finds nothing. Idempotent: only the first
+    /// reaches an entry.
     pub fn settle(&self, id: Uuid, caller: &SessionSlot, ending: VaultAskEnding) -> bool {
         let mut asks = self.parked.lock();
         if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
@@ -150,7 +178,7 @@ impl VaultAsks {
         for held in asks.values() {
             let _ = self.emit.emit(VaultUpdate::AskPending {
                 key: held.seat.clone(),
-                draft: held.draft.clone().with_unlock_state(needs_unlock),
+                draft: Box::new(held.draft.clone().with_unlock_state(needs_unlock)),
             });
         }
     }
@@ -275,6 +303,62 @@ mod tests {
         let handle = Arc::new(RwLock::new(session));
         let asks = Arc::new(VaultAsks::new(handle, emit.clone(), sink.clone()));
         (asks, emit, sink)
+    }
+
+    /// **The answer path spends the id atomically.** Taking the sender and
+    /// leaving the entry let an abandon between the answer and the handler's
+    /// settle remove it and emit Abandoned while the approved operation ran.
+    /// The ending must be the answer's, exactly once, and a sweep after the
+    /// answer must find nothing to abandon.
+    #[tokio::test]
+    async fn a_resolved_call_cannot_be_abandoned_and_ends_approved_once() {
+        let (asks, emit, sink) = harness();
+        let seat = caller();
+        let (id, receiver) = asks.register(&seat, a_draft(), false);
+        emit.take();
+
+        let answer = VaultAskAnswer {
+            decision: VaultAskDecision::Approve,
+            master_password: None,
+            two_factor: None,
+            released: None,
+        };
+        assert!(asks.resolve(id, &seat, answer));
+        // The handler holds the approval now; the session's sweep runs
+        // before the handler reaches its own settle.
+        asks.abandon(&seat);
+
+        let got = receiver.await.expect("the handler received the answer");
+        assert!(matches!(got.decision, VaultAskDecision::Approve));
+        assert!(!asks.is_waiting(id, &seat), "the id is spent at the answer");
+        assert!(
+            !asks.resolve(
+                id,
+                &seat,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Decline,
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                }
+            ),
+            "a second answer finds nothing"
+        );
+
+        let updates = emit.take();
+        let endings: Vec<VaultAskEnding> = updates
+            .iter()
+            .filter_map(|update| match update {
+                VaultUpdate::AskResolved { id: ended, ending, .. } if *ended == id => Some(*ending),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(endings, vec![VaultAskEnding::Approved], "one ending, the answer's");
+        assert_eq!(
+            sink.resolved.lock().iter().filter(|(_, ended)| *ended == id).count(),
+            1,
+            "the host's numbering hears the ending once",
+        );
     }
 
     /// The prompt is addressed to the session that asked, never the lead,
@@ -495,7 +579,10 @@ mod tests {
             ),
             "one answer only",
         );
-        assert!(asks.settle(id, &caller(), VaultAskEnding::Approved));
+        // **The answer path settled it**: a later settle finds no entry,
+        // which is what keeps an abandonment sweep from racing the answered
+        // call.
+        assert!(!asks.settle(id, &caller(), VaultAskEnding::Approved));
         assert!(!asks.is_waiting(id, &caller()));
     }
 

@@ -72,7 +72,7 @@
     slot: SessionSlot;
     /** `onMessage` carries the live lock frame: a vault card follows the
      *  session's lock state, not only the stamp it parked with. */
-    connection: Pick<Connection, 'dispatch' | 'onMessage'>;
+    connection: Pick<Connection, 'dispatch' | 'onMessage' | 'claimVaultEnrolment'>;
     /** How many prompts wait behind this one, which the queue line states. */
     depth?: number;
     /** Why the core refused an answer to this prompt, when it did. */
@@ -1875,6 +1875,11 @@
       {/if}
       {#if ask.request.field !== null}
         <div class="desc">field: {ask.request.field}</div>
+      {/if}
+      {#if ask.request.destination !== null}
+        <!-- Where the plaintext lands, named before the write: the person
+             approves a destination, not only a read. -->
+        <div class="desc mono">writes to: {ask.request.destination}</div>
       {/if}
       {#if ask.request.maskedDiff !== null}
         <div class="desc">the change, with every secret value masked</div>

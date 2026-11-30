@@ -2,10 +2,11 @@
 //! one held for the reader's approval.
 //!
 //! The facade owns no session state: the process-wide `VaultSession` does.
-//! It parks a `VaultDraft` in the family's registry, awaits one answer, and
-//! only then unlocks (when the card asked for the master password) and runs
-//! the operation. The card draws only what the draft carries; no secret
-//! value is put on it.
+//! It parks a `VaultDraft` in the family's registry and awaits its answer -
+//! for a call parked against a locked session that is the unlock card and
+//! then the operation's own card - and only then unlocks (when the card
+//! asked for the master password) and runs the operation. The card draws
+//! only what the draft carries; no secret value is put on it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use forge_primitives::SessionSlot;
 use forge_primitives::vault::{
-    VaultAskDecision, VaultAskEnding, VaultAttachmentDraft, VaultDraft, VaultTool,
+    VaultAskAnswer, VaultAskDecision, VaultAskEnding, VaultAttachmentDraft, VaultDraft, VaultTool,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ use crate::vault::ask::VaultAsks;
 use crate::vault::crypto::Unlocked;
 use crate::vault::models::{Profile, SyncData};
 use crate::vault::session::VaultSession;
+use crate::vault::session::reason_class;
 
 /// The server's attachment ceiling, mirrored so forge refuses before a read
 /// or write buffers more than the vault accepts.
@@ -89,46 +91,106 @@ impl std::fmt::Debug for CustomFieldInput {
     }
 }
 
+/// One custom field whose value arrives from a file. The path is not a
+/// secret; the value never crosses the call.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomFieldFileInput {
+    pub name: String,
+    pub path: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+/// The file routes a write's secrets arrive by. **Every secret is a file**:
+/// an inline value would be recorded in the call, the transcript and the
+/// shell history that produced it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteFiles {
+    #[serde(default)]
+    pub password_file: Option<String>,
+    #[serde(default)]
+    pub notes_file: Option<String>,
+    #[serde(default)]
+    pub totp_file: Option<String>,
+    #[serde(default)]
+    pub number_file: Option<String>,
+    #[serde(default)]
+    pub code_file: Option<String>,
+    #[serde(default)]
+    pub custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+    /// Mint the password in process and never answer it back.
+    #[serde(default)]
+    pub generate: bool,
+}
+
 /// The arguments `vault_create` accepts.
+///
+/// **A secret can only arrive as a path.** `password`, `notes`, `totp`,
+/// `number`, `code` and `custom_fields` are skipped by serde: they carry the
+/// values the facade resolved from their files, and an argument with that
+/// name is refused rather than silently ignored. **The fields stay on the
+/// type for that resolved-value role**: a Rust caller may set one (in-crate
+/// tests do), and nothing crossing the tool schema can.
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateInput {
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
     pub name: String,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub password: Option<String>,
     /// A path to a file holding the password, resolved inside the session's
-    /// working directory. Mutually exclusive with `password`.
+    /// working directory.
     #[serde(default)]
     pub password_file: Option<String>,
     #[serde(default)]
     pub uri: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub totp: Option<String>,
+    /// A path to a file holding the TOTP seed (an otpauth:// URI or the bare
+    /// base32 seed), resolved inside the session's working directory.
     #[serde(default)]
+    pub totp_file: Option<String>,
+    #[serde(skip)]
     pub notes: Option<String>,
     /// A path to a file holding the note body, resolved inside the session's
-    /// working directory. Mutually exclusive with `notes`.
+    /// working directory.
     #[serde(default)]
     pub notes_file: Option<String>,
     #[serde(default)]
     pub cardholder_name: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub number: Option<String>,
+    /// A path to a file holding the card number, resolved inside the
+    /// session's working directory.
+    #[serde(default)]
+    pub number_file: Option<String>,
     #[serde(default)]
     pub exp_month: Option<String>,
     #[serde(default)]
     pub exp_year: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub code: Option<String>,
+    /// A path to a file holding the card CVV, resolved inside the session's
+    /// working directory.
+    #[serde(default)]
+    pub code_file: Option<String>,
     #[serde(default)]
     pub brand: Option<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub custom_fields: Option<Vec<CustomFieldInput>>,
+    /// Custom fields whose values arrive from their own files.
+    #[serde(default)]
+    pub custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+    /// Mint the password in process and never answer it back.
+    #[serde(default)]
+    pub generate: bool,
 }
 
 /// Hand-written because its password, card number, CVV and custom values are
@@ -143,50 +205,62 @@ impl std::fmt::Debug for CreateInput {
             .field("password_file", &self.password_file)
             .field("uri", &self.uri)
             .field("totp", &self.totp.as_ref().map(|_| "[redacted]"))
+            .field("totp_file", &self.totp_file)
             .field("notes", &self.notes.as_ref().map(|_| "[redacted]"))
             .field("notes_file", &self.notes_file)
             .field("cardholder_name", &self.cardholder_name)
             .field("number", &self.number.as_ref().map(|_| "[redacted]"))
+            .field("number_file", &self.number_file)
             .field("exp_month", &self.exp_month)
             .field("exp_year", &self.exp_year)
             .field("code", &self.code.as_ref().map(|_| "[redacted]"))
+            .field("code_file", &self.code_file)
             .field("brand", &self.brand)
             .field("folder_id", &self.folder_id)
             .field("custom_fields", &self.custom_fields)
+            .field("custom_fields_files", &self.custom_fields_files)
+            .field("generate", &self.generate)
             .finish()
     }
 }
 
 /// The fields `vault_update` may change.
+///
+/// **A secret can only arrive as a file** ([`WriteFiles`]); the value fields
+/// are skipped by serde, so an inline one is refused rather than ignored.
+/// **They stay on the type for their resolved-value role**: the facade
+/// writes the file's bytes into them before the card parks, and a Rust
+/// caller may set one directly (in-crate tests do).
 #[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchInput {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub password: Option<String>,
     #[serde(default)]
     pub uri: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub totp: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub notes: Option<String>,
     #[serde(default)]
     pub cardholder_name: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub number: Option<String>,
     #[serde(default)]
     pub exp_month: Option<String>,
     #[serde(default)]
     pub exp_year: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub code: Option<String>,
     #[serde(default)]
     pub brand: Option<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub custom_fields: Option<Vec<CustomFieldInput>>,
 }
 
@@ -227,7 +301,7 @@ pub trait VaultFacade: Send + Sync {
         &self,
         caller: &SessionSlot,
         id: &str,
-        reveal: Option<&str>,
+        fields: &[String],
     ) -> Result<Value, VaultToolError>;
     async fn create(
         &self,
@@ -239,12 +313,18 @@ pub trait VaultFacade: Send + Sync {
         caller: &SessionSlot,
         id: &str,
         patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError>;
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
-    async fn totp_code(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
+    /// Type one of an item's values into the seat's current tab, in process.
+    async fn fill(
+        &self,
+        caller: &SessionSlot,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
+    ) -> Result<Value, VaultToolError>;
     async fn attachment_get(
         &self,
         caller: &SessionSlot,
@@ -366,44 +446,61 @@ impl ProdVaultFacade {
         approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()))
     }
 
-    /// Park the draft, await one answer, settle it, and unlock the shared
-    /// session when the card asked for the password. Decline and send-back
-    /// are audited here and returned as the tool's refusal; an approval
-    /// returns the session and its keys, and the caller audits the outcome.
+    /// Park the draft, await its answers, and settle it. **A locked call
+    /// takes two**: the unlock card's approval unlocks and nothing else, and
+    /// the operation's own card follows. Decline and send-back are audited
+    /// here and returned as the tool's refusal; an approval returns the
+    /// session and its keys, and the caller audits the outcome.
+    ///
+    /// **The unlock gesture never approves the operation.** A card parked on
+    /// a locked session unlocks here, then the operation comes back as a
+    /// second card under a fresh id, and only that second approval runs
+    /// anything.
     async fn gate(
         &self,
         caller: &SessionSlot,
-        draft: VaultDraft,
+        mut draft: VaultDraft,
         tool: VaultTool,
         field: Option<&str>,
+        refill: Refill<'_>,
     ) -> Result<Approved, VaultToolError> {
         let session = self.session()?;
-        let (id, receiver) = self.asks.register(caller, draft.clone(), session.is_locked());
+        let (mut id, receiver) = self.asks.register(caller, draft.clone(), session.is_locked());
         let mut guard =
             SettleOnDrop { asks: Arc::clone(&self.asks), id, caller: caller.clone(), armed: true };
         let Ok(mut answer) = receiver.await else {
             return Err(VaultToolError::Abandoned);
         };
-        let ending = match &answer.decision {
-            VaultAskDecision::Approve => VaultAskEnding::Approved,
-            VaultAskDecision::SendBack { .. } => VaultAskEnding::SentBack,
-            VaultAskDecision::Decline => VaultAskEnding::Declined,
-        };
-        guard.armed = false;
-        self.asks.settle(id, caller, ending);
-
-        let item_id = draft.item_id.as_deref();
-        let item_name = draft.item_name.as_deref();
         // A call that names a field on its draft (a reveal) must audit it even
         // when the gate's own argument is empty.
-        let field = field.or(draft.field.as_deref());
+        let mut field_label = field.or(draft.field.as_deref()).map(str::to_owned);
         match &answer.decision {
             VaultAskDecision::Decline => {
-                session.audit(caller, tool, item_id, item_name, field, "decline", "not run");
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Declined);
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "decline",
+                    "not run",
+                );
                 return Err(VaultToolError::Rejected);
             }
             VaultAskDecision::SendBack { note } => {
-                session.audit(caller, tool, item_id, item_name, field, "send_back", "not run");
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::SentBack);
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "send_back",
+                    "not run",
+                );
                 return Err(VaultToolError::SentBack { note: note.clone() });
             }
             VaultAskDecision::Approve => {}
@@ -412,30 +509,23 @@ impl ProdVaultFacade {
         // A `[vault]` reload builds a new session. The answer was drawn against
         // the old account, so running it would send the old account's password
         // hash to the old URL - or spend a password on a session that is gone.
-        let current = self.session();
-        let reloaded = match current {
-            Ok(current) => !Arc::ptr_eq(&current, &session),
-            Err(_) => true,
-        };
-        if reloaded {
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
-            }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
-            }
+        if self.reloaded(&session) {
+            wipe_answer(&mut answer);
             session.audit(
                 caller,
                 tool,
-                item_id,
-                item_name,
-                field,
+                draft.item_id.as_deref(),
+                draft.item_name.as_deref(),
+                field_label.as_deref(),
                 "approve",
                 "failed: the vault configuration changed",
             );
+            guard.armed = false;
+            self.asks.settle(id, caller, VaultAskEnding::Approved);
             return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
         }
 
+        let mut unlocked_now = false;
         if session.is_locked() {
             // The card offers both paths: the material a platform
             // authenticator released, or the master password. Either one
@@ -447,64 +537,182 @@ impl ProdVaultFacade {
                 let Some(password) =
                     answer.master_password.as_deref().filter(|password| !password.is_empty())
                 else {
+                    wipe_answer(&mut answer);
                     session.audit(
                         caller,
                         tool,
-                        item_id,
-                        item_name,
-                        field,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
                         "approve",
                         "failed: a locked session was approved without the master password",
                     );
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Approved);
                     return Err(VaultToolError::Locked);
                 };
                 let two_factor = answer.two_factor.as_deref().filter(|code| !code.is_empty());
                 session.unlock(password, two_factor).await
             };
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
-            }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
-            }
-            if let Some(mut released) = answer.released.take() {
-                released.refresh_token.zeroize();
-                released.user_key.zeroize();
-            }
+            wipe_answer(&mut answer);
             if let Err(error) = unlocked {
                 session.audit(
                     caller,
                     tool,
-                    item_id,
-                    item_name,
-                    field,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
                     "approve",
-                    &format!("failed: {error}"),
+                    &format!("failed: {}", reason_class(&error)),
                 );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
                 return Err(VaultToolError::Vault(error));
             }
+            unlocked_now = true;
+        } else {
+            wipe_answer(&mut answer);
+        }
+
+        if unlocked_now {
+            // **The unlock card's id is spent.** Settle it before anything
+            // else, so a press still in flight for it is refused by name
+            // rather than landing as the operation's approval, and restamp
+            // the other parked cards only after it is gone.
+            guard.armed = false;
+            self.asks.settle(id, caller, VaultAskEnding::Approved);
             // One unlock serves every card parked behind this one: each is an
             // ordinary approve card now, and a client that already drew it
             // merges the restamped frame by id.
             self.asks.rebase(false);
-        } else {
-            if let Some(mut password) = answer.master_password.take() {
-                password.zeroize();
+
+            // **The operation's own card**, under a fresh id. The unlock
+            // approved a door, not this call: the new card is named with what
+            // the unlock made readable and waits for its own approval.
+            match refill {
+                Refill::None => {}
+                Refill::Item { id: item_id, summary } => {
+                    let mut origins = Vec::new();
+                    if let Ok(cipher) = session.get_cipher(item_id).await
+                        && let Ok(keys) = session.keys()
+                    {
+                        if let Ok(name) = decrypt_name(&keys, &cipher) {
+                            draft.item_name = Some(name);
+                        }
+                        if let Ok(item_origins) = item_uri_origins(&keys, &cipher) {
+                            origins = item_origins;
+                        }
+                    }
+                    let name = draft.item_name.clone();
+                    draft.summary = summary(name.as_deref(), &origins, &mut draft);
+                }
+                Refill::Folder { id: folder_id } => {
+                    let name = match (session.keys(), session.list_folders().await) {
+                        (Ok(keys), Ok(folders)) => folders
+                            .iter()
+                            .find(|folder| folder.id == folder_id)
+                            .and_then(|folder| keys.decrypt_user_str(&folder.name).ok()),
+                        _ => None,
+                    };
+                    draft.item_name.clone_from(&name);
+                    draft.summary = match name {
+                        Some(name) => {
+                            format!("delete folder '{name}' (its items move to No Folder)")
+                        }
+                        None => {
+                            format!("delete folder {folder_id} (its items move to No Folder)")
+                        }
+                    };
+                }
             }
-            if let Some(mut code) = answer.two_factor.take() {
-                code.zeroize();
+            draft.needs_unlock = false;
+            draft.id = uuid::Uuid::new_v4();
+            let (operation_id, receiver) = self.asks.register(caller, draft.clone(), false);
+            id = operation_id;
+            // The same guard now watches the operation card, so a dropped
+            // future still settles whatever is held.
+            guard.id = operation_id;
+            guard.armed = true;
+            let Ok(mut answer) = receiver.await else {
+                return Err(VaultToolError::Abandoned);
+            };
+            field_label = field.or(draft.field.as_deref()).map(str::to_owned);
+            match &answer.decision {
+                VaultAskDecision::Decline => {
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::Declined);
+                    session.audit(
+                        caller,
+                        tool,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
+                        "decline",
+                        "not run",
+                    );
+                    return Err(VaultToolError::Rejected);
+                }
+                VaultAskDecision::SendBack { note } => {
+                    guard.armed = false;
+                    self.asks.settle(id, caller, VaultAskEnding::SentBack);
+                    session.audit(
+                        caller,
+                        tool,
+                        draft.item_id.as_deref(),
+                        draft.item_name.as_deref(),
+                        field_label.as_deref(),
+                        "send_back",
+                        "not run",
+                    );
+                    return Err(VaultToolError::SentBack { note: note.clone() });
+                }
+                VaultAskDecision::Approve => {}
+            }
+            wipe_answer(&mut answer);
+            // The same two checks the first card ran: a reload between the
+            // parks, or a session that re-locked under the card (the idle
+            // bound, a failed refresh), leaves the call with nothing to run.
+            if self.reloaded(&session) {
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "approve",
+                    "failed: the vault configuration changed",
+                );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
+                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+            }
+            if session.is_locked() {
+                session.audit(
+                    caller,
+                    tool,
+                    draft.item_id.as_deref(),
+                    draft.item_name.as_deref(),
+                    field_label.as_deref(),
+                    "approve",
+                    "failed: the session locked before the operation was approved",
+                );
+                guard.armed = false;
+                self.asks.settle(id, caller, VaultAskEnding::Approved);
+                return Err(VaultToolError::Locked);
             }
         }
 
+        guard.armed = false;
+        self.asks.settle(id, caller, VaultAskEnding::Approved);
         let keys = session.keys().map_err(|error| {
             session.audit(
                 caller,
                 tool,
-                item_id,
-                item_name,
-                field,
+                draft.item_id.as_deref(),
+                draft.item_name.as_deref(),
+                field_label.as_deref(),
                 "approve",
-                &format!("failed: {error}"),
+                &format!("failed: {}", reason_class(&error)),
             );
             VaultToolError::Vault(error)
         })?;
@@ -514,10 +722,18 @@ impl ProdVaultFacade {
             keys,
             caller: caller.clone(),
             tool,
-            item_id: item_id.map(str::to_owned),
-            item_name: item_name.map(str::to_owned),
-            field: field.map(str::to_owned),
+            item_id: draft.item_id.clone(),
+            item_name: draft.item_name.clone(),
+            field: field_label,
         })
+    }
+
+    /// Whether a `[vault]` reload swapped the session under a call.
+    fn reloaded(&self, session: &Arc<VaultSession>) -> bool {
+        match self.session() {
+            Ok(current) => !Arc::ptr_eq(&current, session),
+            Err(_) => true,
+        }
     }
 
     /// Gate one item operation. When the session is unlocked the item is
@@ -531,43 +747,80 @@ impl ProdVaultFacade {
         tool: VaultTool,
         id: &str,
         summary: F,
-    ) -> Result<(Approved, Value, VaultDraft), VaultToolError>
+    ) -> Result<(Approved, VaultDraft), VaultToolError>
     where
-        F: FnOnce(Option<&str>, &mut VaultDraft) -> String,
+        F: Fn(Option<&str>, &[String], &mut VaultDraft) -> String + Send + Sync,
     {
         let session = self.session()?;
-        let (cipher, name) = if session.is_locked() {
-            (None, None)
+        let name = if session.is_locked() {
+            None
         } else {
             let cipher = session.get_cipher(id).await?;
             let keys = session.keys()?;
-            let name = self.fallback_or_lock(
+            self.fallback_or_lock(
                 &session,
                 caller,
                 Some(id),
                 decrypt_name(&keys, &cipher).map(Some),
                 None,
-            )?;
-            (Some(cipher), name)
+            )?
         };
         let mut draft = VaultDraft::new(tool, String::new());
         draft.item_id = Some(id.to_owned());
         draft.item_name = name;
         let item_name = draft.item_name.clone();
-        draft.summary = summary(item_name.as_deref(), &mut draft);
-        let approved = self.gate(caller, draft.clone(), tool, None).await?;
+        draft.summary = summary(item_name.as_deref(), &[], &mut draft);
+        let approved = self
+            .gate(caller, draft.clone(), tool, None, Refill::Item { id, summary: &summary })
+            .await?;
+        // The unlock may have named the item after the draft was built.
+        draft.item_name.clone_from(&approved.item_name);
         // A reload between the pre-gate read and the gate's own read leaves
-        // `cipher` from the old account; the approval names it, so it must not
-        // be read by the new session.
+        // the card named from the old account; the approval names it, so the
+        // caller must not read anything with the new session.
         Self::guard_reload(&approved, &session)?;
-        let cipher = match cipher {
-            Some(cipher) => cipher,
-            None => match approved.session.get_cipher(id).await {
-                Ok(cipher) => cipher,
-                Err(error) => return approved.fail(VaultToolError::Vault(error)),
-            },
-        };
-        Ok((approved, cipher, draft))
+        Ok((approved, draft))
+    }
+}
+
+/// Rebuilds a second card's summary once an unlock has named the item, from
+/// the name, the item's URI origins and the draft the card draws.
+type ItemSummary<'a> =
+    dyn Fn(Option<&str>, &[String], &mut VaultDraft) -> String + Send + Sync + 'a;
+
+/// What a gate's second card needs to name itself after an unlock.
+enum Refill<'a> {
+    /// The call names no item; the card is already complete.
+    None,
+    /// The call names an item: after the unlock, fetch it, name it, and
+    /// rebuild the summary with the caller's own closure. The item's URI
+    /// origins ride along so a card can name what a fill compares.
+    Item { id: &'a str, summary: &'a ItemSummary<'a> },
+    /// The call names a folder, which has no cipher: after the unlock, list
+    /// the folders and name it, so the delete card says what it deletes.
+    Folder { id: &'a str },
+}
+
+/// The audit's failure words: a class for a connector failure, whose Display
+/// can carry a server body or a signed URL, and the fixed message otherwise.
+fn audit_outcome(error: &VaultToolError) -> String {
+    match error {
+        VaultToolError::Vault(error) => format!("failed: {}", reason_class(error)),
+        other => format!("failed: {other}"),
+    }
+}
+
+/// Wipe every secret an answer carries, whichever door it used.
+fn wipe_answer(answer: &mut VaultAskAnswer) {
+    if let Some(mut password) = answer.master_password.take() {
+        password.zeroize();
+    }
+    if let Some(mut code) = answer.two_factor.take() {
+        code.zeroize();
+    }
+    if let Some(mut released) = answer.released.take() {
+        released.refresh_token.zeroize();
+        released.user_key.zeroize();
     }
 }
 
@@ -620,7 +873,7 @@ impl Approved {
         }
         let outcome = match &result {
             Ok(_) => "ok".to_owned(),
-            Err(error) => format!("failed: {error}"),
+            Err(error) => audit_outcome(error),
         };
         self.session.audit(
             &self.caller,
@@ -669,7 +922,8 @@ impl VaultFacade for ProdVaultFacade {
                 None => format!("search for '{query}'"),
             },
         );
-        let approved = self.gate(caller, draft.clone(), VaultTool::Search, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::Search, None, Refill::None).await?;
         Self::guard_reload(&approved, &session)?;
         let session = Arc::clone(&approved.session);
         let result = async move {
@@ -690,26 +944,71 @@ impl VaultFacade for ProdVaultFacade {
         &self,
         caller: &SessionSlot,
         id: &str,
-        reveal: Option<&str>,
+        fields: &[String],
     ) -> Result<Value, VaultToolError> {
-        validate_reveal(reveal)?;
-        let (approved, cipher, _draft) = self
-            .item_gate(caller, VaultTool::Get, id, |name, draft| {
-                draft.field = reveal.map(str::to_owned);
-                match (name, reveal) {
-                    (Some(name), Some(field)) => format!("read {field} for '{name}'"),
+        for field in fields {
+            validate_reveal(Some(field))?;
+        }
+        // The destination is made before the card parks, so the person
+        // approves where the plaintext lands. It needs no keys, so a locked
+        // card names it too.
+        let session = self.session()?;
+        // **Settle the idle lock before the destination is named.** The
+        // gate's own lock check would otherwise fire after the prepare and
+        // clear the very directory the card named, failing the first read
+        // after an idle expiry while blaming the card wait.
+        let _ = session.is_locked();
+        let prepared = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
+        let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
+        let label = fields_label.clone();
+        let (approved, _draft) = self
+            .item_gate(caller, VaultTool::Get, id, |name, _origins, draft| {
+                draft.field.clone_from(&label);
+                draft.destination = prepared.as_ref().map(|held| held.path.display().to_string());
+                match (name, fields_label.as_deref()) {
+                    (Some(name), Some(fields)) => format!("read {fields} for '{name}'"),
                     (Some(name), None) => format!("read metadata for '{name}'"),
-                    (None, Some(field)) => format!("read {field} for item {id}"),
+                    (None, Some(fields)) => format!("read {fields} for item {id}"),
                     (None, None) => format!("read metadata for item {id}"),
                 }
             })
             .await?;
         let keys = Arc::clone(&approved.keys);
         let result = async {
+            // **The item as it stands after the gate**, never the copy read
+            // before the card parked: a value changed while the card waited
+            // is the value the person approved reading.
+            let cipher = match approved.session.get_cipher(id).await {
+                Ok(cipher) => cipher,
+                Err(error) => return approved.fail(VaultToolError::Vault(error)),
+            };
             let mut result = self.item_metadata(&approved, &keys, &cipher)?;
-            if let Some(reveal) = reveal {
-                let value = reveal_value(&keys, &cipher, reveal)?;
-                result["revealed"] = json!({ "field": reveal, "value": value });
+            if let Some(prepared) = prepared.as_ref() {
+                let reveals = reveal_files(&keys, &cipher, fields)?;
+                let files: Vec<(String, Vec<u8>)> = reveals
+                    .iter()
+                    .map(|reveal| (reveal.name.clone(), reveal.bytes.clone()))
+                    .collect();
+                // **Only into the directory the card named.** A lock while
+                // the card waited cleared it, and the plaintext must not land
+                // in a new one.
+                let paths = approved.session.reveal().write_at(prepared, &files)?;
+                let values: Vec<Value> = reveals
+                    .iter()
+                    .zip(paths)
+                    .map(|(reveal, path)| {
+                        let mut row = json!({
+                            "field": reveal.field,
+                            "path": path.display().to_string(),
+                        });
+                        if let Some((period, remaining)) = reveal.totp {
+                            row["period"] = json!(period);
+                            row["remaining"] = json!(remaining);
+                        }
+                        row
+                    })
+                    .collect();
+                result["values"] = json!(values);
             }
             Ok(result)
         }
@@ -723,50 +1022,77 @@ impl VaultFacade for ProdVaultFacade {
         input: &CreateInput,
     ) -> Result<Value, VaultToolError> {
         // The file inputs are read before the card parks: the value reaches
-        // the vault from the file itself, so it never crosses the call. An
-        // inline-only call takes the same path it always did.
-        let resolved;
-        let input = if input.password_file.is_some() || input.notes_file.is_some() {
-            let host = self.host()?;
-            let mut copy = input.clone();
-            copy.password = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.password.as_deref(),
-                copy.password_file.as_deref(),
-                "password",
-            )
-            .await?;
-            copy.notes = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.notes.as_deref(),
-                copy.notes_file.as_deref(),
-                "notes",
-            )
-            .await?;
-            resolved = copy;
-            &resolved
-        } else {
-            input
-        };
+        // the vault from the file itself, so it never crosses the call.
+        let host = self.host()?;
+        let mut resolved = input.clone();
+        resolved.password = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.password.as_deref(),
+            resolved.password_file.as_deref(),
+            "password",
+        )
+        .await?;
+        resolved.notes = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.notes.as_deref(),
+            resolved.notes_file.as_deref(),
+            "notes",
+        )
+        .await?;
+        resolved.totp = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.totp.as_deref(),
+            resolved.totp_file.as_deref(),
+            "totp",
+        )
+        .await?;
+        resolved.number = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.number.as_deref(),
+            resolved.number_file.as_deref(),
+            "number",
+        )
+        .await?;
+        resolved.code = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.code.as_deref(),
+            resolved.code_file.as_deref(),
+            "code",
+        )
+        .await?;
+        resolved.custom_fields = resolve_custom_field_files(
+            host.as_ref(),
+            caller,
+            resolved.custom_fields.as_ref(),
+            resolved.custom_fields_files.as_ref(),
+        )
+        .await?;
+        apply_generate(&mut resolved.password, resolved.generate)?;
+        let input = &resolved;
         let kind = input.kind.as_deref().unwrap_or("login");
         if !matches!(kind, "login" | "note" | "card") {
             return Err(VaultToolError::Message(format!(
                 "unknown item type '{kind}'; the types are login, note, card"
             )));
         }
+        check_create_fields(input, kind)?;
         let mut draft = VaultDraft::new(
             VaultTool::Create,
             match kind {
-                "card" => "create a new card".to_owned(),
-                "note" => format!("create a secure note '{}'", input.name),
+                "card" => format!("create a card '{}'", input.name),
+                "note" => format!("create a note '{}'", input.name),
                 _ => format!("create a login '{}'", input.name),
             },
         );
         draft.item_name = Some(input.name.clone());
         draft.masked_diff = Some(masked_create_diff(input, kind));
-        let approved = self.gate(caller, draft.clone(), VaultTool::Create, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::Create, None, Refill::None).await?;
         let sync = self.ensure_keys_current(&approved, None).await?;
         let user_id = match account_user_id(&sync.profile) {
             Ok(user_id) => user_id,
@@ -807,43 +1133,67 @@ impl VaultFacade for ProdVaultFacade {
         caller: &SessionSlot,
         id: &str,
         patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError> {
         // The file inputs are read before the card parks, as on create: the
-        // value never crosses the call. An inline-only patch takes the same
-        // path it always did.
-        let resolved;
-        let patch = if password_file.is_some() || notes_file.is_some() {
-            let host = self.host()?;
-            let mut copy = patch.clone();
-            copy.password = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.password.as_deref(),
-                password_file,
-                "password",
-            )
-            .await?;
-            copy.notes = resolve_credential_file(
-                host.as_ref(),
-                caller,
-                copy.notes.as_deref(),
-                notes_file,
-                "notes",
-            )
-            .await?;
-            resolved = copy;
-            &resolved
-        } else {
-            patch
-        };
+        // value never crosses the call.
+        let host = self.host()?;
+        let mut resolved = patch.clone();
+        resolved.password = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.password.as_deref(),
+            files.password_file.as_deref(),
+            "password",
+        )
+        .await?;
+        resolved.notes = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.notes.as_deref(),
+            files.notes_file.as_deref(),
+            "notes",
+        )
+        .await?;
+        resolved.totp = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.totp.as_deref(),
+            files.totp_file.as_deref(),
+            "totp",
+        )
+        .await?;
+        resolved.number = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.number.as_deref(),
+            files.number_file.as_deref(),
+            "number",
+        )
+        .await?;
+        resolved.code = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.code.as_deref(),
+            files.code_file.as_deref(),
+            "code",
+        )
+        .await?;
+        resolved.custom_fields = resolve_custom_field_files(
+            host.as_ref(),
+            caller,
+            resolved.custom_fields.as_ref(),
+            files.custom_fields_files.as_ref(),
+        )
+        .await?;
+        apply_generate(&mut resolved.password, files.generate)?;
+        let patch = &resolved;
         let changed = patch_fields(patch);
         if changed.is_empty() {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
         }
-        let (approved, cipher, draft) = self
-            .item_gate(caller, VaultTool::Update, id, |name, draft| {
+        let (approved, _draft) = self
+            .item_gate(caller, VaultTool::Update, id, |name, _origins, draft| {
                 draft.masked_diff = Some(masked_update_diff(&changed));
                 format!("change {} on '{}'", changed.join(", "), name.unwrap_or(id))
             })
@@ -853,11 +1203,33 @@ impl VaultFacade for ProdVaultFacade {
             Ok(user_id) => user_id,
             Err(error) => return approved.done(Err(error)),
         };
+        // **The item as it stands after the gate**: a whole-object PUT built
+        // from the copy read before the card parked would clobber whatever
+        // changed while it waited. An item deleted in that window is a
+        // failure, never a re-create from the stale copy.
+        let fresh = match sync
+            .ciphers
+            .iter()
+            .find(|cipher| cipher.get("id").and_then(Value::as_str) == Some(id))
+        {
+            Some(cipher) => cipher.clone(),
+            None => {
+                return approved.fail(VaultToolError::Message(format!(
+                    "the item '{id}' no longer exists; the change was not written"
+                )));
+            }
+        };
         let session = Arc::clone(&approved.session);
         let keys = Arc::clone(&approved.keys);
         let result = async move {
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
-            let body = apply_patch(&keys, &user_id, cipher, patch)?;
+            // **The name as it stands after the gate**: a rename in this
+            // patch answers its new name; anything else answers the item's
+            // current name, never the card's pre-gate copy.
+            let name = match patch.name.clone() {
+                Some(name) => name,
+                None => decrypt_name(&keys, &fresh)?,
+            };
+            let body = apply_patch(&keys, &user_id, fresh, patch)?;
             session.update_cipher(id, &body).await?;
             Ok(json!({ "id": id, "name": name, "updated": true }))
         }
@@ -866,15 +1238,24 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, _cipher, draft) = self
-            .item_gate(caller, VaultTool::Trash, id, |name, _draft| {
+        let (mut approved, draft) = self
+            .item_gate(caller, VaultTool::Trash, id, |name, _origins, _draft| {
                 format!("move '{}' to the trash", name.unwrap_or(id))
             })
             .await?;
+        // **A best-effort name never fails the operation.** A deleted item
+        // fails at `trash_cipher` itself, so a successful trash with an
+        // unreadable name answers the card's label - but the audit records
+        // no name rather than one a rename may have made stale, and the
+        // read's own event says why.
+        let name = self.current_name(&approved, id).await;
+        if name.is_none() {
+            approved.item_name = None;
+        }
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.trash_cipher(id).await?;
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
+            let name = name.or(draft.item_name).unwrap_or_else(|| id.to_owned());
             Ok(json!({ "id": id, "name": name, "trashed": true }))
         }
         .await;
@@ -882,37 +1263,140 @@ impl VaultFacade for ProdVaultFacade {
     }
 
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, _cipher, draft) = self
-            .item_gate(caller, VaultTool::Restore, id, |name, _draft| {
+        let (mut approved, draft) = self
+            .item_gate(caller, VaultTool::Restore, id, |name, _origins, _draft| {
                 format!("restore '{}' from the trash", name.unwrap_or(id))
             })
             .await?;
+        // The same rule the trash keeps: a deleted item fails at the
+        // operation, and an unconfirmed name is answered from the card but
+        // never audited as confirmed.
+        let name = self.current_name(&approved, id).await;
+        if name.is_none() {
+            approved.item_name = None;
+        }
         let session = Arc::clone(&approved.session);
         let result = async move {
             session.restore_cipher(id).await?;
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
+            let name = name.or(draft.item_name).unwrap_or_else(|| id.to_owned());
             Ok(json!({ "id": id, "name": name, "restored": true }))
         }
         .await;
         approved.done(result)
     }
 
-    async fn totp_code(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
-        let (approved, cipher, draft) = self
-            .item_gate(caller, VaultTool::TotpCode, id, |name, _draft| {
-                format!("compute a TOTP code for '{}'", name.unwrap_or(id))
-            })
+    async fn fill(
+        &self,
+        caller: &SessionSlot,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        validate_reveal(Some(field))?;
+        // A card's expiry is a month and a year; stringifying the pair into
+        // one page field would type something no form reads. Refused before
+        // any card parks or any page call runs.
+        if field == "card.expiry" {
+            return Err(VaultToolError::Message(
+                "a card's expiry is two values (month and year) and cannot be typed as one; \
+                 type it yourself"
+                    .to_owned(),
+            ));
+        }
+        let host = self.host()?;
+        let session = self.session()?;
+        // The tab's origin needs no keys, so it is read before the card parks
+        // and the card names where the value goes.
+        let tab = tab_origin(host.as_ref(), caller).await?;
+        let mut draft = VaultDraft::new(VaultTool::Fill, String::new());
+        draft.item_id = Some(item_id.to_owned());
+        draft.field = Some(field.to_owned());
+        if session.is_locked() {
+            draft.summary = format!("type {field} for item {item_id} into {tab}");
+        } else {
+            // **The item's own origins are read before the card**, so the
+            // person sees both sides and a mismatch never parks a card at all.
+            let cipher = session.get_cipher(item_id).await?;
+            let keys = session.keys()?;
+            let name = self.fallback_or_lock(
+                &session,
+                caller,
+                Some(item_id),
+                decrypt_name(&keys, &cipher).map(Some),
+                None,
+            )?;
+            let origins = self.fallback_or_lock(
+                &session,
+                caller,
+                Some(item_id),
+                item_uri_origins(&keys, &cipher),
+                Vec::new(),
+            )?;
+            if origins.is_empty() {
+                return Err(VaultToolError::Message(
+                    "the item has no URI, so there is nothing to check the tab against".to_owned(),
+                ));
+            }
+            if !origins.contains(&tab) {
+                return Err(VaultToolError::Message(format!(
+                    "the tab is on {tab} but {}; nothing was typed",
+                    uris_phrase(&origins)
+                )));
+            }
+            draft.item_name = name;
+            let name = draft.item_name.clone();
+            draft.summary = fill_summary(field, name.as_deref(), item_id, &tab, &origins);
+        }
+        let summary = |name: Option<&str>, origins: &[String], _draft: &mut VaultDraft| {
+            fill_summary(field, name, item_id, &tab, origins)
+        };
+        let approved = self
+            .gate(
+                caller,
+                draft,
+                VaultTool::Fill,
+                Some(field),
+                Refill::Item { id: item_id, summary: &summary },
+            )
             .await?;
-        let keys = Arc::clone(&approved.keys);
-        let result = async move {
-            let name = draft.item_name.clone().unwrap_or_else(|| id.to_owned());
-            let seed = cipher
-                .pointer("/login/totp")
-                .and_then(Value::as_str)
-                .ok_or_else(|| VaultToolError::Message(format!("'{name}' has no TOTP seed")))?;
-            let seed = keys.decrypt_item_str(&cipher, seed)?;
-            let totp = crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?;
-            Ok(json!({ "code": totp.code, "period": totp.period, "remaining": totp.remaining }))
+        // **The item and the tab as they stand after the gate**: either may
+        // have moved while the card waited.
+        let cipher = match approved.session.get_cipher(item_id).await {
+            Ok(cipher) => cipher,
+            Err(error) => return approved.fail(VaultToolError::Vault(error)),
+        };
+        let origins = match item_uri_origins(&approved.keys, &cipher) {
+            Ok(origins) => origins,
+            Err(error) => return approved.fail(error),
+        };
+        if origins.is_empty() {
+            return approved.fail(VaultToolError::Message(
+                "the item has no URI, so there is nothing to check the tab against".to_owned(),
+            ));
+        }
+        let current = match tab_origin(host.as_ref(), caller).await {
+            Ok(origin) => origin,
+            Err(error) => return approved.fail(error),
+        };
+        if !origins.contains(&current) {
+            return approved.fail(VaultToolError::Message(format!(
+                "the tab is on {current} but {}; nothing was typed",
+                uris_phrase(&origins)
+            )));
+        }
+        let value = match fill_value(&approved.keys, &cipher, field) {
+            Ok(value) => value,
+            Err(error) => return approved.fail(error),
+        };
+        let result = async {
+            // **The origin read after the gate rides the typing call**,
+            // which checks it in the same page context that sets the value: a
+            // page that navigated between the check above and the typing
+            // takes nothing.
+            host.browser_fill(caller, target, &value, &current)
+                .await
+                .map_err(VaultToolError::Message)?;
+            Ok(json!({ "filled": true, "field": field }))
         }
         .await;
         approved.done(result)
@@ -931,8 +1415,8 @@ impl VaultFacade for ProdVaultFacade {
         // and the reader must see where the file would land even on a locked
         // card that cannot name the item.
         let path = resolve_destination(host.as_ref(), caller, destination)?;
-        let (cipher, name, file_name, size) = if session.is_locked() {
-            (None, None, None, None)
+        let (name, file_name, size) = if session.is_locked() {
+            (None, None, None)
         } else {
             let cipher = session.get_cipher(item_id).await?;
             let keys = session.keys()?;
@@ -940,7 +1424,7 @@ impl VaultFacade for ProdVaultFacade {
                 .map_err(|error| self.decrypt_failed(&session, caller, Some(item_id), error))?;
             let (file_name, size) = attachment_named(&keys, &cipher, attachment_id)
                 .map_err(|error| self.decrypt_failed(&session, caller, Some(item_id), error))?;
-            (Some(cipher), Some(name), Some(file_name), Some(size))
+            (Some(name), Some(file_name), Some(size))
         };
         let destination_shown = path.display().to_string();
         let mut draft = VaultDraft::new(
@@ -960,12 +1444,33 @@ impl VaultFacade for ProdVaultFacade {
             draft.attachment =
                 Some(VaultAttachmentDraft { name: file_name.clone(), size, replaces: None });
         }
-        let approved = self.gate(caller, draft.clone(), VaultTool::AttachmentGet, None).await?;
+        let summary = |name: Option<&str>, _origins: &[String], _draft: &mut VaultDraft| match name
+        {
+            Some(name) => {
+                format!("download attachment {attachment_id} from '{name}' to {destination_shown}")
+            }
+            None => format!(
+                "download attachment {attachment_id} from item {item_id} to {destination_shown}"
+            ),
+        };
+        let approved = self
+            .gate(
+                caller,
+                draft.clone(),
+                VaultTool::AttachmentGet,
+                None,
+                Refill::Item { id: item_id, summary: &summary },
+            )
+            .await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
-            let cipher = match cipher {
-                Some(cipher) => cipher,
-                None => approved.session.get_cipher(item_id).await?,
+            // **The item as it stands after the gate**, never the copy read
+            // before the card parked: an item moved to another organization
+            // while the card waited must not be downloaded against a stale
+            // key.
+            let cipher = match approved.session.get_cipher(item_id).await {
+                Ok(cipher) => cipher,
+                Err(error) => return approved.fail(VaultToolError::Vault(error)),
             };
             let meta = approved.session.get_attachment_meta(item_id, attachment_id).await?;
             let url = meta.url.clone().ok_or_else(|| {
@@ -974,29 +1479,49 @@ impl VaultFacade for ProdVaultFacade {
             let wrapped = meta.key.clone().ok_or_else(|| {
                 VaultToolError::Message("the vault did not return the attachment key".to_owned())
             })?;
-            let blob = approved.session.download_attachment(&url, MAX_ATTACHMENT_BYTES).await?;
-            let plain = approved.keys.open_attachment(&cipher, &wrapped, &blob)?;
-            let size = plain.len();
-            let sha256 = crate::vault::crypto::sha256_hex(&plain);
+            // **The key is unwrapped, never the blob decrypted whole**: the
+            // ciphertext streams through the decryptor into a temp file in
+            // the destination directory, the MAC is verified at the end, and
+            // only then is the file renamed into place.
+            let key = approved.keys.open_attachment_key(&cipher, &wrapped)?;
+            let key_bytes = key.to_encoded().to_vec();
+            let stream =
+                approved.session.download_attachment_stream(&url, MAX_ATTACHMENT_BYTES).await?;
             // The parent can be swapped at any point up to the write - the
             // gate wait, the metadata read, the download - so the path is
             // resolved and containment-checked inside the blocking closure
-            // that does the write, never before it.
+            // that creates the temp file, never before it. The directory
+            // descriptor that check covered is then held to the commit, so
+            // the plaintext's own write and rename are pinned to that
+            // directory. **The cleanup is not**: the temp's guard unlinks by
+            // pathname, so a same-uid process that swaps the parent
+            // mid-download can strand an unauthenticated temp in the moved
+            // directory rather than have it unlinked.
             let write_host = Arc::clone(&host);
             let write_caller = caller.clone();
             let expected = path.clone();
             let destination = destination.to_owned();
-            tokio::task::spawn_blocking(move || {
+            let temp = tokio::task::spawn_blocking(move || {
                 let write_path = recheck_destination(
                     write_host.as_ref(),
                     &write_caller,
                     &destination,
                     &expected,
                 )?;
-                write_private(&write_path, &plain)
+                create_private_temp(&write_path)
             })
             .await
             .map_err(|error| VaultToolError::Io(format!("the attachment write: {error}")))??;
+            let PrivateTemp { path: temp_path, file, dir, name: temp_name, final_name } = temp;
+            // **Every path out of here unlinks the temp**: an error, a failed
+            // rename, or a future the caller dropped mid-download.
+            let guard = TempAttachment::new(temp_path);
+            let file = tokio::fs::File::from_std(file);
+            let (size, sha256) = write_attachment_stream(stream, file, &key_bytes).await?;
+            // **The commit goes through the verified directory descriptor**,
+            // so a parent swapped during the download cannot redirect it.
+            commit_private_temp(&dir, &temp_name, &final_name)?;
+            guard.disarm();
             Ok(json!({
                 "path": path.display().to_string(),
                 "size": size,
@@ -1045,9 +1570,9 @@ impl VaultFacade for ProdVaultFacade {
         } else {
             None
         };
-        let (approved, cipher, _draft) = self
-            .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, draft| {
-                let replaced = replacement_label(replace_attachment_id, replaced_name);
+        let (approved, _draft) = self
+            .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, _origins, draft| {
+                let replaced = replacement_label(replace_attachment_id, replaced_name.clone());
                 draft.attachment = Some(VaultAttachmentDraft {
                     name: file_name.clone(),
                     size,
@@ -1066,6 +1591,12 @@ impl VaultFacade for ProdVaultFacade {
             .await?;
         Self::guard_reload(&approved, &session)?;
         self.ensure_keys_current(&approved, Some(item_id)).await?;
+        // **The item as it stands after the gate**, never the copy read
+        // before the card parked.
+        let cipher = match approved.session.get_cipher(item_id).await {
+            Ok(cipher) => cipher,
+            Err(error) => return approved.fail(VaultToolError::Vault(error)),
+        };
         let result = async {
             let (wrapped, encrypted_name, blob) =
                 approved.keys.prepare_attachment(&cipher, &file_name, &data)?;
@@ -1113,7 +1644,8 @@ impl VaultFacade for ProdVaultFacade {
 
     async fn folder_list(&self, caller: &SessionSlot) -> Result<Value, VaultToolError> {
         let draft = VaultDraft::new(VaultTool::FolderList, "list folders");
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderList, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderList, None, Refill::None).await?;
         self.ensure_keys_current(&approved, None).await?;
         let result = async {
             let folders = approved.session.list_folders().await?;
@@ -1141,7 +1673,8 @@ impl VaultFacade for ProdVaultFacade {
     ) -> Result<Value, VaultToolError> {
         let mut draft = VaultDraft::new(VaultTool::FolderCreate, format!("create folder '{name}'"));
         draft.item_name = Some(name.to_owned());
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderCreate, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderCreate, None, Refill::None).await?;
         self.ensure_keys_current(&approved, None).await?;
         let result = async {
             let encrypted = approved.keys.encrypt_user_str(name)?;
@@ -1164,7 +1697,8 @@ impl VaultFacade for ProdVaultFacade {
         let mut draft =
             VaultDraft::new(VaultTool::FolderUpdate, format!("rename a folder to '{name}'"));
         draft.item_id = Some(id.to_owned());
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderUpdate, None).await?;
+        let approved =
+            self.gate(caller, draft.clone(), VaultTool::FolderUpdate, None, Refill::None).await?;
         self.ensure_keys_current(&approved, Some(id)).await?;
         let result = async {
             let encrypted = approved.keys.encrypt_user_str(name)?;
@@ -1202,7 +1736,9 @@ impl VaultFacade for ProdVaultFacade {
         );
         draft.item_id = Some(id.to_owned());
         draft.item_name = name;
-        let approved = self.gate(caller, draft.clone(), VaultTool::FolderDelete, None).await?;
+        let approved = self
+            .gate(caller, draft.clone(), VaultTool::FolderDelete, None, Refill::Folder { id })
+            .await?;
         Self::guard_reload(&approved, &session)?;
         let result = async {
             approved.session.delete_folder(id).await?;
@@ -1356,6 +1892,38 @@ impl ProdVaultFacade {
         Ok((!name.is_empty()).then_some(name))
     }
 
+    /// The item's name as it stands after the gate, for a result's label.
+    ///
+    /// **The label is best-effort; the operation is the truth.** An item
+    /// deleted while the card waited fails at the operation itself, so a
+    /// failure here is a transient read or an item this session cannot
+    /// decrypt, never a reason to report a successful trash or restore as a
+    /// failure. The caller answers the card's name then, and keeps it out of
+    /// the audit: an unconfirmed name is not recorded as a confirmed one.
+    async fn current_name(&self, approved: &Approved, id: &str) -> Option<String> {
+        let cipher = match approved.session.get_cipher(id).await {
+            Ok(cipher) => cipher,
+            Err(error) => {
+                tracing::debug!(
+                    event_name = "vault_item_name_stale",
+                    id,
+                    reason = reason_class(&error),
+                    "the item's name could not be re-read after the gate; the card's name is answered"
+                );
+                return None;
+            }
+        };
+        if let Ok(name) = decrypt_name(&approved.keys, &cipher) {
+            return Some(name);
+        }
+        tracing::debug!(
+            event_name = "vault_item_name_unreadable",
+            id,
+            "the item's name could not be read after the gate; the card's name is answered"
+        );
+        None
+    }
+
     fn item_metadata(
         &self,
         approved: &Approved,
@@ -1395,7 +1963,114 @@ impl ProdVaultFacade {
                 metadata["card_brand"] = json!(brand);
             }
         }
+        // **The TOTP block is non-secret**: presence, and the parameters an
+        // otpauth URI states. The seed itself never rides the metadata.
+        let mut totp = json!({ "present": false });
+        if let Some(enc) = cipher.pointer("/login/totp").and_then(Value::as_str) {
+            match keys.decrypt_item_str(cipher, enc) {
+                Ok(seed) if !seed.is_empty() => {
+                    let mut block = json!({ "present": true });
+                    if let Some(facts) = crate::vault::crypto::totp_facts(&seed) {
+                        if let Some(issuer) = facts.issuer {
+                            block["issuer"] = json!(issuer);
+                        }
+                        if let Some(account) = facts.account {
+                            block["account"] = json!(account);
+                        }
+                        block["digits"] = json!(facts.digits);
+                        block["period"] = json!(facts.period);
+                        block["algorithm"] = json!(facts.algorithm);
+                    }
+                    totp = block;
+                }
+                // An empty seed stores no second factor.
+                Ok(_) => {}
+                // **A seed this session cannot read is not "no second
+                // factor"**: a false absence would tell a caller the item has
+                // no TOTP when it has one it could not open. The rest of the
+                // metadata read the item with the same key, so a failure here
+                // is the field's own, not a stale-key lock.
+                Err(_) => {
+                    totp = json!({ "present": true, "unreadable": true });
+                }
+            }
+        }
+        metadata["totp"] = totp;
+        if let Some(factor) = self.factor_field(session, caller, item, keys, cipher)? {
+            metadata["factor"] = json!(factor);
+        }
+        // **The custom-field names, never their values**: a caller can see
+        // what an item carries without a reveal.
+        let mut names = Vec::new();
+        if let Some(fields) = cipher.get("fields").and_then(Value::as_array) {
+            for field in fields {
+                if let Some(enc) = field.get("name").and_then(Value::as_str) {
+                    let name = self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )?;
+                    if !name.is_empty() {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        metadata["custom_fields"] = json!(names);
         Ok(metadata)
+    }
+
+    /// **The site's real second factor**, by the documented custom-field
+    /// convention: a field named `2fa` whose value is one of the known
+    /// factors. An unknown value reports nothing rather than guessing.
+    fn factor_field(
+        &self,
+        session: &VaultSession,
+        caller: &SessionSlot,
+        item: Option<&str>,
+        keys: &Unlocked,
+        cipher: &Value,
+    ) -> Result<Option<String>, VaultToolError> {
+        let Some(fields) = cipher.get("fields").and_then(Value::as_array) else {
+            return Ok(None);
+        };
+        for field in fields {
+            let name = field
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|enc| {
+                    self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )
+                })
+                .transpose()?;
+            if name.as_deref() != Some("2fa") {
+                continue;
+            }
+            let value = field
+                .get("value")
+                .and_then(Value::as_str)
+                .map(|enc| {
+                    self.fallback_or_lock(
+                        session,
+                        caller,
+                        item,
+                        keys.decrypt_item_str(cipher, enc).map_err(VaultToolError::Vault),
+                        String::new(),
+                    )
+                })
+                .transpose()?;
+            let factor = value.unwrap_or_default().trim().to_lowercase();
+            return Ok(matches!(factor.as_str(), "totp" | "sms" | "passkey" | "push" | "recovery")
+                .then_some(factor));
+        }
+        Ok(None)
     }
 
     fn attachment_rows(
@@ -1470,18 +2145,201 @@ fn attachment_named(
 
 fn validate_reveal(reveal: Option<&str>) -> Result<(), VaultToolError> {
     let Some(reveal) = reveal else { return Ok(()) };
+    if let Some(name) = reveal.strip_prefix("custom:") {
+        if name.trim().is_empty() {
+            return Err(VaultToolError::Message(
+                "the custom field has no name; pass custom:<name>".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
     let accepted = matches!(
         reveal,
-        "password" | "notes" | "card.cardholder" | "card.number" | "card.expiry" | "card.code"
-    ) || reveal.starts_with("custom:");
+        "password"
+            | "notes"
+            | "totp"
+            | "card.cardholder"
+            | "card.number"
+            | "card.expiry"
+            | "card.code"
+    );
     if accepted {
         Ok(())
     } else {
         Err(VaultToolError::Message(format!(
-            "unknown reveal '{reveal}'; use password, notes, custom:<name>, card.cardholder, \
-             card.number, card.expiry or card.code"
+            "unknown reveal '{reveal}'; use password, notes, totp, custom:<name>, \
+             card.cardholder, card.number, card.expiry or card.code"
         )))
     }
+}
+
+/// One field a reveal writes: the field it answers as, the plain name it
+/// lands under, its bytes, and the TOTP window when it is the computed code.
+struct RevealFile {
+    field: String,
+    name: String,
+    bytes: Vec<u8>,
+    totp: Option<(u64, u64)>,
+}
+
+/// Every field of one reveal, computed before the directory is touched so a
+/// field that cannot be read fails the call with nothing written.
+fn reveal_files(
+    keys: &Unlocked,
+    cipher: &Value,
+    fields: &[String],
+) -> Result<Vec<RevealFile>, VaultToolError> {
+    let mut taken = Vec::new();
+    let mut files = Vec::with_capacity(fields.len());
+    for field in fields {
+        let name = reveal_file_name(field, &mut taken);
+        if field == "totp" {
+            let enc = cipher.pointer("/login/totp").and_then(Value::as_str).ok_or_else(|| {
+                VaultToolError::Message(
+                    "the item has no TOTP seed, so it cannot produce a code".to_owned(),
+                )
+            })?;
+            let seed = keys.decrypt_item_str(cipher, enc)?;
+            let totp = crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?;
+            files.push(RevealFile {
+                field: field.clone(),
+                name,
+                bytes: totp.code.clone().into_bytes(),
+                totp: Some((totp.period, totp.remaining)),
+            });
+            continue;
+        }
+        let bytes = match reveal_value(keys, cipher, field)? {
+            Value::String(text) => text.into_bytes(),
+            // A structured value (the card expiry pair) lands as its JSON
+            // text: a file cannot carry a nested shape any better.
+            other => other.to_string().into_bytes(),
+        };
+        files.push(RevealFile { field: field.clone(), name, bytes, totp: None });
+    }
+    Ok(files)
+}
+
+/// The tab's origin as a normalised string, refusing a value that is not a
+/// URL.
+async fn tab_origin(host: &dyn VaultHost, caller: &SessionSlot) -> Result<String, VaultToolError> {
+    let reported = host.browser_origin(caller).await.map_err(VaultToolError::Message)?;
+    url_origin(&reported).ok_or_else(|| {
+        VaultToolError::Message(format!("the tab's origin '{reported}' is not a URL"))
+    })
+}
+
+/// A URL's origin: scheme, host and port. A value that does not parse has no
+/// origin to compare.
+fn url_origin(value: &str) -> Option<String> {
+    let parsed = url::Url::parse(value.trim()).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    })
+}
+
+/// The origin of the item's first URI, or `None` when it names none.
+fn item_uri_origins(keys: &Unlocked, cipher: &Value) -> Result<Vec<String>, VaultToolError> {
+    let mut uris = Vec::new();
+    if let Some(list) = cipher.pointer("/login/uris").and_then(Value::as_array) {
+        for entry in list {
+            if let Some(enc) = entry.get("uri").and_then(Value::as_str) {
+                let uri = keys.decrypt_item_str(cipher, enc)?;
+                if !uri.is_empty() {
+                    uris.push(uri);
+                }
+            }
+        }
+    }
+    if uris.is_empty()
+        && let Some(enc) = cipher.pointer("/login/uri").and_then(Value::as_str)
+    {
+        let uri = keys.decrypt_item_str(cipher, enc)?;
+        if !uri.is_empty() {
+            uris.push(uri);
+        }
+    }
+    // A login usually carries one URI, but the API allows several and any of
+    // them is a legitimate tab to fill.
+    let mut origins: Vec<String> = Vec::new();
+    for uri in &uris {
+        if let Some(origin) = url_origin(uri)
+            && !origins.contains(&origin)
+        {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
+}
+
+/// How a card or a refusal names the item's side of the origin comparison.
+fn uris_phrase(origins: &[String]) -> String {
+    match origins {
+        [] => "the item has no URI".to_owned(),
+        [one] => format!("the item's URI is {one}"),
+        many => format!("the item's URIs are {}", many.join(", ")),
+    }
+}
+
+/// What a fill card draws: the field, the item and the origins the check
+/// compares.
+fn fill_summary(
+    field: &str,
+    name: Option<&str>,
+    item_id: &str,
+    tab_origin: &str,
+    item_origins: &[String],
+) -> String {
+    let item = match name {
+        Some(name) => format!("'{name}'"),
+        None => format!("item {item_id}"),
+    };
+    match item_origins {
+        [] => format!("type {field} for {item} into {tab_origin}"),
+        origins => {
+            format!("type {field} for {item} into {tab_origin} ({})", uris_phrase(origins))
+        }
+    }
+}
+
+/// The value a fill types: a revealed field's text, or the computed TOTP
+/// code. It crosses no tool result and no model context; it does reach the
+/// browser host and its driver, which type it into the page.
+fn fill_value(keys: &Unlocked, cipher: &Value, field: &str) -> Result<String, VaultToolError> {
+    if field == "totp" {
+        let enc = cipher.pointer("/login/totp").and_then(Value::as_str).ok_or_else(|| {
+            VaultToolError::Message(
+                "the item has no TOTP seed, so it cannot produce a code".to_owned(),
+            )
+        })?;
+        let seed = keys.decrypt_item_str(cipher, enc)?;
+        return Ok(crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?.code);
+    }
+    match reveal_value(keys, cipher, field)? {
+        Value::String(text) => Ok(text),
+        other => Ok(other.to_string()),
+    }
+}
+
+/// The plain name one reveal field lands under: its own characters where
+/// they are safe, a dash elsewhere, and a suffix when two fields collide.
+fn reveal_file_name(field: &str, taken: &mut Vec<String>) -> String {
+    let base: String = field
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let base = base.trim_matches('-').to_owned();
+    let base = if base.is_empty() { "value".to_owned() } else { base };
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while taken.contains(&name) {
+        name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    taken.push(name.clone());
+    name
 }
 
 fn reveal_value(keys: &Unlocked, cipher: &Value, reveal: &str) -> Result<Value, VaultToolError> {
@@ -1539,33 +2397,148 @@ fn card_field(keys: &Unlocked, cipher: &Value, field: &str) -> Result<Value, Vau
     Ok(json!(keys.decrypt_item_str(cipher, enc)?))
 }
 
+/// **The card lists the fields the create actually sets**, named and never
+/// drawn as values. A field the item's type cannot carry was refused before
+/// the card parked, so every name here applies.
 fn masked_create_diff(input: &CreateInput, kind: &str) -> String {
-    match kind {
-        "card" => "new card: number, expiry and CVV are set and never drawn".to_owned(),
-        "note" => "secure note".to_owned(),
-        _ => {
-            let mut fields = vec!["name"];
-            if input.username.is_some() {
-                fields.push("username");
-            }
-            if input.password.is_some() {
-                fields.push("password");
-            }
-            if input.uri.is_some() {
-                fields.push("uri");
-            }
-            if input.totp.is_some() {
-                fields.push("totp");
-            }
-            if input.notes.is_some() {
-                fields.push("notes");
-            }
-            if input.custom_fields.is_some() {
-                fields.push("custom fields");
-            }
-            format!("new login: {}", fields.join(", "))
+    let mut fields = vec!["name"];
+    for (label, set) in [
+        ("username", input.username.is_some()),
+        ("password", input.password.is_some()),
+        ("uri", input.uri.is_some()),
+        ("totp", input.totp.is_some()),
+        ("notes", input.notes.is_some()),
+        ("cardholder", input.cardholder_name.is_some()),
+        ("brand", input.brand.is_some()),
+        ("card number", input.number.is_some()),
+        ("expiry", input.exp_month.is_some() || input.exp_year.is_some()),
+        ("CVV", input.code.is_some()),
+        ("custom fields", input.custom_fields.as_ref().is_some_and(|fields| !fields.is_empty())),
+        ("folder", input.folder_id.is_some()),
+    ] {
+        if set {
+            fields.push(label);
         }
     }
+    format!("new {kind}: {}", fields.join(", "))
+}
+
+/// Refuse the fields an item's type cannot carry, naming each mismatch: a
+/// create that silently dropped one would store an item the caller did not
+/// describe.
+fn check_create_fields(input: &CreateInput, kind: &str) -> Result<(), VaultToolError> {
+    let login_only = [
+        ("username", input.username.is_some()),
+        ("password", input.password.is_some()),
+        ("uri", input.uri.is_some()),
+        ("totp", input.totp.is_some()),
+    ];
+    let card_only = [
+        ("cardholder_name", input.cardholder_name.is_some()),
+        ("number", input.number.is_some()),
+        ("exp_month", input.exp_month.is_some()),
+        ("exp_year", input.exp_year.is_some()),
+        ("code", input.code.is_some()),
+        ("brand", input.brand.is_some()),
+    ];
+    let mut misplaced: Vec<&str> = Vec::new();
+    match kind {
+        "note" => {
+            for (field, set) in login_only.iter().chain(card_only.iter()) {
+                if *set {
+                    misplaced.push(field);
+                }
+            }
+        }
+        "card" => {
+            for (field, set) in login_only {
+                if set {
+                    misplaced.push(field);
+                }
+            }
+        }
+        _ => {
+            for (field, set) in card_only {
+                if set {
+                    misplaced.push(field);
+                }
+            }
+        }
+    }
+    if misplaced.is_empty() {
+        return Ok(());
+    }
+    let type_name = match kind {
+        "note" => "a note",
+        "card" => "a card",
+        _ => "a login",
+    };
+    Err(VaultToolError::Message(format!(
+        "{type_name} takes no {}; pass the field only where it applies",
+        misplaced.join(", ")
+    )))
+}
+
+/// **The create's item-type rule, on the item as it stands after the gate.**
+/// A login takes no card fields, a card no login fields, and a note neither;
+/// a file route and an inline value are the same field here, because both
+/// arrive in the patch by the time it is applied.
+fn check_patch_fields(cipher: &Value, patch: &PatchInput) -> Result<(), VaultToolError> {
+    let kind = match cipher.get("type").and_then(Value::as_u64) {
+        Some(1) => "login",
+        Some(2) => "note",
+        Some(3) => "card",
+        // **A TOTP seed is a login's field whatever the item's type.** The
+        // rule this check replaced refused it on every non-login item, and a
+        // type this check has no arm for (4, 5, or absent) is not a login.
+        // The other fields are not checked here at all: apply_patch writes
+        // them onto whatever type the item carries, and that gap is its own
+        // row, not a refusal this comment may claim.
+        _ => {
+            if patch.totp.is_some() {
+                return Err(VaultToolError::Message(
+                    "a TOTP seed applies to a login item".to_owned(),
+                ));
+            }
+            return Ok(());
+        }
+    };
+    let login_only = [
+        ("username", patch.username.is_some()),
+        ("password", patch.password.is_some()),
+        ("uri", patch.uri.is_some()),
+        ("totp", patch.totp.is_some()),
+    ];
+    let card_only = [
+        ("cardholder_name", patch.cardholder_name.is_some()),
+        ("number", patch.number.is_some()),
+        ("exp_month", patch.exp_month.is_some()),
+        ("exp_year", patch.exp_year.is_some()),
+        ("code", patch.code.is_some()),
+        ("brand", patch.brand.is_some()),
+    ];
+    let misplaced: Vec<&str> = match kind {
+        "note" => login_only
+            .iter()
+            .chain(card_only.iter())
+            .filter(|(_, set)| *set)
+            .map(|(field, _)| *field)
+            .collect(),
+        "card" => login_only.iter().filter(|(_, set)| *set).map(|(field, _)| *field).collect(),
+        _ => card_only.iter().filter(|(_, set)| *set).map(|(field, _)| *field).collect(),
+    };
+    if misplaced.is_empty() {
+        return Ok(());
+    }
+    let type_name = match kind {
+        "note" => "a note",
+        "card" => "a card",
+        _ => "a login",
+    };
+    Err(VaultToolError::Message(format!(
+        "{type_name} takes no {}; pass the field only where it applies",
+        misplaced.join(", ")
+    )))
 }
 
 fn patch_fields(patch: &PatchInput) -> Vec<&'static str> {
@@ -1754,10 +2727,8 @@ fn apply_patch(
     if !carried {
         cipher["encryptedFor"] = json!(user_id);
     }
+    check_patch_fields(&cipher, patch)?;
     if let Some(totp) = &patch.totp {
-        if cipher.get("type").and_then(Value::as_u64) != Some(1) {
-            return Err(VaultToolError::Message("a TOTP seed applies to a login item".to_owned()));
-        }
         check_totp_seed(totp)?;
     }
     if let Some(name) = &patch.name {
@@ -1784,9 +2755,7 @@ fn apply_patch(
             cipher["login"]["password"] = json!(keys.encrypt_item_str(&cipher, password)?);
         }
         if let Some(uri) = &patch.uri {
-            let encrypted = keys.encrypt_item_str(&cipher, uri)?;
-            cipher["login"]["uri"] = json!(encrypted);
-            cipher["login"]["uris"] = json!([{ "uri": encrypted, "match": Value::Null }]);
+            patch_uri(keys, &mut cipher, uri)?;
         }
         if let Some(totp) = &patch.totp {
             cipher["login"]["totp"] = json!(keys.encrypt_item_str(&cipher, totp)?);
@@ -1811,9 +2780,102 @@ fn apply_patch(
         }
     }
     if let Some(fields) = &patch.custom_fields {
-        cipher["fields"] = custom_fields(keys, &cipher, fields)?;
+        merge_custom_fields(keys, &mut cipher, fields)?;
     }
     Ok(cipher)
+}
+
+/// **A fail-closed refusal is not a stale-key signal.** An entry this session
+/// cannot read refuses the change with a plain sentence: propagating the
+/// crypto error would drop the keys and lock the shared session, which the
+/// TOTP metadata read already refuses to do for its own field.
+fn unreadable_entry(what: &str) -> VaultToolError {
+    VaultToolError::Message(format!("{what} could not be read, so the change was refused"))
+}
+
+/// Set a login's primary URI and keep its other URIs: the entry that held
+/// the previous primary is replaced, and an entry that held another is
+/// untouched. A copy with no matching entry gains the new one at the front.
+fn patch_uri(keys: &Unlocked, cipher: &mut Value, uri: &str) -> Result<(), VaultToolError> {
+    let previous = cipher
+        .pointer("/login/uri")
+        .and_then(Value::as_str)
+        .map(|enc| keys.decrypt_item_str(cipher, enc))
+        .transpose()
+        .map_err(|_| unreadable_entry("the item's current URI"))?;
+    let encrypted = keys.encrypt_item_str(cipher, uri)?;
+    cipher["login"]["uri"] = json!(encrypted);
+    let mut uris: Vec<Value> =
+        cipher.pointer("/login/uris").and_then(Value::as_array).cloned().unwrap_or_default();
+    // **A URI this session cannot read fails the patch**: treating it as no
+    // match would append a duplicate and answer `updated: true`.
+    let mut matched = None;
+    if let Some(previous) = &previous {
+        for entry in &mut uris {
+            let Some(enc) = entry.get("uri").and_then(Value::as_str) else { continue };
+            let value = keys
+                .decrypt_item_str(cipher, enc)
+                .map_err(|_| unreadable_entry("a URI on the item"))?;
+            if &value == previous {
+                matched = Some(entry);
+                break;
+            }
+        }
+    }
+    match matched {
+        Some(entry) => entry["uri"] = json!(encrypted),
+        None => uris.insert(0, json!({ "uri": encrypted, "match": Value::Null })),
+    }
+    cipher["login"]["uris"] = Value::Array(uris);
+    Ok(())
+}
+
+/// Merge a custom-field patch by the field's decrypted name: a named field
+/// keeps its place and takes the new value (and the type, when the patch
+/// names one); an unnamed field is appended; every field the patch does not
+/// name survives.
+fn merge_custom_fields(
+    keys: &Unlocked,
+    cipher: &mut Value,
+    patch: &[CustomFieldInput],
+) -> Result<(), VaultToolError> {
+    let mut rows: Vec<Value> =
+        cipher.get("fields").and_then(Value::as_array).cloned().unwrap_or_default();
+    for field in patch {
+        // **A field name this session cannot read fails the patch**: treating
+        // it as no match would append a duplicate and answer `updated: true`.
+        let mut index = None;
+        for (at, row) in rows.iter().enumerate() {
+            let Some(enc) = row.get("name").and_then(Value::as_str) else { continue };
+            let name = keys
+                .decrypt_item_str(cipher, enc)
+                .map_err(|_| unreadable_entry("a custom field's name"))?;
+            if name == field.name {
+                index = Some(at);
+                break;
+            }
+        }
+        let kind = field.kind.as_deref().map(|kind| match kind {
+            "hidden" => 1,
+            "boolean" => 2,
+            _ => 0,
+        });
+        match index {
+            Some(index) => {
+                rows[index]["value"] = json!(keys.encrypt_item_str(cipher, &field.value)?);
+                if let Some(kind) = kind {
+                    rows[index]["type"] = json!(kind);
+                }
+            }
+            None => rows.push(json!({
+                "name": keys.encrypt_item_str(cipher, &field.name)?,
+                "value": keys.encrypt_item_str(cipher, &field.value)?,
+                "type": kind.unwrap_or(0),
+            })),
+        }
+    }
+    cipher["fields"] = Value::Array(rows);
+    Ok(())
 }
 
 fn resolve_destination(
@@ -1874,11 +2936,70 @@ async fn resolve_credential_file(
     }
 }
 
+/// Resolve custom fields whose values arrive from their own files. A value
+/// comes from the file through the same reader and the same size cap the
+/// other credentials use; the field's name and type are not secrets.
+async fn resolve_custom_field_files(
+    host: &dyn VaultHost,
+    caller: &SessionSlot,
+    inline: Option<&Vec<CustomFieldInput>>,
+    files: Option<&Vec<CustomFieldFileInput>>,
+) -> Result<Option<Vec<CustomFieldInput>>, VaultToolError> {
+    match (inline, files) {
+        (Some(_), Some(_)) => Err(VaultToolError::Message(
+            "`custom_fields` and `custom_fields_files` are both set; pass one".to_owned(),
+        )),
+        (Some(fields), None) => Ok(Some(fields.clone())),
+        (None, Some(files)) => {
+            let mut resolved = Vec::with_capacity(files.len());
+            for field in files {
+                let what = format!("custom field '{}' file", field.name);
+                let path = resolve_source(host, caller, &field.path, &what)?;
+                let read = tokio::task::spawn_blocking(move || read_credential(&path, &what))
+                    .await
+                    .map_err(|error| {
+                        VaultToolError::Io(format!("the {} read: {error}", field.name))
+                    })?;
+                resolved.push(CustomFieldInput {
+                    name: field.name.clone(),
+                    value: read?,
+                    kind: field.kind.clone(),
+                });
+            }
+            Ok(Some(resolved))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// Mint a password in process when the call asks for one. **The value never
+/// exists in the caller's context**: it is stored, and the result does not
+/// answer it. A generated password and a password source are two answers to
+/// one question, refused together.
+fn apply_generate(password: &mut Option<String>, generate: bool) -> Result<(), VaultToolError> {
+    if !generate {
+        return Ok(());
+    }
+    if password.is_some() {
+        return Err(VaultToolError::Message(
+            "`generate` and a password source are both set; pass one".to_owned(),
+        ));
+    }
+    *password = Some(bitwarden_crypto::generate_random_alphanumeric(24));
+    Ok(())
+}
+
 /// A credential file is a small regular file. The path is opened once, with
 /// `O_NOFOLLOW | O_NONBLOCK`, and the handle is what is checked and read, so
 /// a swap between a stat and a reopen cannot turn it into a blocking FIFO or
 /// a symlink out of the tree. The read stops one byte past the cap, so an
 /// oversized file is refused without being read whole.
+///
+/// **The answer is a plain `String` on purpose**: it becomes the request's
+/// resolved value and must live until the gate builds the body, so wrapping
+/// it would push `Zeroizing` through every write path for a copy that never
+/// outlives the call. The secret copies that exist only in flight - the
+/// attachment decrypt's chunks and its unpadded tail - are `Zeroizing`.
 fn read_credential(path: &Path, what: &str) -> Result<String, VaultToolError> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Read;
@@ -1912,10 +3033,11 @@ fn read_credential(path: &Path, what: &str) -> Result<String, VaultToolError> {
     if !metadata.file_type().is_file() {
         return Err(VaultToolError::Message(format!("the {what} is not a regular file")));
     }
-    let declared = metadata.len();
-    if declared > MAX_CREDENTIAL_BYTES {
+    // **The size is not echoed**: a credential's length is a hint about its
+    // content, and the cap is the only fact the caller needs.
+    if metadata.len() > MAX_CREDENTIAL_BYTES {
         return Err(VaultToolError::Message(format!(
-            "the {what} is {declared} bytes, over the {MAX_CREDENTIAL_BYTES} byte cap"
+            "the {what} is over the {MAX_CREDENTIAL_BYTES} byte cap"
         )));
     }
     let mut value = String::new();
@@ -2018,7 +3140,150 @@ fn read_attachment(path: &Path, cap: u64) -> Result<Vec<u8>, VaultToolError> {
     Ok(data)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultToolError> {
+/// A streamed decrypt's temp file, with the verified parent's descriptor kept
+/// for the commit: **the final rename goes through this fd**, so a parent
+/// swapped for a symlink during a long download cannot redirect the
+/// plaintext.
+struct PrivateTemp {
+    /// The temp's full path, for the cleanup guard and the error text.
+    path: PathBuf,
+    /// The writer's handle.
+    file: std::fs::File,
+    /// The verified parent directory the temp was created in.
+    dir: std::fs::File,
+    /// The temp's name within `dir`.
+    name: String,
+    /// The destination's name within `dir`.
+    final_name: String,
+}
+
+/// Create a private temp file beside `final_path` for a streamed decrypt.
+/// The parent's descriptor is verified the way the final write's is, so a
+/// swapped parent cannot redirect it; the name carries a fresh UUID so only
+/// this call can own the file.
+fn create_private_temp(final_path: &Path) -> Result<PrivateTemp, VaultToolError> {
+    use rustix::fs::{Mode, OFlags};
+
+    let parent = final_path
+        .parent()
+        .ok_or_else(|| VaultToolError::Message("the destination has no parent".to_owned()))?;
+    let name = final_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| VaultToolError::Message("the destination has no file name".to_owned()))?;
+    let expected = std::fs::canonicalize(parent)?;
+    let dir = rustix::fs::open(&expected, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(errno_io)?;
+    let dir = std::fs::File::from(dir);
+    verify_dir_path(&dir, &expected)?;
+    let temp_name = format!(".{name}.forge-{}.tmp", uuid::Uuid::new_v4().simple());
+    let file = rustix::fs::openat(
+        &dir,
+        temp_name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    )
+    .map_err(errno_io)?;
+    Ok(PrivateTemp {
+        path: expected.join(&temp_name),
+        file: std::fs::File::from(file),
+        dir,
+        name: temp_name,
+        final_name: name.to_owned(),
+    })
+}
+
+/// Move the verified temp to its destination **through the directory
+/// descriptor it was created on**. A pathname rename would re-resolve the
+/// parent, so a parent swapped for a symlink while the download ran could
+/// redirect the plaintext; the fd pins the directory the check covered.
+fn commit_private_temp(dir: &std::fs::File, from: &str, to: &str) -> Result<(), VaultToolError> {
+    rustix::fs::renameat(dir, from, dir, to).map_err(|error| {
+        VaultToolError::Io(format!(
+            "the attachment rename: {}",
+            std::io::Error::from_raw_os_error(error.raw_os_error())
+        ))
+    })
+}
+
+/// Removes an attachment's temp file unless the rename consumed it. **A
+/// dropped future unlinks nothing by itself**, and the plaintext in the temp
+/// is unauthenticated until the MAC verifies, so the file goes on every path
+/// out of the download.
+struct TempAttachment {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempAttachment {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    /// The rename landed: the temp is the destination now.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempAttachment {
+    fn drop(&mut self) {
+        if self.armed {
+            crate::vault::reveal::discard_plaintext(&self.path);
+        }
+    }
+}
+
+/// Stream one attachment's ciphertext through the decryptor into `file`,
+/// answering the plaintext's size and hash. Nothing is committed here: the
+/// caller renames on success and deletes the temp on failure.
+async fn write_attachment_stream<S>(
+    mut stream: S,
+    mut file: tokio::fs::File,
+    key: &[u8],
+) -> Result<(u64, String), VaultToolError>
+where
+    S: futures::Stream<Item = Result<Vec<u8>, VaultError>> + Unpin,
+{
+    use crate::vault::crypto::{ATTACHMENT_HEADER, AttachmentDecryptor};
+    use futures::StreamExt as _;
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut header = Vec::with_capacity(ATTACHMENT_HEADER);
+    let mut pending = None;
+    while header.len() < ATTACHMENT_HEADER {
+        let Some(chunk) = stream.next().await else {
+            return Err(VaultToolError::Message(
+                "the attachment ended before its header".to_owned(),
+            ));
+        };
+        let chunk = chunk?;
+        let take = (ATTACHMENT_HEADER - header.len()).min(chunk.len());
+        header.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            pending = Some(chunk[take..].to_vec());
+        }
+    }
+    let mut decryptor = AttachmentDecryptor::new(&header, key)?;
+    let mut size = 0u64;
+    if let Some(rest) = pending {
+        let plain = decryptor.push(&rest);
+        size += plain.len() as u64;
+        file.write_all(&plain).await?;
+    }
+    while let Some(chunk) = stream.next().await {
+        let plain = decryptor.push(&chunk?);
+        size += plain.len() as u64;
+        file.write_all(&plain).await?;
+    }
+    let (tail, sha256) = decryptor.finish()?;
+    size += tail.len() as u64;
+    file.write_all(&tail).await?;
+    file.flush().await?;
+    Ok((size, sha256))
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultToolError> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2123,7 +3388,9 @@ pub struct MockVaultFacade {
     calls: parking_lot::Mutex<Vec<String>>,
     failure: parking_lot::Mutex<Option<String>>,
     creates: parking_lot::Mutex<Vec<CreateInput>>,
-    update_files: parking_lot::Mutex<Vec<(Option<String>, Option<String>)>>,
+    update_files: parking_lot::Mutex<Vec<WriteFiles>>,
+    /// Every fill's `(item, field, target)`, so a dropped target fails a test.
+    fills: parking_lot::Mutex<Vec<(String, String, Option<String>)>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -2148,8 +3415,12 @@ impl MockVaultFacade {
         self.creates.lock().clone()
     }
 
-    pub fn update_files(&self) -> Vec<(Option<String>, Option<String>)> {
+    pub fn update_files(&self) -> Vec<WriteFiles> {
         self.update_files.lock().clone()
+    }
+
+    pub fn fills(&self) -> Vec<(String, String, Option<String>)> {
+        self.fills.lock().clone()
     }
 
     fn record(&self, tool: VaultTool) -> Result<Value, VaultToolError> {
@@ -2176,7 +3447,7 @@ impl VaultFacade for MockVaultFacade {
         &self,
         _caller: &SessionSlot,
         _id: &str,
-        _reveal: Option<&str>,
+        _fields: &[String],
     ) -> Result<Value, VaultToolError> {
         self.record(VaultTool::Get)
     }
@@ -2193,12 +3464,9 @@ impl VaultFacade for MockVaultFacade {
         _caller: &SessionSlot,
         _id: &str,
         _patch: &PatchInput,
-        password_file: Option<&str>,
-        notes_file: Option<&str>,
+        files: &WriteFiles,
     ) -> Result<Value, VaultToolError> {
-        self.update_files
-            .lock()
-            .push((password_file.map(str::to_owned), notes_file.map(str::to_owned)));
+        self.update_files.lock().push(files.clone());
         self.record(VaultTool::Update)
     }
     async fn trash(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
@@ -2207,8 +3475,15 @@ impl VaultFacade for MockVaultFacade {
     async fn restore(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
         self.record(VaultTool::Restore)
     }
-    async fn totp_code(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
-        self.record(VaultTool::TotpCode)
+    async fn fill(
+        &self,
+        _caller: &SessionSlot,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        self.fills.lock().push((item_id.to_owned(), field.to_owned(), target.map(str::to_owned)));
+        self.record(VaultTool::Fill)
     }
     async fn attachment_get(
         &self,
@@ -2264,15 +3539,23 @@ mod tests {
     use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultReleased};
     use parking_lot::RwLock;
 
+    /// One fill a test's tab recorded: the selector, the value typed, and the
+    /// origin the card approved.
+    type RecordedFill = (Option<String>, String, String);
+
     /// The host a facade test runs against: the live session handle, the
-    /// registry its calls park in, one working directory for every seat, and
-    /// the updates the family emitted.
+    /// registry its calls park in, one working directory for every seat, the
+    /// tab the fill bridge drives, and the updates the family emitted.
     struct TestHost {
         vault: Arc<RwLock<Option<Arc<VaultSession>>>>,
         asks: Arc<VaultAsks>,
         cwd: PathBuf,
+        /// The origin the tab reports, and the fills that reached it.
+        origin: Arc<parking_lot::Mutex<String>>,
+        fills: Arc<parking_lot::Mutex<Vec<RecordedFill>>>,
     }
 
+    #[async_trait::async_trait]
     impl VaultHost for TestHost {
         fn session(&self) -> Option<Arc<VaultSession>> {
             self.vault.read().clone()
@@ -2280,6 +3563,25 @@ mod tests {
 
         fn cwd(&self, _seat: &SessionSlot) -> Option<PathBuf> {
             Some(self.cwd.clone())
+        }
+
+        async fn browser_origin(&self, _seat: &SessionSlot) -> Result<String, String> {
+            Ok(self.origin.lock().clone())
+        }
+
+        async fn browser_fill(
+            &self,
+            _seat: &SessionSlot,
+            target: Option<&str>,
+            value: &str,
+            expected_origin: &str,
+        ) -> Result<(), String> {
+            self.fills.lock().push((
+                target.map(str::to_owned),
+                value.to_owned(),
+                expected_origin.to_owned(),
+            ));
+            Ok(())
         }
     }
 
@@ -2310,7 +3612,16 @@ mod tests {
             Arc::new(ChannelEmit(tx)),
             Arc::new(SilentSink),
         ));
-        (Arc::new(TestHost { vault, asks, cwd: dir.to_path_buf() }), rx)
+        (
+            Arc::new(TestHost {
+                vault,
+                asks,
+                cwd: dir.to_path_buf(),
+                origin: Arc::new(parking_lot::Mutex::new("https://bank.example".to_owned())),
+                fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            }),
+            rx,
+        )
     }
 
     fn facade_for(host: &Arc<TestHost>) -> Arc<ProdVaultFacade> {
@@ -2545,7 +3856,7 @@ mod tests {
                 .expect("the locked call parks a card")
                 .expect("the update stream stays open");
             if let VaultUpdate::AskPending { draft, .. } = update {
-                return draft;
+                return *draft;
             }
         }
     }
@@ -2628,7 +3939,7 @@ mod tests {
             let f = Arc::clone(&facade);
             let c = caller.clone();
             held(&workspace, &caller, &mut rx, VaultTool::Get, async move {
-                f.get(&c, "item-1", Some("password")).await
+                f.get(&c, "item-1", &["password".to_owned()]).await
             })
             .await;
         }
@@ -2646,22 +3957,17 @@ mod tests {
             let c = caller.clone();
             let patch = PatchInput { password: Some("x".to_owned()), ..Default::default() };
             held(&workspace, &caller, &mut rx, VaultTool::Update, async move {
-                f.update(&c, "item-1", &patch, None, None).await
+                f.update(&c, "item-1", &patch, &WriteFiles::default()).await
             })
             .await;
         }
-        for (tool, id) in [
-            (VaultTool::Trash, "item-1"),
-            (VaultTool::Restore, "item-1"),
-            (VaultTool::TotpCode, "item-1"),
-        ] {
+        for (tool, id) in [(VaultTool::Trash, "item-1"), (VaultTool::Restore, "item-1")] {
             let f = Arc::clone(&facade);
             let c = caller.clone();
             held(&workspace, &caller, &mut rx, tool, async move {
                 match tool {
                     VaultTool::Trash => f.trash(&c, id).await,
-                    VaultTool::Restore => f.restore(&c, id).await,
-                    _ => f.totp_code(&c, id).await,
+                    _ => f.restore(&c, id).await,
                 }
             })
             .await;
@@ -2717,11 +4023,51 @@ mod tests {
 
         let audit = std::fs::read_to_string(dir.path().join("vault").join("audit-store.jsonl"))
             .expect("every decline wrote an audit line");
-        assert_eq!(audit.lines().count(), 13, "one line per decision");
+        assert_eq!(audit.lines().count(), 12, "one line per decision");
         assert!(
             audit.contains("\"field\":\"password\""),
             "the get's reveal field reaches the audit through the gate",
         );
+    }
+
+    /// **An audit outcome names the failure's class, never its body.** A
+    /// server's words can carry a signed URL or a secret.
+    #[test]
+    fn an_audit_outcome_names_the_class_not_the_body() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (host, _rx) = test_host(dir.path());
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("a session"));
+        let approved = Approved {
+            asks: Arc::clone(&host.asks),
+            session,
+            keys: Arc::new(Unlocked {
+                user_key: crate::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            }),
+            caller: SessionSlot::lead("Default", "forge"),
+            tool: VaultTool::Get,
+            item_id: None,
+            item_name: None,
+            field: None,
+        };
+
+        let _ = approved.done::<()>(Err(VaultToolError::Vault(VaultError::Api {
+            status: 500,
+            body: "the body with a signed token".to_owned(),
+        })));
+
+        let audit = audit_text(&dir);
+        assert!(audit.contains("\"result\":\"failed: api\""), "{audit}");
+        assert!(!audit.contains("the body with a signed token"), "{audit}");
     }
 
     /// The line an approval leaves records the operation's own outcome, not
@@ -2780,7 +4126,7 @@ mod tests {
     async fn a_locked_get_parks_the_unlock_card_before_any_token_call() {
         let (workspace, facade, caller, mut rx) = locked_workspace();
         let asked = caller.clone();
-        let task = tokio::spawn(async move { facade.get(&asked, "item-1", None).await });
+        let task = tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await });
 
         let draft = parked_draft(&mut rx).await;
         assert!(draft.needs_unlock, "the card asks for the master password");
@@ -2791,6 +4137,728 @@ mod tests {
         assert!(
             matches!(task.await.expect("the call finishes"), Err(VaultToolError::Rejected)),
             "a decline runs nothing"
+        );
+    }
+
+    /// **A read answers with paths, never values.** One card covers several
+    /// fields of one item; every value lands in its own 0600 file inside the
+    /// private temp root, the card names that destination, and neither the
+    /// result nor the audit carries the secret. The TOTP field is the
+    /// computed code, never the seed.
+    #[tokio::test]
+    async fn a_reveal_answers_paths_and_never_a_value() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "notes": unlocked.encrypt_item_str(&base, "the safe word is swordfish").expect("notes"),
+            "login": {
+                "password": unlocked.encrypt_item_str(&base, "hunter2").expect("password"),
+                "totp": unlocked.encrypt_item_str(&base, "JBSWY3DPEHPK3PXP").expect("seed"),
+            },
+        });
+        // The pre-gate read names the card; the read after the gate is what
+        // the values come from.
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let task = tokio::spawn(async move {
+            facade.get(&asked, "item-1", &["password".to_owned(), "totp".to_owned()]).await
+        });
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.field.as_deref(), Some("password, totp"), "one card names both fields");
+        let destination =
+            draft.destination.clone().expect("the card names where the plaintext lands");
+        assert!(destination.contains("forge-vault-"), "{destination}");
+        approve(&workspace, &caller, draft.id);
+
+        let result = task.await.expect("the call finishes").expect("the reveal");
+        let text = result.to_string();
+        assert!(!text.contains("hunter2"), "the value never rides the result: {text}");
+        assert!(!text.contains("swordfish"), "{text}");
+        assert!(!text.contains("JBSWY3DPEHPK3PXP"), "the seed never rides the result: {text}");
+        let values = result["values"].as_array().expect("the values are a list");
+        assert_eq!(values.len(), 2);
+
+        assert_eq!(values[0]["field"], "password");
+        let password_path = values[0]["path"].as_str().expect("a path");
+        assert!(password_path.starts_with(&destination), "the file is where the card said");
+        assert_eq!(std::fs::read(password_path).expect("the file"), b"hunter2");
+        let mode = std::fs::metadata(password_path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the reveal file is private");
+
+        assert_eq!(values[1]["field"], "totp");
+        let code = std::fs::read_to_string(values[1]["path"].as_str().expect("a path"))
+            .expect("the code file");
+        assert_eq!(code.len(), 6, "the computed code, not the seed: {code}");
+        assert!(code.chars().all(|c| c.is_ascii_digit()), "{code}");
+        assert_eq!(values[1]["period"], 30);
+        assert!(values[1]["remaining"].as_u64().expect("remaining") >= 1);
+    }
+
+    /// **A reveal whose directory was cleared while the card waited is
+    /// refused.** A lock clears the root, and the plaintext must not land in
+    /// a new directory the card never named.
+    #[tokio::test]
+    async fn a_reveal_whose_directory_was_cleared_is_refused() {
+        use crate::vault::crypto::make_symmetric_key;
+        use crate::vault::session::test_install_unlocked;
+
+        let user_key = make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": { "password": keys.encrypt_item_str(&base, "hunter2").expect("password") },
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let draft = parked_draft(&mut rx).await;
+        let destination = draft.destination.clone().expect("the card names the destination");
+        // **A lock and an unlock while the card waits**: the directory the
+        // card named is gone, and the session is open again.
+        session.lock();
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key,
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        approve(&workspace, &caller, draft.id);
+
+        let error = call.await.expect("the call finishes").expect_err("the directory moved");
+        assert!(error.to_string().contains("the vault locked while the card waited"), "{error}");
+        assert!(
+            !std::path::Path::new(&destination).exists(),
+            "nothing was written under the card's directory",
+        );
+    }
+
+    /// **A custom reveal answers the field it names, not the first one.** The
+    /// requested field is the second of two, so a prefix or ordering bug
+    /// cannot pass.
+    #[tokio::test]
+    async fn a_custom_reveal_answers_the_named_field() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": keys.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+                {
+                    "name": keys.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "recovery-code").expect("value"),
+                    "type": 1,
+                },
+            ],
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.get(&asked, "item-1", &["custom:recovery".to_owned()]).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the reveal");
+
+        let values = result["values"].as_array().expect("the values");
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0]["field"], "custom:recovery");
+        let path = values[0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"recovery-code");
+    }
+
+    /// A decline's audit line carries the ending and no note.
+    #[tokio::test]
+    async fn a_decline_audits_its_ending() {
+        let (workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.search(&asked, "bank", None).await });
+        let draft = parked_draft(&mut rx).await;
+        decline(&workspace, &caller, draft.id);
+        assert!(matches!(task.await.expect("finishes"), Err(VaultToolError::Rejected)));
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value =
+            serde_json::from_str(audit.lines().next().expect("a line")).expect("json");
+        assert_eq!(line["decision"], "decline");
+        assert_eq!(line["result"], "not run");
+        assert_eq!(line["tool"], "vault__search");
+    }
+
+    /// A send-back's audit line records the ending and never the note.
+    #[tokio::test]
+    async fn a_send_back_audits_its_ending() {
+        let (workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.search(&asked, "bank", None).await });
+        let draft = parked_draft(&mut rx).await;
+        assert!(
+            workspace.asks.resolve(
+                draft.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::SendBack {
+                        note: "the safe word is swordfish".to_owned()
+                    },
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                },
+            ),
+            "the answer lands",
+        );
+        assert!(matches!(task.await.expect("finishes"), Err(VaultToolError::SentBack { .. })));
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value =
+            serde_json::from_str(audit.lines().next().expect("a line")).expect("json");
+        assert_eq!(line["decision"], "send_back");
+        assert_eq!(line["result"], "not run");
+        assert!(!audit.contains("swordfish"), "the note never rides the audit: {audit}");
+    }
+
+    /// A metadata read asks for no fields and writes nothing: no reveal
+    /// directory, no values, the metadata it always answered.
+    #[tokio::test]
+    async fn a_get_with_no_fields_answers_metadata_only() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, unlocked.user_key.clone(), String::new());
+
+        let asked = caller.clone();
+        let task = tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await });
+        let draft = parked_draft(&mut rx).await;
+        assert!(draft.destination.is_none(), "a metadata read writes nothing");
+        approve(&workspace, &caller, draft.id);
+
+        let result = task.await.expect("the call finishes").expect("metadata");
+        assert_eq!(result["name"], "bank");
+        assert!(result.get("values").is_none(), "no values were asked for: {result}");
+    }
+
+    /// A custom field named by nothing is refused before any card parks: an
+    /// empty name could only ever answer the wrong field.
+    #[tokio::test]
+    async fn a_custom_reveal_with_no_name_is_refused_before_parking() {
+        let (_workspace, facade, caller, mut rx) = locked_workspace();
+
+        let error = facade
+            .get(&caller, "item-1", &["custom:".to_owned()])
+            .await
+            .expect_err("an empty custom name is refused");
+        assert!(error.to_string().contains("custom field"), "{error}");
+        assert!(rx.try_recv().is_err(), "no card parked for a call that cannot run");
+    }
+
+    /// **The write lands on the item as it stands after the gate**, not on
+    /// the copy read before the card parked: a change made while the card
+    /// waited must not be clobbered by a whole-object PUT.
+    #[tokio::test]
+    async fn an_update_writes_onto_the_item_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+        })
+        .to_string();
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {},
+            "passwordHistory": [{ "password": "written-while-the-card-waited" }],
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [fresh],
+        })
+        .to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        assert_eq!(
+            body["passwordHistory"][0]["password"], "written-while-the-card-waited",
+            "the PUT carries the item as it stood after the gate: {body}",
+        );
+    }
+
+    /// **An update answers the name as it stands after the gate.** A patch
+    /// that renames answers the new name; one that does not answers the
+    /// item's current name, never the copy read before the card parked.
+    #[tokio::test]
+    async fn an_update_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+
+        // A rename answers the new name.
+        let stale = cipher_with("old");
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [stale.clone()],
+        })
+        .to_string();
+        let (address, _body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let updated = call.await.expect("the call finishes").expect("the update");
+        assert_eq!(updated["name"], "renamed", "the patch's new name is answered");
+
+        // A patch that does not rename answers the item's current name.
+        let stale = cipher_with("old");
+        let fresh = cipher_with("renamed-elsewhere");
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [fresh],
+        })
+        .to_string();
+        let (address, _body) = serve_capture(vec![
+            ("/api/ciphers/item-1", stale.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { folder_id: Some("folder-1".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let updated = call.await.expect("the call finishes").expect("the update");
+        assert_eq!(
+            updated["name"], "renamed-elsewhere",
+            "the item's current name is answered, not the pre-gate copy",
+        );
+    }
+
+    /// **A trash answers the name as it stands after the gate**: an item
+    /// renamed while the card waited is answered under its current name.
+    #[tokio::test]
+    async fn a_trash_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("old").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("renamed").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/delete",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.trash(&asked, "item-1").await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let trashed = call.await.expect("the call finishes").expect("the trash");
+        assert_eq!(trashed["name"], "renamed", "the current name is answered");
+    }
+
+    /// **A restore answers the name as it stands after the gate**, the same
+    /// rule the trash carries: an item renamed while the card waited is
+    /// answered under its current name.
+    #[tokio::test]
+    async fn a_restore_answers_the_name_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("old").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher_with("renamed").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/restore",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.restore(&asked, "item-1").await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let restored = call.await.expect("the call finishes").expect("the restore");
+        assert_eq!(restored["name"], "renamed", "the current name is answered");
+        assert_eq!(restored["restored"], true);
+    }
+
+    /// **An unconfirmed name is not audited as a confirmed one.** A trash
+    /// whose post-gate read cannot decrypt the name still runs and answers
+    /// the card's label, but the audit records no name rather than one a
+    /// rename may have made stale.
+    #[tokio::test]
+    async fn a_trash_with_an_unreadable_fresh_name_audits_no_name() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let foreign = make_symmetric_key();
+        let readable = |name: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let unreadable = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("renamed", &foreign).expect("a foreign name"),
+            "login": {},
+        });
+        let address = serve_steps(vec![
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(readable("bank").to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(unreadable.to_string()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/delete",
+                reply: Reply::Json("{}".to_owned()),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = tokio::spawn(async move { facade.trash(&asked, "item-1").await });
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let trashed = call.await.expect("the call finishes").expect("the trash");
+        assert_eq!(trashed["name"], "bank", "the card's label answers");
+
+        let audit = audit_text(&dir);
+        let line: serde_json::Value = audit
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .find(|line: &serde_json::Value| line.get("tool").is_some())
+            .expect("the call's audit line");
+        assert_eq!(
+            line["item_name"],
+            serde_json::Value::Null,
+            "no stale name in the audit: {audit}"
+        );
+    }
+
+    /// An item deleted while the card waited fails the update rather than
+    /// re-creating it from a stale copy.
+    #[tokio::test]
+    async fn an_update_of_an_item_deleted_while_the_card_waited_fails() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "login": {},
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" }, "ciphers": [] })
+                .to_string();
+        let address =
+            serve_capture(vec![("/api/ciphers/item-1", stale), ("/api/sync", sync)]).await.0;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch = PatchInput { name: Some("renamed".to_owned()), ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the item is gone");
+
+        assert!(error.to_string().contains("no longer exists"), "{error}");
+    }
+
+    /// A reveal reads the item as it stands after the gate: a value changed
+    /// while the card waited is the value written out.
+    #[tokio::test]
+    async fn a_get_reveals_from_the_item_as_it_stands_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |password: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str("bank", &user_key).expect("the name"),
+                "login": { "password": encrypt_str(password, &user_key).expect("password") },
+            })
+            .to_string()
+        };
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher_with("old")),
+            ("/api/ciphers/item-1", cipher_with("new")),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the reveal");
+
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"new");
+    }
+
+    /// An attachment put re-reads the item after the gate: the fresh copy is
+    /// what the attachment is prepared against, so a key that moved while
+    /// the card waited is the one that decides.
+    #[tokio::test]
+    async fn an_attachment_put_reads_the_item_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        // The fresh copy belongs to an organization whose key this session
+        // does not hold, so preparing an attachment against it fails. Using
+        // the stale copy would reach the slot request instead.
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "organizationId": "org-1",
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(stale), pause: None },
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(fresh), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_put(&asked, "item-1", "upload.txt", None, None).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the fresh key is missing");
+
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "the attachment was prepared against the fresh copy: {error:?}",
         );
     }
 
@@ -2918,6 +4986,589 @@ mod tests {
         assert_eq!(out["key"], cipher["key"]);
         let name = out["name"].as_str().expect("the name is an EncString");
         assert_eq!(unlocked.decrypt_item_str(&out, name).expect("decrypt"), "renamed");
+    }
+
+    /// An approved call over one item, for the metadata tests.
+    fn metadata_approved(
+        dir: &Path,
+        keys: Arc<Unlocked>,
+        cipher: &Value,
+    ) -> (Arc<ProdVaultFacade>, Approved) {
+        let (host, _rx) = test_host(dir);
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("a session"));
+        *host.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&host);
+        let approved = Approved {
+            asks: Arc::clone(&host.asks),
+            session,
+            keys,
+            caller: SessionSlot::lead("Default", "forge"),
+            tool: VaultTool::Get,
+            item_id: cipher.get("id").and_then(Value::as_str).map(str::to_owned),
+            item_name: Some("bank".to_owned()),
+            field: None,
+        };
+        (facade, approved)
+    }
+
+    /// **The metadata carries a non-secret TOTP block**: the issuer, account,
+    /// digits, period and algorithm an otpauth URI states, and never the
+    /// seed.
+    #[test]
+    fn the_metadata_carries_a_non_secret_totp_block() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let seed = "otpauth://totp/Bank:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Bank&digits=8&period=60&algorithm=SHA256";
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": { "totp": keys.encrypt_item_str(&base, seed).expect("seed") },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"]["present"], true);
+        assert_eq!(metadata["totp"]["issuer"], "Bank");
+        assert_eq!(metadata["totp"]["account"], "me@example.com");
+        assert_eq!(metadata["totp"]["digits"], 8);
+        assert_eq!(metadata["totp"]["period"], 60);
+        assert_eq!(metadata["totp"]["algorithm"], "SHA256");
+        assert!(!metadata.to_string().contains("JBSWY3DPEHPK3PXP"), "the seed never rides it");
+    }
+
+    /// A bare base32 seed reports presence only: it declares no issuer,
+    /// account or parameters.
+    #[test]
+    fn a_bare_seed_reports_only_presence() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": { "totp": keys.encrypt_item_str(&base, "JBSWY3DPEHPK3PXP").expect("seed") },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], serde_json::json!({ "present": true }));
+    }
+
+    /// An item with no seed says so, so a caller never guesses from absence.
+    #[test]
+    fn an_item_without_a_seed_reports_totp_absent() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], serde_json::json!({ "present": false }));
+    }
+
+    /// **A custom field named `2fa` names the site's real second factor**,
+    /// by the documented convention; a value outside the set is ignored.
+    #[test]
+    fn the_factor_custom_field_names_the_sites_real_factor() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher_with = |value: &str| {
+            serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+                "login": {},
+                "fields": [{
+                    "name": keys.encrypt_item_str(&base, "2fa").expect("name"),
+                    "value": keys.encrypt_item_str(&base, value).expect("value"),
+                    "type": 0,
+                }],
+            })
+        };
+
+        let cipher = cipher_with("SMS");
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+        assert_eq!(metadata["factor"], "sms", "the value is normalised");
+
+        let cipher = cipher_with("carrier pigeon");
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+        assert!(metadata.get("factor").is_none(), "an unknown factor is not reported");
+    }
+
+    /// **A TOTP seed this session cannot read reports unreadable**, never a
+    /// false "no second factor".
+    #[test]
+    fn an_unreadable_totp_seed_reports_unreadable() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        // The name reads with the session's key; the seed is sealed with a
+        // key the item does not hold, so the field alone is unreadable.
+        let foreign = crate::vault::crypto::make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {
+                "totp": crate::vault::crypto::encrypt_str("JBSWY3DPEHPK3PXP", &foreign)
+                    .expect("seed"),
+            },
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["totp"], json!({ "present": true, "unreadable": true }));
+    }
+
+    /// **The metadata lists the custom-field names and never their values**:
+    /// a caller can see what an item carries without a reveal.
+    #[test]
+    fn the_metadata_lists_custom_field_names_without_values() {
+        let keys = Arc::new(Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": keys.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "secret-a").expect("value"),
+                    "type": 1,
+                },
+                {
+                    "name": keys.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": keys.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+            ],
+        });
+        let (facade, approved) = metadata_approved(dir.path(), Arc::clone(&keys), &cipher);
+
+        let metadata = facade.item_metadata(&approved, &keys, &cipher).expect("metadata");
+
+        assert_eq!(metadata["custom_fields"], json!(["recovery", "pin"]));
+        assert!(!metadata.to_string().contains("secret-a"), "a value never rides the metadata");
+    }
+
+    /// **A custom-field patch merges by the field's decrypted name**: the
+    /// named field takes the new value in place, every field the patch does
+    /// not name survives, and a new name is appended.
+    #[test]
+    fn a_custom_field_patch_merges_by_name() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": unlocked.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": unlocked.encrypt_item_str(&base, "old-code").expect("value"),
+                    "type": 1,
+                },
+                {
+                    "name": unlocked.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": unlocked.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+            ],
+        });
+        let patch = PatchInput {
+            custom_fields: Some(vec![
+                CustomFieldInput {
+                    name: "recovery".to_owned(),
+                    value: "new-code".to_owned(),
+                    kind: None,
+                },
+                CustomFieldInput { name: "backup".to_owned(), value: "b".to_owned(), kind: None },
+            ]),
+            ..Default::default()
+        };
+
+        let out = apply_patch(&unlocked, "user-1", cipher, &patch).expect("the patch");
+
+        let fields = out["fields"].as_array().expect("fields");
+        assert_eq!(fields.len(), 3, "the unnamed field survives and the new one is appended");
+        let read = |row: &Value, key: &str| {
+            let enc = row[key].as_str().expect("an EncString");
+            unlocked.decrypt_item_str(&out, enc).expect("decrypt")
+        };
+        assert_eq!(read(&fields[0], "name"), "recovery");
+        assert_eq!(read(&fields[0], "value"), "new-code");
+        assert_eq!(fields[0]["type"], 1, "a patch that names no type keeps the field's");
+        assert_eq!(read(&fields[1], "name"), "pin");
+        assert_eq!(read(&fields[1], "value"), "1234");
+        assert_eq!(read(&fields[2], "name"), "backup");
+        assert_eq!(read(&fields[2], "value"), "b");
+    }
+
+    /// **A URI patch keeps the item's other URIs**: the entry holding the
+    /// previous primary is replaced, and every other entry survives.
+    #[test]
+    fn a_uri_patch_keeps_the_other_uris() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let encrypt = |value: &str| unlocked.encrypt_item_str(&base, value).expect("encrypt");
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": encrypt("bank"),
+            "login": {
+                "uri": encrypt("https://old.example"),
+                "uris": [
+                    { "uri": encrypt("https://old.example"), "match": null },
+                    { "uri": encrypt("https://other.example"), "match": 1 },
+                ],
+            },
+        });
+        let patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+
+        let out = apply_patch(&unlocked, "user-1", cipher, &patch).expect("the patch");
+
+        let uris = out.pointer("/login/uris").and_then(Value::as_array).expect("uris");
+        assert_eq!(uris.len(), 2, "the other uri survives");
+        let read = |enc: &Value| {
+            unlocked.decrypt_item_str(&out, enc.as_str().expect("an EncString")).expect("decrypt")
+        };
+        assert_eq!(read(&uris[0]["uri"]), "https://new.example", "the primary entry moved");
+        assert_eq!(read(&uris[1]["uri"]), "https://other.example");
+        assert_eq!(read(&out["login"]["uri"]), "https://new.example");
+    }
+
+    /// **A create refuses what the item's type cannot carry**, naming each
+    /// mismatch before any card parks: silently dropping the field would
+    /// store an item the caller did not describe.
+    #[tokio::test]
+    async fn a_create_refuses_fields_that_do_not_apply() {
+        let (_workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        std::fs::write(dir.path().join("pw.txt"), b"x").expect("the file");
+
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            username: Some("u".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no username");
+        assert!(error.to_string().contains("username"), "{error}");
+        assert!(error.to_string().contains("note"), "{error}");
+
+        let card = CreateInput {
+            kind: Some("card".to_owned()),
+            name: "visa".to_owned(),
+            password_file: Some("pw.txt".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &card))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a card takes no password");
+        assert!(error.to_string().contains("password"), "{error}");
+
+        let login = CreateInput {
+            name: "bank".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &login))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a login takes no card fields");
+        assert!(error.to_string().contains("number"), "{error}");
+
+        // **A note takes no TOTP seed**: this pins the totp entry in the
+        // create-side login-only list by its message, not just its refusal -
+        // and the bounded wait makes a deleted entry fail in seconds on the
+        // sentence, instead of parking a card and dying on a harness kill.
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no totp");
+        assert_eq!(error.to_string(), "a note takes no totp; pass the field only where it applies");
+
+        // **A note takes no card number either**: this pins the note arm's
+        // card-only chain; without it the builder would drop the field and
+        // store an item the caller did not describe.
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        let bounded =
+            tokio::time::timeout(std::time::Duration::from_secs(2), facade.create(&caller, &note))
+                .await
+                .expect("the refusal answers instead of parking a card");
+        let error = bounded.expect_err("a note takes no number");
+        assert_eq!(
+            error.to_string(),
+            "a note takes no number; pass the field only where it applies"
+        );
+
+        assert!(rx.try_recv().is_err(), "no card parked for a create that cannot run");
+    }
+
+    /// **The card lists the fields actually set**, never a fixed sentence
+    /// about fields the create did not name.
+    #[test]
+    fn a_create_card_lists_the_fields_actually_set() {
+        let login = CreateInput {
+            name: "bank".to_owned(),
+            username: Some("u".to_owned()),
+            password: Some("p".to_owned()),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            masked_create_diff(&login, "login"),
+            "new login: name, username, password, totp",
+        );
+
+        let card = CreateInput {
+            name: "visa".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(masked_create_diff(&card, "card"), "new card: name, card number");
+
+        let note = CreateInput { name: "memo".to_owned(), ..Default::default() };
+        assert_eq!(masked_create_diff(&note, "note"), "new note: name");
+
+        let note = CreateInput {
+            name: "memo".to_owned(),
+            notes: Some("the safe word".to_owned()),
+            ..Default::default()
+        };
+        let diff = masked_create_diff(&note, "note");
+        assert_eq!(diff, "new note: name, notes");
+        assert!(!diff.contains("safe word"), "the card names fields, never values");
+
+        // A section that will store nothing is not named.
+        let empty = CreateInput {
+            name: "bank".to_owned(),
+            custom_fields: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert_eq!(masked_create_diff(&empty, "login"), "new login: name");
+    }
+
+    /// **A URI or field name this session cannot read fails the patch**,
+    /// rather than reading as no match, appending a duplicate and answering
+    /// `updated: true`.
+    #[test]
+    fn a_patch_fails_when_an_existing_entry_cannot_be_read() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let foreign = crate::vault::crypto::make_symmetric_key();
+        let base = serde_json::json!({});
+        let encrypt = |value: &str| unlocked.encrypt_item_str(&base, value).expect("encrypt");
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": encrypt("bank"),
+            "login": {
+                "uri": encrypt("https://old.example"),
+                "uris": [{
+                    "uri": crate::vault::crypto::encrypt_str("https://other.example", &foreign)
+                        .expect("uri"),
+                    "match": null,
+                }],
+            },
+            "fields": [{
+                "name": crate::vault::crypto::encrypt_str("recovery", &foreign).expect("name"),
+                "value": encrypt("x"),
+                "type": 0,
+            }],
+        });
+
+        let uri_patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", cipher.clone(), &uri_patch)
+            .expect_err("an unreadable URI fails the patch");
+        // **A plain refusal, not a crypto error**: the crypto class would be
+        // read as a stale key and lock the shared session.
+        assert!(matches!(refused, VaultToolError::Message(_)), "{refused:?}");
+        assert!(refused.to_string().contains("could not be read"), "{refused}");
+
+        let fields_patch = PatchInput {
+            custom_fields: Some(vec![CustomFieldInput {
+                name: "recovery".to_owned(),
+                value: "new".to_owned(),
+                kind: None,
+            }]),
+            ..Default::default()
+        };
+        let refused = apply_patch(&unlocked, "user-1", cipher, &fields_patch)
+            .expect_err("an unreadable field name fails the patch");
+        assert!(matches!(refused, VaultToolError::Message(_)), "{refused:?}");
+        assert!(refused.to_string().contains("could not be read"), "{refused}");
+    }
+
+    /// **An update applies the create's item-type rule.** A login can be
+    /// given no card fields and a card no login fields, whether the fields
+    /// arrive from a file or inline.
+    #[test]
+    fn an_update_refuses_fields_the_item_type_does_not_take() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let login = serde_json::json!({ "id": "c", "type": 1, "name": "bank", "login": {} });
+        let patch =
+            PatchInput { number: Some("4111111111111111".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", login, &patch)
+            .expect_err("a login takes no card number");
+        assert!(refused.to_string().contains("a login takes no number"), "{refused}");
+
+        let card = serde_json::json!({ "id": "c", "type": 3, "name": "travel card", "card": {} });
+        let patch = PatchInput { username: Some("someone".to_owned()), ..Default::default() };
+        let refused =
+            apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no username");
+        assert!(refused.to_string().contains("a card takes no username"), "{refused}");
+
+        // **A TOTP seed on a card is refused by the card's own arm**, which
+        // pins the totp entry in the login-only list.
+        let card = serde_json::json!({ "id": "c", "type": 3, "name": "travel card", "card": {} });
+        let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
+        let refused =
+            apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no totp");
+        assert!(refused.to_string().contains("a card takes no totp"), "{refused}");
+
+        // **A TOTP seed is still a login's field on an item whose type this
+        // session does not know**: the rule the type check replaced refused
+        // it on every non-login item, and the refactor must not widen it.
+        let identity = serde_json::json!({ "id": "c", "type": 4, "name": "someone" });
+        let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", identity, &patch)
+            .expect_err("a non-login item takes no TOTP seed");
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item");
+
+        // **A cipher with no type is not a login either**: this pins the
+        // arm against a default-the-type mutation.
+        let untyped = serde_json::json!({ "id": "c", "name": "someone" });
+        let refused = apply_patch(&unlocked, "user-1", untyped, &patch)
+            .expect_err("an untyped item takes no TOTP seed");
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item");
+    }
+
+    /// **The builder refuses a TOTP seed on a non-login on its own.** The
+    /// create path's field check refuses it before the builder runs, so this
+    /// pins the builder's guard directly: a future create path that skipped
+    /// the field check must still not store a login's seed on a note.
+    #[test]
+    fn a_non_login_create_with_a_totp_seed_is_refused_by_the_builder() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let input = CreateInput {
+            name: "memo".to_owned(),
+            kind: Some("note".to_owned()),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        let refused = build_new_cipher(&unlocked, "user-1", &input, "note")
+            .expect_err("a note takes no seed");
+        assert_eq!(refused.to_string(), "a TOTP seed applies to a login item, not a note");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
@@ -3221,10 +5872,15 @@ mod tests {
         })
         .to_string();
         let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        // Each read fetches the item twice: once to name the card (or, on a
+        // locked card, right after the unlock) and once after the gate.
         let address = serve_vault(vec![
             ("/identity/accounts/prelogin", prelogin),
             ("/identity/connect/token", token),
             ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/ciphers/item-1", cipher.to_string()),
         ])
@@ -3243,14 +5899,14 @@ mod tests {
         let first_facade = Arc::clone(&facade);
         let first_caller = caller.clone();
         let first =
-            tokio::spawn(async move { first_facade.get(&first_caller, "item-1", None).await });
+            tokio::spawn(async move { first_facade.get(&first_caller, "item-1", &[]).await });
         let first_draft = parked_draft(&mut rx).await;
         assert!(first_draft.needs_unlock, "the first card asks for the password");
 
         let second_facade = Arc::clone(&facade);
         let second_caller = caller.clone();
         let second =
-            tokio::spawn(async move { second_facade.get(&second_caller, "item-1", None).await });
+            tokio::spawn(async move { second_facade.get(&second_caller, "item-1", &[]).await });
         let second_draft = parked_draft(&mut rx).await;
         assert!(second_draft.needs_unlock, "the second card parks while locked too");
 
@@ -3265,21 +5921,38 @@ mod tests {
             },
         );
 
+        // The first card comes back for the operation's own approval, and the
+        // second card is restamped as an ordinary approve card.
+        let mut operation = None;
         let mut restamped = None;
-        while restamped.is_none() {
+        while operation.is_none() || restamped.is_none() {
             let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
                 .await
-                .expect("the unlock pushes a restamp")
+                .expect("the unlock pushes the cards")
                 .expect("the seat stream stays open");
-            if let VaultUpdate::AskPending { draft, .. } = frame
-                && draft.id == second_draft.id
-            {
-                restamped = Some(draft);
+            if let VaultUpdate::AskPending { draft, .. } = frame {
+                if draft.id != first_draft.id && !draft.needs_unlock && draft.item_name.is_some() {
+                    operation = Some(draft.clone());
+                }
+                if draft.id == second_draft.id && !draft.needs_unlock {
+                    restamped = Some(*draft);
+                }
             }
         }
+        let operation = operation.expect("the first card re-parks for its operation");
         let restamped = restamped.expect("the second card was restamped");
         assert!(!restamped.needs_unlock, "the unlock restamps the other card");
 
+        workspace.asks.resolve(
+            operation.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
         let decoded = first.await.expect("the first call finishes").expect("the first read");
         assert_eq!(decoded["name"], "bank");
 
@@ -3332,6 +6005,8 @@ mod tests {
             ("/identity/connect/token", token),
             ("/api/sync", sync),
             ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
         ])
         .await;
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
@@ -3347,7 +6022,7 @@ mod tests {
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
-        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", None).await });
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
         let draft = parked_draft(&mut rx).await;
         assert!(draft.needs_unlock, "the locked session asks for an unlock");
 
@@ -3365,17 +6040,408 @@ mod tests {
             },
         );
 
+        // The gesture unlocked the session; the operation still waits for its
+        // own approval.
+        let operation = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft: reparked, .. } = frame
+                && reparked.id != draft.id
+                && !reparked.needs_unlock
+                && reparked.item_name.is_some()
+            {
+                break reparked;
+            }
+        };
+        workspace.asks.resolve(
+            operation.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+
         let decoded = call.await.expect("the call finishes").expect("the item is read");
         assert_eq!(decoded["name"], "bank");
         assert!(!session.is_locked(), "the session unlocked from the released material");
     }
 
-    /// A release the account refuses leaves the session locked, so the card
-    /// can offer the password rather than pretending the gesture worked.
+    /// **The unlock gesture never approves the operation.** A locked card's
+    /// approval unlocks, then a fresh card re-parks with the decrypted name
+    /// and waits for the operation's own approval.
     #[tokio::test]
-    async fn a_refused_release_leaves_the_session_locked() {
-        // A token answer with no access token: the redemption is refused.
-        let address = serve_vault(vec![("/identity/connect/token", "{}".to_owned())]).await;
+    async fn a_locked_approval_unlocks_then_reparks_before_the_operation() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The card is named after the unlock, the item is fetched for the
+            // call, and the operation re-reads it once its own approval lands.
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert!(!second.needs_unlock, "the second card is an ordinary approval");
+        assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
+        assert!(second.summary.contains("password"), "the operation is named: {}", second.summary);
+        assert!(!workspace.asks.is_waiting(first.id, &caller), "the unlock card's id is spent");
+        // **A press still in flight for the unlock card cannot approve the
+        // operation**: its id is settled, so the answer is refused by name.
+        assert!(
+            !workspace.asks.resolve(
+                first.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Approve,
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                },
+            ),
+            "the spent unlock id takes no answer",
+        );
+        assert!(!call.is_finished(), "a stale approval does not settle the operation");
+
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+    }
+
+    /// **The released door is the same two phases**: a gesture's material
+    /// unlocks, and the operation still waits for its own approval.
+    #[tokio::test]
+    async fn a_released_approval_unlocks_then_reparks_before_the_operation() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "released",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: Some(VaultReleased {
+                    refresh_token: "released".to_owned(),
+                    user_key: user_key.0.to_base64().to_string(),
+                }),
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert!(!second.needs_unlock);
+        assert_eq!(second.item_name.as_deref(), Some("bank"));
+        assert!(!call.is_finished(), "the gesture never approves the operation");
+
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        assert!(result["values"][0]["path"].is_string());
+    }
+
+    /// **The first read after an idle expiry succeeds.** The idle lock is
+    /// settled before the destination is named: left to the gate, it fired
+    /// after the prepare, cleared the very directory the card named, and the
+    /// write then failed blaming the card wait.
+    #[tokio::test]
+    async fn a_read_after_an_idle_expiry_unlocks_then_writes() {
+        use crate::vault::crypto::{Unlocked, derive_master_key, encrypt_str};
+        use crate::vault::session::{test_install_unlocked, test_set_last_used};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: Some(1),
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: user_key.0.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        // Keys present, idle clock past the bound: the state the bug was in.
+        test_set_last_used(
+            &session,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(120),
+        );
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the idle lock is settled before the card parks");
+        assert!(
+            first.destination.is_some(),
+            "the card names a destination that is still live after the lock",
+        );
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: Some(VaultReleased {
+                    refresh_token: "refresh".to_owned(),
+                    user_key: user_key.0.to_base64().to_string(),
+                }),
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+            {
+                break draft;
+            }
+        };
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+    }
+
+    /// A decline at the second card runs nothing, and the unlock it followed
+    /// is not undone.
+    #[tokio::test]
+    async fn a_decline_at_the_operation_card_runs_nothing() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
@@ -3389,7 +6455,497 @@ mod tests {
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
-        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", None).await });
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        decline(&workspace, &caller, second.id);
+
+        assert!(matches!(call.await.expect("the call finishes"), Err(VaultToolError::Rejected)));
+        assert!(!session.is_locked(), "the unlock the person gave stands");
+    }
+
+    /// A login cipher for the fill tests: its URI and password encrypted
+    /// with `keys`, and no other field.
+    fn fill_cipher(keys: &Unlocked, uri: &str, password: &str) -> Value {
+        let base = serde_json::json!({});
+        let encrypted = keys.encrypt_item_str(&base, uri).expect("the uri");
+        serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": encrypted,
+                "uris": [{ "uri": encrypted, "match": null }],
+                "password": keys.encrypt_item_str(&base, password).expect("the password"),
+            },
+        })
+    }
+
+    /// **The fill bridge types the value into the tab and answers no value.**
+    /// The card names the item, the field and both origins; the value never
+    /// crosses a result.
+    #[tokio::test]
+    async fn a_fill_types_the_value_into_the_tab_and_answers_no_value() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.fill(&asked, "item-1", "password", Some("#password")).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.field.as_deref(), Some("password"));
+        assert!(draft.summary.contains("https://bank.example"), "{}", draft.summary);
+        approve(&workspace, &caller, draft.id);
+
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(result["field"], "password");
+        assert!(!result.to_string().contains("hunter2"), "the value never rides the result");
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(
+                Some("#password".to_owned()),
+                "hunter2".to_owned(),
+                "https://bank.example".to_owned(),
+            )],
+            "the typing call carries the origin the card approved",
+        );
+    }
+
+    /// **The tab's origin must match the item's URI.** A mismatch is refused
+    /// before the card parks, naming both origins.
+    #[tokio::test]
+    async fn a_fill_refuses_a_tab_whose_origin_differs() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+
+        let error = facade
+            .fill(&caller, "item-1", "password", None)
+            .await
+            .expect_err("the tab is not the item's origin");
+        let text = error.to_string();
+        assert!(text.contains("https://evil.example"), "the tab's origin is named: {text}");
+        assert!(text.contains("https://bank.example"), "the item's origin is named: {text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(rx.try_recv().is_err(), "no card parked for a fill that cannot run");
+    }
+
+    /// An item with no URI has nothing to check the tab against, so a fill is
+    /// refused rather than typing blind.
+    #[tokio::test]
+    async fn a_fill_of_an_item_without_a_uri_is_refused() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": { "password": keys.encrypt_item_str(&base, "hunter2").expect("password") },
+        });
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let error =
+            facade.fill(&caller, "item-1", "password", None).await.expect_err("no URI, no fill");
+        assert!(error.to_string().contains("URI"), "{error}");
+        assert!(workspace.fills.lock().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// A card's expiry is two values and is refused as a fill field before
+    /// any card parks.
+    #[tokio::test]
+    async fn a_fill_refuses_a_card_expiry() {
+        let (_workspace, facade, caller, mut rx) = locked_workspace();
+
+        let error = facade
+            .fill(&caller, "item-1", "card.expiry", None)
+            .await
+            .expect_err("a card's expiry is not a fill field");
+
+        assert!(error.to_string().contains("expiry"), "{error}");
+        assert!(rx.try_recv().is_err(), "no card parked for a field that cannot be typed");
+    }
+
+    /// **The origin is re-checked immediately before the typing**: a tab that
+    /// navigated while the card waited is refused, naming both origins.
+    #[tokio::test]
+    async fn a_fill_rechecks_the_origin_before_typing() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+        approve(&workspace, &caller, draft.id);
+
+        let error = call.await.expect("the call finishes").expect_err("the tab moved");
+        let text = error.to_string();
+        assert!(text.contains("https://evil.example"), "{text}");
+        assert!(text.contains("https://bank.example"), "{text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+    }
+
+    /// **A fill that starts on a locked session still names both origins on
+    /// the card that approves the typing**: the unlock card cannot read the
+    /// item, so the re-parked operation card carries the comparison.
+    #[tokio::test]
+    async fn a_locked_fill_reparks_with_both_origins_before_typing() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": {
+                "uri": encrypt_str("https://bank.example/login", &user_key.0).expect("the uri"),
+                "password": encrypt_str("hunter2", &user_key.0).expect("the password"),
+            },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The card is named after the unlock, then the fill re-reads the
+            // item to check the origin it is about to type into.
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
+        let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("a session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.fill(&asked, "item-1", "password", Some("#password")).await
+            })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+        assert!(first.summary.contains("item-1"), "the locked card names the id");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
+        assert!(
+            second.summary.contains("(the item's URI is https://bank.example)"),
+            "the operation card carries the origin the check compares: {}",
+            second.summary
+        );
+        assert!(!call.is_finished(), "the typing waits for its own approval");
+
+        approve(&workspace, &caller, second.id);
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(
+                Some("#password".to_owned()),
+                "hunter2".to_owned(),
+                "https://bank.example".to_owned(),
+            )],
+        );
+    }
+
+    /// **Every URI the item carries is a valid origin**: a login with a
+    /// second URI on the tab's origin fills rather than refusing.
+    #[tokio::test]
+    async fn a_fill_accepts_any_of_the_items_uri_origins() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let old = keys.encrypt_item_str(&base, "https://old.example/login").expect("the uri");
+        let bank = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": old.clone(),
+                "uris": [
+                    { "uri": old, "match": null },
+                    { "uri": bank, "match": null },
+                ],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert!(draft.summary.contains("https://old.example"), "{}", draft.summary);
+        assert!(draft.summary.contains("https://bank.example"), "{}", draft.summary);
+        approve(&workspace, &caller, draft.id);
+
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(None, "hunter2".to_owned(), "https://bank.example".to_owned())],
+        );
+    }
+
+    /// **A locked folder delete re-parks named before it deletes.** The
+    /// unlock card can only say the id; the operation card names the folder
+    /// the unlock made readable, and only its approval deletes anything.
+    #[tokio::test]
+    async fn a_locked_folder_delete_reparks_named_before_deleting() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let folders = serde_json::json!({
+            "data": [{
+                "id": "folder-1",
+                "name": encrypt_str("bank", &user_key.0).expect("the folder name"),
+            }],
+            "object": "list",
+            "continuationToken": null,
+        })
+        .to_string();
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The re-park's name read, then the delete the approval runs.
+            ("/api/folders", folders),
+            ("/api/folders/folder-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let caller_for_call = caller.clone();
+        let deleter = Arc::clone(&facade);
+        let call =
+            tokio::spawn(async move { deleter.folder_delete(&caller_for_call, "folder-1").await });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+        assert_eq!(first.summary, "delete folder folder-1 (its items move to No Folder)");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert_eq!(second.item_name.as_deref(), Some("bank"));
+        assert_eq!(second.summary, "delete folder 'bank' (its items move to No Folder)");
+        assert!(!call.is_finished(), "the delete waits for its own approval");
+
+        approve(&workspace, &caller, second.id);
+        let result = call.await.expect("the call finishes").expect("the delete");
+        assert_eq!(result["deleted"], true);
+    }
+
+    /// A release the account refuses leaves the session locked, so the card
+    /// can offer the password rather than pretending the gesture worked.
+    #[tokio::test]
+    async fn a_refused_release_leaves_the_session_locked() {
+        // A token answer with no access token: the redemption is refused.
+        let address = serve_vault(vec![("/identity/connect/token", "{}".to_owned())]).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
         let draft = parked_draft(&mut rx).await;
 
         workspace.asks.resolve(
@@ -3408,6 +6964,101 @@ mod tests {
 
         assert!(call.await.expect("the call finishes").is_err(), "the call is refused");
         assert!(session.is_locked(), "a refused release leaves the session locked");
+        // **The refused release is audited with its class**, not just an
+        // "error": the line says what kind of failure the account answered.
+        let audit = audit_text(&dir);
+        assert!(audit.contains("\"result\":\"failed: invalid_response\""), "{audit}");
+    }
+
+    /// **An operation card answered after the vault re-locked is refused and
+    /// audited.** The unlock card's answer was fine; the session moved under
+    /// the operation between the two cards, and the audit names that failure.
+    #[tokio::test]
+    async fn an_operation_card_answered_after_the_vault_locked_is_audited() {
+        use crate::vault::crypto::derive_master_key;
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move { reader.get(&reader_caller, "item-1", &[]).await });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+            {
+                break draft;
+            }
+        };
+
+        // The vault locks while the operation card waits.
+        session.lock();
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes");
+        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
+        let audit = audit_text(&dir);
+        assert!(
+            audit.contains("failed: the session locked before the operation was approved"),
+            "{audit}"
+        );
     }
 
     /// The command inputs carry secret values, so their Debug lines must not.
@@ -3605,7 +7256,7 @@ mod tests {
         let asked = caller.clone();
         let call = {
             let facade = Arc::clone(&facade);
-            tokio::spawn(async move { facade.get(&asked, "item-1", None).await })
+            tokio::spawn(async move { facade.get(&asked, "item-1", &[]).await })
         };
         seen.await.expect("the pre-gate read reached the server");
 
@@ -3945,6 +7596,9 @@ mod tests {
         let (seen, seen_rx) = tokio::sync::oneshot::channel();
         let (release, release_rx) = tokio::sync::oneshot::channel();
         let address = serve_steps(vec![
+            // The pre-gate read names the card; the read after the gate is
+            // what the download is built from.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
             Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
             Step {
                 path: "/api/ciphers/item-1/attachment/att-1",
@@ -3975,6 +7629,373 @@ mod tests {
         let result = call.await.expect("the call finishes");
         assert!(result.is_err(), "the swapped destination is refused: {result:?}");
         assert!(!outside.path().join("out.bin").exists(), "nothing was written outside");
+    }
+
+    /// **The attachment streams through the decryptor into a private temp
+    /// file and is renamed into place**: the answer names the path, the
+    /// plaintext's size and hash, and no temp survives the call.
+    #[tokio::test]
+    async fn an_attachment_streams_to_a_private_file() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use std::os::unix::fs::PermissionsExt;
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"streamed attachment contents, longer than one chunk".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            // The pre-gate read names the card; the read after the gate is
+            // what the download is built from.
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let result = call.await.expect("the call finishes").expect("the download");
+
+        assert_eq!(result["size"], plain.len() as u64);
+        assert_eq!(result["sha256"], sha256_hex(&plain));
+        let path = result["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), plain);
+        let mode = std::fs::metadata(path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the attachment is private");
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("the cwd")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp file survives: {leftovers:?}");
+    }
+
+    /// **A tampered attachment leaves neither a temp nor a destination.** The
+    /// MAC is checked before the rename, and the temp goes with the refusal.
+    #[tokio::test]
+    async fn a_tampered_attachment_leaves_no_file() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"tamper me".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, mut blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let last = blob.len() - 1;
+        blob[last] ^= 0x01;
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+            Step { path: "/dl", reply: Reply::Bytes(blob), pause: None },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the MAC refuses it");
+
+        assert!(error.to_string().contains("MAC"), "{error}");
+        assert!(!dir.path().join("out.bin").exists(), "nothing was committed");
+        let temps: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("the cwd")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(temps.is_empty(), "the temp went with the refusal: {temps:?}");
+    }
+
+    /// **The commit is a renameat through the held directory fd.** A parent
+    /// swapped for a symlink while the download ran cannot redirect the
+    /// plaintext: the temp lands in the directory the containment check
+    /// covered, and nothing lands through the symlink.
+    #[test]
+    fn the_attachment_temp_commits_through_its_directory_fd() {
+        let outer = tempfile::tempdir().expect("outer");
+        let dir = outer.path().join("work");
+        std::fs::create_dir(&dir).expect("the work dir");
+        let elsewhere = outer.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("the elsewhere dir");
+        let temp = create_private_temp(&dir.join("dl.txt")).expect("the temp");
+        std::fs::write(&temp.path, b"plaintext").expect("the bytes");
+
+        // The parent is swapped for a symlink after the temp exists.
+        let moved = outer.path().join("moved");
+        std::fs::rename(&dir, &moved).expect("the swap");
+        std::os::unix::fs::symlink(&elsewhere, &dir).expect("the symlink");
+
+        commit_private_temp(&temp.dir, &temp.name, &temp.final_name).expect("the commit");
+
+        assert_eq!(
+            std::fs::read(moved.join("dl.txt")).expect("the plaintext"),
+            b"plaintext",
+            "the temp landed in the directory the check covered",
+        );
+        assert!(
+            std::fs::read_dir(&elsewhere).expect("elsewhere").next().is_none(),
+            "nothing landed through the symlink",
+        );
+    }
+
+    /// **A cancelled download leaves no plaintext.** The temp is removed when
+    /// the future is dropped, not only when an error is returned.
+    #[tokio::test]
+    async fn a_cancelled_download_leaves_no_plaintext() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let user_key = make_symmetric_key();
+        let preparer = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let plain = b"paused download".to_vec();
+        let base = serde_json::json!({ "id": "item-1", "type": 1, "login": {} });
+        let (wrapped, encrypted_name, blob) =
+            preparer.prepare_attachment(&base, "notes.txt", &plain).expect("the attachment");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [{
+                "id": "att-1",
+                "fileName": encrypted_name.clone(),
+                "size": blob.len(),
+            }],
+        })
+        .to_string();
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": encrypted_name,
+            "size": blob.len(),
+            "url": "/dl",
+            "key": wrapped,
+        })
+        .to_string();
+        // **The pause is inside the body**, after the response head: the
+        // facade creates the temp only once the headers arrive, so a pause
+        // before the reply would leave nothing to cancel.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let download = blob.clone();
+        tokio::spawn(async move {
+            for reply in [cipher.clone(), cipher, meta] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let half = download.len() / 2;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                download.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&download[..half]).await;
+            let _ = seen.send(());
+            let _ = release_rx.await;
+            let _ = socket.write_all(&download[half..]).await;
+        });
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let temps = || {
+            std::fs::read_dir(dir.path())
+                .expect("the cwd")
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.contains(".tmp"))
+                .count()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        seen_rx.await.expect("the download reached the server");
+        // The temp is made after the request is sent, so wait for it.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while temps() == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(temps(), 1, "the temp exists while the download is paused");
+
+        call.abort();
+        let _ = call.await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(temps(), 0, "a cancelled download leaves no plaintext");
+        assert!(!dir.path().join("out.bin").exists(), "nothing was committed");
+        let _ = release.send(());
+    }
+
+    /// **An attachment get reads the item after the gate.** An item moved to
+    /// an organization this session has no key for while the card waited must
+    /// not be downloaded against the pre-gate copy.
+    #[tokio::test]
+    async fn an_attachment_get_reads_the_item_after_the_gate() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key};
+
+        let user_key = make_symmetric_key();
+        let name = encrypt_str("bank", &user_key).expect("the name");
+        let file_name = encrypt_str("notes.txt", &user_key).expect("the file name");
+        let stale = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name.clone(),
+            "login": {},
+            "attachments": [{ "id": "att-1", "fileName": file_name, "size": 4 }],
+        })
+        .to_string();
+        let fresh = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": name,
+            "organizationId": "org-1",
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        // The metadata read happens before the key is unwrapped, so it is
+        // served; the unwrap is what fails on the fresh copy's organization.
+        let meta = serde_json::json!({
+            "id": "att-1",
+            "fileName": "unused",
+            "size": 4,
+            "url": "/dl",
+            "key": "unused",
+        })
+        .to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(stale), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(fresh), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Json(meta),
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_get(&asked, "item-1", "att-1", "out.bin").await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the fresh key is missing");
+
+        assert!(
+            matches!(&error, VaultToolError::Vault(VaultError::MissingKey(org)) if org == "org-1"),
+            "the download was built against the fresh copy: {error:?}",
+        );
     }
 
     /// The key comparison locks the session when the account's wrapped user
@@ -4281,7 +8302,7 @@ mod tests {
             let facade = Arc::clone(&facade);
             tokio::spawn(async move {
                 let patch = PatchInput { password: Some("new".to_owned()), ..Default::default() };
-                facade.update(&asked, "item-1", &patch, None, None).await
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
             })
         };
         let draft = parked_draft(&mut rx).await;
@@ -4363,11 +8384,16 @@ mod tests {
         assert!(matches!(result, Err(VaultToolError::Vault(VaultError::Crypto(_)))), "{result:?}");
         assert!(session.is_locked(), "the crypto failure drops the keys");
         let audit = audit_text(&dir);
+        let lines: Vec<serde_json::Value> =
+            audit.lines().map(|line| serde_json::from_str(line).expect("json")).collect();
+        let calls: Vec<&serde_json::Value> =
+            lines.iter().filter(|line| line.get("tool").is_some()).collect();
+        assert_eq!(calls.len(), 1, "one call line, not two: {audit}");
+        assert_eq!(calls[0]["item_id"], "new-item", "the line names the id that landed");
         assert!(
-            audit.contains("\"item_id\":\"new-item\""),
-            "the one audit line names the id that landed: {audit}",
+            lines.iter().any(|line| line["event"] == "lock"),
+            "the crypto failure locked the session and recorded it: {audit}",
         );
-        assert_eq!(audit.lines().count(), 1, "one audit line, not two: {audit}");
     }
 
     /// Vaultwarden 1.37 refuses a `CipherData` without `encryptedFor`; the
@@ -4443,6 +8469,343 @@ mod tests {
         );
     }
 
+    /// **The TOTP seed is a file too.** The stored seed decrypts to the
+    /// file's content, and the card names the field without ever drawing it.
+    #[tokio::test]
+    async fn a_totp_file_reaches_the_vault_from_the_file() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const SEED: &str = "JBSWY3DPEHPK3PXP";
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("totp.txt"), format!("{SEED}\n")).expect("the seed file");
+
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            totp_file: Some("totp.txt".to_owned()),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new login: name, totp"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
+        assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
+    /// **The card's number and CVV are files too.** Both stored values
+    /// decrypt to their file contents, so no secret crosses the call.
+    #[tokio::test]
+    async fn card_number_and_cvv_reach_the_vault_from_their_files() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const NUMBER: &str = "4111111111111111";
+        const CVV: &str = "123";
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("number.txt"), format!("{NUMBER}\n"))
+            .expect("the number file");
+        std::fs::write(dir.path().join("cvv.txt"), format!("{CVV}\n")).expect("the CVV file");
+
+        let input = CreateInput {
+            name: "travel card".to_owned(),
+            kind: Some("card".to_owned()),
+            number_file: Some("number.txt".to_owned()),
+            code_file: Some("cvv.txt".to_owned()),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new card: name, card number, CVV"));
+        approve(&workspace, &caller, draft.id);
+        let created = call.await.expect("the call finishes").expect("the create");
+
+        assert_eq!(created["id"], "new-item");
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let number = body.pointer("/card/number").and_then(Value::as_str).expect("a number landed");
+        let code = body.pointer("/card/code").and_then(Value::as_str).expect("a CVV landed");
+        assert_eq!(decrypt_str(number, &user_key).expect("the number decrypts"), NUMBER);
+        assert_eq!(decrypt_str(code, &user_key).expect("the CVV decrypts"), CVV);
+    }
+
+    /// A custom field's value arrives from its own file, with the field's
+    /// type kept, and the card lists custom fields without drawing values.
+    #[tokio::test]
+    async fn custom_field_files_reach_the_vault_with_their_type() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("recovery.txt"), b"recovery-code\n").expect("the file");
+
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            custom_fields_files: Some(vec![CustomFieldFileInput {
+                name: "recovery".to_owned(),
+                path: "recovery.txt".to_owned(),
+                kind: Some("hidden".to_owned()),
+            }]),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new login: name, custom fields"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let field = &body["fields"][0];
+        assert_eq!(field["type"], 1, "a hidden field keeps its kind");
+        let name = field["name"].as_str().expect("a name landed");
+        assert_eq!(decrypt_str(name, &user_key).expect("the name decrypts"), "recovery");
+        let value = field["value"].as_str().expect("a value landed");
+        assert_eq!(
+            decrypt_str(value, &user_key).expect("the value decrypts"),
+            "recovery-code",
+            "the file's value, with its trailing newline stripped",
+        );
+    }
+
+    /// **A generated password never exists in anyone's context.** It is
+    /// minted in process, stored, and the result does not carry it.
+    #[tokio::test]
+    async fn generate_mints_a_password_without_answering_it() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+
+        let input = CreateInput { name: "bank".to_owned(), generate: true, ..Default::default() };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let created = call.await.expect("the call finishes").expect("the create");
+
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body["login"]["password"].as_str().expect("a password landed");
+        let minted = decrypt_str(stored, &user_key).expect("the password decrypts");
+        assert!(minted.len() >= 16, "a generated password is long enough: {minted:?}");
+        assert!(!created.to_string().contains(&minted), "the result never answers the password");
+    }
+
+    /// A generated password and a password file are two answers to one
+    /// question, refused together before any card parks.
+    #[tokio::test]
+    async fn generate_and_a_password_file_are_refused_together() {
+        let (_workspace, facade, caller, dir, _rx) = locked_worker_workspace();
+        std::fs::write(dir.path().join("pw.txt"), b"x").expect("the file");
+        let input = CreateInput {
+            name: "bank".to_owned(),
+            password_file: Some("pw.txt".to_owned()),
+            generate: true,
+            ..Default::default()
+        };
+
+        let error = facade
+            .create(&caller, &input)
+            .await
+            .expect_err("generate and a file are refused together");
+        assert!(error.to_string().contains("generate"), "{error}");
+    }
+
+    /// An update's TOTP seed is a file too: the stored seed decrypts to the
+    /// file's content.
+    #[tokio::test]
+    async fn an_update_reads_a_totp_file() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const SEED: &str = "JBSWY3DPEHPK3PXP";
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": crate::vault::crypto::encrypt_str("bank", &user_key).expect("name"),
+            "login": {},
+        });
+        // The sync after the gate carries the item as it stands; the PUT is
+        // built from that copy.
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("totp.txt"), format!("{SEED}\n")).expect("the seed file");
+
+        let files = WriteFiles { totp_file: Some("totp.txt".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &PatchInput::default(), &files).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("totp"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
+        assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
+    /// **A fail-closed patch refusal is not a stale-key signal.** An existing
+    /// entry the session cannot read fails the change with a plain sentence
+    /// and leaves the session unlocked; propagating the crypto error would
+    /// drop every key the other parked cards are waiting on.
+    #[tokio::test]
+    async fn an_unreadable_entry_refuses_the_patch_without_locking() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use crate::vault::session::test_keys_present;
+
+        let user_key = make_symmetric_key();
+        let other_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("name"),
+            "login": { "uri": encrypt_str("https://old.example", &other_key).expect("the uri") },
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let (address, _body) =
+            serve_capture(vec![("/api/ciphers/item-1", cipher.to_string()), ("/api/sync", sync)])
+                .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the patch is refused");
+        let text = error.to_string();
+        assert!(text.contains("could not be read"), "a plain refusal: {text}");
+        assert!(
+            test_keys_present(&session),
+            "a refused patch does not drop the shared session's keys",
+        );
+    }
+
+    /// **An update's card number and CVV are files too.**
+    #[tokio::test]
+    async fn an_update_reads_card_number_and_cvv_files() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const NUMBER: &str = "4111111111111111";
+        const CVV: &str = "456";
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 3,
+            "name": crate::vault::crypto::encrypt_str("travel card", &user_key).expect("name"),
+            "card": {},
+        });
+        // The sync after the gate carries the item as it stands; the PUT is
+        // built from that copy.
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("number.txt"), format!("{NUMBER}\n"))
+            .expect("the number file");
+        std::fs::write(dir.path().join("cvv.txt"), format!("{CVV}\n")).expect("the CVV file");
+
+        let files = WriteFiles {
+            number_file: Some("number.txt".to_owned()),
+            code_file: Some("cvv.txt".to_owned()),
+            ..Default::default()
+        };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &PatchInput::default(), &files).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("card details changed"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let number = body.pointer("/card/number").and_then(Value::as_str).expect("a number landed");
+        let code = body.pointer("/card/code").and_then(Value::as_str).expect("a CVV landed");
+        assert_eq!(decrypt_str(number, &user_key).expect("the number decrypts"), NUMBER);
+        assert_eq!(decrypt_str(code, &user_key).expect("the CVV decrypts"), CVV);
+    }
+
     /// The newline rule over every branch that matters: a CRLF is one
     /// newline, a value without one is unchanged, and only one is dropped.
     #[tokio::test]
@@ -4497,7 +8860,13 @@ mod tests {
             resolve_credential_file(workspace.as_ref(), &caller, None, Some("big.txt"), "password")
                 .await
                 .expect_err("over the cap is refused");
-        assert!(error.to_string().contains("cap"), "the cap is named: {error}");
+        // **The exact sentence, and the size is not in it**: a credential's
+        // length is a hint about its content, so the refusal names the cap
+        // and nothing the file itself said.
+        assert_eq!(
+            error.to_string(),
+            format!("the password file is over the {MAX_CREDENTIAL_BYTES} byte cap"),
+        );
 
         let fifo = dir.path().join("pipe");
         let status = std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo runs");
@@ -4595,7 +8964,12 @@ mod tests {
 
         let patch = PatchInput { notes: Some("inline".to_owned()), ..Default::default() };
         let error = facade
-            .update(&caller, "item-1", &patch, None, Some("pw.txt"))
+            .update(
+                &caller,
+                "item-1",
+                &patch,
+                &WriteFiles { notes_file: Some("pw.txt".to_owned()), ..Default::default() },
+            )
             .await
             .expect_err("both is refused");
         let text = error.to_string();
@@ -4632,7 +9006,7 @@ mod tests {
     async fn an_update_with_no_field_and_no_file_changes_nothing() {
         let (_workspace, facade, caller, _dir, _rx) = locked_worker_workspace();
         let error = facade
-            .update(&caller, "item-1", &PatchInput::default(), None, None)
+            .update(&caller, "item-1", &PatchInput::default(), &WriteFiles::default())
             .await
             .expect_err("an empty patch is refused");
         assert!(
@@ -4649,12 +9023,14 @@ mod tests {
 
         let user_key = make_symmetric_key();
         let name = encrypt_str("bank", &user_key).expect("the name");
-        let cipher =
-            serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} }).to_string();
-        let sync =
-            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let cipher = serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
         let (address, body) = serve_capture(vec![
-            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/sync", sync),
             ("/api/ciphers/item-1", "{}".to_owned()),
         ])
@@ -4673,8 +9049,11 @@ mod tests {
                         &asked,
                         "item-1",
                         &PatchInput::default(),
-                        Some("pw.txt"),
-                        Some("note.txt"),
+                        &WriteFiles {
+                            password_file: Some("pw.txt".to_owned()),
+                            notes_file: Some("note.txt".to_owned()),
+                            ..Default::default()
+                        },
                     )
                     .await
             })
@@ -4700,12 +9079,14 @@ mod tests {
 
         let user_key = make_symmetric_key();
         let name = encrypt_str("bank", &user_key).expect("the name");
-        let cipher =
-            serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} }).to_string();
-        let sync =
-            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let cipher = serde_json::json!({ "id": "item-1", "type": 1, "name": name, "login": {} });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
         let (address, body) = serve_capture(vec![
-            ("/api/ciphers/item-1", cipher),
+            ("/api/ciphers/item-1", cipher.to_string()),
             ("/api/sync", sync),
             ("/api/ciphers/item-1", "{}".to_owned()),
         ])
@@ -4717,7 +9098,7 @@ mod tests {
             let facade = Arc::clone(&facade);
             tokio::spawn(async move {
                 let patch = PatchInput { password: Some("new".to_owned()), ..Default::default() };
-                facade.update(&asked, "item-1", &patch, None, None).await
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
             })
         };
         let draft = parked_draft(&mut rx).await;
@@ -4892,8 +9273,8 @@ mod tests {
         let restamped = restamped.expect("the other card is restamped");
         assert!(restamped.needs_unlock, "the other card asks for the password again");
         assert!(
-            audit_text(&dir).contains("failed: vault request failed: crypto error: keys rotated"),
-            "{}",
+            audit_text(&dir).contains("\"result\":\"failed: crypto\""),
+            "the outcome names the class, never the chain: {}",
             audit_text(&dir),
         );
     }

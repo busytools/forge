@@ -991,6 +991,17 @@ impl Bridge {
         self.raise_waits(waits);
     }
 
+    /// **A connection claims the enrolment it holds**, so a rotated refresh
+    /// token reaches it and no other. **The page re-sends the claim on every
+    /// reconnect**: the shell's socket drops one taken while the link is
+    /// down, so the statement is the page's to repeat. A refused claim is
+    /// silence.
+    pub fn vault_enrolment_claim(&self, enrolment: String, purpose: String) {
+        if let Some(socket) = &self.lock().socket {
+            socket.claim_vault_enrolment(enrolment, purpose);
+        }
+    }
+
     /// The seat the page has on screen, as the last `showing` said.
     pub fn shown(&self) -> Option<SessionSlot> {
         self.lock().shown.clone()
