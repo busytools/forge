@@ -486,6 +486,7 @@ impl ToolProvider for VaultTools {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SearchArgs {
     query: String,
     #[serde(default)]
@@ -493,6 +494,7 @@ struct SearchArgs {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetArgs {
     id: String,
     #[serde(default)]
@@ -500,11 +502,13 @@ struct GetArgs {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdArgs {
     id: String,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FillArgs {
     item_id: String,
     field: String,
@@ -513,6 +517,7 @@ struct FillArgs {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AttachmentGetArgs {
     item_id: String,
     attachment_id: String,
@@ -520,6 +525,7 @@ struct AttachmentGetArgs {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AttachmentPutArgs {
     item_id: String,
     path: String,
@@ -530,11 +536,13 @@ struct AttachmentPutArgs {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FolderNameArgs {
     name: String,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FolderUpdateArgs {
     id: String,
     name: String,
@@ -738,6 +746,33 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// **A retired argument is refused by name.** `vault__get` no longer
+    /// takes `reveal`; without a closed arg struct the old call parsed and
+    /// silently answered metadata.
+    #[tokio::test]
+    async fn a_retired_argument_is_refused_by_name() {
+        let (output, calls) =
+            call(VaultTool::Get, json!({ "id": "item-1", "reveal": "password" })).await;
+        assert!(output.is_error);
+        assert!(format!("{output:?}").contains("reveal"), "{output:?}");
+        assert!(calls.is_empty(), "the facade must not run for a retired argument");
+
+        for (tool, args) in [
+            (VaultTool::Search, json!({ "query": "bank", "reveal": "password" })),
+            (VaultTool::Fill, json!({ "item_id": "i", "field": "password", "reveal": "x" })),
+            (
+                VaultTool::AttachmentGet,
+                json!({ "item_id": "i", "attachment_id": "a", "destination": "d", "reveal": "x" }),
+            ),
+            (VaultTool::AttachmentPut, json!({ "item_id": "i", "path": "p", "reveal": "x" })),
+            (VaultTool::Trash, json!({ "id": "i", "reveal": "x" })),
+        ] {
+            let (output, calls) = call(tool, args).await;
+            assert!(output.is_error, "{} accepts an unknown argument", tool.as_str());
+            assert!(calls.is_empty(), "{} ran for an unknown argument", tool.as_str());
         }
     }
 
