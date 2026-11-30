@@ -362,8 +362,9 @@ pub mod wire;
 ///
 /// **v40 is the vault cut's.** A held vault call's draft gains `destination`
 /// (where a reveal's plaintext lands), the family's tool list loses
-/// `vault__totp_code` (a computed code is a `fields` entry on `vault__get`),
-/// and the socket gains `vault_enrolment_claim`: a client that holds an
+/// `vault__totp_code` (a computed code is a `fields` entry on `vault__get`)
+/// and gains `vault__fill`, and the socket gains `vault_enrolment_claim`: a
+/// client that holds an
 /// enrolment names the device id and purpose it sealed, the server checks
 /// that row and delivers `vault_rotated` only to claimed connections, sending
 /// the current token when the claim lands so a device that was offline across

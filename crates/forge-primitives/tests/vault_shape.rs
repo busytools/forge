@@ -7,7 +7,7 @@ use forge_primitives::vault::{VaultDraft, VaultTool};
 
 #[test]
 fn every_tool_names_itself_and_parses_back() {
-    assert_eq!(VaultTool::ALL.len(), 12);
+    assert_eq!(VaultTool::ALL.len(), 13);
     for tool in VaultTool::ALL {
         assert_eq!(VaultTool::parse(tool.as_str()), Some(tool));
     }

@@ -296,6 +296,14 @@ pub trait VaultFacade: Send + Sync {
     ) -> Result<Value, VaultToolError>;
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError>;
+    /// Type one of an item's values into the seat's current tab, in process.
+    async fn fill(
+        &self,
+        caller: &SessionSlot,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
+    ) -> Result<Value, VaultToolError>;
     async fn attachment_get(
         &self,
         caller: &SessionSlot,
@@ -1147,6 +1155,105 @@ impl VaultFacade for ProdVaultFacade {
         approved.done(result)
     }
 
+    async fn fill(
+        &self,
+        caller: &SessionSlot,
+        item_id: &str,
+        field: &str,
+        target: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        validate_reveal(Some(field))?;
+        let host = self.host()?;
+        let session = self.session()?;
+        // The tab's origin needs no keys, so it is read before the card parks
+        // and the card names where the value goes.
+        let tab = tab_origin(host.as_ref(), caller).await?;
+        let mut draft = VaultDraft::new(VaultTool::Fill, String::new());
+        draft.item_id = Some(item_id.to_owned());
+        draft.field = Some(field.to_owned());
+        if session.is_locked() {
+            draft.summary = format!("type {field} for item {item_id} into {tab}");
+        } else {
+            // **The item's own origin is read before the card**, so the person
+            // sees both origins and a mismatch never parks a card at all.
+            let cipher = session.get_cipher(item_id).await?;
+            let keys = session.keys()?;
+            let name = self.fallback_or_lock(
+                &session,
+                caller,
+                Some(item_id),
+                decrypt_name(&keys, &cipher).map(Some),
+                None,
+            )?;
+            let item_origin = self.fallback_or_lock(
+                &session,
+                caller,
+                Some(item_id),
+                item_uri_origin(&keys, &cipher),
+                None,
+            )?;
+            let Some(item_origin) = item_origin else {
+                return Err(VaultToolError::Message(
+                    "the item has no URI, so there is nothing to check the tab against".to_owned(),
+                ));
+            };
+            if item_origin != tab {
+                return Err(VaultToolError::Message(format!(
+                    "the tab is on {tab} but the item's URI is {item_origin}; nothing was typed"
+                )));
+            }
+            draft.item_name = name;
+            let name = draft.item_name.clone();
+            draft.summary = fill_summary(field, name.as_deref(), item_id, &tab, Some(&item_origin));
+        }
+        let summary = |name: Option<&str>, _draft: &mut VaultDraft| {
+            fill_summary(field, name, item_id, &tab, None)
+        };
+        let approved = self
+            .gate(
+                caller,
+                draft,
+                VaultTool::Fill,
+                Some(field),
+                Refill::Item { id: item_id, summary: &summary },
+            )
+            .await?;
+        // **The item and the tab as they stand after the gate**: either may
+        // have moved while the card waited.
+        let cipher = match approved.session.get_cipher(item_id).await {
+            Ok(cipher) => cipher,
+            Err(error) => return approved.fail(VaultToolError::Vault(error)),
+        };
+        let item_origin = match item_uri_origin(&approved.keys, &cipher) {
+            Ok(Some(origin)) => origin,
+            Ok(None) => {
+                return approved.fail(VaultToolError::Message(
+                    "the item has no URI, so there is nothing to check the tab against".to_owned(),
+                ));
+            }
+            Err(error) => return approved.fail(error),
+        };
+        let current = match tab_origin(host.as_ref(), caller).await {
+            Ok(origin) => origin,
+            Err(error) => return approved.fail(error),
+        };
+        if current != item_origin {
+            return approved.fail(VaultToolError::Message(format!(
+                "the tab is on {current} but the item's URI is {item_origin}; nothing was typed"
+            )));
+        }
+        let value = match fill_value(&approved.keys, &cipher, field) {
+            Ok(value) => value,
+            Err(error) => return approved.fail(error),
+        };
+        let result = async {
+            host.browser_fill(caller, target, &value).await.map_err(VaultToolError::Message)?;
+            Ok(json!({ "filled": true, "field": field }))
+        }
+        .await;
+        approved.done(result)
+    }
+
     async fn attachment_get(
         &self,
         caller: &SessionSlot,
@@ -1880,6 +1987,89 @@ fn reveal_files(
         files.push(RevealFile { field: field.clone(), name, bytes, totp: None });
     }
     Ok(files)
+}
+
+/// The tab's origin as a normalised string, refusing a value that is not a
+/// URL.
+async fn tab_origin(host: &dyn VaultHost, caller: &SessionSlot) -> Result<String, VaultToolError> {
+    let reported = host.browser_origin(caller).await.map_err(VaultToolError::Message)?;
+    url_origin(&reported).ok_or_else(|| {
+        VaultToolError::Message(format!("the tab's origin '{reported}' is not a URL"))
+    })
+}
+
+/// A URL's origin: scheme, host and port. A value that does not parse has no
+/// origin to compare.
+fn url_origin(value: &str) -> Option<String> {
+    let parsed = url::Url::parse(value.trim()).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    })
+}
+
+/// The origin of the item's first URI, or `None` when it names none.
+fn item_uri_origin(keys: &Unlocked, cipher: &Value) -> Result<Option<String>, VaultToolError> {
+    let mut uris = Vec::new();
+    if let Some(list) = cipher.pointer("/login/uris").and_then(Value::as_array) {
+        for entry in list {
+            if let Some(enc) = entry.get("uri").and_then(Value::as_str) {
+                let uri = keys.decrypt_item_str(cipher, enc)?;
+                if !uri.is_empty() {
+                    uris.push(uri);
+                }
+            }
+        }
+    }
+    if uris.is_empty()
+        && let Some(enc) = cipher.pointer("/login/uri").and_then(Value::as_str)
+    {
+        let uri = keys.decrypt_item_str(cipher, enc)?;
+        if !uri.is_empty() {
+            uris.push(uri);
+        }
+    }
+    Ok(uris.first().and_then(|uri| url_origin(uri)))
+}
+
+/// What a fill card draws: the field, the item and the origins the check
+/// compares.
+fn fill_summary(
+    field: &str,
+    name: Option<&str>,
+    item_id: &str,
+    tab_origin: &str,
+    item_origin: Option<&str>,
+) -> String {
+    let item = match name {
+        Some(name) => format!("'{name}'"),
+        None => format!("item {item_id}"),
+    };
+    match item_origin {
+        Some(origin) => {
+            format!("type {field} for {item} into {tab_origin} (the item's URI is {origin})")
+        }
+        None => format!("type {field} for {item} into {tab_origin}"),
+    }
+}
+
+/// The value a fill types: a revealed field's text, or the computed TOTP
+/// code. It never leaves the process.
+fn fill_value(keys: &Unlocked, cipher: &Value, field: &str) -> Result<String, VaultToolError> {
+    if field == "totp" {
+        let enc = cipher.pointer("/login/totp").and_then(Value::as_str).ok_or_else(|| {
+            VaultToolError::Message(
+                "the item has no TOTP seed, so it cannot produce a code".to_owned(),
+            )
+        })?;
+        let seed = keys.decrypt_item_str(cipher, enc)?;
+        return Ok(crate::vault::crypto::totp_from_uri(&seed, std::time::SystemTime::now())?.code);
+    }
+    match reveal_value(keys, cipher, field)? {
+        Value::String(text) => Ok(text),
+        other => Ok(other.to_string()),
+    }
 }
 
 /// The plain name one reveal field lands under: its own characters where
@@ -2797,6 +2987,15 @@ impl VaultFacade for MockVaultFacade {
     async fn restore(&self, _caller: &SessionSlot, _id: &str) -> Result<Value, VaultToolError> {
         self.record(VaultTool::Restore)
     }
+    async fn fill(
+        &self,
+        _caller: &SessionSlot,
+        _item_id: &str,
+        _field: &str,
+        _target: Option<&str>,
+    ) -> Result<Value, VaultToolError> {
+        self.record(VaultTool::Fill)
+    }
     async fn attachment_get(
         &self,
         _caller: &SessionSlot,
@@ -2851,15 +3050,22 @@ mod tests {
     use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultReleased};
     use parking_lot::RwLock;
 
+    /// One fill a test's tab recorded: the selector, and the value typed.
+    type RecordedFill = (Option<String>, String);
+
     /// The host a facade test runs against: the live session handle, the
-    /// registry its calls park in, one working directory for every seat, and
-    /// the updates the family emitted.
+    /// registry its calls park in, one working directory for every seat, the
+    /// tab the fill bridge drives, and the updates the family emitted.
     struct TestHost {
         vault: Arc<RwLock<Option<Arc<VaultSession>>>>,
         asks: Arc<VaultAsks>,
         cwd: PathBuf,
+        /// The origin the tab reports, and the fills that reached it.
+        origin: Arc<parking_lot::Mutex<String>>,
+        fills: Arc<parking_lot::Mutex<Vec<RecordedFill>>>,
     }
 
+    #[async_trait::async_trait]
     impl VaultHost for TestHost {
         fn session(&self) -> Option<Arc<VaultSession>> {
             self.vault.read().clone()
@@ -2867,6 +3073,20 @@ mod tests {
 
         fn cwd(&self, _seat: &SessionSlot) -> Option<PathBuf> {
             Some(self.cwd.clone())
+        }
+
+        async fn browser_origin(&self, _seat: &SessionSlot) -> Result<String, String> {
+            Ok(self.origin.lock().clone())
+        }
+
+        async fn browser_fill(
+            &self,
+            _seat: &SessionSlot,
+            target: Option<&str>,
+            value: &str,
+        ) -> Result<(), String> {
+            self.fills.lock().push((target.map(str::to_owned), value.to_owned()));
+            Ok(())
         }
     }
 
@@ -2897,7 +3117,16 @@ mod tests {
             Arc::new(ChannelEmit(tx)),
             Arc::new(SilentSink),
         ));
-        (Arc::new(TestHost { vault, asks, cwd: dir.to_path_buf() }), rx)
+        (
+            Arc::new(TestHost {
+                vault,
+                asks,
+                cwd: dir.to_path_buf(),
+                origin: Arc::new(parking_lot::Mutex::new("https://bank.example".to_owned())),
+                fills: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            }),
+            rx,
+        )
     }
 
     fn facade_for(host: &Arc<TestHost>) -> Arc<ProdVaultFacade> {
@@ -4920,6 +5149,163 @@ mod tests {
 
         assert!(matches!(call.await.expect("the call finishes"), Err(VaultToolError::Rejected)));
         assert!(!session.is_locked(), "the unlock the person gave stands");
+    }
+
+    /// A login cipher for the fill tests: its URI and password encrypted
+    /// with `keys`, and no other field.
+    fn fill_cipher(keys: &Unlocked, uri: &str, password: &str) -> Value {
+        let base = serde_json::json!({});
+        let encrypted = keys.encrypt_item_str(&base, uri).expect("the uri");
+        serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": encrypted,
+                "uris": [{ "uri": encrypted, "match": null }],
+                "password": keys.encrypt_item_str(&base, password).expect("the password"),
+            },
+        })
+    }
+
+    /// **The fill bridge types the value into the tab and answers no value.**
+    /// The card names the item, the field and both origins; the value never
+    /// crosses a result.
+    #[tokio::test]
+    async fn a_fill_types_the_value_into_the_tab_and_answers_no_value() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.fill(&asked, "item-1", "password", Some("#password")).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.field.as_deref(), Some("password"));
+        assert!(draft.summary.contains("https://bank.example"), "{}", draft.summary);
+        approve(&workspace, &caller, draft.id);
+
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(result["field"], "password");
+        assert!(!result.to_string().contains("hunter2"), "the value never rides the result");
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(Some("#password".to_owned()), "hunter2".to_owned())],
+        );
+    }
+
+    /// **The tab's origin must match the item's URI.** A mismatch is refused
+    /// before the card parks, naming both origins.
+    #[tokio::test]
+    async fn a_fill_refuses_a_tab_whose_origin_differs() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+
+        let error = facade
+            .fill(&caller, "item-1", "password", None)
+            .await
+            .expect_err("the tab is not the item's origin");
+        let text = error.to_string();
+        assert!(text.contains("https://evil.example"), "the tab's origin is named: {text}");
+        assert!(text.contains("https://bank.example"), "the item's origin is named: {text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+        assert!(rx.try_recv().is_err(), "no card parked for a fill that cannot run");
+    }
+
+    /// An item with no URI has nothing to check the tab against, so a fill is
+    /// refused rather than typing blind.
+    #[tokio::test]
+    async fn a_fill_of_an_item_without_a_uri_is_refused() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": { "password": keys.encrypt_item_str(&base, "hunter2").expect("password") },
+        });
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher.to_string())]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let error =
+            facade.fill(&caller, "item-1", "password", None).await.expect_err("no URI, no fill");
+        assert!(error.to_string().contains("URI"), "{error}");
+        assert!(workspace.fills.lock().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// **The origin is re-checked immediately before the typing**: a tab that
+    /// navigated while the card waited is refused, naming both origins.
+    #[tokio::test]
+    async fn a_fill_rechecks_the_origin_before_typing() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let cipher = fill_cipher(&keys, "https://bank.example/login", "hunter2");
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        *workspace.origin.lock() = "https://evil.example".to_owned();
+        approve(&workspace, &caller, draft.id);
+
+        let error = call.await.expect("the call finishes").expect_err("the tab moved");
+        let text = error.to_string();
+        assert!(text.contains("https://evil.example"), "{text}");
+        assert!(text.contains("https://bank.example"), "{text}");
+        assert!(workspace.fills.lock().is_empty(), "nothing was typed");
     }
 
     /// A release the account refuses leaves the session locked, so the card

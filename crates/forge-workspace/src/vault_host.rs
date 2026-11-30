@@ -79,6 +79,7 @@ impl AskSink for VaultPorts {
     }
 }
 
+#[async_trait::async_trait]
 impl VaultHost for Workspace {
     fn session(&self) -> Option<Arc<VaultSession>> {
         self.vault.read().clone()
@@ -87,6 +88,97 @@ impl VaultHost for Workspace {
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf> {
         self.cwd_for_session(seat).map(PathBuf::from)
     }
+
+    /// The origin of the seat's current tab, read through the browser family
+    /// the same way a session's own `browser_evaluate` call is.
+    async fn browser_origin(&self, seat: &SessionSlot) -> Result<String, String> {
+        let parts = self
+            .browser_call(
+                seat,
+                "browser_evaluate",
+                serde_json::json!({ "function": "() => location.origin" }),
+            )
+            .await?;
+        let text = browser_text(&parts);
+        let origin = text.trim().trim_matches('"').to_owned();
+        if origin.is_empty() {
+            return Err("the tab reports no origin".to_owned());
+        }
+        Ok(origin)
+    }
+
+    /// **Type the value into the seat's tab, in process.** A selector goes
+    /// through the family's form fill; no selector types into the focused
+    /// element. The value crosses no tool result.
+    async fn browser_fill(
+        &self,
+        seat: &SessionSlot,
+        target: Option<&str>,
+        value: &str,
+    ) -> Result<(), String> {
+        if let Some(target) = target {
+            self.browser_call(
+                seat,
+                "browser_fill_form",
+                serde_json::json!({
+                    "fields": [{
+                        "target": target,
+                        "name": "the value",
+                        "type": "textbox",
+                        "value": value,
+                    }]
+                }),
+            )
+            .await
+            .map(|_| ())
+        } else {
+            // The value is embedded as a JSON string literal, which is a
+            // valid JavaScript string: the secret never crosses the call.
+            let literal = serde_json::to_string(value).map_err(|error| error.to_string())?;
+            let function = format!(
+                "() => {{ const el = document.activeElement; if (el === null) return 'no \
+                 focused element'; const proto = el instanceof HTMLTextAreaElement ? \
+                 HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = \
+                 Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter === \
+                 undefined) return 'the focused element takes no value'; setter.call(el, \
+                 {literal}); el.dispatchEvent(new Event('input', {{ bubbles: true }})); \
+                 el.dispatchEvent(new Event('change', {{ bubbles: true }})); return \
+                 'filled'; }}"
+            );
+            let parts = self
+                .browser_call(seat, "browser_evaluate", serde_json::json!({ "function": function }))
+                .await?;
+            let text = browser_text(&parts);
+            if text.trim().trim_matches('"') == "filled" {
+                Ok(())
+            } else {
+                Err(format!("the page did not take the value: {text}"))
+            }
+        }
+    }
+}
+
+impl Workspace {
+    async fn browser_call(
+        &self,
+        seat: &SessionSlot,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<Vec<forge_primitives::browser::BrowserPart>, String> {
+        let host = self.browser_host().ok_or_else(|| crate::browser::NO_BROWSER_HOST.to_owned())?;
+        host.call(seat, tool, args).await
+    }
+}
+
+/// The text parts a browser call answered, joined.
+fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
+            forge_primitives::browser::BrowserPart::Image { .. } => None,
+        })
+        .collect()
 }
 
 impl Workspace {

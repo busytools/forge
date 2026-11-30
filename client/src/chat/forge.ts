@@ -1333,6 +1333,10 @@ function vaultSubject(verb: string, held: Record<string, unknown>, done: boolean
       return `${done ? 'moved' : 'moving'} ${item} to the trash`;
     case 'restore':
       return `${done ? 'restored' : 'restoring'} ${item}`;
+    case 'fill': {
+      const field = str(held, 'field');
+      return `${done ? 'filled' : 'filling'} ${field ?? 'a value'} into the page`;
+    }
     case 'search': {
       const query = str(held, 'query');
       const forWhat = query === null || query.trim() === '' ? '' : ` for '${query}'`;
@@ -1446,11 +1450,29 @@ function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
       }
       const pieces: ForgePiece[] = [];
       if (pairs.length > 0) pieces.push({ kind: 'kv', pairs });
-      const revealed = obj(held['revealed']);
-      const field = str(revealed, 'field');
-      const value = shownValue(revealed['value']);
-      if (field !== null && value !== null) pieces.push({ kind: 'kv', pairs: [[field, value]] });
+      // A reveal answers paths, never values: the card draws where each one
+      // landed, and the file itself is the caller's to read.
+      const values = held['values'];
+      if (Array.isArray(values)) {
+        const paths: [string, string][] = [];
+        for (const raw of values) {
+          const value = obj(raw);
+          const field = str(value, 'field');
+          const path = str(value, 'path');
+          if (field !== null && path !== null) paths.push([field, path]);
+        }
+        if (paths.length > 0) pieces.push({ kind: 'kv', pairs: paths });
+      }
       return { title: `read '${name}'`, chips, figure: null, pieces };
+    }
+    case 'fill': {
+      const field = str(held, 'field');
+      return {
+        title: `filled ${field ?? 'a value'} into the page`,
+        chips: [],
+        figure: null,
+        pieces: [],
+      };
     }
     case 'create':
     case 'update':

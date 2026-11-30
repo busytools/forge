@@ -35,6 +35,8 @@ pub enum VaultTool {
     Trash,
     #[serde(rename = "vault__restore")]
     Restore,
+    #[serde(rename = "vault__fill")]
+    Fill,
     #[serde(rename = "vault__attachment_get")]
     AttachmentGet,
     #[serde(rename = "vault__attachment_put")]
@@ -51,13 +53,14 @@ pub enum VaultTool {
 
 impl VaultTool {
     /// Every tool the family exposes, in the order the plan lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Search,
         Self::Get,
         Self::Create,
         Self::Update,
         Self::Trash,
         Self::Restore,
+        Self::Fill,
         Self::AttachmentGet,
         Self::AttachmentPut,
         Self::FolderList,
@@ -76,6 +79,7 @@ impl VaultTool {
             Self::Update => "vault__update",
             Self::Trash => "vault__trash",
             Self::Restore => "vault__restore",
+            Self::Fill => "vault__fill",
             Self::AttachmentGet => "vault__attachment_get",
             Self::AttachmentPut => "vault__attachment_put",
             Self::FolderList => "vault__folder_list",

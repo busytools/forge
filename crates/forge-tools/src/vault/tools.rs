@@ -94,6 +94,15 @@ impl VaultTools {
             VaultTool::Restore => {
                 "Restore one item from the trash. The call is held; the card names the item."
             }
+            VaultTool::Fill => {
+                "Type one of an item's values into the page the session's browser has open - \
+                 the focused element, or `target`'s selector - in process. **The value crosses \
+                 no tool result and no model context**, so a login is one card instead of a \
+                 reveal and a retype. `field` takes password, notes, totp (the computed code), \
+                 custom:<name>, card.cardholder, card.number, card.expiry or card.code. \
+                 Refused when the tab's origin differs from the item's URI, naming both. The \
+                 call is held; the card names the item, the field and the origin."
+            }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
@@ -248,6 +257,23 @@ impl VaultTools {
                 "required": ["id"],
                 "additionalProperties": false,
             }),
+            VaultTool::Fill => serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string", "description": "The item's id." },
+                    "field": {
+                        "type": "string",
+                        "pattern": "^(password|notes|totp|card\\.(cardholder|number|expiry|code)|custom:.+)$",
+                        "description": "The value to type: password, notes, totp (the computed code), custom:<name>, card.cardholder, card.number, card.expiry or card.code."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "A selector for the element to type into; omit for the focused element."
+                    }
+                },
+                "required": ["item_id", "field"],
+                "additionalProperties": false,
+            }),
             VaultTool::AttachmentGet => serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -362,6 +388,17 @@ impl VaultTools {
                     _ => self.facade.restore(&self.slot, &args.id).await,
                 })
             }
+            VaultTool::Fill => {
+                let args = match parse::<FillArgs>(input) {
+                    Ok(args) => args,
+                    Err(output) => return output,
+                };
+                reply(
+                    self.facade
+                        .fill(&self.slot, &args.item_id, &args.field, args.target.as_deref())
+                        .await,
+                )
+            }
             VaultTool::AttachmentGet => {
                 let args = match parse::<AttachmentGetArgs>(input) {
                     Ok(args) => args,
@@ -463,6 +500,14 @@ struct GetArgs {
 #[derive(serde::Deserialize)]
 struct IdArgs {
     id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FillArgs {
+    item_id: String,
+    field: String,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -578,6 +623,34 @@ mod tests {
         assert_eq!(calls, vec!["vault__search"]);
         let text = format!("{output:?}");
         assert!(text.contains("vault__search"), "{text}");
+    }
+
+    /// The fill tool names its item, its field and an optional selector, and
+    /// its description carries the in-process rule.
+    #[test]
+    fn the_fill_schema_and_description_carry_the_bridge() {
+        let schema = VaultTools::schema(VaultTool::Fill);
+        assert!(schema["properties"].get("item_id").is_some());
+        let pattern = schema["properties"]["field"]["pattern"].as_str().expect("a pattern");
+        assert!(pattern.contains("custom:"), "{pattern}");
+        assert!(schema["properties"].get("target").is_some(), "a selector is optional");
+        assert_eq!(schema["required"], json!(["item_id", "field"]));
+
+        let description = VaultTools::describe(VaultTool::Fill);
+        assert!(description.contains("no tool result"), "{description}");
+        assert!(description.contains("origin"), "{description}");
+    }
+
+    /// The tool hands the facade the item, the field and the selector.
+    #[tokio::test]
+    async fn fill_forwards_its_arguments() {
+        let (output, calls) = call(
+            VaultTool::Fill,
+            json!({ "item_id": "item-1", "field": "password", "target": "#pw" }),
+        )
+        .await;
+        assert!(!output.is_error, "{output:?}");
+        assert_eq!(calls, vec!["vault__fill"]);
     }
 
     /// The Get schema admits the `custom:<name>` and `totp` fields the tool

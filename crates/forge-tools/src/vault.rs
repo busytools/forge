@@ -106,6 +106,7 @@ pub trait VaultEmit: Send + Sync {
 }
 
 /// What the vault family needs from the host it is registered on.
+#[async_trait::async_trait]
 pub trait VaultHost: Send + Sync {
     /// The live machine-wide session, or `None` when `[vault]` is not
     /// configured. The session is swapped on a `[vault]` reload, so a
@@ -115,6 +116,20 @@ pub trait VaultHost: Send + Sync {
     /// The calling seat's working directory, which an attachment path must
     /// resolve inside.
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf>;
+
+    /// The origin of the seat's current browser tab, for a fill's check.
+    /// The value is a URL's origin (`https://bank.example`), never a path.
+    async fn browser_origin(&self, seat: &SessionSlot) -> Result<String, String>;
+
+    /// **Type a secret into the seat's current tab, in process.** `target`
+    /// is a selector; `None` means the focused element. The value crosses no
+    /// tool result and no model context.
+    async fn browser_fill(
+        &self,
+        seat: &SessionSlot,
+        target: Option<&str>,
+        value: &str,
+    ) -> Result<(), String>;
 }
 
 /// Everything the connector can fail with, named so the facade can branch on it
