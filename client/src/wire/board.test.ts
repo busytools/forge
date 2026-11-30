@@ -162,6 +162,28 @@ describe('the task fields the board marks', () => {
     expect(wait?.question, "the ask's words reach the row").toBe('ship the additive shape?');
   });
 
+  it('narrows an unknown wait kind and a non-string question at the boundary', () => {
+    // A server newer than this client, or a malformed record: the kind
+    // reads as none (the plain `waiting` chip) and the question as none,
+    // so no renderer ever holds a value outside the declared union.
+    const task = parsedTask({
+      id: 't-4',
+      project_name: 'proj',
+      subject: 'a future wait',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'something-new',
+        detail: null,
+        question: 7,
+        on: null,
+        verification: false,
+      },
+    });
+    const wait = task['waiting_on'] as { kind?: string | null; question?: string | null } | null;
+    expect(wait?.kind, 'an unknown kind reads as none').toBeNull();
+    expect(wait?.question, 'a non-string question reads as none').toBeNull();
+  });
+
   it("carries the lead's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',

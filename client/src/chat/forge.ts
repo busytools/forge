@@ -1922,13 +1922,10 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     // The words the caller left with the wait: the tool's echo carries the
     // record and not its `waiting_on`, so what the row now waits on is read
     // off the call's own input - the same statement the server wrote. A
-    // lead wait's words are its `question`; the `detail` under it is the
-    // why, and the row's own detail already draws above.
+    // lead wait's words are its `question`; the record's own detail, drawn
+    // above, is the only why a lead wait has (its wait detail is refused).
     const held = obj(input);
-    const said =
-      str(held, 'kind') === 'lead'
-        ? (str(held, 'question') ?? str(held, 'detail'))
-        : str(held, 'detail');
+    const said = str(held, 'kind') === 'lead' ? str(held, 'question') : str(held, 'detail');
     if (said !== null && said.trim() !== '') {
       pieces.push({ kind: 'tag', text: 'the wait' });
       pieces.push({ kind: 'quote', text: said });

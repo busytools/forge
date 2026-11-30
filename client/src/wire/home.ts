@@ -1156,14 +1156,28 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
 
 /**
  * A row's wait, with `parked` defaulted: a server older than the field sends
- * none, and "not parked" is what its silence meant. `kind` stays a cast on
- * purpose: a kind this client is older than must still reach the chip
- * chain, which draws its plain `waiting` fallback rather than nothing.
+ * none, and "not parked" is what its silence meant. `kind` and `question`
+ * are narrowed here, at the boundary: a kind this client is older than
+ * reads as null and draws the chip chain's plain `waiting` fallback, and a
+ * question that is not a string reads as none - never as a value a renderer
+ * would throw on.
  */
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;
   const held = raw as WaitingWire;
-  return { ...held, parked: held.parked === true };
+  const kind =
+    held.kind === 'user' ||
+    held.kind === 'dependency' ||
+    held.kind === 'resource' ||
+    held.kind === 'lead'
+      ? held.kind
+      : null;
+  return {
+    ...held,
+    kind,
+    question: typeof held.question === 'string' ? held.question : null,
+    parked: held.parked === true,
+  };
 }
 
 /**
