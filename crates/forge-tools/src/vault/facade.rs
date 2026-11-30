@@ -440,9 +440,11 @@ impl ProdVaultFacade {
         approved.fail(VaultToolError::Message(SESSION_CHANGED.to_owned()))
     }
 
-    /// Park the draft, await one answer, and settle it. Decline and send-back
-    /// are audited here and returned as the tool's refusal; an approval
-    /// returns the session and its keys, and the caller audits the outcome.
+    /// Park the draft, await its answers, and settle it. **A locked call
+    /// takes two**: the unlock card's approval unlocks and nothing else, and
+    /// the operation's own card follows. Decline and send-back are audited
+    /// here and returned as the tool's refusal; an approval returns the
+    /// session and its keys, and the caller audits the outcome.
     ///
     /// **The unlock gesture never approves the operation.** A card parked on
     /// a locked session unlocks here, then the operation comes back as a

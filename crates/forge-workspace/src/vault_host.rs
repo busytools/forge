@@ -750,7 +750,7 @@ mod tests {
 
     /// A tab that moved between the card and the typing types nothing.
     #[tokio::test]
-    async fn a_moved_origin_types_nothing() {
+    async fn a_moved_origin_refuses_with_its_own_sentence() {
         let (workspace, _rx) = Workspace::testing_stub();
         let host = FakeBrowser::answering(
             "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }",
