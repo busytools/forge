@@ -137,7 +137,7 @@ impl VaultHost for Workspace {
                 "the tab reports no origin".to_owned()
             })?;
         let text = browser_text(&parts);
-        let origin = evaluate_result(&text).trim_matches('"').to_owned();
+        let origin = evaluate_string(&text);
         if origin.is_empty() {
             tracing::debug!(
                 event_name = "vault_fill_no_origin",
@@ -230,11 +230,22 @@ fn evaluate_result(text: &str) -> &str {
     result.split("\n### ").next().unwrap_or(result).trim()
 }
 
+/// **A result block as its value.** The pinned driver JSON-encodes an
+/// evaluate result, so a function that answers a string crosses as the
+/// quoted block (`"filled"`), not the bare word. A block that is not a JSON
+/// string is answered unchanged, so a non-string result still reaches the
+/// caller's own match rather than being lost.
+fn evaluate_string(text: &str) -> String {
+    let block = evaluate_result(text);
+    serde_json::from_str::<String>(block).unwrap_or_else(|_| block.to_owned())
+}
+
 /// Map a fill's evaluate answer to its outcome, **in fixed sentences**: the
 /// answer's own text is never interpolated, because the dressing holds the
 /// script and the script holds the secret.
 fn fill_sentinel(text: &str) -> Result<(), String> {
-    match evaluate_result(text) {
+    let answer = evaluate_string(text);
+    match answer.as_str() {
         "filled" => Ok(()),
         "origin moved" => {
             Err("the tab's origin moved while the card waited; nothing was typed".to_owned())
@@ -488,21 +499,27 @@ mod tests {
     /// the script, and the script holds the secret.
     #[test]
     fn an_evaluate_answer_is_read_by_its_result_block() {
-        let dressed = "### Result\nhttps://bank.example\n### Ran Playwright code\nawait page.evaluate('() => location.origin');";
-        assert_eq!(evaluate_result(dressed), "https://bank.example");
-        // A plain driver that answers no dressing still reads.
-        assert_eq!(evaluate_result("filled"), "filled");
+        // The pinned driver JSON-encodes its evaluate result: a function that
+        // answers a string crosses as the quoted block.
+        let dressed = "### Result\n\"https://bank.example\"\n### Ran Playwright code\nawait page.evaluate('() => location.origin');";
+        assert_eq!(evaluate_string(dressed), "https://bank.example");
+        // A plain driver that answers no dressing and no quoting still reads.
+        assert_eq!(evaluate_string("filled"), "filled");
+        // A non-string result is left as the block, never decoded away.
+        assert_eq!(evaluate_string("### Result\nnull\n### Ran Playwright code"), "null");
 
         let filled =
-            "### Result\nfilled\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }";
+            "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }";
         assert!(fill_sentinel(filled).is_ok());
 
-        let moved = "### Result\norigin moved\n### Ran Playwright code\n(el) => { \"hunter2\" }";
+        let moved =
+            "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
         let refused = fill_sentinel(moved).expect_err("a moved origin refuses");
         assert_eq!(refused, "the tab's origin moved while the card waited; nothing was typed");
         assert!(!refused.contains("hunter2"), "the refusal never carries the script: {refused}");
 
-        let other = "### Result\nsomething else\n### Ran Playwright code\n(el) => { \"hunter2\" }";
+        let other =
+            "### Result\n\"something else\"\n### Ran Playwright code\n(el) => { \"hunter2\" }";
         let refused = fill_sentinel(other).expect_err("an unknown answer refuses");
         assert_eq!(refused, "the page did not take the value");
         assert!(!refused.contains("hunter2"), "{refused}");
@@ -648,7 +665,7 @@ mod tests {
     async fn the_fill_host_reads_the_result_block_and_types_with_the_origin() {
         let (workspace, _rx) = Workspace::testing_stub();
         let host = FakeBrowser::answering(
-            "### Result\nhttps://bank.example\n### Ran Playwright code\nawait page.evaluate('() => location.origin');",
+            "### Result\n\"https://bank.example\"\n### Ran Playwright code\nawait page.evaluate('() => location.origin');",
         );
         workspace.install_browser_host(host.clone());
         let seat = SessionSlot::lead("TestOrg", "proj");
@@ -659,7 +676,7 @@ mod tests {
         );
 
         *host.answer.lock() = Ok(
-            "### Result\nfilled\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }"
+            "### Result\n\"filled\"\n### Ran Playwright code\n(el) => { setter.call(el, \"hunter2\") }"
                 .to_owned(),
         );
         workspace
@@ -669,6 +686,10 @@ mod tests {
 
         let args = host.calls.lock().last().cloned().expect("the fill's call");
         let function = args["function"].as_str().expect("a function");
+        assert!(
+            function.contains("location.origin !=="),
+            "the typing call carries the origin comparison itself: {function}"
+        );
         assert!(function.contains("https://bank.example"), "the expected origin rides the call");
         assert!(function.contains("hunter2"), "the value rides the call's arguments");
         assert_eq!(args["target"], "#password", "the selector rides the call");
@@ -698,7 +719,7 @@ mod tests {
     async fn a_moved_origin_types_nothing() {
         let (workspace, _rx) = Workspace::testing_stub();
         let host = FakeBrowser::answering(
-            "### Result\norigin moved\n### Ran Playwright code\n(el) => { \"hunter2\" }",
+            "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }",
         );
         workspace.install_browser_host(host);
         let seat = SessionSlot::lead("TestOrg", "proj");
