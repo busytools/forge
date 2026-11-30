@@ -882,7 +882,7 @@ impl VaultFacade for ProdVaultFacade {
         let label = fields_label.clone();
         let (approved, _cipher, _draft) = self
             .item_gate(caller, VaultTool::Get, id, |name, draft| {
-                draft.field = label.clone();
+                draft.field.clone_from(&label);
                 draft.destination = destination.as_ref().map(|path| path.display().to_string());
                 match (name, fields_label.as_deref()) {
                     (Some(name), Some(fields)) => format!("read {fields} for '{name}'"),
