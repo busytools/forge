@@ -11822,6 +11822,13 @@ mod lead_charter_tests {
             sweep_paragraph, SWEEP,
             "the sweep paragraph is pinned byte for byte: nothing added, removed or qualified",
         );
+        assert!(
+            section.contains(
+                "answer every `kind: lead` wait - reply to its worker with the answer and move \
+                 the row off waiting"
+            ),
+            "the sweep answers a lead wait and moves its row: {section}",
+        );
 
         for (clause, why) in [
             (CLEANUP, "the old standing entry is removed, not only forbidden"),
