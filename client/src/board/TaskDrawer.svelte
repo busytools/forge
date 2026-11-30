@@ -9,6 +9,7 @@
     artifactOf,
     DISPOSITIONS,
     fmtSecs,
+    waitAskWords,
     waitOnUser,
     waitSentence,
     type WaitingView,
@@ -87,13 +88,18 @@
     task.status !== 'completed' && task.status !== 'failed' && task.status !== 'canceled',
   );
 
-  /** A blank detail is no detail, on either side of the wait. */
+  /** A lead wait's ask leads, and a blank detail is no detail on either side. */
+  const leadQuestion = $derived(
+    task.waiting_on?.kind === 'lead' ? (task.waiting_on.question?.trim() ?? '') : '',
+  );
   const waitAsk = $derived(task.waiting_on?.detail?.trim() ?? '');
   const rowAsk = $derived(task.detail?.trim() ?? '');
-  const ask = $derived(waitAsk !== '' ? waitAsk : rowAsk);
+  const ask = $derived(waitAskWords(task));
 
   /** The row's prose is the ask itself when the wait states none. */
-  const detailIsAsk = $derived(task.waiting_on !== null && waitAsk === '' && rowAsk !== '');
+  const detailIsAsk = $derived(
+    task.waiting_on !== null && leadQuestion === '' && waitAsk === '' && rowAsk !== '',
+  );
 
   /** How many moves the row's own carry withholds, from its whole count. */
   const withheld = $derived(Math.max(0, row.history_total - row.history.length));

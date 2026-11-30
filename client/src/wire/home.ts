@@ -94,8 +94,13 @@ export interface SnoozeWire {
 /** Why a row cannot proceed, when it is waiting. */
 export interface WaitingWire {
   /** `null` only for a row migrated from the old `blocked` spelling. */
-  kind: 'user' | 'dependency' | 'resource' | null;
+  kind: 'user' | 'dependency' | 'resource' | 'lead' | null;
   detail: string | null;
+  /**
+   * A lead wait's ask in one sentence. Absent for every other kind, whose
+   * words ride `detail` (and, for an ask on the person, `request`).
+   */
+  question?: string | null;
   /** The task it waits on, for a dependency. */
   on: string | null;
   /** The verify gate: the board's action is approve / send back. */

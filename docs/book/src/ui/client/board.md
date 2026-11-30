@@ -267,6 +267,7 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `waiting on you` | warn | an ask on the person, or a look park on a row minted `verify: user` |
 | `on <row>` | warn | waiting on another row's completion |
 | `waiting on a resource` | warn | waiting on something outside the board |
+| `waiting on the lead` | warn | a worker's block on its lead's answer |
 | `waiting <3h>` | bad | the wait's own age has passed the window |
 | `overdue` | bad | worked time has crossed the estimate |
 | `no change <5h` | dim | untouched past the band, and its owner is still live |
@@ -288,9 +289,13 @@ strikes the attestation and parks the row on the user again. The page's
 `pick` line is the other side of the drive: `reserve for you` marks the row
 so the drive never dispatches it, and `release` takes that back.
 
-**A wait leads with its ask.** The card and the row page both open on the
-wait's own `detail` where it states one, else the row's `detail`, and a wait
-with neither falls back to the state's sentence. In a look the artifact is
+**A wait leads with its ask.** The card and the row page both open on a lead
+wait's `question` where the row carries one, else the wait's own `detail`,
+else the row's `detail`, and a wait with neither falls back to the state's
+sentence. A `lead` wait is a worker's block on its lead's answer: it is not
+the person's to answer, so it stays out of the waiting strip, its row draws
+`waiting on the lead`, and the row page says `Waiting on the lead's answer.`
+under the question. In a look the artifact is
 its own door, `look at <name>`, in the same pill grammar as `approve` and
 `send back`; when the artifact is already one of the row's references, the
 door is its only showing and the links line keeps the others.
