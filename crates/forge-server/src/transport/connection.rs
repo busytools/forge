@@ -7307,11 +7307,17 @@ mod tests {
         }
 
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "next".to_owned() });
+        // **The payload too**: the frame's own token is the one emitted, not
+        // merely a rotation of some kind.
         let seen = until_frame(&fed, |message| {
-            matches!(message, ServerMessage::Update { update, .. } if matches!(**update, SessionUpdate::VaultRotated { .. }))
+            matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::VaultRotated { refresh_token } if refresh_token == "next")
+            )
         })
         .await;
-        assert!(seen, "a matched claim hears the next rotation even with no token");
+        assert!(seen, "a matched claim hears the next rotation carrying its token");
         drop(to_server);
         let _ = driven.await;
     }
