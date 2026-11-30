@@ -1492,8 +1492,11 @@ impl VaultFacade for ProdVaultFacade {
             // resolved and containment-checked inside the blocking closure
             // that creates the temp file, never before it. The directory
             // descriptor that check covered is then held to the commit, so
-            // the guarantee covers the whole download, not just the temp's
-            // creation.
+            // the plaintext's own write and rename are pinned to that
+            // directory. **The cleanup is not**: the temp's guard unlinks by
+            // pathname, so a same-uid process that swaps the parent
+            // mid-download can strand an unauthenticated temp in the moved
+            // directory rather than have it unlinked.
             let write_host = Arc::clone(&host);
             let write_caller = caller.clone();
             let expected = path.clone();
@@ -1889,10 +1892,6 @@ impl ProdVaultFacade {
         Ok((!name.is_empty()).then_some(name))
     }
 
-    /// **The item's name as it stands after the gate**, for an answer that
-    /// would otherwise echo the card's pre-gate read. A name that cannot be
-    /// re-read falls back to the card's own, which is the name the person
-    /// approved; the failure is said at debug, value-free.
     /// The item's name as it stands after the gate, for a result's label.
     ///
     /// **The label is best-effort; the operation is the truth.** An item
@@ -2489,9 +2488,19 @@ fn check_patch_fields(cipher: &Value, patch: &PatchInput) -> Result<(), VaultToo
         Some(1) => "login",
         Some(2) => "note",
         Some(3) => "card",
-        // An item whose type this session cannot read is left to the write's
-        // own refusal rather than guessed at.
-        _ => return Ok(()),
+        // **A TOTP seed is a login's field whatever the item's type.** The
+        // rule this check replaced refused it on every non-login item, and an
+        // item whose type cannot be read is not a login; every other field on
+        // such an item is left to the write's own refusal rather than
+        // guessed at.
+        _ => {
+            if patch.totp.is_some() {
+                return Err(VaultToolError::Message(
+                    "a TOTP seed applies to a login item".to_owned(),
+                ));
+            }
+            return Ok(());
+        }
     };
     let login_only = [
         ("username", patch.username.is_some()),
@@ -5463,6 +5472,15 @@ mod tests {
         let refused =
             apply_patch(&unlocked, "user-1", card, &patch).expect_err("a card takes no username");
         assert!(refused.to_string().contains("a card takes no username"), "{refused}");
+
+        // **A TOTP seed is still a login's field on an item whose type this
+        // session does not know**: the rule the type check replaced refused
+        // it on every non-login item, and the refactor must not widen it.
+        let identity = serde_json::json!({ "id": "c", "type": 4, "name": "someone" });
+        let patch = PatchInput { totp: Some("JBSWY3DPEHPK3PXP".to_owned()), ..Default::default() };
+        let refused = apply_patch(&unlocked, "user-1", identity, &patch)
+            .expect_err("a non-login item takes no TOTP seed");
+        assert!(refused.to_string().contains("a TOTP seed applies to a login item"), "{refused}");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
@@ -7683,8 +7701,6 @@ mod tests {
         assert!(temps.is_empty(), "the temp went with the refusal: {temps:?}");
     }
 
-    /// **A cancelled download leaves no plaintext.** The temp is removed when
-    /// the future is dropped, not only when an error is returned.
     /// **The commit is a renameat through the held directory fd.** A parent
     /// swapped for a symlink while the download ran cannot redirect the
     /// plaintext: the temp lands in the directory the containment check
@@ -7717,6 +7733,8 @@ mod tests {
         );
     }
 
+    /// **A cancelled download leaves no plaintext.** The temp is removed when
+    /// the future is dropped, not only when an error is returned.
     #[tokio::test]
     async fn a_cancelled_download_leaves_no_plaintext() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key};

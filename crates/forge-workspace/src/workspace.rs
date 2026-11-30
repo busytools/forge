@@ -21069,7 +21069,8 @@ mod worker_activity_tests {
             },
         ));
         assert!(
-            ws.vault_asks.settle(id, &seat, forge_primitives::vault::VaultAskEnding::Declined,)
+            !ws.vault_asks.settle(id, &seat, forge_primitives::vault::VaultAskEnding::Declined,),
+            "the id is spent with the answer: the answer path emitted the ending already",
         );
         assert_eq!(ws.session_activity(&seat), L::Running, "answered, the turn runs again");
     }

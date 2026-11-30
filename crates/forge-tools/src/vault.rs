@@ -104,11 +104,12 @@ pub trait VaultEmit: Send + Sync {
     /// took it. The report does not decide a parked call: the call waits
     /// for the person however many subscribers are attached.
     ///
-    /// **The implementation must not re-enter the ask registry.** The
-    /// registry calls this while it holds its own lock - a rebase emits under
-    /// it so a restamp cannot overtake a settle - and an implementation that
-    /// read `VaultAsks` from inside `emit` would deadlock the same thread.
-    /// The production emit is a channel send and reads nothing.
+    /// **The implementation must not re-enter the ask registry.** One call
+    /// site - a rebase - emits while it holds the registry's lock, so a
+    /// restamp cannot overtake a settle; an implementation that read
+    /// `VaultAsks` from inside `emit` would deadlock that thread. Every other
+    /// call site emits after releasing the lock, and the production emit is a
+    /// channel send that reads nothing.
     fn emit(&self, update: VaultUpdate) -> bool;
 }
 
