@@ -5,8 +5,9 @@
 //! re-plan on overrun; standing work is checked on its cadence), MOVEMENT
 //! (no touch past the band with a live owner is stuck), NEW INPUT (a
 //! connector saw something after the last touch) and the WAIT's kind (an
-//! ask on the user is never chased, a resource wait is checked, a dependency
-//! chase goes to the blocker's owner).
+//! ask on the user is never chased, a resource wait is checked, a lead
+//! wait goes to the lead, and a dependency chase goes to the blocker's
+//! owner).
 //!
 //! **One cadence, not three.** An in-progress finite overrun asks once -
 //! parking the row - and the lead hears the escalation once per estimate,
@@ -193,8 +194,9 @@ fn escalation_armed(task: &Task, over: bool) -> bool {
 /// checked on its cadence), MOVEMENT says whether the owner is working or
 /// stuck, NEW INPUT - a connector's look at a link after the last touch -
 /// may make the row obsolete or urgent, and the WAIT's kind decides who
-/// hears: an ask on the user is never chased, a resource wait is checked,
-/// and a dependency chase goes to the blocker's owner.
+/// hears: an ask on the user is never chased, a resource wait is checked, a
+/// lead wait goes to the lead, and a dependency chase goes to the blocker's
+/// owner.
 ///
 /// An in-progress finite overrun asks once, parking the row (the sweep
 /// does the write); the lead hears the escalation once per estimate once
@@ -390,10 +392,11 @@ pub(crate) fn crossings(
             });
         }
         // Signal 4, lead: the row waits on the lead's answer, so the lead
-        // hears it. The drive covers the not-yet-overdue case while the
-        // lead is stopped; this covers the rest.
+        // hears it. The drive covers a stopped lead's not-yet-overdue
+        // wait; this covers the row once it is overdue, whether or not the
+        // lead is stopped.
         if row.marks.overdue
-            && wait.and_then(|wait| wait.kind) == Some(WaitingKind::Lead)
+            && crate::tasks::parked_on_lead(&row.task)
             && !parked
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
         {
@@ -421,8 +424,13 @@ pub(crate) fn crossings(
             && !blocker.task.status.is_terminal()
             // A chain that ends on the user is not the blocker owner's to
             // end: the blocker is a question, or waits on one, and the
-            // answer is the person's to give.
+            // answer is the person's to give. A chain that ends on the lead
+            // is the same shape: only the lead can release it, and the lead
+            // hears the blocker through the direct rung above.
             && !crate::tasks::chain_waits_on_user(&blocker.task, |id| {
+                rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
+            })
+            && !crate::tasks::chain_waits_on_lead(&blocker.task, |id| {
                 rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
             })
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
@@ -1699,6 +1707,40 @@ mod tests {
         );
     }
 
+    /// **A lead wait inside its window is not chased.** The chase owns the
+    /// overdue row; a stopped lead's fresh wait is the drive's, and a lead
+    /// mid-turn's fresh wait is nobody's until one of those gates opens.
+    #[test]
+    fn a_fresh_lead_wait_is_not_stall_chased() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting);
+        row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(WINDOW)),
+        });
+        row.updated_at = epoch(WINDOW);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 30);
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "a fresh lead wait is not the chase's to nag");
+    }
+
     /// A lead wait the lead parked by design is the lead's own deferral:
     /// the chase leaves it alone.
     #[test]
@@ -2288,6 +2330,42 @@ mod tests {
 
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
         assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
+    }
+
+    /// **A dependency chain that ends on a lead wait is not the worker's to
+    /// end either.** The lead hears the blocker through the direct rung; the
+    /// dependency rung must not send the blocker's owner after a row only
+    /// the lead can release.
+    #[test]
+    fn a_dependency_wait_on_a_lead_wait_is_never_chased() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let mut blocker = task("t-lead", TaskStatus::Waiting);
+        blocker.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        blocker.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            // Fresh enough that only the dependency link could draw a
+            // chase; the guard is the thing under test.
+            since: Some(epoch(WINDOW)),
+        });
+        blocker.updated_at = epoch(WINDOW);
+        ws.seed_test_task(blocker);
+        dependency_wait_on(&ws, "t-dep", None, "t-lead");
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "only the lead can end its own wait");
     }
 
     /// The estimate crossing asks the owner once, ever - a later sweep

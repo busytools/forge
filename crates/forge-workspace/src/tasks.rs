@@ -166,8 +166,8 @@ pub(crate) enum MoveError {
     /// A lead wait states no question: the ask is the whole wait, and
     /// there is nothing to answer without it.
     LeadWaitNeedsQuestion,
-    /// A lead wait's question is longer than a card can carry. Its length
-    /// rides it, as a request's own bound does.
+    /// A lead wait's question is longer than one screen can carry. Its
+    /// length rides it, as a request's own bound does.
     LeadWaitQuestionTooLong(usize),
     /// A question was attached to a wait that is not the lead's: only a
     /// lead wait carries its ask as data.
@@ -192,7 +192,7 @@ pub(crate) const CONNECTOR_REFRESH_SECS: u64 = 300;
 pub(crate) const USER_WAIT_DEADLINE_SECS: u64 = 24 * 3_600;
 
 /// The bound on the question a wait carries - an ask on the person's, or
-/// a lead wait's - so every card reads one screen.
+/// a lead wait's - so the ask reads in one screen.
 pub(crate) const MAX_QUESTION: usize = 280;
 
 /// The deadline every wait on the person is minted with when the asker
@@ -249,8 +249,9 @@ fn carries_lead_verification(evidence: Option<&Evidence>) -> bool {
 /// epic, so a park an inherited gate left behind is not an ask on the
 /// user and a seat may move the row.
 ///
-/// A dependency or resource wait is not this set's, however the rows
-/// around it are gated: the wait is on the task, not the user, and
+/// A dependency, resource or lead wait is not this set's, however the rows
+/// around it are gated: the wait is on the task, the outside world or the
+/// lead, not the user, and
 /// `verify: user` gates a row's own completion rather than its wait. A
 /// target that parks on the look has not ended, so the chain keeps
 /// waiting, but the waiting row stays the caller's to move or remove
@@ -284,13 +285,35 @@ pub(crate) fn chain_waits_on_user<'a>(
     task: &'a Task,
     find: impl Fn(&TaskId) -> Option<&'a Task>,
 ) -> bool {
+    chain_ends_on(task, find, parked_on_user)
+}
+
+/// Whether `task`'s dependency chain ends at a wait the project lead
+/// answers. Mirrors [`chain_waits_on_user`]: the chase's dependency rung
+/// must not send a worker to end a row only the lead can release.
+pub(crate) fn chain_waits_on_lead<'a>(
+    task: &'a Task,
+    find: impl Fn(&TaskId) -> Option<&'a Task>,
+) -> bool {
+    chain_ends_on(task, find, parked_on_lead)
+}
+
+/// The walk both predicates share: follow `waiting.on` through dependency
+/// waits, however deep, until a row `ends` names ends the line. A row that
+/// is not waiting stops it without one, and so do a cycle, a missing row,
+/// or a wait of another kind.
+fn chain_ends_on<'a>(
+    task: &'a Task,
+    find: impl Fn(&TaskId) -> Option<&'a Task>,
+    ends: impl Fn(&Task) -> bool,
+) -> bool {
     let mut seen: Vec<&TaskId> = Vec::new();
     let mut current = task;
     loop {
         if current.status != TaskStatus::Waiting {
             return false;
         }
-        if parked_on_user(current) {
+        if ends(current) {
             return true;
         }
         if seen.contains(&&current.id) {
@@ -3150,6 +3173,52 @@ mod tests {
         assert!(!chain_waits_on_user(&lone[0], find), "a self-wait ends without the user");
     }
 
+    /// A chain that ends on the lead's answer ends at the lead, at any
+    /// depth: the chase's dependency rung must not send a worker after it.
+    #[test]
+    fn a_wait_chain_that_ends_on_the_lead_is_found() {
+        let dep = |on: &str| Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: Some(TaskId::from(on)),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        let mut top = sample_task("t-1", "proj");
+        top.status = TaskStatus::Waiting;
+        top.waiting_on = Some(dep("t-2"));
+        let mut mid = sample_task("t-2", "proj");
+        mid.status = TaskStatus::Waiting;
+        mid.waiting_on = Some(dep("t-3"));
+        let mut end = sample_task("t-3", "proj");
+        end.status = TaskStatus::Waiting;
+        end.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Lead),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        let rows = [top, mid, end];
+        let find = |id: &TaskId| rows.iter().find(|row| row.id == *id);
+        assert!(chain_waits_on_lead(&rows[0], find), "two links deep, the lead ends the chain");
+        assert!(!chain_waits_on_user(&rows[0], find), "and it is not the person's");
+    }
+
     #[test]
     fn a_task_can_be_updated_by_a_session_that_does_not_own_it() {
         let dir = tempdir().expect("tempdir");
@@ -5317,7 +5386,12 @@ mod tests {
         assert_eq!(
             ws.wait_lead_task("proj", &id, &seat, Some(&over), None),
             Err(MoveError::LeadWaitQuestionTooLong(MAX_QUESTION + 1)),
-            "a question longer than a card can carry is refused with its length",
+            "a question longer than one screen is refused with its length",
+        );
+        let at_bound = "q".repeat(MAX_QUESTION);
+        assert!(
+            ws.wait_lead_task("proj", &id, &seat, Some(&at_bound), None).is_ok(),
+            "exactly the bound is a question a row can carry",
         );
 
         let waited = ws
