@@ -97,7 +97,7 @@ export interface WaitingWire {
   kind: 'user' | 'dependency' | 'resource' | 'lead' | null;
   detail: string | null;
   /**
-   * A lead wait's ask in one sentence. Absent for every other kind, whose
+   * A lead wait's ask in one sentence. Null for every other kind, whose
    * words ride `detail` (and, for an ask on the person, `request`).
    */
   question?: string | null;
@@ -1156,7 +1156,9 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
 
 /**
  * A row's wait, with `parked` defaulted: a server older than the field sends
- * none, and "not parked" is what its silence meant.
+ * none, and "not parked" is what its silence meant. `kind` stays a cast on
+ * purpose: a kind this client is older than must still reach the chip
+ * chain, which draws its plain `waiting` fallback rather than nothing.
  */
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;

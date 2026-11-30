@@ -315,10 +315,11 @@
         {#if waitOnUser(task)}Waiting on you{:else}What it waits on{/if}
       </h3>
       <div class="dr-ask">
-        <!-- The ASK leads: the wait's own detail where it states one, else
-             the row's detail - a look parks with no wait detail, and its ask
-             is the row's own words - else the state's own sentence. A seeded
-             or legacy wait with no detail keeps that sentence. -->
+        <!-- The ASK leads: a lead wait's question, else the wait's own
+             detail, else the row's detail - a look parks with no wait
+             detail, and its ask is the row's own words - else the state's
+             own sentence. A seeded or legacy wait with no detail keeps that
+             sentence. -->
         <div class="q">
           {ask !== '' ? ask : waitSentence(task)}
         </div>

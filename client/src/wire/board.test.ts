@@ -143,6 +143,25 @@ describe('the task fields the board marks', () => {
     expect(wait?.parked, 'the parked flag reached the wait').toBe(true);
   });
 
+  it("carries a lead wait's question through the parser", () => {
+    const task = parsedTask({
+      id: 't-2',
+      project_name: 'proj',
+      subject: 'a block on the lead',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'lead',
+        detail: null,
+        question: 'ship the additive shape?',
+        on: null,
+        verification: false,
+      },
+    });
+    const wait = task['waiting_on'] as { kind?: string; question?: string | null } | null;
+    expect(wait?.kind, 'the new kind survives the narrowing').toBe('lead');
+    expect(wait?.question, "the ask's words reach the row").toBe('ship the additive shape?');
+  });
+
   it("carries the lead's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',
