@@ -289,12 +289,13 @@ strikes the attestation and parks the row on the user again. The page's
 `pick` line is the other side of the drive: `reserve for you` marks the row
 so the drive never dispatches it, and `release` takes that back.
 
-**A wait leads with its ask.** The card and the row page both open on a lead
-wait's `question` where the row carries one, else the wait's own `detail`,
-else the row's `detail`, and a wait with neither falls back to the state's
-sentence. A `lead` wait is a worker's block on its lead's answer: it is not
-the person's to answer, so it stays out of the waiting strip, its row draws
-`waiting on the lead`, and the row page says `Waiting on the lead's answer.`
+**A wait leads with its ask.** The row page opens on a lead wait's
+`question` where the row carries one, else the wait's own `detail`, else the
+row's `detail`, and a wait with neither falls back to the state's sentence.
+A `lead` wait is a worker's block on its lead's answer: it is not the
+person's to answer, so it stays out of the waiting strip and draws no card
+there - the strip is the person's - while its lane card draws
+`waiting on the lead` and the row page says `Waiting on the lead's answer.`
 under the question. In a look the artifact is
 its own door, `look at <name>`, in the same pill grammar as `approve` and
 `send back`; when the artifact is already one of the row's references, the
