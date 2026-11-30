@@ -30,6 +30,7 @@ import {
 import { onRefusal, type Refusal } from './refusals';
 import {
   PROTOCOL_VERSION,
+  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   slotOf,
   subjectKey,
   type ClientMessage,
@@ -1366,7 +1367,7 @@ describe('the connection', () => {
    * the server's claim is per connection: a device that holds an enrolment
    * states it once, and a drop must not silently stop its rotations arriving.
    */
-  it('sends the enrolment claim, and re-sends it after a reconnect', async () => {
+  it('holds the enrolment claim for a v40 greeting, and re-sends it after a reconnect', async () => {
     const { server, conn } = await connected();
     const claims = (): Extract<ClientMessage, { kind: 'vault_enrolment_claim' }>[] =>
       server.received.filter(
@@ -1375,10 +1376,27 @@ describe('the connection', () => {
       );
 
     conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000cc', 'vault');
+    // **A v39 server does not speak the claim**, and sending it would book a
+    // refusal on a subscription still waiting for its own answer.
+    server.send({
+      kind: 'greeting',
+      version: VAULT_ENROLMENT_CLAIM_PROTOCOL - 1,
+      settings: DEFAULT_SETTINGS,
+    });
+    await quiet(ABSENCE_MS);
+    expect(claims(), 'a v39 server was sent a claim').toHaveLength(0);
+
+    // The v40 greeting is what sends it.
+    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
     await until(() => claims().length === 1, 'the claim to arrive');
 
     server.drop();
     await untilStatus(conn, 'open', 'the reconnect');
+    // **The server has the new socket before the greeting goes out**: a
+    // status of `open` can beat the server's own connection handler.
+    await until(() => server.dials.length === 2, 'the second dial');
+    // **A reconnect starts ungreeted**: the claim waits for the new greeting.
+    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
     await until(() => claims().length === 2, 'the reconnect to re-send the claim');
     expect(claims().at(-1), 'the reconnect did not re-send the claim').toEqual({
       kind: 'vault_enrolment_claim',

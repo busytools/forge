@@ -15,6 +15,7 @@ import { refused } from './refusals';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
+  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   skewOf,
   slotOf,
   subjectFromKey,
@@ -1131,6 +1132,22 @@ export function connect(
         protocolSkew = skewOf(message);
         greetingProtocol = typeof message.version === 'number' ? message.version : null;
         greeted = true;
+        // **The claim is a v40 message, and the greeting decides.** A server
+        // below that version answers it as one it does not know, and the
+        // refusal is booked on a subscription still waiting for its own
+        // answer - so the claim is sent from here, never from the open, and a
+        // held claim against an older server is dropped with a warning.
+        if (claimedEnrolment !== null) {
+          if (greetingProtocol !== null && greetingProtocol >= VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+            sendNow({
+              kind: 'vault_enrolment_claim',
+              enrolment: claimedEnrolment.enrolment,
+              purpose: claimedEnrolment.purpose,
+            });
+          } else {
+            report('the server does not speak the vault enrolment claim', greetingProtocol);
+          }
+        }
         return;
       }
       case 'settings':
@@ -1289,13 +1306,6 @@ export function connect(
         }
       }
       if (shown !== null) sendNow({ kind: 'showing', seat: shown });
-      if (claimedEnrolment !== null) {
-        sendNow({
-          kind: 'vault_enrolment_claim',
-          enrolment: claimedEnrolment.enrolment,
-          purpose: claimedEnrolment.purpose,
-        });
-      }
     };
 
     // **The ordering gate, and what it feeds.** Every consumer of this
@@ -1658,7 +1668,16 @@ export function connect(
    */
   function claimVaultEnrolment(enrolment: string, purpose: string): void {
     claimedEnrolment = { enrolment, purpose };
-    if (isOpen()) sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
+    // **A greeting decides, not the open.** The claim is a v40 message; a
+    // v39 server answers it as unknown and the refusal lands on a
+    // subscription still waiting for its answer. Before a greeting there is
+    // nothing to decide, and the greeting sends it.
+    if (!isOpen() || !greeted || greetingProtocol === null) return;
+    if (greetingProtocol < VAULT_ENROLMENT_CLAIM_PROTOCOL) {
+      report('the server does not speak the vault enrolment claim', greetingProtocol);
+      return;
+    }
+    sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
   }
 
   /**
