@@ -853,11 +853,12 @@ impl VaultFacade for ProdVaultFacade {
                 "unknown item type '{kind}'; the types are login, note, card"
             )));
         }
+        check_create_fields(input, kind)?;
         let mut draft = VaultDraft::new(
             VaultTool::Create,
             match kind {
-                "card" => "create a new card".to_owned(),
-                "note" => format!("create a secure note '{}'", input.name),
+                "card" => format!("create a card '{}'", input.name),
+                "note" => format!("create a note '{}'", input.name),
                 _ => format!("create a login '{}'", input.name),
             },
         );
@@ -1725,33 +1726,86 @@ fn card_field(keys: &Unlocked, cipher: &Value, field: &str) -> Result<Value, Vau
     Ok(json!(keys.decrypt_item_str(cipher, enc)?))
 }
 
+/// **The card lists the fields the create actually sets**, named and never
+/// drawn as values. A field the item's type cannot carry was refused before
+/// the card parked, so every name here applies.
 fn masked_create_diff(input: &CreateInput, kind: &str) -> String {
-    match kind {
-        "card" => "new card: number, expiry and CVV are set and never drawn".to_owned(),
-        "note" => "secure note".to_owned(),
-        _ => {
-            let mut fields = vec!["name"];
-            if input.username.is_some() {
-                fields.push("username");
-            }
-            if input.password.is_some() {
-                fields.push("password");
-            }
-            if input.uri.is_some() {
-                fields.push("uri");
-            }
-            if input.totp.is_some() {
-                fields.push("totp");
-            }
-            if input.notes.is_some() {
-                fields.push("notes");
-            }
-            if input.custom_fields.is_some() {
-                fields.push("custom fields");
-            }
-            format!("new login: {}", fields.join(", "))
+    let mut fields = vec!["name"];
+    for (label, set) in [
+        ("username", input.username.is_some()),
+        ("password", input.password.is_some()),
+        ("uri", input.uri.is_some()),
+        ("totp", input.totp.is_some()),
+        ("notes", input.notes.is_some()),
+        ("cardholder", input.cardholder_name.is_some()),
+        ("brand", input.brand.is_some()),
+        ("card number", input.number.is_some()),
+        ("expiry", input.exp_month.is_some() || input.exp_year.is_some()),
+        ("CVV", input.code.is_some()),
+        ("custom fields", input.custom_fields.is_some()),
+        ("folder", input.folder_id.is_some()),
+    ] {
+        if set {
+            fields.push(label);
         }
     }
+    format!("new {kind}: {}", fields.join(", "))
+}
+
+/// Refuse the fields an item's type cannot carry, naming each mismatch: a
+/// create that silently dropped one would store an item the caller did not
+/// describe.
+fn check_create_fields(input: &CreateInput, kind: &str) -> Result<(), VaultToolError> {
+    let login_only = [
+        ("username", input.username.is_some()),
+        ("password", input.password.is_some()),
+        ("uri", input.uri.is_some()),
+        ("totp", input.totp.is_some()),
+    ];
+    let card_only = [
+        ("cardholder_name", input.cardholder_name.is_some()),
+        ("number", input.number.is_some()),
+        ("exp_month", input.exp_month.is_some()),
+        ("exp_year", input.exp_year.is_some()),
+        ("code", input.code.is_some()),
+        ("brand", input.brand.is_some()),
+    ];
+    let mut misplaced: Vec<&str> = Vec::new();
+    match kind {
+        "note" => {
+            for (field, set) in login_only.iter().chain(card_only.iter()) {
+                if *set {
+                    misplaced.push(field);
+                }
+            }
+        }
+        "card" => {
+            for (field, set) in login_only {
+                if set {
+                    misplaced.push(field);
+                }
+            }
+        }
+        _ => {
+            for (field, set) in card_only {
+                if set {
+                    misplaced.push(field);
+                }
+            }
+        }
+    }
+    if misplaced.is_empty() {
+        return Ok(());
+    }
+    let type_name = match kind {
+        "note" => "a note",
+        "card" => "a card",
+        _ => "a login",
+    };
+    Err(VaultToolError::Message(format!(
+        "{type_name} takes no {}; pass the field only where it applies",
+        misplaced.join(", ")
+    )))
 }
 
 fn patch_fields(patch: &PatchInput) -> Vec<&'static str> {
@@ -3631,6 +3685,80 @@ mod tests {
         assert_eq!(read(&uris[0]["uri"]), "https://new.example", "the primary entry moved");
         assert_eq!(read(&uris[1]["uri"]), "https://other.example");
         assert_eq!(read(&out["login"]["uri"]), "https://new.example");
+    }
+
+    /// **A create refuses what the item's type cannot carry**, naming each
+    /// mismatch before any card parks: silently dropping the field would
+    /// store an item the caller did not describe.
+    #[tokio::test]
+    async fn a_create_refuses_fields_that_do_not_apply() {
+        let (_workspace, facade, caller, dir, mut rx) = locked_worker_workspace();
+        std::fs::write(dir.path().join("pw.txt"), b"x").expect("the file");
+
+        let note = CreateInput {
+            kind: Some("note".to_owned()),
+            name: "memo".to_owned(),
+            username: Some("u".to_owned()),
+            ..Default::default()
+        };
+        let error = facade.create(&caller, &note).await.expect_err("a note takes no username");
+        assert!(error.to_string().contains("username"), "{error}");
+        assert!(error.to_string().contains("note"), "{error}");
+
+        let card = CreateInput {
+            kind: Some("card".to_owned()),
+            name: "visa".to_owned(),
+            password_file: Some("pw.txt".to_owned()),
+            ..Default::default()
+        };
+        let error = facade.create(&caller, &card).await.expect_err("a card takes no password");
+        assert!(error.to_string().contains("password"), "{error}");
+
+        let login = CreateInput {
+            name: "bank".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        let error = facade.create(&caller, &login).await.expect_err("a login takes no card fields");
+        assert!(error.to_string().contains("number"), "{error}");
+
+        assert!(rx.try_recv().is_err(), "no card parked for a create that cannot run");
+    }
+
+    /// **The card lists the fields actually set**, never a fixed sentence
+    /// about fields the create did not name.
+    #[test]
+    fn a_create_card_lists_the_fields_actually_set() {
+        let login = CreateInput {
+            name: "bank".to_owned(),
+            username: Some("u".to_owned()),
+            password: Some("p".to_owned()),
+            totp: Some("JBSWY3DPEHPK3PXP".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            masked_create_diff(&login, "login"),
+            "new login: name, username, password, totp",
+        );
+
+        let card = CreateInput {
+            name: "visa".to_owned(),
+            number: Some("4111".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(masked_create_diff(&card, "card"), "new card: name, card number");
+
+        let note = CreateInput { name: "memo".to_owned(), ..Default::default() };
+        assert_eq!(masked_create_diff(&note, "note"), "new note: name");
+
+        let note = CreateInput {
+            name: "memo".to_owned(),
+            notes: Some("the safe word".to_owned()),
+            ..Default::default()
+        };
+        let diff = masked_create_diff(&note, "note");
+        assert_eq!(diff, "new note: name, notes");
+        assert!(!diff.contains("safe word"), "the card names fields, never values");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
