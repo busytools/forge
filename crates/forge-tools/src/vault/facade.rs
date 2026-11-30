@@ -559,14 +559,19 @@ impl ProdVaultFacade {
             // this call: the same card re-parks, named with the item the
             // unlock just made readable, and waits for its own approval.
             if let Refill::Item { id: item_id, summary } = refill {
+                let mut origins = Vec::new();
                 if let Ok(cipher) = session.get_cipher(item_id).await
                     && let Ok(keys) = session.keys()
-                    && let Ok(name) = decrypt_name(&keys, &cipher)
                 {
-                    draft.item_name = Some(name);
+                    if let Ok(name) = decrypt_name(&keys, &cipher) {
+                        draft.item_name = Some(name);
+                    }
+                    if let Ok(item_origins) = item_uri_origins(&keys, &cipher) {
+                        origins = item_origins;
+                    }
                 }
                 let name = draft.item_name.clone();
-                draft.summary = summary(name.as_deref(), &mut draft);
+                draft.summary = summary(name.as_deref(), &origins, &mut draft);
             }
             draft.needs_unlock = false;
             let Some(receiver) = self.asks.rearm(id, caller, draft.clone()) else {
@@ -688,7 +693,7 @@ impl ProdVaultFacade {
         summary: F,
     ) -> Result<(Approved, Value, VaultDraft), VaultToolError>
     where
-        F: Fn(Option<&str>, &mut VaultDraft) -> String + Send + Sync,
+        F: Fn(Option<&str>, &[String], &mut VaultDraft) -> String + Send + Sync,
     {
         let session = self.session()?;
         let (cipher, name) = if session.is_locked() {
@@ -709,7 +714,7 @@ impl ProdVaultFacade {
         draft.item_id = Some(id.to_owned());
         draft.item_name = name;
         let item_name = draft.item_name.clone();
-        draft.summary = summary(item_name.as_deref(), &mut draft);
+        draft.summary = summary(item_name.as_deref(), &[], &mut draft);
         let approved = self
             .gate(caller, draft.clone(), tool, None, Refill::Item { id, summary: &summary })
             .await?;
@@ -730,16 +735,19 @@ impl ProdVaultFacade {
     }
 }
 
+/// Rebuilds a second card's summary once an unlock has named the item, from
+/// the name, the item's URI origins and the draft the card draws.
+type ItemSummary<'a> =
+    dyn Fn(Option<&str>, &[String], &mut VaultDraft) -> String + Send + Sync + 'a;
+
 /// What a gate's second card needs to name itself after an unlock.
 enum Refill<'a> {
     /// The call names no item; the card is already complete.
     None,
     /// The call names an item: after the unlock, fetch it, name it, and
-    /// rebuild the summary with the caller's own closure.
-    Item {
-        id: &'a str,
-        summary: &'a (dyn Fn(Option<&str>, &mut VaultDraft) -> String + Send + Sync),
-    },
+    /// rebuild the summary with the caller's own closure. The item's URI
+    /// origins ride along so a card can name what a fill compares.
+    Item { id: &'a str, summary: &'a ItemSummary<'a> },
 }
 
 /// Wipe every secret an answer carries, whichever door it used.
@@ -889,7 +897,7 @@ impl VaultFacade for ProdVaultFacade {
         let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
         let label = fields_label.clone();
         let (approved, _cipher, _draft) = self
-            .item_gate(caller, VaultTool::Get, id, |name, draft| {
+            .item_gate(caller, VaultTool::Get, id, |name, _origins, draft| {
                 draft.field.clone_from(&label);
                 draft.destination = destination.as_ref().map(|path| path.display().to_string());
                 match (name, fields_label.as_deref()) {
@@ -1085,7 +1093,7 @@ impl VaultFacade for ProdVaultFacade {
             return Err(VaultToolError::Message("the patch changes no fields".to_owned()));
         }
         let (approved, _cipher, draft) = self
-            .item_gate(caller, VaultTool::Update, id, |name, draft| {
+            .item_gate(caller, VaultTool::Update, id, |name, _origins, draft| {
                 draft.masked_diff = Some(masked_update_diff(&changed));
                 format!("change {} on '{}'", changed.join(", "), name.unwrap_or(id))
             })
@@ -1125,7 +1133,7 @@ impl VaultFacade for ProdVaultFacade {
 
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
         let (approved, _cipher, draft) = self
-            .item_gate(caller, VaultTool::Trash, id, |name, _draft| {
+            .item_gate(caller, VaultTool::Trash, id, |name, _origins, _draft| {
                 format!("move '{}' to the trash", name.unwrap_or(id))
             })
             .await?;
@@ -1141,7 +1149,7 @@ impl VaultFacade for ProdVaultFacade {
 
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
         let (approved, _cipher, draft) = self
-            .item_gate(caller, VaultTool::Restore, id, |name, _draft| {
+            .item_gate(caller, VaultTool::Restore, id, |name, _origins, _draft| {
                 format!("restore '{}' from the trash", name.unwrap_or(id))
             })
             .await?;
@@ -1174,8 +1182,8 @@ impl VaultFacade for ProdVaultFacade {
         if session.is_locked() {
             draft.summary = format!("type {field} for item {item_id} into {tab}");
         } else {
-            // **The item's own origin is read before the card**, so the person
-            // sees both origins and a mismatch never parks a card at all.
+            // **The item's own origins are read before the card**, so the
+            // person sees both sides and a mismatch never parks a card at all.
             let cipher = session.get_cipher(item_id).await?;
             let keys = session.keys()?;
             let name = self.fallback_or_lock(
@@ -1185,29 +1193,30 @@ impl VaultFacade for ProdVaultFacade {
                 decrypt_name(&keys, &cipher).map(Some),
                 None,
             )?;
-            let item_origin = self.fallback_or_lock(
+            let origins = self.fallback_or_lock(
                 &session,
                 caller,
                 Some(item_id),
-                item_uri_origin(&keys, &cipher),
-                None,
+                item_uri_origins(&keys, &cipher),
+                Vec::new(),
             )?;
-            let Some(item_origin) = item_origin else {
+            if origins.is_empty() {
                 return Err(VaultToolError::Message(
                     "the item has no URI, so there is nothing to check the tab against".to_owned(),
                 ));
-            };
-            if item_origin != tab {
+            }
+            if !origins.contains(&tab) {
                 return Err(VaultToolError::Message(format!(
-                    "the tab is on {tab} but the item's URI is {item_origin}; nothing was typed"
+                    "the tab is on {tab} but {}; nothing was typed",
+                    uris_phrase(&origins)
                 )));
             }
             draft.item_name = name;
             let name = draft.item_name.clone();
-            draft.summary = fill_summary(field, name.as_deref(), item_id, &tab, Some(&item_origin));
+            draft.summary = fill_summary(field, name.as_deref(), item_id, &tab, &origins);
         }
-        let summary = |name: Option<&str>, _draft: &mut VaultDraft| {
-            fill_summary(field, name, item_id, &tab, None)
+        let summary = |name: Option<&str>, origins: &[String], _draft: &mut VaultDraft| {
+            fill_summary(field, name, item_id, &tab, origins)
         };
         let approved = self
             .gate(
@@ -1224,22 +1233,23 @@ impl VaultFacade for ProdVaultFacade {
             Ok(cipher) => cipher,
             Err(error) => return approved.fail(VaultToolError::Vault(error)),
         };
-        let item_origin = match item_uri_origin(&approved.keys, &cipher) {
-            Ok(Some(origin)) => origin,
-            Ok(None) => {
-                return approved.fail(VaultToolError::Message(
-                    "the item has no URI, so there is nothing to check the tab against".to_owned(),
-                ));
-            }
+        let origins = match item_uri_origins(&approved.keys, &cipher) {
+            Ok(origins) => origins,
             Err(error) => return approved.fail(error),
         };
+        if origins.is_empty() {
+            return approved.fail(VaultToolError::Message(
+                "the item has no URI, so there is nothing to check the tab against".to_owned(),
+            ));
+        }
         let current = match tab_origin(host.as_ref(), caller).await {
             Ok(origin) => origin,
             Err(error) => return approved.fail(error),
         };
-        if current != item_origin {
+        if !origins.contains(&current) {
             return approved.fail(VaultToolError::Message(format!(
-                "the tab is on {current} but the item's URI is {item_origin}; nothing was typed"
+                "the tab is on {current} but {}; nothing was typed",
+                uris_phrase(&origins)
             )));
         }
         let value = match fill_value(&approved.keys, &cipher, field) {
@@ -1296,7 +1306,8 @@ impl VaultFacade for ProdVaultFacade {
             draft.attachment =
                 Some(VaultAttachmentDraft { name: file_name.clone(), size, replaces: None });
         }
-        let summary = |name: Option<&str>, _draft: &mut VaultDraft| match name {
+        let summary = |name: Option<&str>, _origins: &[String], _draft: &mut VaultDraft| match name
+        {
             Some(name) => {
                 format!("download attachment {attachment_id} from '{name}' to {destination_shown}")
             }
@@ -1415,7 +1426,7 @@ impl VaultFacade for ProdVaultFacade {
             None
         };
         let (approved, _cipher, _draft) = self
-            .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, draft| {
+            .item_gate(caller, VaultTool::AttachmentPut, item_id, |name, _origins, draft| {
                 let replaced = replacement_label(replace_attachment_id, replaced_name.clone());
                 draft.attachment = Some(VaultAttachmentDraft {
                     name: file_name.clone(),
@@ -2047,7 +2058,7 @@ fn url_origin(value: &str) -> Option<String> {
 }
 
 /// The origin of the item's first URI, or `None` when it names none.
-fn item_uri_origin(keys: &Unlocked, cipher: &Value) -> Result<Option<String>, VaultToolError> {
+fn item_uri_origins(keys: &Unlocked, cipher: &Value) -> Result<Vec<String>, VaultToolError> {
     let mut uris = Vec::new();
     if let Some(list) = cipher.pointer("/login/uris").and_then(Value::as_array) {
         for entry in list {
@@ -2067,7 +2078,26 @@ fn item_uri_origin(keys: &Unlocked, cipher: &Value) -> Result<Option<String>, Va
             uris.push(uri);
         }
     }
-    Ok(uris.first().and_then(|uri| url_origin(uri)))
+    // A login usually carries one URI, but the API allows several and any of
+    // them is a legitimate tab to fill.
+    let mut origins: Vec<String> = Vec::new();
+    for uri in &uris {
+        if let Some(origin) = url_origin(uri)
+            && !origins.contains(&origin)
+        {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
+}
+
+/// How a card or a refusal names the item's side of the origin comparison.
+fn uris_phrase(origins: &[String]) -> String {
+    match origins {
+        [] => "the item has no URI".to_owned(),
+        [one] => format!("the item's URI is {one}"),
+        many => format!("the item's URIs are {}", many.join(", ")),
+    }
 }
 
 /// What a fill card draws: the field, the item and the origins the check
@@ -2077,17 +2107,17 @@ fn fill_summary(
     name: Option<&str>,
     item_id: &str,
     tab_origin: &str,
-    item_origin: Option<&str>,
+    item_origins: &[String],
 ) -> String {
     let item = match name {
         Some(name) => format!("'{name}'"),
         None => format!("item {item_id}"),
     };
-    match item_origin {
-        Some(origin) => {
-            format!("type {field} for {item} into {tab_origin} (the item's URI is {origin})")
+    match item_origins {
+        [] => format!("type {field} for {item} into {tab_origin}"),
+        origins => {
+            format!("type {field} for {item} into {tab_origin} ({})", uris_phrase(origins))
         }
-        None => format!("type {field} for {item} into {tab_origin}"),
     }
 }
 
@@ -5461,6 +5491,165 @@ mod tests {
         assert!(text.contains("https://evil.example"), "{text}");
         assert!(text.contains("https://bank.example"), "{text}");
         assert!(workspace.fills.lock().is_empty(), "nothing was typed");
+    }
+
+    /// **A fill that starts on a locked session still names both origins on
+    /// the card that approves the typing**: the unlock card cannot read the
+    /// item, so the re-parked operation card carries the comparison.
+    #[tokio::test]
+    async fn a_locked_fill_reparks_with_both_origins_before_typing() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": {
+                "uri": encrypt_str("https://bank.example/login", &user_key.0).expect("the uri"),
+                "password": encrypt_str("hunter2", &user_key.0).expect("the password"),
+            },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The card is named after the unlock, then the fill re-reads the
+            // item to check the origin it is about to type into.
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut rx) = test_host(dir.path());
+        let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session =
+            Arc::new(test_session(&config, Some(dir.path()), "store").expect("a session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.fill(&asked, "item-1", "password", Some("#password")).await
+            })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the first card asks for the unlock");
+        assert!(first.summary.contains("item-1"), "the locked card names the id");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id == first.id
+                && !draft.needs_unlock
+                && draft.item_name.is_some()
+            {
+                break draft;
+            }
+        };
+        assert_eq!(second.item_name.as_deref(), Some("bank"), "named after the unlock");
+        assert!(
+            second.summary.contains("(the item's URI is https://bank.example)"),
+            "the operation card carries the origin the check compares: {}",
+            second.summary
+        );
+        assert!(!call.is_finished(), "the typing waits for its own approval");
+
+        approve(&workspace, &caller, second.id);
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(
+            workspace.fills.lock().as_slice(),
+            [(Some("#password".to_owned()), "hunter2".to_owned())],
+        );
+    }
+
+    /// **Every URI the item carries is a valid origin**: a login with a
+    /// second URI on the tab's origin fills rather than refusing.
+    #[tokio::test]
+    async fn a_fill_accepts_any_of_the_items_uri_origins() {
+        let user_key = crate::vault::crypto::make_symmetric_key();
+        let keys = Unlocked {
+            user_key: user_key.clone(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let old = keys.encrypt_item_str(&base, "https://old.example/login").expect("the uri");
+        let bank = keys.encrypt_item_str(&base, "https://bank.example/login").expect("the uri");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": keys.encrypt_item_str(&base, "bank").expect("the name"),
+            "login": {
+                "uri": old.clone(),
+                "uris": [
+                    { "uri": old, "match": null },
+                    { "uri": bank, "match": null },
+                ],
+                "password": keys.encrypt_item_str(&base, "hunter2").expect("the password"),
+            },
+        });
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, String::new());
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.fill(&asked, "item-1", "password", None).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert!(draft.summary.contains("https://old.example"), "{}", draft.summary);
+        assert!(draft.summary.contains("https://bank.example"), "{}", draft.summary);
+        approve(&workspace, &caller, draft.id);
+
+        let result = call.await.expect("the call finishes").expect("the fill");
+        assert_eq!(result["filled"], true);
+        assert_eq!(workspace.fills.lock().as_slice(), [(None, "hunter2".to_owned())]);
     }
 
     /// A release the account refuses leaves the session locked, so the card
