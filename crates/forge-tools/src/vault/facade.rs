@@ -114,6 +114,10 @@ pub struct WriteFiles {
     #[serde(default)]
     pub totp_file: Option<String>,
     #[serde(default)]
+    pub number_file: Option<String>,
+    #[serde(default)]
+    pub code_file: Option<String>,
+    #[serde(default)]
     pub custom_fields_files: Option<Vec<CustomFieldFileInput>>,
     /// Mint the password in process and never answer it back.
     #[serde(default)]
@@ -122,10 +126,10 @@ pub struct WriteFiles {
 
 /// The arguments `vault_create` accepts.
 ///
-/// **A secret can only arrive as a path.** `password`, `notes`, `totp` and
-/// `custom_fields` are skipped by serde: they carry the values the facade
-/// resolved from their files, and an argument with that name is refused
-/// rather than silently ignored.
+/// **A secret can only arrive as a path.** `password`, `notes`, `totp`,
+/// `number`, `code` and `custom_fields` are skipped by serde: they carry the
+/// values the facade resolved from their files, and an argument with that
+/// name is refused rather than silently ignored.
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInput {
@@ -156,14 +160,22 @@ pub struct CreateInput {
     pub notes_file: Option<String>,
     #[serde(default)]
     pub cardholder_name: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub number: Option<String>,
+    /// A path to a file holding the card number, resolved inside the
+    /// session's working directory.
+    #[serde(default)]
+    pub number_file: Option<String>,
     #[serde(default)]
     pub exp_month: Option<String>,
     #[serde(default)]
     pub exp_year: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub code: Option<String>,
+    /// A path to a file holding the card CVV, resolved inside the session's
+    /// working directory.
+    #[serde(default)]
+    pub code_file: Option<String>,
     #[serde(default)]
     pub brand: Option<String>,
     #[serde(default)]
@@ -195,9 +207,11 @@ impl std::fmt::Debug for CreateInput {
             .field("notes_file", &self.notes_file)
             .field("cardholder_name", &self.cardholder_name)
             .field("number", &self.number.as_ref().map(|_| "[redacted]"))
+            .field("number_file", &self.number_file)
             .field("exp_month", &self.exp_month)
             .field("exp_year", &self.exp_year)
             .field("code", &self.code.as_ref().map(|_| "[redacted]"))
+            .field("code_file", &self.code_file)
             .field("brand", &self.brand)
             .field("folder_id", &self.folder_id)
             .field("custom_fields", &self.custom_fields)
@@ -228,13 +242,13 @@ pub struct PatchInput {
     pub notes: Option<String>,
     #[serde(default)]
     pub cardholder_name: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub number: Option<String>,
     #[serde(default)]
     pub exp_month: Option<String>,
     #[serde(default)]
     pub exp_year: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     pub code: Option<String>,
     #[serde(default)]
     pub brand: Option<String>,
@@ -1021,6 +1035,22 @@ impl VaultFacade for ProdVaultFacade {
             "totp",
         )
         .await?;
+        resolved.number = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.number.as_deref(),
+            resolved.number_file.as_deref(),
+            "number",
+        )
+        .await?;
+        resolved.code = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.code.as_deref(),
+            resolved.code_file.as_deref(),
+            "code",
+        )
+        .await?;
         resolved.custom_fields = resolve_custom_field_files(
             host.as_ref(),
             caller,
@@ -1117,6 +1147,22 @@ impl VaultFacade for ProdVaultFacade {
             resolved.totp.as_deref(),
             files.totp_file.as_deref(),
             "totp",
+        )
+        .await?;
+        resolved.number = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.number.as_deref(),
+            files.number_file.as_deref(),
+            "number",
+        )
+        .await?;
+        resolved.code = resolve_credential_file(
+            host.as_ref(),
+            caller,
+            resolved.code.as_deref(),
+            files.code_file.as_deref(),
+            "code",
         )
         .await?;
         resolved.custom_fields = resolve_custom_field_files(
@@ -7821,6 +7867,51 @@ mod tests {
         assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
     }
 
+    /// **The card's number and CVV are files too.** Both stored values
+    /// decrypt to their file contents, so no secret crosses the call.
+    #[tokio::test]
+    async fn card_number_and_cvv_reach_the_vault_from_their_files() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const NUMBER: &str = "4111111111111111";
+        const CVV: &str = "123";
+        let user_key = make_symmetric_key();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let (address, body) = serve_write_capture(sync, "/api/ciphers").await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("number.txt"), format!("{NUMBER}\n"))
+            .expect("the number file");
+        std::fs::write(dir.path().join("cvv.txt"), format!("{CVV}\n")).expect("the CVV file");
+
+        let input = CreateInput {
+            name: "travel card".to_owned(),
+            kind: Some("card".to_owned()),
+            number_file: Some("number.txt".to_owned()),
+            code_file: Some("cvv.txt".to_owned()),
+            ..Default::default()
+        };
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.create(&asked, &input).await })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("new card: name, card number, CVV"));
+        approve(&workspace, &caller, draft.id);
+        let created = call.await.expect("the call finishes").expect("the create");
+
+        assert_eq!(created["id"], "new-item");
+        let body = body.await.expect("the create body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let number = body.pointer("/card/number").and_then(Value::as_str).expect("a number landed");
+        let code = body.pointer("/card/code").and_then(Value::as_str).expect("a CVV landed");
+        assert_eq!(decrypt_str(number, &user_key).expect("the number decrypts"), NUMBER);
+        assert_eq!(decrypt_str(code, &user_key).expect("the CVV decrypts"), CVV);
+    }
+
     /// A custom field's value arrives from its own file, with the field's
     /// type kept, and the card lists custom fields without drawing values.
     #[tokio::test]
@@ -7969,6 +8060,64 @@ mod tests {
         let body: Value = serde_json::from_str(&body).expect("the body is JSON");
         let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
         assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
+    /// **An update's card number and CVV are files too.**
+    #[tokio::test]
+    async fn an_update_reads_card_number_and_cvv_files() {
+        use crate::vault::crypto::{decrypt_str, make_symmetric_key, sha256_hex};
+
+        const NUMBER: &str = "4111111111111111";
+        const CVV: &str = "456";
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 3,
+            "name": crate::vault::crypto::encrypt_str("travel card", &user_key).expect("name"),
+            "card": {},
+        });
+        // The sync after the gate carries the item as it stands; the PUT is
+        // built from that copy.
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let (address, body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("number.txt"), format!("{NUMBER}\n"))
+            .expect("the number file");
+        std::fs::write(dir.path().join("cvv.txt"), format!("{CVV}\n")).expect("the CVV file");
+
+        let files = WriteFiles {
+            number_file: Some("number.txt".to_owned()),
+            code_file: Some("cvv.txt".to_owned()),
+            ..Default::default()
+        };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &PatchInput::default(), &files).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        assert_eq!(draft.masked_diff.as_deref(), Some("card details changed"));
+        approve(&workspace, &caller, draft.id);
+        call.await.expect("the call finishes").expect("the update");
+
+        let body = body.await.expect("the update body");
+        let body: Value = serde_json::from_str(&body).expect("the body is JSON");
+        let number = body.pointer("/card/number").and_then(Value::as_str).expect("a number landed");
+        let code = body.pointer("/card/code").and_then(Value::as_str).expect("a CVV landed");
+        assert_eq!(decrypt_str(number, &user_key).expect("the number decrypts"), NUMBER);
+        assert_eq!(decrypt_str(code, &user_key).expect("the CVV decrypts"), CVV);
     }
 
     /// The newline rule over every branch that matters: a CRLF is one

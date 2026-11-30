@@ -65,29 +65,31 @@ impl VaultTools {
             }
             VaultTool::Create => {
                 "Create a login, secure note or card. `type` defaults to login. A login sets \
-                 username and uri; a card sets cardholder_name, number, exp_month, exp_year, \
-                 code and optionally brand; a note uses notes. **Every secret is a file**: \
-                 `password_file`, `notes_file`, `totp_file` (an otpauth:// URI or the bare \
-                 base32 seed) and `custom_fields_files` ([{name, path, type?}] with type text, \
-                 hidden or boolean), each read from a file inside this session's working \
-                 directory; the inline password, notes, totp and custom value arguments are \
-                 gone. `generate: true` mints the password in process and never answers it, \
-                 which is the normal way to create a login. **Never place a secret in an \
-                 argument, a command line or your own prose, and never write a secret into a \
-                 shell command to create the file - shell arguments are recorded.** The call \
-                 is held; the card says what is being created and masks every secret value."
+                 username and uri; a card sets cardholder_name, number_file, exp_month, \
+                 exp_year, code_file and optionally brand; a note uses notes. **Every secret \
+                 is a file**: `password_file`, `notes_file`, `totp_file` (an otpauth:// URI or \
+                 the bare base32 seed), `number_file`, `code_file` and `custom_fields_files` \
+                 ([{name, path, type?}] with type text, hidden or boolean), each read from a \
+                 file inside this session's working directory; the inline password, notes, \
+                 totp, card number, CVV and custom value arguments are gone. `generate: true` \
+                 mints the password in process and never answers it, which is the normal way \
+                 to create a login. **Never place a secret in an argument, a command line or \
+                 your own prose, and never write a secret into a shell command to create the \
+                 file - shell arguments are recorded.** The call is held; the card says what \
+                 is being created and masks every secret value."
             }
             VaultTool::Update => {
                 "Change fields on one item. `patch` accepts name, username, uri, \
-                 cardholder_name, number, exp_month, exp_year, code, brand and folder_id; only \
-                 the fields present are changed. **Every secret is a file**: `password_file`, \
-                 `notes_file`, `totp_file` and `custom_fields_files` at the top level, each \
-                 read from a file inside this session's working directory; the inline \
-                 password, notes, totp and custom value arguments are gone. `generate: true` \
-                 mints the password in process and never answers it. **Never place a secret in \
-                 an argument, a command line or your own prose, and never write a secret into \
-                 a shell command to create the file - shell arguments are recorded.** The \
-                 call is held; the card names the item and a masked diff, never the values."
+                 cardholder_name, exp_month, exp_year, brand and folder_id; only the fields \
+                 present are changed. **Every secret is a file**: `password_file`, \
+                 `notes_file`, `totp_file`, `number_file`, `code_file` and \
+                 `custom_fields_files` at the top level, each read from a file inside this \
+                 session's working directory; the inline password, notes, totp, card number, \
+                 CVV and custom value arguments are gone. `generate: true` mints the password \
+                 in process and never answers it. **Never place a secret in an argument, a \
+                 command line or your own prose, and never write a secret into a shell command \
+                 to create the file - shell arguments are recorded.** The call is held; the \
+                 card names the item and a masked diff, never the values."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
@@ -186,10 +188,18 @@ impl VaultTools {
                          directory.",
                     ),
                     ("cardholder_name", "Card cardholder."),
-                    ("number", "Card number."),
+                    (
+                        "number_file",
+                        "A path to a file holding the card number, inside this session's \
+                         working directory.",
+                    ),
                     ("exp_month", "Card expiry month."),
                     ("exp_year", "Card expiry year."),
-                    ("code", "Card CVV."),
+                    (
+                        "code_file",
+                        "A path to a file holding the card CVV, inside this session's working \
+                         directory.",
+                    ),
                     ("brand", "Card brand."),
                     ("folder_id", "Folder id."),
                 ] {
@@ -229,6 +239,14 @@ impl VaultTools {
                         "type": "string",
                         "description": "A path to a file holding the TOTP seed (an otpauth:// URI or the bare base32 seed), inside this session's working directory."
                     },
+                    "number_file": {
+                        "type": "string",
+                        "description": "A path to a file holding the card number, inside this session's working directory."
+                    },
+                    "code_file": {
+                        "type": "string",
+                        "description": "A path to a file holding the card CVV, inside this session's working directory."
+                    },
                     "custom_fields_files": custom_fields_files_schema(),
                     "generate": {
                         "type": "boolean",
@@ -241,10 +259,8 @@ impl VaultTools {
                             "username": { "type": "string" },
                             "uri": { "type": "string" },
                             "cardholder_name": { "type": "string" },
-                            "number": { "type": "string" },
                             "exp_month": { "type": "string" },
                             "exp_year": { "type": "string" },
-                            "code": { "type": "string" },
                             "brand": { "type": "string" },
                             "folder_id": { "type": "string" }
                         },
@@ -364,6 +380,10 @@ impl VaultTools {
                     #[serde(default)]
                     totp_file: Option<String>,
                     #[serde(default)]
+                    number_file: Option<String>,
+                    #[serde(default)]
+                    code_file: Option<String>,
+                    #[serde(default)]
                     custom_fields_files: Option<Vec<CustomFieldFileInput>>,
                     #[serde(default)]
                     generate: bool,
@@ -376,6 +396,8 @@ impl VaultTools {
                     password_file: args.password_file,
                     notes_file: args.notes_file,
                     totp_file: args.totp_file,
+                    number_file: args.number_file,
+                    code_file: args.code_file,
                     custom_fields_files: args.custom_fields_files,
                     generate: args.generate,
                 };
@@ -730,17 +752,25 @@ mod tests {
         let update = VaultTools::schema(VaultTool::Update);
 
         for (schema, patch) in [(&create, false), (&update, true)] {
-            for field in
-                ["password_file", "notes_file", "totp_file", "custom_fields_files", "generate"]
-            {
+            for field in [
+                "password_file",
+                "notes_file",
+                "totp_file",
+                "number_file",
+                "code_file",
+                "custom_fields_files",
+                "generate",
+            ] {
                 assert!(schema["properties"].get(field).is_some(), "{field} is named");
             }
             assert!(schema["properties"].get("password").is_none(), "no inline password");
             assert!(schema["properties"].get("notes").is_none(), "no inline notes");
             assert!(schema["properties"].get("totp").is_none(), "no inline seed");
+            assert!(schema["properties"].get("number").is_none(), "no inline card number");
+            assert!(schema["properties"].get("code").is_none(), "no inline CVV");
             assert!(schema["properties"].get("custom_fields").is_none(), "no inline custom values");
             if patch {
-                for field in ["password", "notes", "totp", "custom_fields"] {
+                for field in ["password", "notes", "totp", "number", "code", "custom_fields"] {
                     assert!(
                         schema["properties"]["patch"]["properties"].get(field).is_none(),
                         "patch names no inline {field}",
@@ -793,6 +823,21 @@ mod tests {
         assert!(output.is_error);
         assert!(format!("{output:?}").contains("password"), "{output:?}");
         assert!(calls.is_empty());
+
+        // The card's number and CVV are secrets too, and take the same rule.
+        for (tool, args) in [
+            (
+                VaultTool::Create,
+                json!({ "name": "card", "type": "card", "number": "4111111111111111" }),
+            ),
+            (VaultTool::Create, json!({ "name": "card", "type": "card", "code": "123" })),
+            (VaultTool::Update, json!({ "id": "i", "patch": { "number": "4111111111111111" } })),
+            (VaultTool::Update, json!({ "id": "i", "patch": { "code": "123" } })),
+        ] {
+            let (output, calls) = call(tool, args).await;
+            assert!(output.is_error, "{} accepts an inline card secret", tool.as_str());
+            assert!(calls.is_empty(), "{} ran for an inline card secret", tool.as_str());
+        }
     }
 
     /// The write tools carry the file rule as shipped text: the secret is a
