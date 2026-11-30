@@ -5209,11 +5209,16 @@ mod tests {
         assert!(matches!(result, Err(VaultToolError::Vault(VaultError::Crypto(_)))), "{result:?}");
         assert!(session.is_locked(), "the crypto failure drops the keys");
         let audit = audit_text(&dir);
+        let lines: Vec<serde_json::Value> =
+            audit.lines().map(|line| serde_json::from_str(line).expect("json")).collect();
+        let calls: Vec<&serde_json::Value> =
+            lines.iter().filter(|line| line.get("tool").is_some()).collect();
+        assert_eq!(calls.len(), 1, "one call line, not two: {audit}");
+        assert_eq!(calls[0]["item_id"], "new-item", "the line names the id that landed");
         assert!(
-            audit.contains("\"item_id\":\"new-item\""),
-            "the one audit line names the id that landed: {audit}",
+            lines.iter().any(|line| line["event"] == "lock"),
+            "the crypto failure locked the session and recorded it: {audit}",
         );
-        assert_eq!(audit.lines().count(), 1, "one audit line, not two: {audit}");
     }
 
     /// Vaultwarden 1.37 refuses a `CipherData` without `encryptedFor`; the

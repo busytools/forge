@@ -180,7 +180,7 @@ impl VaultSession {
                 minutes,
                 "the vault session passed its idle bound and locked itself"
             );
-            self.lock();
+            self.lock_with("idle");
         }
     }
 
@@ -220,20 +220,51 @@ impl VaultSession {
             event_name = "vault_enrolment_material_released",
             "a client took the session's enrolment material"
         );
+        self.audit_event("enrolment_material_released", serde_json::json!({}));
         Some(material)
     }
 
     /// Tell every view the refresh token rotated. The token is a secret: it
     /// rides the live socket for the client that owns an enrolment to rewrite
-    /// its blob, and no store keeps it.
+    /// its blob, and no store keeps it. The audit records that it happened,
+    /// never the token.
     fn announce_rotation(&self, refresh_token: String) {
         let _ = self.emit.emit(VaultUpdate::Rotated { refresh_token });
+        self.audit_event("token_rotation", serde_json::json!({}));
+    }
+
+    /// One unlock, recorded by its door and its outcome. A failure's class
+    /// is recorded, never its message, which can carry a server body.
+    fn audit_unlock(&self, door: &str, result: &Result<(), VaultError>) {
+        match result {
+            Ok(()) => {
+                self.audit_event("unlock", serde_json::json!({ "door": door, "outcome": "ok" }));
+            }
+            Err(error) => self.audit_event(
+                "unlock",
+                serde_json::json!({
+                    "door": door,
+                    "outcome": "failed",
+                    "reason": reason_class(error),
+                }),
+            ),
+        }
     }
 
     /// Derive the master key and unlock the account, storing the tokens and
     /// the user/private/organization keys. Idempotent: a session another
     /// card already unlocked is left alone.
     pub(crate) async fn unlock(
+        &self,
+        password: &str,
+        two_factor: Option<&str>,
+    ) -> Result<(), VaultError> {
+        let result = self.unlock_inner(password, two_factor).await;
+        self.audit_unlock("password", &result);
+        result
+    }
+
+    async fn unlock_inner(
         &self,
         password: &str,
         two_factor: Option<&str>,
@@ -327,6 +358,16 @@ impl VaultSession {
         refresh_token: &str,
         user_key: &str,
     ) -> Result<(), VaultError> {
+        let result = self.unlock_released_inner(refresh_token, user_key).await;
+        self.audit_unlock("released", &result);
+        result
+    }
+
+    async fn unlock_released_inner(
+        &self,
+        refresh_token: &str,
+        user_key: &str,
+    ) -> Result<(), VaultError> {
         let _gate = self.unlock_gate.lock().await;
         if !self.is_locked() {
             return Ok(());
@@ -406,7 +447,7 @@ impl VaultSession {
             let state = self.state.read();
             state.tokens.as_ref().and_then(|tokens| tokens.refresh.clone())
         }) else {
-            self.lock();
+            self.lock_with("failure");
             return Err(VaultError::Locked);
         };
         match self.client.refresh(&refresh).await {
@@ -435,7 +476,7 @@ impl VaultSession {
             }
             Err(error) => {
                 refresh.zeroize();
-                self.lock();
+                self.lock_with("failure");
                 Err(error)
             }
         }
@@ -443,8 +484,15 @@ impl VaultSession {
 
     /// Drop the tokens and the derived keys. The key types zeroize on drop.
     /// A lock that found a session open announces it, so every view's vault
-    /// card redraws - the settings page's own among them.
+    /// card redraws - the settings page's own among them. The audit records
+    /// the door that closed it.
     pub fn lock(&self) {
+        self.lock_with("manual");
+    }
+
+    /// [`Self::lock`] with the door named: the person's own press, the idle
+    /// bound, or a failure.
+    fn lock_with(&self, reason: &str) {
         // **Bumped before the state write**: an unlock that already read the
         // generation will find it changed and refuse to install its keys, so
         // this lock cannot be undone by network work that was already out.
@@ -460,6 +508,7 @@ impl VaultSession {
         // **A plaintext written for an approved read does not survive the
         // session it was approved under.**
         self.reveal.clear();
+        self.audit_event("lock", serde_json::json!({ "reason": reason }));
         if was_unlocked {
             let _ = self.emit.emit(VaultUpdate::LockChanged { locked: true });
         }
@@ -476,7 +525,7 @@ impl VaultSession {
             vault = %self.client.base(),
             "a vault decryption failed; the session's keys are dropped and the next call will unlock"
         );
-        self.lock();
+        self.lock_with("failure");
     }
 
     /// A write must not run against keys the account rotated while the session
@@ -515,7 +564,7 @@ impl VaultSession {
             vault = %self.client.base(),
             "the sync carried no wrapped user key; the session is locked"
         );
-        self.lock();
+        self.lock_with("failure");
     }
 
     /// Drop the keys after an account rotation; re-entering the master
@@ -528,7 +577,7 @@ impl VaultSession {
             vault = %self.client.base(),
             "the account's wrapped user key changed while unlocked; the session is locked"
         );
-        self.lock();
+        self.lock_with("failure");
     }
 
     /// `GET /api/sync`, through the refresh path.
@@ -539,7 +588,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.sync(&token).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -556,7 +605,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.get_cipher(&token, id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -573,7 +622,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.create_cipher(&token, body).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -590,7 +639,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.update_cipher(&token, id, body).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -607,7 +656,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.trash_cipher(&token, id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -624,7 +673,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.restore_cipher(&token, id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -641,7 +690,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.list_folders(&token).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -658,7 +707,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.create_folder(&token, name).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -675,7 +724,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.update_folder(&token, id, name).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -692,7 +741,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.delete_folder(&token, id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -713,7 +762,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.create_attachment_slot(&token, cipher_id, body).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -735,7 +784,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.upload_attachment(&token, cipher_id, attachment_id, data).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -756,7 +805,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.get_attachment_meta(&token, cipher_id, attachment_id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -777,7 +826,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.download_attachment(&token, url, max_bytes).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -798,7 +847,7 @@ impl VaultSession {
                 let token = self.refresh(&token).await?;
                 match self.client.delete_attachment(&token, cipher_id, attachment_id).await {
                     Err(VaultError::Unauthorized) => {
-                        self.lock();
+                        self.lock_with("failure");
                         Err(VaultError::Locked)
                     }
                     other => other,
@@ -839,6 +888,58 @@ impl VaultSession {
                 "a vault audit line was not written",
             );
         }
+    }
+
+    /// One lifecycle line: the event and its facts, never a value. Unlock,
+    /// lock, the enrolment material's release and a token rotation each get
+    /// one, so the audit says when the vault opened and closed without ever
+    /// saying what it held.
+    fn audit_event(&self, event: &str, detail: Value) {
+        let Some(audit) = &self.audit else { return };
+        let mut line = serde_json::Map::new();
+        line.insert(
+            "at".to_owned(),
+            serde_json::json!(
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            ),
+        );
+        line.insert("event".to_owned(), serde_json::json!(event));
+        if let Value::Object(detail) = detail {
+            for (key, value) in detail {
+                line.insert(key, value);
+            }
+        }
+        if let Err(error) = audit.append(&Value::Object(line).to_string()) {
+            tracing::error!(
+                target: "forge_tools::vault",
+                event_name = "vault_audit_write_failed",
+                %error,
+                "a vault audit line was not written",
+            );
+        }
+    }
+}
+
+/// The failure's class, for an audit line: never its message, which can
+/// carry a server body or a signed URL.
+fn reason_class(error: &VaultError) -> &'static str {
+    match error {
+        VaultError::Http(_) => "http",
+        VaultError::MissingKey(_) => "missing_key",
+        VaultError::MissingPrivateKey => "missing_private_key",
+        VaultError::KeyRotated => "key_rotated",
+        VaultError::KeyUnverifiable => "key_unverifiable",
+        VaultError::InvalidInput(_) => "invalid_input",
+        VaultError::InvalidUrl(_) => "invalid_url",
+        VaultError::AttachmentTooLarge { .. } => "attachment_too_large",
+        VaultError::Locked => "locked",
+        VaultError::Unauthorized => "unauthorized",
+        VaultError::Forbidden(_) => "forbidden",
+        VaultError::NotFound(_) => "not_found",
+        VaultError::RateLimited { .. } => "rate_limited",
+        VaultError::Api { .. } => "api",
+        VaultError::Crypto(_) => "crypto",
+        VaultError::InvalidResponse(_) => "invalid_response",
     }
 }
 
@@ -1348,6 +1449,199 @@ mod tests {
         };
 
         assert!(!root.exists(), "dropping the session removed the reveal directory");
+    }
+
+    /// The audit lines one session wrote.
+    fn audit_events(dir: &tempfile::TempDir) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.path().join("vault").join("audit-store.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit json"))
+            .collect()
+    }
+
+    /// **A refused unlock is audited by its door and the failure's class**,
+    /// never by its message, which can carry a server body.
+    #[tokio::test]
+    async fn a_refused_unlock_is_audited_with_its_class() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (address, _server) = serve(vec![
+            response("200 OK", r#"{"kdf":0,"kdfIterations":100000}"#),
+            response("401 Unauthorized", ""),
+        ])
+        .await;
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("a session");
+
+        session
+            .unlock_with_password("wrong password".to_owned(), None)
+            .await
+            .expect_err("the login is refused");
+
+        let events = audit_events(&dir);
+        let line = events.iter().find(|line| line["event"] == "unlock").expect("an unlock line");
+        assert_eq!(line["door"], "password");
+        assert_eq!(line["outcome"], "failed");
+        assert_eq!(line["reason"], "unauthorized", "the class, never the message");
+        assert!(!line.to_string().contains("wrong password"), "no password in the audit");
+    }
+
+    /// A released-material unlock is the same event under its own door, and
+    /// a success records the outcome.
+    #[tokio::test]
+    async fn a_released_unlock_is_audited_as_ok() {
+        let pre =
+            Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
+        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+            .expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "released",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let (address, _server) = serve(vec![
+            response("200 OK", &token),
+            response("200 OK", r#"{"profile":{},"folders":[],"ciphers":[]}"#),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("a session");
+
+        session
+            .unlock_released("released", &user_key.0.to_base64().to_string())
+            .await
+            .expect("the unlock");
+
+        let events = audit_events(&dir);
+        let line = events.iter().find(|line| line["event"] == "unlock").expect("an unlock line");
+        assert_eq!(line["door"], "released");
+        assert_eq!(line["outcome"], "ok");
+        assert!(line.get("reason").is_none(), "a success names no reason");
+    }
+
+    /// **A lock records the door that closed it**: the person's own press or
+    /// the idle bound.
+    #[test]
+    fn a_lock_is_audited_with_its_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("a session");
+        test_install_unlocked(
+            &session,
+            crypto::Unlocked {
+                user_key: crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        session.lock();
+
+        let events = audit_events(&dir);
+        let line = events.iter().find(|line| line["event"] == "lock").expect("a lock line");
+        assert_eq!(line["reason"], "manual");
+
+        let idle_dir = tempfile::tempdir().expect("tempdir");
+        let idle_config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: Some(1),
+        };
+        let idle = test_session(&idle_config, Some(idle_dir.path()), "store").expect("a session");
+        test_install_unlocked(
+            &idle,
+            crypto::Unlocked {
+                user_key: crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        test_set_last_used(
+            &idle,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(120),
+        );
+        assert!(idle.is_locked(), "the idle bound locked the session");
+
+        let events = audit_events(&idle_dir);
+        let line = events.iter().find(|line| line["event"] == "lock").expect("a lock line");
+        assert_eq!(line["reason"], "idle");
+    }
+
+    /// The enrolment material's release is audited, and the line never
+    /// carries the material it handed out.
+    #[test]
+    fn an_enrolment_release_is_audited_without_its_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("a session");
+        test_install_unlocked(
+            &session,
+            crypto::Unlocked {
+                user_key: crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+
+        let material = session.enrolment_material().expect("the material");
+        assert_eq!(material.refresh_token, "test-refresh");
+
+        let events = audit_events(&dir);
+        let line = events
+            .iter()
+            .find(|line| line["event"] == "enrolment_material_released")
+            .expect("a release line");
+        let text = line.to_string();
+        assert!(!text.contains("test-refresh"), "the token is never recorded: {text}");
+        assert!(!text.contains(&material.user_key), "the user key is never recorded: {text}");
+    }
+
+    /// A token rotation is audited, and the line never carries the token.
+    #[tokio::test]
+    async fn a_rotation_is_audited_without_its_token() {
+        let body = serde_json::json!({ "access_token": "fresh", "refresh_token": "next-token" })
+            .to_string();
+        let (address, _server) = serve(vec![response("200 OK", &body)]).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = test_session(&config, Some(dir.path()), "store").expect("a session");
+        session.state.write().tokens =
+            Some(Tokens { access: "stale".to_owned(), refresh: Some("same".to_owned()) });
+
+        session.refresh("stale").await.expect("the refresh rotates the token");
+
+        let events = audit_events(&dir);
+        let line =
+            events.iter().find(|line| line["event"] == "token_rotation").expect("a rotation line");
+        assert!(!line.to_string().contains("next-token"), "the token is never recorded");
     }
 
     #[test]
