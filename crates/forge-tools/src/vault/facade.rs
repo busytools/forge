@@ -1370,10 +1370,10 @@ impl VaultFacade for ProdVaultFacade {
             Err(error) => return approved.fail(error),
         };
         let result = async {
-            // **The origin the card approved rides the typing call**, which
-            // checks it in the same page context that sets the value: a page
-            // that navigated between the check above and the typing takes
-            // nothing.
+            // **The origin read after the gate rides the typing call**,
+            // which checks it in the same page context that sets the value: a
+            // page that navigated between the check above and the typing
+            // takes nothing.
             host.browser_fill(caller, target, &value, &current)
                 .await
                 .map_err(VaultToolError::Message)?;
