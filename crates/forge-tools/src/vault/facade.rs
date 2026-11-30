@@ -2691,6 +2691,14 @@ fn apply_patch(
     Ok(cipher)
 }
 
+/// **A fail-closed refusal is not a stale-key signal.** An entry this session
+/// cannot read refuses the change with a plain sentence: propagating the
+/// crypto error would drop the keys and lock the shared session, which the
+/// TOTP metadata read already refuses to do for its own field.
+fn unreadable_entry(what: &str) -> VaultToolError {
+    VaultToolError::Message(format!("{what} could not be read, so the change was refused"))
+}
+
 /// Set a login's primary URI and keep its other URIs: the entry that held
 /// the previous primary is replaced, and an entry that held another is
 /// untouched. A copy with no matching entry gains the new one at the front.
@@ -2699,7 +2707,8 @@ fn patch_uri(keys: &Unlocked, cipher: &mut Value, uri: &str) -> Result<(), Vault
         .pointer("/login/uri")
         .and_then(Value::as_str)
         .map(|enc| keys.decrypt_item_str(cipher, enc))
-        .transpose()?;
+        .transpose()
+        .map_err(|_| unreadable_entry("the item's current URI"))?;
     let encrypted = keys.encrypt_item_str(cipher, uri)?;
     cipher["login"]["uri"] = json!(encrypted);
     let mut uris: Vec<Value> =
@@ -2710,7 +2719,9 @@ fn patch_uri(keys: &Unlocked, cipher: &mut Value, uri: &str) -> Result<(), Vault
     if let Some(previous) = &previous {
         for entry in &mut uris {
             let Some(enc) = entry.get("uri").and_then(Value::as_str) else { continue };
-            let value = keys.decrypt_item_str(cipher, enc)?;
+            let value = keys
+                .decrypt_item_str(cipher, enc)
+                .map_err(|_| unreadable_entry("a URI on the item"))?;
             if &value == previous {
                 matched = Some(entry);
                 break;
@@ -2742,7 +2753,10 @@ fn merge_custom_fields(
         let mut index = None;
         for (at, row) in rows.iter().enumerate() {
             let Some(enc) = row.get("name").and_then(Value::as_str) else { continue };
-            if keys.decrypt_item_str(cipher, enc)? == field.name {
+            let name = keys
+                .decrypt_item_str(cipher, enc)
+                .map_err(|_| unreadable_entry("a custom field's name"))?;
+            if name == field.name {
                 index = Some(at);
                 break;
             }
@@ -5168,7 +5182,10 @@ mod tests {
             PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
         let refused = apply_patch(&unlocked, "user-1", cipher.clone(), &uri_patch)
             .expect_err("an unreadable URI fails the patch");
-        assert!(matches!(refused, VaultToolError::Vault(VaultError::Crypto(_))), "{refused:?}");
+        // **A plain refusal, not a crypto error**: the crypto class would be
+        // read as a stale key and lock the shared session.
+        assert!(matches!(refused, VaultToolError::Message(_)), "{refused:?}");
+        assert!(refused.to_string().contains("could not be read"), "{refused}");
 
         let fields_patch = PatchInput {
             custom_fields: Some(vec![CustomFieldInput {
@@ -5180,7 +5197,8 @@ mod tests {
         };
         let refused = apply_patch(&unlocked, "user-1", cipher, &fields_patch)
             .expect_err("an unreadable field name fails the patch");
-        assert!(matches!(refused, VaultToolError::Vault(VaultError::Crypto(_))), "{refused:?}");
+        assert!(matches!(refused, VaultToolError::Message(_)), "{refused:?}");
+        assert!(refused.to_string().contains("could not be read"), "{refused}");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
@@ -8183,6 +8201,55 @@ mod tests {
         let body: Value = serde_json::from_str(&body).expect("the body is JSON");
         let stored = body.pointer("/login/totp").and_then(Value::as_str).expect("a seed landed");
         assert_eq!(decrypt_str(stored, &user_key).expect("the seed decrypts"), SEED);
+    }
+
+    /// **A fail-closed patch refusal is not a stale-key signal.** An existing
+    /// entry the session cannot read fails the change with a plain sentence
+    /// and leaves the session unlocked; propagating the crypto error would
+    /// drop every key the other parked cards are waiting on.
+    #[tokio::test]
+    async fn an_unreadable_entry_refuses_the_patch_without_locking() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use crate::vault::session::test_keys_present;
+
+        let user_key = make_symmetric_key();
+        let other_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("name"),
+            "login": { "uri": encrypt_str("https://old.example", &other_key).expect("the uri") },
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let (address, _body) = serve_capture(vec![
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/sync", sync),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.update(&asked, "item-1", &patch, &WriteFiles::default()).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the patch is refused");
+        let text = error.to_string();
+        assert!(text.contains("could not be read"), "a plain refusal: {text}");
+        assert!(
+            test_keys_present(&session),
+            "a refused patch does not drop the shared session's keys",
+        );
     }
 
     /// **An update's card number and CVV are files too.**
