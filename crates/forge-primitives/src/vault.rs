@@ -4,13 +4,17 @@
 //!
 //! **No secret value is a field here, and none crosses a tool result.** The
 //! draft carries what a card draws: the call's id and tool, its one-line
-//! summary, the item's id and (once the session is open) its name, the field
-//! a reveal names, where a reveal's plaintext will land, a masked diff for a
-//! change, and - once its bytes are readable - an attachment's name, size and
-//! any attachment a replace would remove. Nothing here is a value a person
-//! would learn by reading it. A read answers a private temp-file path, a
-//! write takes files, and a fill types the value into the page in process, so
-//! the only copy of a secret a caller ever sees is the one it supplied.
+//! summary, the item's id and (once the session is open) an existing item's
+//! name, the field a reveal names, where a reveal's plaintext will land, a
+//! masked diff for a change, and - once its bytes are readable - an
+//! attachment's name, size and any attachment a replace would remove.
+//! Nothing here is a value a person would learn by reading it. A read
+//! answers a path - a private temp file for a reveal, the caller's own
+//! destination for an attachment - a write takes files, and a fill types the
+//! value into the page in process. The path is a way to the plaintext, not
+//! the value: the shipped rule is that the caller hands the path on and does
+//! not open it, so the discipline is the instruction's, never an
+//! impossibility this module could enforce.
 //!
 //! The shared session's lock state is not frozen into the draft: the core
 //! fills [`VaultDraft::needs_unlock`] when it builds the card from the live
