@@ -1305,8 +1305,9 @@ impl Tool for Wait {
 
     fn description(&self) -> &'static str {
         "Put one of YOUR rows into waiting and state what it waits on. `kind` is user (the \
-         person), dependency (another task: put its id in `on`), or resource (an account, a CI \
-         run, a machine). An ask on the person also carries `ask`, its kind: decision (a choice \
+         person), dependency (another task: put its id in `on`), resource (an account, a CI \
+         run, a machine), or lead (the project lead's answer, for a worker's block). An ask \
+         on the person also carries `ask`, its kind: decision (a choice \
          among `options`, which are required), clarification (a fact only the person has, \
          answered in their own words), exception (a disposition: retry, rescope, drop or \
          diagnose), or teaching (a lesson that becomes project policy for the `class` it \
@@ -1442,6 +1443,22 @@ impl Tool for Wait {
             return tool_error(
                 "a lead wait carries no `ask`, `due` or `default`: it is the lead's to answer, \
                  not a timer's"
+                    .to_owned(),
+            );
+        }
+        if args.kind == WaitingKind::Lead && (!args.options.is_empty() || args.class.is_some()) {
+            return tool_error(
+                "a lead wait carries no `options` or `class`: its `question` is the whole ask"
+                    .to_owned(),
+            );
+        }
+        // **A question is a lead wait's or an ask on the person's.** It is
+        // refused here for a dependency or resource wait, so the description
+        // is true rather than silently folding the wait into a user ask.
+        if args.question.is_some() && !matches!(args.kind, WaitingKind::Lead | WaitingKind::User) {
+            return tool_error(
+                "a `question` belongs to a lead wait or an ask on the person; a dependency or \
+                 resource wait states its `detail`"
                     .to_owned(),
             );
         }
@@ -3774,12 +3791,66 @@ mod tests {
                     "id": "t-1",
                     "kind": "lead",
                     "question": "ship it?",
+                    "ask": "decision",
                     "due": "30m",
                     "default": "escalate",
                     "version": 0,
                 })))
                 .await;
         assert!(out.is_error, "a lead wait carries no timer");
+        assert!(
+            text_of(&out).contains("not a timer's"),
+            "the refusal names the rule it holds: {}",
+            text_of(&out),
+        );
+        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+    }
+
+    /// A lead wait's question is the whole ask, so the ask-shaped fields it
+    /// never carries are refused rather than silently dropped.
+    #[tokio::test]
+    async fn a_lead_wait_refuses_the_ask_fields() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out =
+            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
+                .call(input(serde_json::json!({
+                    "id": "t-1",
+                    "kind": "lead",
+                    "question": "ship it?",
+                    "options": ["yes", "no"],
+                    "version": 0,
+                })))
+                .await;
+        assert!(out.is_error, "a lead wait carries no options");
+        assert!(
+            text_of(&out).contains("its `question` is the whole ask"),
+            "the refusal names the rule it holds: {}",
+            text_of(&out),
+        );
+        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
+    }
+
+    /// The schema says a question is refused for a dependency or resource
+    /// wait, and the tool holds that: the row is not folded into a user ask
+    /// behind the caller's back.
+    #[tokio::test]
+    async fn a_dependency_wait_refuses_a_question() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out = Wait { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "dependency",
+                "on": "t-2",
+                "question": "which shape?",
+                "version": 0,
+            })))
+            .await;
+        assert!(out.is_error, "a dependency wait carries no question");
+        assert!(
+            text_of(&out).contains("belongs to a lead wait or an ask on the person"),
+            "the refusal names the rule it holds: {}",
+            text_of(&out),
+        );
         assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
     }
 }
