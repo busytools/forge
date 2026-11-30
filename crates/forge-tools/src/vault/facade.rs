@@ -1970,9 +1970,7 @@ fn apply_patch(
             cipher["login"]["password"] = json!(keys.encrypt_item_str(&cipher, password)?);
         }
         if let Some(uri) = &patch.uri {
-            let encrypted = keys.encrypt_item_str(&cipher, uri)?;
-            cipher["login"]["uri"] = json!(encrypted);
-            cipher["login"]["uris"] = json!([{ "uri": encrypted, "match": Value::Null }]);
+            patch_uri(keys, &mut cipher, uri)?;
         }
         if let Some(totp) = &patch.totp {
             cipher["login"]["totp"] = json!(keys.encrypt_item_str(&cipher, totp)?);
@@ -1997,9 +1995,81 @@ fn apply_patch(
         }
     }
     if let Some(fields) = &patch.custom_fields {
-        cipher["fields"] = custom_fields(keys, &cipher, fields)?;
+        merge_custom_fields(keys, &mut cipher, fields)?;
     }
     Ok(cipher)
+}
+
+/// Set a login's primary URI and keep its other URIs: the entry that held
+/// the previous primary is replaced, and an entry that held another is
+/// untouched. A copy with no matching entry gains the new one at the front.
+fn patch_uri(keys: &Unlocked, cipher: &mut Value, uri: &str) -> Result<(), VaultToolError> {
+    let previous = cipher
+        .pointer("/login/uri")
+        .and_then(Value::as_str)
+        .map(|enc| keys.decrypt_item_str(cipher, enc))
+        .transpose()?;
+    let encrypted = keys.encrypt_item_str(cipher, uri)?;
+    cipher["login"]["uri"] = json!(encrypted);
+    let mut uris: Vec<Value> =
+        cipher.pointer("/login/uris").and_then(Value::as_array).cloned().unwrap_or_default();
+    let matched = match &previous {
+        Some(previous) => uris.iter_mut().find(|entry| {
+            entry
+                .get("uri")
+                .and_then(Value::as_str)
+                .and_then(|enc| keys.decrypt_item_str(cipher, enc).ok())
+                .is_some_and(|value| &value == previous)
+        }),
+        None => None,
+    };
+    match matched {
+        Some(entry) => entry["uri"] = json!(encrypted),
+        None => uris.insert(0, json!({ "uri": encrypted, "match": Value::Null })),
+    }
+    cipher["login"]["uris"] = Value::Array(uris);
+    Ok(())
+}
+
+/// Merge a custom-field patch by the field's decrypted name: a named field
+/// keeps its place and takes the new value (and the type, when the patch
+/// names one); an unnamed field is appended; every field the patch does not
+/// name survives.
+fn merge_custom_fields(
+    keys: &Unlocked,
+    cipher: &mut Value,
+    patch: &[CustomFieldInput],
+) -> Result<(), VaultToolError> {
+    let mut rows: Vec<Value> =
+        cipher.get("fields").and_then(Value::as_array).cloned().unwrap_or_default();
+    for field in patch {
+        let index = rows.iter().position(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .and_then(|enc| keys.decrypt_item_str(cipher, enc).ok())
+                .is_some_and(|name| name == field.name)
+        });
+        let kind = field.kind.as_deref().map(|kind| match kind {
+            "hidden" => 1,
+            "boolean" => 2,
+            _ => 0,
+        });
+        match index {
+            Some(index) => {
+                rows[index]["value"] = json!(keys.encrypt_item_str(cipher, &field.value)?);
+                if let Some(kind) = kind {
+                    rows[index]["type"] = json!(kind);
+                }
+            }
+            None => rows.push(json!({
+                "name": keys.encrypt_item_str(cipher, &field.name)?,
+                "value": keys.encrypt_item_str(cipher, &field.value)?,
+                "type": kind.unwrap_or(0),
+            })),
+        }
+    }
+    cipher["fields"] = Value::Array(rows);
+    Ok(())
 }
 
 fn resolve_destination(
@@ -3461,6 +3531,106 @@ mod tests {
         assert_eq!(out["key"], cipher["key"]);
         let name = out["name"].as_str().expect("the name is an EncString");
         assert_eq!(unlocked.decrypt_item_str(&out, name).expect("decrypt"), "renamed");
+    }
+
+    /// **A custom-field patch merges by the field's decrypted name**: the
+    /// named field takes the new value in place, every field the patch does
+    /// not name survives, and a new name is appended.
+    #[test]
+    fn a_custom_field_patch_merges_by_name() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": unlocked.encrypt_item_str(&base, "bank").expect("name"),
+            "login": {},
+            "fields": [
+                {
+                    "name": unlocked.encrypt_item_str(&base, "recovery").expect("name"),
+                    "value": unlocked.encrypt_item_str(&base, "old-code").expect("value"),
+                    "type": 1,
+                },
+                {
+                    "name": unlocked.encrypt_item_str(&base, "pin").expect("name"),
+                    "value": unlocked.encrypt_item_str(&base, "1234").expect("value"),
+                    "type": 0,
+                },
+            ],
+        });
+        let patch = PatchInput {
+            custom_fields: Some(vec![
+                CustomFieldInput {
+                    name: "recovery".to_owned(),
+                    value: "new-code".to_owned(),
+                    kind: None,
+                },
+                CustomFieldInput { name: "backup".to_owned(), value: "b".to_owned(), kind: None },
+            ]),
+            ..Default::default()
+        };
+
+        let out = apply_patch(&unlocked, "user-1", cipher, &patch).expect("the patch");
+
+        let fields = out["fields"].as_array().expect("fields");
+        assert_eq!(fields.len(), 3, "the unnamed field survives and the new one is appended");
+        let read = |row: &Value, key: &str| {
+            let enc = row[key].as_str().expect("an EncString");
+            unlocked.decrypt_item_str(&out, enc).expect("decrypt")
+        };
+        assert_eq!(read(&fields[0], "name"), "recovery");
+        assert_eq!(read(&fields[0], "value"), "new-code");
+        assert_eq!(fields[0]["type"], 1, "a patch that names no type keeps the field's");
+        assert_eq!(read(&fields[1], "name"), "pin");
+        assert_eq!(read(&fields[1], "value"), "1234");
+        assert_eq!(read(&fields[2], "name"), "backup");
+        assert_eq!(read(&fields[2], "value"), "b");
+    }
+
+    /// **A URI patch keeps the item's other URIs**: the entry holding the
+    /// previous primary is replaced, and every other entry survives.
+    #[test]
+    fn a_uri_patch_keeps_the_other_uris() {
+        let unlocked = Unlocked {
+            user_key: crate::vault::crypto::make_symmetric_key(),
+            private_key: None,
+            org_keys: std::collections::HashMap::new(),
+            failed_orgs: Vec::new(),
+            user_key_fingerprint: String::new(),
+        };
+        let base = serde_json::json!({});
+        let encrypt = |value: &str| unlocked.encrypt_item_str(&base, value).expect("encrypt");
+        let cipher = serde_json::json!({
+            "id": "c",
+            "type": 1,
+            "name": encrypt("bank"),
+            "login": {
+                "uri": encrypt("https://old.example"),
+                "uris": [
+                    { "uri": encrypt("https://old.example"), "match": null },
+                    { "uri": encrypt("https://other.example"), "match": 1 },
+                ],
+            },
+        });
+        let patch =
+            PatchInput { uri: Some("https://new.example".to_owned()), ..Default::default() };
+
+        let out = apply_patch(&unlocked, "user-1", cipher, &patch).expect("the patch");
+
+        let uris = out.pointer("/login/uris").and_then(Value::as_array).expect("uris");
+        assert_eq!(uris.len(), 2, "the other uri survives");
+        let read = |enc: &Value| {
+            unlocked.decrypt_item_str(&out, enc.as_str().expect("an EncString")).expect("decrypt")
+        };
+        assert_eq!(read(&uris[0]["uri"]), "https://new.example", "the primary entry moved");
+        assert_eq!(read(&uris[1]["uri"]), "https://other.example");
+        assert_eq!(read(&out["login"]["uri"]), "https://new.example");
     }
 
     /// A new login encrypts its fields with the user key and keeps the type
