@@ -945,6 +945,11 @@ impl VaultFacade for ProdVaultFacade {
         // approves where the plaintext lands. It needs no keys, so a locked
         // card names it too.
         let session = self.session()?;
+        // **Settle the idle lock before the destination is named.** The
+        // gate's own lock check would otherwise fire after the prepare and
+        // clear the very directory the card named, failing the first read
+        // after an idle expiry while blaming the card wait.
+        let _ = session.is_locked();
         let prepared = if fields.is_empty() { None } else { Some(session.reveal().prepare()?) };
         let fields_label = (!fields.is_empty()).then(|| fields.join(", "));
         let label = fields_label.clone();
@@ -5894,6 +5899,123 @@ mod tests {
         );
         let result = call.await.expect("the call finishes").expect("the read");
         assert!(result["values"][0]["path"].is_string());
+    }
+
+    /// **The first read after an idle expiry succeeds.** The idle lock is
+    /// settled before the destination is named: left to the gate, it fired
+    /// after the prepare, cleared the very directory the card named, and the
+    /// write then failed blaming the card wait.
+    #[tokio::test]
+    async fn a_read_after_an_idle_expiry_unlocks_then_writes() {
+        use crate::vault::crypto::{Unlocked, derive_master_key, encrypt_str};
+        use crate::vault::session::{test_install_unlocked, test_set_last_used};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: Some(1),
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        test_install_unlocked(
+            &session,
+            Unlocked {
+                user_key: user_key.0.clone(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        // Keys present, idle clock past the bound: the state the bug was in.
+        test_set_last_used(
+            &session,
+            std::time::SystemTime::now() - std::time::Duration::from_secs(120),
+        );
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the idle lock is settled before the card parks");
+        assert!(
+            first.destination.is_some(),
+            "the card names a destination that is still live after the lock",
+        );
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: Some(VaultReleased {
+                    refresh_token: "refresh".to_owned(),
+                    user_key: user_key.0.to_base64().to_string(),
+                }),
+            },
+        );
+
+        let second = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+                && !draft.needs_unlock
+            {
+                break draft;
+            }
+        };
+        workspace.asks.resolve(
+            second.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
+        let result = call.await.expect("the call finishes").expect("the read");
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
     }
 
     /// A decline at the second card runs nothing, and the unlock it followed
