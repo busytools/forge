@@ -23,6 +23,8 @@
 
   /** Whether the row is open, held here rather than drawn from the prop. */
   let opened = $state(untrack(() => open));
+  /** The provider block's raw control is closed until asked, like the notice's. */
+  let provRaw = $state(false);
 
   /**
    * The mark a peer row carries.
@@ -137,9 +139,9 @@
              here rather than the block drawing a row of its own (rule 25). -->
         <div class="provline">
           <span class="tn">{card.continuation.text}</span>
-          <details class="raw">
+          <details class="raw" bind:open={provRaw}>
             <summary><Chevron />raw block</summary>
-            <pre>{card.continuation.raw}</pre>
+            {#if provRaw}<pre>{card.continuation.raw}</pre>{/if}
           </details>
         </div>
       {/if}

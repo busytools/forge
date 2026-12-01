@@ -25,7 +25,14 @@ import {
   type TaskFact,
   type ToolLeaf,
 } from './leaves';
-import { carriedValue, continuationOf, hookBatchOf, type HookBatchLeaf } from './units';
+import {
+  carriedValue,
+  continuationMarker,
+  continuationOf,
+  hookBatchOf,
+  type HookBatchLeaf,
+  type Notice,
+} from './units';
 
 /** One line of the instance's own work. */
 type SubLine =
@@ -37,7 +44,10 @@ type SubLine =
   | { kind: 'hook'; batch: HookBatchLeaf }
   /** A notice with no call on the page to attach it to: it draws with the
    * session notice's level glyph and the wire's own subtype as its chip. */
-  | { kind: 'notice'; text: string; mark: string };
+  | { kind: 'notice'; text: string; mark: string }
+  /** A provider continuation block with no call to anchor to: the session's
+   * own marker row (payload behind the open), never the refusal line. */
+  | { kind: 'marker'; notice: Notice };
 
 /** Everything the row's expansion reads off a dispatch's frames. */
 interface DispatchFrames {
@@ -181,8 +191,9 @@ function* dispatchHistory(
 export function dispatchTimeline(
   turns: readonly { messages: readonly unknown[] }[],
   dispatchId: string,
+  live = false,
 ): DispatchFrames {
-  return dispatchFrames(dispatchHistory(turns, dispatchId), dispatchId);
+  return dispatchFrames(dispatchHistory(turns, dispatchId), dispatchId, live);
 }
 
 /**
@@ -192,12 +203,17 @@ export function dispatchTimeline(
  * timeline these rather than the units, because the units are the
  * conversation's and a dispatched agent's frames are not in them.
  */
-export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string): DispatchFrames {
+export function dispatchFrames(
+  messages: Iterable<unknown>,
+  dispatchId: string,
+  live = false,
+): DispatchFrames {
   const lines: (
     | CallDraft
     | { kind: 'prose' | 'thought'; text: string }
     | { kind: 'hook'; batch: HookBatchLeaf }
     | { kind: 'notice'; text: string; mark: string }
+    | { kind: 'marker'; notice: Notice }
   )[] = [];
   const at = new Map<string, CallDraft>();
   const beats = new Set<string>();
@@ -309,9 +325,8 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
           // finds a call draws a single line in this expansion (rule 25).
           if (continuation !== null) {
             lines.push({
-              kind: 'notice',
-              text: continuation.text,
-              mark: 'redacted_thinking',
+              kind: 'marker',
+              notice: continuationMarker(continuation.text, continuation.raw),
             });
           }
           continuation = continuationOf(block);
@@ -404,10 +419,16 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
     }
   }
 
-  // A block with no following call cannot anchor: one minimal line in the
-  // expansion, never a row of its own (rule 25).
-  if (continuation !== null) {
-    lines.push({ kind: 'notice', text: continuation.text, mark: 'redacted_thinking' });
+  // A block with no following call cannot anchor: the session's own marker
+  // row in this expansion, never a refusal line (rule 25). A live instance's
+  // walk stops here with a block held one frame before its call, so the line
+  // waits for the walk that settles - the same guard the session's fold
+  // keeps.
+  if (!live && continuation !== null) {
+    lines.push({
+      kind: 'marker',
+      notice: continuationMarker(continuation.text, continuation.raw),
+    });
   }
 
   return {

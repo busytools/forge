@@ -12,6 +12,7 @@
   import Hooks from './Hooks.svelte';
   import MarkdownDiff from './MarkdownDiff.svelte';
   import MarkdownPanel from './MarkdownPanel.svelte';
+  import Notice from './Notice.svelte';
   import { iconOf, isBrowserTool, isEdit, mcpParts } from './families';
   import { omittedText, opensByDefault, type CallBody, type ToolLeaf } from './leaves';
   import { formatOf } from '../format/policy';
@@ -100,6 +101,8 @@
    * that edge only ever fires for a block that arrived late.
    */
   let opened = $state(untrack(() => open));
+  /** The provider block's raw control is closed until asked, like the notice's. */
+  let provRaw = $state(false);
 
   $effect(() => {
     if (open && !untrack(() => opened)) opened = true;
@@ -534,7 +537,7 @@
    * the page's (#2354).
    */
   const sub = $derived(
-    card !== undefined && opened ? dispatchTimeline(turns ?? [], call.id) : null,
+    card !== undefined && opened ? dispatchTimeline(turns ?? [], call.id, running) : null,
   );
 
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
@@ -689,6 +692,11 @@
                 <span class="tn">{line.text}</span>
                 <span class="chip">{line.mark}</span>
               </div>
+            {:else if line.kind === 'marker'}
+              <!-- The provider continuation block with no call to anchor to:
+                   the session's own marker row, its payload behind the open,
+                   never the refusal line (rule 25). -->
+              <Notice notice={line.notice} />
             {:else}
               <div class="sg-pr"><Prose text={line.text} /></div>
             {/if}
@@ -855,9 +863,9 @@
     <div class="body prov">
       <div class="provline">
         <span class="tn">{call.continuation.text}</span>
-        <details class="raw">
+        <details class="raw" bind:open={provRaw}>
           <summary><Chevron />raw block</summary>
-          <pre>{call.continuation.raw}</pre>
+          {#if provRaw}<pre>{call.continuation.raw}</pre>{/if}
         </details>
       </div>
     </div>

@@ -199,14 +199,15 @@ export interface Notice {
   mark?: string;
   /**
    * The frame's own fields, labelled for a reader, as the open body draws
-   * them. Set only on a provisional row: JSON under the open was the first
-   * cut's shape, and a reader asked for the facts instead (Ved, 2026-10-28).
+   * them. Set on a provisional row or a marker row: JSON under the open was
+   * the first cut's shape, and a reader asked for the facts instead (Ved,
+   * 2026-10-28).
    */
   fields?: NoticeField[];
   /**
    * The frame or block exactly as it arrived, behind its own control inside
-   * the open body. Set only on a provisional row, whose whole point is that
-   * the payload itself stays reachable (rule 25).
+   * the open body. Set on a provisional row or a marker row, whose whole
+   * point is that the payload itself stays reachable (rule 25).
    */
   raw?: string;
 }
@@ -774,6 +775,16 @@ function marker(mark: string, text: string, raw: unknown, fields: NoticeField[] 
  * own prefix; any other payload of the type is the API's encrypted reasoning.
  * Both anchor to the call the same way, so only the words differ.
  */
+/**
+ * The deliberate marker row a continuation block draws when it finds no call
+ * to anchor to: the block's own words, its wire type as the chip, and the
+ * payload behind the open (rule 25). Exported so a sub-agent's expansion
+ * draws the same row rather than a refusal line.
+ */
+export function continuationMarker(text: string, raw: string): Notice {
+  return marker('redacted_thinking', text, raw);
+}
+
 export function continuationOf(block: Block): Continuation {
   const data = typeof block.data === 'string' ? block.data : '';
   return {
@@ -2850,7 +2861,7 @@ export function fold(
     push({
       kind: 'notice',
       key: held.key,
-      notice: marker('redacted_thinking', held.text, held.raw),
+      notice: continuationMarker(held.text, held.raw),
     });
   };
 
@@ -3619,6 +3630,9 @@ export function fold(
           // as itself, the default rule 25 keeps.
           const taskEnd = taskNotificationOf(stripped);
           if (taskEnd !== null) {
+            // A task ending is a boundary this carrier passes: a held
+            // continuation belongs to the turn that closed here.
+            drawOrphanContinuation();
             // **A sub-agent's ending draws on the sub-agent's row.** The
             // dispatch row already carries the finish - its card flips when
             // the agent ends - so a notice beside it is the same fact twice
@@ -3862,6 +3876,8 @@ export function fold(
           continue;
         }
         if (isCompletion(block, words)) {
+          // A completion is a boundary this carrier passes too.
+          drawOrphanContinuation();
           // **A copy the server forged draws nothing, whatever it says.** It
           // is the ending fact that already ended its call in the pass above
           // (`endingOwnsARow`); the CLI's own row is the copy that draws.
@@ -3947,7 +3963,9 @@ export function fold(
           continue;
         }
         // Otherwise it is a turn the reader took, so what the frame attached
-        // rides it exactly as it rides one they typed.
+        // rides it exactly as it rides one they typed - and a held
+        // continuation belongs to the turn that just closed.
+        drawOrphanContinuation();
         push({
           kind: 'user',
           key: keyOf(at, frame, blockAt),
@@ -3973,8 +3991,12 @@ export function fold(
         const record = pair?.record;
 
         // A stop whose call the page holds draws as that call's own mark, in
-        // the call's turn, rather than as a second row beside it.
-        if (name === 'TaskStop' && id !== '' && page.drawn.has(id)) continue;
+        // the call's turn, rather than as a second row beside it. The block
+        // cannot anchor to a call this row does not draw.
+        if (name === 'TaskStop' && id !== '' && page.drawn.has(id)) {
+          drawOrphanContinuation();
+          continue;
+        }
 
         const card = outbound(
           name,
@@ -4012,12 +4034,19 @@ export function fold(
             settled && !ownLeaf,
           );
           if (card !== null) {
+            // A question card is not the row a continuation anchors to, so
+            // the held block draws its own line rather than riding a later
+            // call it does not continue.
+            drawOrphanContinuation();
             push(card);
             continue;
           }
           if (!settled && !ownLeaf) {
             // The question is still waiting and the dock is its row: drawing
-            // a call here repeats the prompt the dock already holds.
+            // a call here repeats the prompt the dock already holds. The
+            // continuation still draws its line, and the dock is not the call
+            // it continues.
+            drawOrphanContinuation();
             continue;
           }
         }

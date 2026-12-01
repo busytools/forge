@@ -80,7 +80,9 @@ describe('a dispatch read into its timeline', () => {
           ? line.leaf.title
           : line.kind === 'hook'
             ? `hooks \u{b7} ${line.batch.actions}`
-            : line.text,
+            : line.kind === 'marker'
+              ? line.notice.text
+              : line.text,
       ),
       'calls and prose in the order they arrived',
     ).toEqual(['subagent', 'The pane folds its own cards.', 'git log --oneline -3']);
@@ -286,11 +288,33 @@ describe('a dispatch read into its timeline', () => {
       'tu-task',
     );
 
-    expect(frames.lines, 'one minimal line, never a drop').toHaveLength(1);
+    expect(frames.lines, 'one marker line, never a drop').toHaveLength(1);
     const first = frames.lines[0];
-    expect(first?.kind).toBe('notice');
-    expect(first?.kind === 'notice' && first.text).toBe('redacted thinking');
-    expect(first?.kind === 'notice' && first.mark).toBe('redacted_thinking');
+    expect(first?.kind, 'the session marker row, not a refusal notice').toBe('marker');
+    expect(first?.kind === 'marker' && first.notice.text).toBe('redacted thinking');
+    expect(first?.kind === 'marker' && first.notice.mark).toBe('redacted_thinking');
+    expect(first?.kind === 'marker' && first.notice.raw, 'the payload stays reachable').toContain(
+      'Emw+abc',
+    );
+  });
+
+  it('waits for the settling walk before drawing a held block into a live row', () => {
+    // A block arrives one frame before its call; a live expansion that drew it
+    // now would show a line for one render and take it back when the call
+    // lands. The session's fold guards the same case with its own `live` flag.
+    const held = [
+      dispatch(),
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'tu-task',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'redacted_thinking', data: 'Emw+abc' }],
+        },
+      },
+    ];
+    expect(dispatchFrames(held, 'tu-task', true).lines, 'live: no premature line').toHaveLength(0);
+    expect(dispatchFrames(held, 'tu-task').lines, 'settled: one line').toHaveLength(1);
   });
 
   it("draws the instance's own hook batch where its steps are, batch whole", () => {

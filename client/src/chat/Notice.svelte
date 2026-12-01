@@ -35,7 +35,8 @@
   const tone = $derived(
     notice.severity === 'warning' ? ' warn' : notice.severity === 'error' ? ' err' : '',
   );
-  /** Only a provisional row has a body, so only it is a disclosure. */
+  /** Only a row with a raw payload (a provisional or marker row) has a body,
+   * so only it is a disclosure. */
   const opens = $derived(notice.raw !== undefined);
 
   /** The raw frame is only rendered once its own control is open. */

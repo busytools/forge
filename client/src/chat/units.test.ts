@@ -4736,6 +4736,21 @@ describe('the frames the fold had no row for', () => {
     expect(card?.continuation?.raw).toContain('openrouter-deferred-tools.');
   });
 
+  it('does not let a block ride a call it does not continue across a question', () => {
+    // A question's row is a card (or the dock), and the block before it has
+    // no call to anchor to: it draws its line rather than surviving to the
+    // next ordinary call, which it does not continue.
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a1' }),
+      said([use('toolu_q', 'AskUserQuestion', { questions: [] })], { uuid: 'a2' }),
+      said([use('toolu_later', 'Bash', { command: 'echo hi' })], { uuid: 'a3' }),
+    ]);
+
+    const later = callsOf(units[0]).find((row) => row.leaf.id === 'toolu_later');
+    expect(later?.leaf.continuation, 'the later call does not wear it').toBeUndefined();
+    expect(noticesOf(units), 'the block draws its own line').toContain('redacted thinking');
+  });
+
   it('draws a continuation block with no following call as one line in its turn', () => {
     // A turn that ends without a call to anchor to: one minimal line, in the
     // turn it arrived in, with the payload behind the open - never a drop and
