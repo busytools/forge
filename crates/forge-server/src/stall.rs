@@ -134,12 +134,16 @@ pub fn spawn(watch: &Arc<ProgressWatch>) -> std::io::Result<std::thread::JoinHan
         Ok(handle) => {
             // **Only a thread that really started says so.** The line is a
             // reader's proof the instrument is armed, so it follows the
-            // spawn rather than announcing an attempt.
+            // spawn rather than announcing an attempt - and it takes its
+            // thread name from the handle, which makes a line emitted before
+            // the spawn a compile error rather than a lie.
             tracing::debug!(
                 target: "forge_server::stall",
                 event_name = "stall_watchdog_started",
                 bound_seconds = STALL_BOUND.as_secs(),
                 sample_ms = SAMPLE_INTERVAL.as_millis(),
+                repeat_seconds = STALL_BOUND.as_secs(),
+                thread = %handle.thread().name().unwrap_or("<unnamed>"),
                 "the runtime's stall watchdog is armed on its own thread",
             );
             Ok(handle)
@@ -185,13 +189,18 @@ where
                 // the only thing that can report a stalled runtime, so one
                 // panicking emit is recorded and the loop keeps sampling; the
                 // next repeat tries again.
+                let lost_elapsed = report.elapsed;
+                let lost_subject = report.subject.as_ref().map(|op| op.text.clone());
                 let emitted =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(report)));
                 if emitted.is_err() {
                     tracing::error!(
                         target: "forge_server::stall",
                         event_name = "stall_watchdog_emit_panicked",
-                        "the watchdog's own report panicked; the reporter keeps sampling",
+                        elapsed_ms = u64::try_from(lost_elapsed.as_millis()).unwrap_or(u64::MAX),
+                        subject = %lost_subject.as_deref().unwrap_or("<none>"),
+                        consequence = "this report was lost; the reporter keeps sampling",
+                        "the watchdog's own report panicked",
                     );
                 }
             }
@@ -228,7 +237,7 @@ mod tests {
     /// fields a reader greps are part of the contract.
     #[test]
     fn a_held_stamp_warns_once_per_bound() {
-        let held = sample(0, Some(("Busytools/forge/lead: PromptUnder", 0)));
+        let held = sample(0, Some(("Busytools/forge/lead: PromptUnder", 30_000)));
         let mut detector = Detector::new(STALL_BOUND, STALL_BOUND);
 
         let caught = crate::test_support::logged(|| {
@@ -244,7 +253,13 @@ mod tests {
             .collect();
 
         assert_eq!(warnings.len(), 3, "one WARN at 60 s, 120 s and 180 s: {caught:?}");
-        for (fields, elapsed) in warnings.iter().zip([60_000_u64, 120_000, 180_000]) {
+        // The op was recorded 30 s into the watch, so each report ages it by
+        // the time that has passed since then - not by the time it stood
+        // still, which a fixture tying `at_ms` to the stamp could not tell
+        // apart.
+        for (fields, (elapsed, age)) in
+            warnings.iter().zip([(60_000_u64, 30_000_u64), (120_000, 90_000), (180_000, 150_000)])
+        {
             assert!(
                 fields.contains("event_name=\"server_stalled\""),
                 "the record names the stall: {fields}",
@@ -256,7 +271,7 @@ mod tests {
                 "and the last recorded subject: {fields}",
             );
             assert!(
-                fields.contains(&format!("subject_age_ms={elapsed}")),
+                fields.contains(&format!("subject_age_ms={age}")),
                 "and how stale that name was when the report was due: {fields}",
             );
         }
@@ -280,6 +295,26 @@ mod tests {
         });
 
         assert!(caught.is_empty(), "a beating runtime warns nothing: {caught:?}");
+    }
+
+    /// **A report with no recorded subject renders both fields as `<none>`.**
+    /// The two are a reader's whole answer to "what was it doing", so an
+    /// empty subject must read as absent rather than as a blank name or a
+    /// fresh age.
+    #[test]
+    fn a_report_with_no_subject_renders_none() {
+        let mut detector = Detector::new(STALL_BOUND, STALL_BOUND);
+        let report = detector.poll(60_000, &sample(0, None)).expect("a minute held is due");
+
+        let caught = crate::test_support::logged(|| report.log());
+
+        let fields = caught
+            .iter()
+            .find(|(level, _)| *level == tracing::Level::WARN)
+            .map(|(_, fields)| fields)
+            .expect("the report is one WARN");
+        assert!(fields.contains("subject=<none>"), "an absent subject reads as absent: {fields}");
+        assert!(fields.contains("subject_age_ms=<none>"), "and so does its age: {fields}");
     }
 
     /// **The first report names the elapsed it crossed**, not the sample
@@ -322,10 +357,11 @@ mod tests {
     }
 
     /// **The composition is pinned**: `spawn` starts a thread, beats the
-    /// stamp once, and says so only once the thread exists. The line's
-    /// fields are read back, so a `spawn` that passed any other cadence or
-    /// bound than the shipped pair fails here; dropping the `spawn_with`
-    /// call leaves no handle to join.
+    /// stamp once, and says so only once the thread exists. The line is read
+    /// back for the shipped cadence, bound and repeat, and for the thread's
+    /// own name - which it takes from the handle, so a line emitted before
+    /// the spawn would not compile. Dropping the `spawn_with` call leaves no
+    /// handle to join.
     #[test]
     fn spawn_arms_the_watch_and_reports_the_shipped_bounds() {
         let watch = Arc::new(ProgressWatch::new());
@@ -353,6 +389,14 @@ mod tests {
         assert!(
             fields.contains(&format!("sample_ms={}", SAMPLE_INTERVAL.as_millis())),
             "and the shipped cadence: {fields}",
+        );
+        assert!(
+            fields.contains(&format!("repeat_seconds={}", STALL_BOUND.as_secs())),
+            "and the repeat the thread actually runs: {fields}",
+        );
+        assert!(
+            fields.contains("thread=forge-stall-watchdog"),
+            "and the thread it names, taken from the handle: {fields}",
         );
 
         // **The handle is a real thread, and it ends with the watch.** Without
@@ -414,9 +458,10 @@ mod tests {
         assert!(report.elapsed >= Duration::from_secs(2), "elapsed: {:?}", report.elapsed);
 
         // **And it repeats on the bound, not on the sample.** One second
-        // after the first report there must be nothing, and the next bound
-        // must produce the second. A `spawn_with` that passed a zero repeat
-        // would speak again immediately and redden the first half.
+        // after the first report there must be nothing, and the second must
+        // arrive within the following repeat window. A `spawn_with` that
+        // passed a zero repeat would speak again immediately and redden the
+        // first half.
         assert!(
             rx.recv_timeout(Duration::from_secs(1)).is_err(),
             "a repeat is due one bound after the report, not one sample",
@@ -481,8 +526,10 @@ mod tests {
         .expect("the watchdog thread starts");
 
         // The current thread is this runtime's only worker. Sleeping it is a
-        // runtime that cannot poll a task at all, for twice the bound.
-        std::thread::sleep(Duration::from_millis(400));
+        // runtime that cannot poll a task at all, for three times the bound:
+        // the case is ordering, and a loaded runner must not turn it into a
+        // race.
+        std::thread::sleep(Duration::from_millis(600));
 
         assert!(
             reported.load(Ordering::SeqCst),
