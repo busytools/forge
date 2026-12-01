@@ -257,11 +257,13 @@ read as one system.
   continues, so it draws as a `provider state` chip on that call's row: the
   row's open names it (`OpenRouter deferred-tools continuation state`, or
   `redacted thinking` for a block without that prefix) and keeps the block
-  itself behind a raw control. It is never a row of its own. A peer message's
-  card wears the same chip. A block with no following call in its turn draws
-  the marker row in that turn instead, payload behind the open. A sub-agent's
-  block anchors the same way inside its dispatch expansion, and its marker row
-  is the same deliberate row, not a refusal line.
+  itself behind a raw control. It never draws as a content row of its own. A
+  peer message's card wears the same chip. Where no drawn call follows in the
+  turn - a `TaskStop`-skipped call, a question card or the question dock, a
+  turn with no call at all - the block draws the marker row itself, payload
+  behind the open. A sub-agent's block anchors to the next call in its
+  dispatch expansion (every call there draws a row, questions included) and
+  otherwise draws the same marker row, never a refusal line.
 - **A frame the page has no face for yet draws as itself, marked
   provisional.** An unknown top-level frame and an unknown content block, and
   the CLI's own system lines for an API error, an informational line and a
