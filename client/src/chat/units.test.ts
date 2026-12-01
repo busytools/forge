@@ -4713,9 +4713,10 @@ describe('the frames the fold had no row for', () => {
     ]);
 
     const [row] = callsOf(units[0]);
-    expect(row?.leaf.providerState?.text, 'the API block name, not a provider it did not name').toBe(
-      'redacted thinking',
-    );
+    expect(
+      row?.leaf.providerState?.text,
+      'the API block name, not a provider it did not name',
+    ).toBe('redacted thinking');
     expect(row?.leaf.providerState?.raw).toContain('Emw+abc');
   });
 
