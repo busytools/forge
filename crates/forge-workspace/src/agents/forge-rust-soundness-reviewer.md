@@ -22,7 +22,7 @@ If the range is missing or ambiguous, stop and return one blocking question nami
 - **FFI.** Signatures match the foreign side, string and buffer ownership across the boundary, panic across FFI, layout and alignment assumptions.
 - **Dependency and feature risk.** New or changed dependencies, feature combinations that cannot compile together, advisory exposure in the lockfile.
 
-Checked against: the Rustonomicon, the pensive rust-auditor axes this family absorbs, and Cargo advisory data.
+Checked against: the Rustonomicon, the ownership and unsafe-boundary failure modes above, and Cargo advisory data.
 
 ## Output
 

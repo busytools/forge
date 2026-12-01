@@ -23,7 +23,7 @@ If the range is missing or ambiguous, stop and return one blocking question nami
 - **Spawned-task lifetime.** `spawn` with borrowed or borrowed-through state, detached tasks that outlive their owner, tasks whose errors are dropped.
 - **Runtime hazards.** Blocking work on the async executor, unbounded channels, starvation, a task that never yields.
 
-Checked against: the pensive rust-auditor async and concurrency axes this family absorbs.
+Checked against: the concurrency failure modes above, and each runtime's documented cancellation and task-lifetime rules.
 
 ## Output
 
