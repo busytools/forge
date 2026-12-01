@@ -2893,6 +2893,45 @@ mod tests {
         );
     }
 
+    /// **The per-message charge is what carries a seat over a budget its wire
+    /// would fit.** The scratch measurement's lowered-budget eviction in
+    /// miniature: at a budget the two seats' raw wire bytes exactly fill, the
+    /// charged copies do not, and the older seat goes. A wire-only count would
+    /// have kept both, which is the undercount this denomination removes.
+    #[test]
+    fn the_per_message_charge_evicts_a_seat_whose_wire_fits_the_budget() {
+        let history =
+            || -> Vec<Message> { vec![a_frame(&"x".repeat(8_000)), a_frame("a second row")] };
+        let raw = |messages: &[Message]| -> usize {
+            messages
+                .iter()
+                .map(|message| serde_json::to_vec(message).expect("a frame encodes").len())
+                .sum()
+        };
+
+        let first = history();
+        let second = history();
+        let raw_total = raw(&first) + raw(&second);
+        let charged_one = Conversation::new(first.clone(), 0, 0).bytes();
+        let charged_total = charged_one + Conversation::new(second.clone(), 0, 0).bytes();
+        let budget = raw_total;
+        assert!(charged_one < budget, "precondition: one charged copy fits the wire-sized budget");
+        assert!(
+            charged_total > budget,
+            "precondition: the charged pair crosses it: {charged_total} > {budget}",
+        );
+
+        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
+        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let conversations = Conversations::with_budget(budget, None);
+        conversations.apply(&a_connect_for(&seat_a, first), None);
+        assert_eq!(conversations.len(), 1, "the first copy fits");
+        conversations.apply(&a_connect_for(&seat_b, second), None);
+        assert_eq!(conversations.len(), 1, "the charged pair does not: one seat is evicted");
+        assert!(conversations.get(&seat_a).is_none(), "the older seat is the one that goes");
+        assert!(conversations.get(&seat_b).is_some(), "the seat being served survives");
+    }
+
     /// **The rings count against the same budget, and drop with the seat.**
     /// A seat's retained memory is its held copy and its ring together; a
     /// budget that counted only the copies would let the rings hold the total

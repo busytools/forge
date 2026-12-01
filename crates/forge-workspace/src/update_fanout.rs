@@ -70,7 +70,10 @@ pub trait ConversationEvictor: Send + Sync {
 const SEAT_RING: usize = crate::conversation_window::CONVERSATION_CAP;
 
 /// The byte ceiling on one seat's ring: the same 64 MiB the conversation copy
-/// beside it keeps ([`crate::conversation_window::CONVERSATION_CAP_BYTES`]).
+/// beside it keeps ([`crate::conversation_window::CONVERSATION_CAP_BYTES`]),
+/// charged in the same denomination - wire bytes plus the per-message overhead
+/// the copy pays ([`crate::conversation_window::MESSAGE_OVERHEAD_BYTES`]), and
+/// the ring frame's own envelope ([`RING_FRAME_ENVELOPE_BYTES`]).
 ///
 /// **A ring exists to fill a copy that is behind**, so a ring allowed to weigh
 /// more than the copy it repairs bounds nothing a reader feels. The count alone
@@ -94,8 +97,21 @@ fn ringed(update: &SessionUpdate) -> bool {
     )
 }
 
+/// The envelope a ringed frame carries beyond its JSON: its tag, slot, seq and
+/// span.
+///
+/// **The one place the budget's two halves differ.** A ring holds
+/// `SessionUpdate` frames rather than `Message`s, so it pays this beside the
+/// fixed per-message charge the held copy pays
+/// ([`crate::conversation_window::MESSAGE_OVERHEAD_BYTES`]).
+const RING_FRAME_ENVELOPE_BYTES: usize = 256;
+
 /// What a frame costs against [`SEAT_RING_BYTES`]: the bytes its own JSON
-/// would write, plus the envelope around it.
+/// would write, [`RING_FRAME_ENVELOPE_BYTES`], and the fixed per-message charge
+/// the held copy beside it pays
+/// ([`crate::conversation_window::MESSAGE_OVERHEAD_BYTES`]). A ring and a copy
+/// are one seat's retained memory, so the budget that sums them counts them in
+/// one denomination.
 ///
 /// **Measured, not hand-listed.** A walk over the fields that can grow charged
 /// only the variants it named: a frame outside that list, and a field added to
@@ -104,14 +120,19 @@ fn ringed(update: &SessionUpdate) -> bool {
 /// taken through a sink that keeps nothing, so the number is the memory
 /// without a second copy of it.
 fn frame_bytes(update: &SessionUpdate) -> usize {
-    /// The frame's own envelope: its tag, slot, seq and span.
-    const FRAME: usize = 256;
+    let overhead = crate::conversation_window::MESSAGE_OVERHEAD_BYTES;
     let mut count = ByteCount(0);
     match serde_json::to_writer(&mut count, update) {
-        Ok(()) => count.0.saturating_add(FRAME),
+        Ok(()) => count.0.saturating_add(RING_FRAME_ENVELOPE_BYTES).saturating_add(overhead),
         // A payload that cannot serialise is a defect the wire would show
-        // anyway; charge it the envelope rather than nothing.
-        Err(_) => FRAME,
+        // anyway; charge it the envelope rather than nothing. **It cannot
+        // happen today**: `ByteCount` returns `Ok` from every write
+        // unconditionally, and no reachable `Serialize` impl returns `Err` -
+        // a ringed `ChatAppended` carries a `Message`, whose impl is
+        // hand-written - so this is a recorded guard rather than a live path,
+        // and an arm that fired would undercount one ring, not panic the
+        // fanout.
+        Err(_) => RING_FRAME_ENVELOPE_BYTES.saturating_add(overhead),
     }
 }
 
@@ -1291,6 +1312,31 @@ mod tests {
         assert!(
             charged >= 10_000,
             "a 10 KB notice is charged its own bytes rather than a frame's weight: {charged}",
+        );
+    }
+
+    /// **A ringed frame is charged its JSON, its envelope and the per-message
+    /// overhead, exactly.** The ring and the held copy beside it are one
+    /// seat's retained memory, so a frame the ring keeps costs the copy's
+    /// fixed per-message charge plus the ring frame's own envelope - a
+    /// wire-only ring charge would let a seat of small frames sit at a
+    /// fraction of what it retains, the same undercount the budget had. The
+    /// equality is pinned rather than bounded, so a double charge of any term
+    /// fails here.
+    #[test]
+    fn a_ringed_frame_is_charged_its_json_envelope_and_overhead() {
+        let fanout = UpdateFanout::default();
+        let seat = seat("lead");
+        let frame = a_turn_ends(&seat);
+        let json = serde_json::to_vec(&frame).expect("a frame encodes").len();
+
+        assert!(!fanout.send(frame), "nothing has attached to take it");
+
+        assert_eq!(
+            fanout.ring_bytes(&seat),
+            json + RING_FRAME_ENVELOPE_BYTES + crate::conversation_window::MESSAGE_OVERHEAD_BYTES,
+            "the ring charges the frame's JSON, its {RING_FRAME_ENVELOPE_BYTES} B envelope and the \
+             fixed per-message overhead, and nothing twice",
         );
     }
 

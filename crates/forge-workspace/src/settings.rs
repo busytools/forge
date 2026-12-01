@@ -2663,12 +2663,52 @@ models = ["m"]
     fn a_non_default_conversation_budget_crosses_the_loader() {
         let changed = EVERY_KEY.replace(
             "conversation_memory_budget_bytes = 2147483648",
-            "conversation_memory_budget_bytes = 536870912",
+            "conversation_memory_budget_bytes = 268435456",
         );
         let loaded = load(&changed);
         assert_eq!(
-            loaded.server.conversation_memory_budget_bytes, 536_870_912,
+            loaded.server.conversation_memory_budget_bytes, 268_435_456,
             "the file's value, not the default",
+        );
+    }
+
+    /// **An unset budget draws the shipped default on the settings page.** The
+    /// row carries the resolved value, so a config with no `[server]` table
+    /// shows what the transport will actually run with - the default moves
+    /// here when it moves, rather than a page going stale at the old number.
+    #[test]
+    fn an_unset_conversation_budget_draws_the_shipped_default() {
+        const BASE: &str = r#"
+[[orgs]]
+name = "O"
+accounts = ["A"]
+
+[[orgs.projects]]
+name = "P"
+path = "/tmp/p"
+
+[[accounts]]
+display_name = "A"
+provider = "anthropic"
+token = "t"
+models = ["m"]
+"#;
+        let config = load(BASE);
+        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let server = document
+            .areas
+            .iter()
+            .find(|area| area.id == "server")
+            .expect("the server area is drawn");
+        let key = server
+            .keys
+            .iter()
+            .find(|key| key.path == "server.conversation_memory_budget_bytes")
+            .expect("the budget has a row");
+        assert_eq!(
+            key.value,
+            serde_json::json!(536_870_912),
+            "the page shows the default the transport runs with",
         );
     }
 
