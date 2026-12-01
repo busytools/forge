@@ -190,9 +190,10 @@ export interface Notice {
   /** A quieter tail under the line, which the retry line's delay rides in. */
   sub?: string;
   /**
-   * The visible mark a PROVISIONAL row wears: the wire's own type, so a
-   * frame with no designed face is told apart from an integrated one on
-   * sight rather than by colour (Ved, 2026-10-26).
+   * The visible mark a row wears for its wire type: always on a provisional
+   * row, so a frame with no designed face is told apart from an integrated
+   * one on sight rather than by colour (Ved, 2026-10-26), and on a designed
+   * marker row where the type is what the row names.
    */
   mark?: string;
   /**
@@ -733,8 +734,20 @@ function provisional(
   raw: unknown,
   fields: NoticeField[] = [],
 ): Notice {
+  return { ...marker(mark, text, raw, fields), severity };
+}
+
+/**
+ * A designed marker row: a block this build HAS a face for, drawn collapsed
+ * with its payload behind the open. It shares the provisional row's visible
+ * mark and raw-body mechanics so the payload stays reachable (rule 25), but
+ * it is deliberately not built through [`provisional`]: that constructor's
+ * contract is a frame with no face yet, and a badge or tone added for the
+ * provisional case must not land on this deliberate row.
+ */
+function marker(mark: string, text: string, raw: unknown, fields: NoticeField[] = []): Notice {
   return {
-    severity,
+    severity: 'info',
     text,
     mark,
     raw: JSON.stringify(raw) ?? '',
@@ -3762,9 +3775,8 @@ export function fold(
         push({
           kind: 'notice',
           key: keyOf(at, frame, blockAt),
-          notice: provisional(
+          notice: marker(
             'redacted_thinking',
-            'info',
             openrouter ? 'OpenRouter deferred-tools continuation state' : 'redacted thinking',
             block,
             facts(
