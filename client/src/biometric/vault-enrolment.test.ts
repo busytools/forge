@@ -234,8 +234,8 @@ describe('enrolling this device', () => {
 
     const answer = await enrolVault(connection);
 
-    expect(answer.outcome).toBe('failed');
-    expect(answer.outcome === 'failed' ? answer.reason : '').toContain(
+    expect(answer.outcome, 'a refusal that changed nothing is not a failure').toBe('unchanged');
+    expect(answer.outcome === 'unchanged' ? answer.reason : '').toContain(
       'click again with this page focused',
     );
     expect(connection.calls, 'a refused ceremony asks nothing of the core').toHaveLength(0);

@@ -95,6 +95,10 @@ export type VaultEnrolment =
   /// finds from the live lock state, never a lock it cannot prove.
   | { outcome: 'no_material' }
   | { outcome: 'unavailable'; reason: string }
+  /// **The gate refused and nothing changed.** The record and the marker are
+  /// as they were, so the page keeps an enrolled client's own state - and
+  /// with it the unlock action - rather than drawing an enrolment failure.
+  | { outcome: 'unchanged'; reason: string }
   | { outcome: 'failed'; reason: string };
 
 /** What the settings page's direct unlock ended as. */
@@ -197,8 +201,9 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
   } catch (why) {
     // **A focus refusal is a no-op on the record and the marker.** Nothing
     // was proven unusable and the passkey is intact, so the card says to
-    // click again and the held record keeps opening releases.
-    if (isFocusRefusal(why)) return { outcome: 'failed', reason: reasonOf(why) };
+    // click again, the held record keeps opening releases, and an enrolled
+    // client keeps its own state.
+    if (isFocusRefusal(why)) return { outcome: 'unchanged', reason: reasonOf(why) };
     // **Any other failed store drops the record.** A passkey the person
     // deleted in the browser's own manager makes the held credential's
     // assertion reject; without the drop, every later press would fail on

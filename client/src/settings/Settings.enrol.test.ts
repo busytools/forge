@@ -358,6 +358,50 @@ describe('the vault press', () => {
     expect(document.body.textContent).toContain('the core did not store the enrolment');
   });
 
+  /// **A page-focus refusal changed nothing.** A client that was not enrolled
+  /// draws the gate's sentence and keeps the press for the retry.
+  it('draws the reason a page-focus refusal gives, and keeps the press', async () => {
+    enrol.enrolVault.mockResolvedValue({
+      outcome: 'unchanged',
+      reason:
+        'the page was not focused when the passkey prompt opened; click again with this page focused',
+    });
+    draw({ locked: false, idle_minutes: 15 });
+    await settled();
+
+    button('enrol this client')?.click();
+    await settled();
+
+    expect(document.body.textContent).toContain('click again with this page focused');
+    expect(button('enrol again'), 'the retry is the same press').not.toBeNull();
+  });
+
+  /**
+   * **An enrolled client keeps its own state when nothing changed.** Drawing
+   * the refusal as a failure would take away the unlock action an enrolled
+   * client still needs once the vault locks.
+   */
+  it('keeps an enrolled client state on a refusal that changed nothing', async () => {
+    gate.readDeviceGate.mockResolvedValue({ outcome: 'enrolled', biometric: true });
+    enrol.mine.id = LOCAL_ID;
+    enrol.enrolVault.mockResolvedValue({
+      outcome: 'unchanged',
+      reason:
+        'the page was not focused when the passkey prompt opened; click again with this page focused',
+    });
+    // The core holds no row for this client, so the card offers the re-enrol.
+    drawHome(read({ locked: false, idle_minutes: 15 }));
+    await settled();
+
+    button('enrol again')?.click();
+    await settled();
+
+    expect(document.body.textContent).toContain('enrolled here, but the server has no row');
+    expect(document.body.textContent, 'not drawn as a failed enrolment').not.toContain(
+      'the enrolment did not land',
+    );
+  });
+
   /**
    * **No material is two states, and the card says which.** An unlocked
    * session with nothing to seal is not a lock, so the dialog must not claim
