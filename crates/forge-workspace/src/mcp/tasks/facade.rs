@@ -843,16 +843,9 @@ impl TasksFacade for ProdTasksFacade {
                         .to_owned(),
                 ));
             };
-            // **A parked wait is left alone by the drive, timer included.**
-            // The park is the user's own deferral, so a deadline set beside
-            // it - or by the same write that parks it - would never run.
-            if patch.parked.unwrap_or(wait.parked) {
-                return Err(TasksError::Refused(
-                    "a parked wait carries no `due` or `default`: the drive leaves parked \
-                     waits alone, so no deadline would run"
-                        .to_owned(),
-                ));
-            }
+            // The kind is the sentence a caller gets even when the wait is
+            // also parked: a lead wait's refusal is its own, wherever it
+            // stands.
             match wait.kind {
                 Some(WaitingKind::User) => {}
                 Some(WaitingKind::Lead) => {
@@ -879,6 +872,16 @@ impl TasksFacade for ProdTasksFacade {
                             .to_owned(),
                     ));
                 }
+            }
+            // **A parked wait is left alone by the drive, timer included.**
+            // The park is the user's own deferral, so a deadline set beside
+            // it - or by the same write that parks it - would never run.
+            if patch.parked.unwrap_or(wait.parked) {
+                return Err(TasksError::Refused(
+                    "a parked wait takes no `due` or `default`: the drive leaves parked \
+                     waits alone, so no deadline would run"
+                        .to_owned(),
+                ));
             }
         }
         let at = SystemTime::now();
@@ -1889,16 +1892,17 @@ mod prod_facade_tests {
         assert_eq!(wait.question.as_deref(), Some("ship it?"), "and the ask rides as data");
     }
 
-    /// **A deadline rides only a wait on the person.** The drive runs a
-    /// wait's named default only for a user wait, so one an update planted
-    /// on any other kind - or on a row holding no wait - would read as a
-    /// live deadline that never fires. The write door refuses it by name
-    /// and moves nothing; a wait on the person takes both, and the pair
-    /// rule is unchanged.
+    /// **A deadline rides only an unparked wait on the person.** The drive
+    /// runs a wait's named default only for one, so a timer an update
+    /// planted on any other kind, on a parked wait, on a row holding no
+    /// wait, or on a legacy wait naming no kind would read as a live
+    /// deadline that never fires. The write door refuses each by name and
+    /// moves nothing; a wait on the person takes both, an unpark-plus-
+    /// timer write lands, a look takes one, and the pair rule is unchanged.
     ///
-    /// Mutant: drop the kind gate in `update_task` - the lead, dependency
-    /// and resource waits each take a deadline the drive never runs, and
-    /// the refusals below never fire.
+    /// Mutant: drop the kind gate in `update_task` - the lead, dependency,
+    /// resource, legacy-kind and parked waits each take a deadline the
+    /// drive never runs, and the refusals below never fire.
     #[test]
     fn a_timer_lands_only_on_a_wait_on_the_person() {
         let (ws, facade, lead, worker) = fixture();
@@ -2175,7 +2179,7 @@ mod prod_facade_tests {
         assert_eq!(
             refused,
             TasksError::Refused(
-                "a parked wait carries no `due` or `default`: the drive leaves parked waits \
+                "a parked wait takes no `due` or `default`: the drive leaves parked waits \
                  alone, so no deadline would run"
                     .to_owned()
             ),
@@ -2211,13 +2215,44 @@ mod prod_facade_tests {
         assert_eq!(
             refused,
             TasksError::Refused(
-                "a parked wait carries no `due` or `default`: the drive leaves parked waits \
+                "a parked wait takes no `due` or `default`: the drive leaves parked waits \
                  alone, so no deadline would run"
                     .to_owned()
             ),
             "and an already-parked wait refuses it the same way",
         );
         assert_eq!(stored(&own.id), before, "and the refusal moved nothing");
+
+        // **An unpark may state the deadline the freed wait will run.** The
+        // parked row still holds its minted due; this write replaces it and
+        // the drive will run the new one because the wait is no longer
+        // parked.
+        let before = SystemTime::now();
+        let unparked = facade
+            .update_task(
+                &lead,
+                &own.id,
+                TaskPatch {
+                    parked: Some(false),
+                    due: Some("1h".to_owned()),
+                    default: Some(DefaultIfIgnored::Reask),
+                    version: Some(parked.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("an unpark may state the deadline the freed wait will run");
+        let after = SystemTime::now();
+        let wait = unparked.waiting_on.as_ref().expect("the wait");
+        assert!(!wait.parked, "the wait is unparked");
+        let due = wait.due.as_ref().expect("the deadline lands");
+        assert_eq!(due.default, DefaultIfIgnored::Reask, "with the default the write stated");
+        assert!(due.ran_at.is_none(), "and no default has run yet");
+        assert!(
+            due.at >= before + std::time::Duration::from_secs(3600) - slack
+                && due.at <= after + std::time::Duration::from_secs(3600) + slack,
+            "the stated hour is the deadline's own time: {:?}",
+            due.at,
+        );
 
         // A look is a wait on the person with no ask: it takes a timer too.
         let look = facade
