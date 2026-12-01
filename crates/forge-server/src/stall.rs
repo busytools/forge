@@ -443,9 +443,10 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_millis(50),
             move |report| {
-                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                    panic!("a sink that gives up");
-                }
+                assert!(
+                    counter.fetch_add(1, Ordering::SeqCst) != 0,
+                    "a sink that gives up on its first report",
+                );
                 let _ = tx.send(report);
             },
         )
