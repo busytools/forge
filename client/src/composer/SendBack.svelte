@@ -11,6 +11,7 @@
     value = $bindable(),
     placeholder = 'What should change?',
     label,
+    disabled = false,
     onkeydown,
     field,
     onsend,
@@ -18,6 +19,9 @@
     value: string;
     placeholder?: string;
     label: string;
+    /** Whether the card's own state already has an answer in flight, which
+     *  draws the verb unavailable rather than letting a press do nothing. */
+    disabled?: boolean;
     onkeydown: (event: KeyboardEvent) => void;
     field: (el: HTMLElement | null) => void;
     onsend: () => void;
@@ -35,5 +39,5 @@
     {onkeydown}
     {field}
   />
-  <button class="btn" disabled={value.trim() === ''} onclick={onsend}>Send back</button>
+  <button class="btn" disabled={disabled || value.trim() === ''} onclick={onsend}>Send back</button>
 </div>
