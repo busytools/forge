@@ -350,10 +350,11 @@ describe('enrolling this device', () => {
     expect(gateRemove, 'the record goes with the failed write').toHaveBeenCalledWith('vault');
   });
 
-  /// **A locked session costs the press its ceremony, not a row.** The page
-  /// does not draw the enrol action while the vault is locked; if a relock
-  /// still reaches here, the ceremony has run and the answer is no material,
-  /// with no local record left naming a row the core never wrote.
+  /// **A locked session costs the press its ceremony, not a row.** The card
+  /// offers the enrol press while locked too, and the page opens the unlock
+  /// dialog in front of it; if the press itself reaches a locked core - a
+  /// relock after the dialog - the ceremony has run and the answer is no
+  /// material, with no local record left naming a row the core never wrote.
   it('answers no material while the session is locked, after the press ceremony', async () => {
     const connection = aConnection(() => null);
 

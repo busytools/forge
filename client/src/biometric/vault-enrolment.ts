@@ -95,9 +95,10 @@ export type VaultEnrolment =
   /// finds from the live lock state, never a lock it cannot prove.
   | { outcome: 'no_material' }
   | { outcome: 'unavailable'; reason: string }
-  /// **The gate refused and nothing changed.** The record and the marker are
-  /// as they were, so the page keeps an enrolled client's own state - and
-  /// with it the unlock action - rather than drawing an enrolment failure.
+  /// **The gate refused and touched neither the record nor the marker.** Both
+  /// are unchanged (a credential the press created may exist), so the page
+  /// keeps an enrolled client's own state rather than drawing an enrolment
+  /// failure. The web gate is the only one that answers this today.
   | { outcome: 'unchanged'; reason: string }
   | { outcome: 'failed'; reason: string };
 
