@@ -179,6 +179,7 @@
     "caller",
     "citations",
     "content",
+    "data",
     "id",
     "input",
     "is_error",
