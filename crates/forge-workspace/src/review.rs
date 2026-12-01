@@ -59,46 +59,71 @@ impl Workspace {
     /// isn't open or the write failed, so the caller can leave the
     /// comment in the at-risk (not-yet-durable) bucket.
     pub fn upsert_review_thread(&self, project: &str, branch: &str, thread: ReviewThread) -> bool {
-        let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else {
-            return false;
-        };
-        match crate::store::review::upsert(db, project, branch, thread) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    target: "forge_workspace::review",
-                    %error,
-                    project = %project,
-                    branch = %branch,
-                    "upserting a review thread failed",
-                );
-                false
+        let landed = {
+            let guard = self.db.lock();
+            let Some(db) = guard.as_ref() else {
+                return false;
+            };
+            match crate::store::review::upsert(db, project, branch, thread) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "forge_workspace::review",
+                        %error,
+                        project = %project,
+                        branch = %branch,
+                        "upserting a review thread failed",
+                    );
+                    false
+                }
             }
+        };
+        if landed {
+            self.announce_reviews_changed(project, branch);
         }
+        landed
+    }
+
+    /// Tell every subscriber that review rows under `(project, branch)`
+    /// moved, so a connection holding the scope's seat re-reads it.
+    ///
+    /// **Announced after the write, never before**: a patch diffed against a
+    /// store that has not taken the write would cross empty and leave the
+    /// page reading the rows it already had.
+    fn announce_reviews_changed(&self, project: &str, branch: &str) {
+        self.update_tx.send(SessionUpdate::ReviewsChanged {
+            project: project.to_owned(),
+            branch: branch.to_owned(),
+        });
     }
 
     /// Remove one review thread by id from `(project, branch)`. Returns
     /// whether a thread was removed - `false` when the store isn't open,
     /// the write failed, or no thread carried the id.
     pub fn delete_review_thread(&self, project: &str, branch: &str, id: &str) -> bool {
-        let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else {
-            return false;
-        };
-        match crate::store::review::remove_thread(db, project, branch, id) {
-            Ok(removed) => removed,
-            Err(error) => {
-                tracing::warn!(
-                    target: "forge_workspace::review",
-                    %error,
-                    project = %project,
-                    branch = %branch,
-                    "deleting a review thread failed",
-                );
-                false
+        let removed = {
+            let guard = self.db.lock();
+            let Some(db) = guard.as_ref() else {
+                return false;
+            };
+            match crate::store::review::remove_thread(db, project, branch, id) {
+                Ok(removed) => removed,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "forge_workspace::review",
+                        %error,
+                        project = %project,
+                        branch = %branch,
+                        "deleting a review thread failed",
+                    );
+                    false
+                }
             }
+        };
+        if removed {
+            self.announce_reviews_changed(project, branch);
         }
+        removed
     }
 
     /// Set the status of one review thread by id, bumping its `updated_at`.
@@ -109,17 +134,25 @@ impl Workspace {
         id: &str,
         status: ReviewStatus,
     ) {
-        if let Some(db) = self.db.lock().as_ref()
-            && let Err(error) = crate::store::review::set_status(db, project, branch, id, status)
-        {
-            tracing::warn!(
-                target: "forge_workspace::review",
-                %error,
-                project = %project,
-                branch = %branch,
-                id = %id,
-                "setting a review-thread status failed",
-            );
+        let landed = match self.db.lock().as_ref() {
+            Some(db) => match crate::store::review::set_status(db, project, branch, id, status) {
+                Ok(landed) => landed,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "forge_workspace::review",
+                        %error,
+                        project = %project,
+                        branch = %branch,
+                        id = %id,
+                        "setting a review-thread status failed",
+                    );
+                    false
+                }
+            },
+            None => false,
+        };
+        if landed {
+            self.announce_reviews_changed(project, branch);
         }
     }
 
@@ -413,6 +446,7 @@ impl Workspace {
             }
         };
         self.review_origin.lock().insert((project.to_owned(), branch.to_owned()), origin);
+        self.announce_reviews_changed(project, branch);
         Some(review)
     }
 

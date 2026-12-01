@@ -320,6 +320,17 @@ impl ViewSurface {
         SessionState::collect(&self.workspace, slot, cwd_raw)
     }
 
+    /// The directory `slot` works in: its project's root, or the worktree a
+    /// git worker was forked into.
+    ///
+    /// **The cheap door, not [`crate::surface::Roster::cwd_for`].** A roster
+    /// read collects every project's view; the transport asks this once per
+    /// update it routes to decide whether another session's news moves a
+    /// seat's resume list, which a roster read per frame cannot pay.
+    pub fn cwd_for_session(&self, slot: &SessionSlot) -> Option<std::path::PathBuf> {
+        self.workspace.cwd_for_session(slot).map(std::path::PathBuf::from)
+    }
+
     /// The number `slot`'s next frame will be minted under: the read a
     /// client makes when it attaches. It belongs to the epoch its occupant
     /// names - a seat whose occupant changed starts over at 1 - so the two
