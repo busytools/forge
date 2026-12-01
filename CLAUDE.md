@@ -1289,6 +1289,10 @@ work lands in batches, and the flow is fixed:
   the gate. The verifier never fixes.
 - **The next batch contains only the issues that verification surfaced.**
   Nothing else joins it. Then run again.
+- **Convergence never waits on a verification run.** Widening, finding and
+  fixing run continuously; the verifier gates the install, not the work. The
+  batch is composed after convergence reports the net fully captured - not
+  before, and not with convergence paused for a sweep.
 - **A standing convergence worker keeps widening the net and finding
   divergences** between batches; its findings become rows, and their fixes
   ride a later batch.
