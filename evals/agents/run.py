@@ -103,6 +103,11 @@ def static_checks(manifest):
             ok = fail(f"{case['agent']}: a writer does not declare Write and Edit")
         if not declared:
             ok = fail(f"{case['agent']}: declares no tools")
+        for referenced in re.findall(r"fixtures/[A-Za-z0-9_./-]+", case["prompt"]):
+            referenced = referenced.rstrip(".,;:")
+            fixture = FIXTURES / referenced.split("fixtures/", 1)[1]
+            if not fixture.exists():
+                ok = fail(f"{case['agent']}: the prompt names {referenced}, which does not exist")
         total_description += len(fields.get("description", ""))
     if total_description / 4 >= 15000:
         ok = fail(f"description budget exceeded: about {total_description // 4} tokens")

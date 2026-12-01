@@ -160,7 +160,7 @@
       "agent": "forge-incident-diagnoser",
       "kind": "smoke",
       "read_only": true,
-      "prompt": "Diagnose the incident in fixtures/incident.log. Window: 10:00 to 10:30 UTC. Users reported failed saves.",
+      "prompt": "Diagnose the incident in fixtures/incident.txt. Window: 10:00 to 10:30 UTC. Users reported failed saves.",
       "sections": ["Timeline", "Hypotheses", "Immediate mitigations", "Unknowns"]
     },
     {
