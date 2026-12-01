@@ -192,6 +192,18 @@ function seatOfKey(key: string): string | null {
 
 class RustConnection implements Connection {
   readonly settingsOwner: object = {};
+  /**
+   * The shell folds every seat's record and answers a replacement itself.
+   *
+   * **One replacement is one read.** A REPLACES frame carries no transcript,
+   * so the new occupant's state is owed one whole read - and the shell's
+   * record fold is where the desktop asks it (`Bridge::acted`), because that
+   * record is what a parked page is later handed. Its answer is forwarded to
+   * this page as the ordinary snapshot frame, so the page's own read on the
+   * same frame would be a second whole encode of the same seat
+   * (`client/src/session/live.ts`).
+   */
+  readonly answersReplacements = true;
   private readonly stores = new Stores();
   private readonly listeners = new Set<(message: ServerMessage) => void>();
   private readonly statuses = new Set<(status: ConnectionStatus) => void>();
@@ -440,9 +452,9 @@ class RustConnection implements Connection {
     // Android window reports no focus and may report no visibility change
     // either (`../foreground.ts`), so the shell's own resume is the evidence
     // that the page is back; the interval keeps saying visible until a
-    // visibility change says hidden. The beat that answers a spell is
-    // `pulse`, sent by the return re-read once its asks are out.
-    const stopResume = observeForeground('the page pulse', () => {
+    // visibility change says hidden, and the first beat that carries it is
+    // the one the shell reconciles a spell on.
+    const stopResume = observeForeground('the page resume', () => {
       this.resumed = true;
     });
     if (stopResume !== null) this.stops.push(stopResume);
@@ -461,26 +473,13 @@ class RustConnection implements Connection {
    * seat its whole record, and a hidden window's throttled timer makes every
    * beat look like one - 23 MB re-sent and re-parsed while nobody draws it
    * (2026-11-27, 21:21, from system-monitor). The shell leaves a hidden page
-   * parked and reconciles the beat that carries the return.
+   * parked and reconciles the first beat that finds it visible again.
    */
   private beatOnce(): void {
     this.sendBeat({ visible: !cannotPaint() || this.resumed });
   }
 
-  /**
-   * The page's return, named as one: the beat the shell answers a spell with.
-   *
-   * **Sent by the return re-read after its asks** (`../connect/resync.ts`),
-   * so the shell leaves the home, the board and the shown seat to those reads
-   * and re-reads only what nothing else will. It says visible whatever the
-   * document reads: a return is evidence the page is drawing, and on Android
-   * the document may still report hidden after a resume.
-   */
-  pulse(): void {
-    this.sendBeat({ visible: true, returned: true });
-  }
-
-  private sendBeat(payload: { visible: boolean; returned?: boolean }): void {
+  private sendBeat(payload: { visible: boolean }): void {
     void invoke('client_heartbeat', payload).catch((why: unknown) => {
       // The shell is gone or restarting; the next tick tries again, and the
       // connection's own events say where it is.

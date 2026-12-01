@@ -1,22 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { rereadBoard } from '../board/live';
-import { rereadHome } from '../home/live';
 import { PROTOCOL_VERSION } from '../protocol';
-import { rereadSeat } from '../session/live';
 import type { Connection, ConnectionStatus } from '../socket';
-import type { SessionSlot } from '../wire/types';
 import { resync, watchReturn } from './resync';
 
 /**
- * **Each page's half is its own reread**, which its tests pin; what this file
- * is for is the composition - that a return asks the probe first, then each
- * page, then the seat it shows, once, and only when the socket can answer.
+ * **A return asks the link one question and reads nothing.** One socket
+ * connection multiplexes every subscription as a stream, so the records kept
+ * moving while the page was away; what a return owes is the probe that turns
+ * a socket dead in the night into the reconnect (rule 32).
  */
-vi.mock('../home/live', () => ({ rereadHome: vi.fn() }));
-vi.mock('../board/live', () => ({ rereadBoard: vi.fn() }));
-vi.mock('../session/live', () => ({ rereadSeat: vi.fn() }));
 
 /**
  * The shell's resume listener, captured rather than registered: the event
@@ -43,11 +37,10 @@ function inShell(on: boolean): void {
   else delete held['__TAURI_INTERNALS__'];
 }
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-
 /**
- * A connection that records the asks a return makes, with `calls` keeping the
- * ORDER - which is the property the probe-first rule states.
+ * A connection that records every ask a return makes. **The read doors
+ * throw**: a return that asked for anything but the probe would fail the
+ * test at the call, not only at an assertion.
  */
 function fakeConnection() {
   const statuses = new Set<(status: ConnectionStatus) => void>();
@@ -56,14 +49,16 @@ function fakeConnection() {
 
   const connection: Connection = {
     subscribe() {
-      throw new Error('the page rereads are mocked, so nothing subscribes here');
+      throw new Error('a return subscribed a subject');
     },
     unsubscribe() {},
     holds: () => false,
     refresh() {
-      return true;
+      throw new Error('a return refreshed a subject');
     },
-    relist() {},
+    relist() {
+      throw new Error('a return relisted a subject');
+    },
     declare() {},
     release() {},
     showing() {},
@@ -93,9 +88,6 @@ function fakeConnection() {
     onHeard: () => () => {},
     probe: () => {
       calls.push('probe');
-    },
-    pulse: () => {
-      calls.push('pulse');
     },
     close: () => {},
   };
@@ -134,20 +126,10 @@ async function returnAfter(ms: number): Promise<void> {
   visibilityChanged();
 }
 
-/** The page rereads, wired into the fake's ordered calls. */
-function pages(fake: ReturnType<typeof fakeConnection>): void {
-  vi.mocked(rereadHome).mockImplementation(() => fake.calls.push('home'));
-  vi.mocked(rereadBoard).mockImplementation(() => fake.calls.push('board'));
-  vi.mocked(rereadSeat).mockImplementation(() => fake.calls.push('seat'));
-}
-
-describe('the return re-read', () => {
+describe('the return probe', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setHidden(false);
-    vi.mocked(rereadHome).mockReset();
-    vi.mocked(rereadBoard).mockReset();
-    vi.mocked(rereadSeat).mockReset();
   });
 
   afterEach(() => {
@@ -158,35 +140,22 @@ describe('the return re-read', () => {
     stops.length = 0;
   });
 
-  /**
-   * **A return asks once, in one order**: the probe first, then each page
-   * through its own guards, then the seat on screen, and the pulse last. The
-   * order is the claim - a probe that lands after the reads answers for a
-   * link the reads may already have waited on, and a pulse that lands before
-   * them would make the shell read the same three subjects again.
-   */
-  it('probes, then asks each page, then re-reads the shown seat, then beats', async () => {
+  /** A return asks the link one question, and nothing of the server. */
+  it('probes the link and reads nothing', async () => {
     const fake = fakeConnection();
-    pages(fake);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
 
     await returnAfter(5_000);
 
-    expect(fake.calls).toEqual(['probe', 'home', 'board', 'seat', 'pulse']);
-    // The seat's read is named as a return's, or the chat has no way to trust
-    // the snapshot that answers it over an ordinary mid-stream read.
-    expect(vi.mocked(rereadSeat)).toHaveBeenCalledWith(fake.connection, LEAD, { returned: true });
+    expect(fake.calls).toEqual(['probe']);
     stop();
   });
 
-  /**
-   * **A glance at another window is not a return.** The seat read is
-   * megabytes, and a hide too short to have lost anything buys nothing.
-   */
+  /** **A glance at another window is not a return.** A hide too short to
+   *  have cost anything asks nothing at all. */
   it('does nothing when the hide was under two seconds', async () => {
     const fake = fakeConnection();
-    pages(fake);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
 
     await returnAfter(1_000);
 
@@ -197,8 +166,7 @@ describe('the return re-read', () => {
   /** A focus without a hide is an ordinary desktop focus change. */
   it('does nothing on a focus without a hide', () => {
     const fake = fakeConnection();
-    pages(fake);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
 
     window.dispatchEvent(new Event('focus'));
     document.dispatchEvent(new Event('visibilitychange'));
@@ -207,31 +175,29 @@ describe('the return re-read', () => {
     stop();
   });
 
-  /** Two triggers naming one return buy one read. */
-  it('does not double-read when two returns land together', async () => {
+  /** Two triggers naming one return buy one probe. */
+  it('does not probe twice when two returns land together', async () => {
     const fake = fakeConnection();
-    pages(fake);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
 
     await returnAfter(5_000);
     // A second visible signal with no hide in between.
     visibilityChanged();
 
-    expect(vi.mocked(rereadHome), 'the second signal is the same return').toHaveBeenCalledTimes(1);
+    expect(fake.calls).toEqual(['probe']);
     stop();
   });
 
   /**
    * **The phone's resume is the shell's event, and it needs no hide.** A
    * locked Android window reports no focus and may report no visibility
-   * change either, so `client://foreground` is the signal the return re-read
+   * change either, so `client://foreground` is the signal the return probe
    * hangs on there.
    */
-  it('re-reads on the shell saying the app is foreground again', async () => {
+  it('probes on the shell saying the app is foreground again', async () => {
     const fake = fakeConnection();
-    pages(fake);
     inShell(true);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
     // The listener is installed behind a dynamic import, so it lands a
     // microtask after the watcher is made.
     await vi.advanceTimersByTimeAsync(0);
@@ -239,35 +205,33 @@ describe('the return re-read', () => {
 
     foreground[0]?.();
 
-    expect(fake.calls).toEqual(['probe', 'home', 'board', 'seat', 'pulse']);
+    expect(fake.calls).toEqual(['probe']);
     stop();
   });
 
   /** A mobile resume beside the page's own visibility return is one return. */
-  it('counts a shell resume and a visibility return as one read', async () => {
+  it('counts a shell resume and a visibility return as one probe', async () => {
     const fake = fakeConnection();
-    pages(fake);
     inShell(true);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
     await vi.advanceTimersByTimeAsync(0);
 
     await returnAfter(5_000);
     foreground[0]?.();
 
-    expect(vi.mocked(rereadHome), 'the second trigger is the same return').toHaveBeenCalledTimes(1);
+    expect(fake.calls).toEqual(['probe']);
     stop();
   });
 
   /**
    * **A shell resume spends the hide.** The signal names the return, so a
    * bare visible signal that follows is the same return even after the dedupe
-   * window has passed - a stale hidden mark would re-read again.
+   * window has passed - a stale hidden mark would probe again.
    */
-  it('does not re-read on a bare visible signal after a shell resume', async () => {
+  it('does not probe on a bare visible signal after a shell resume', async () => {
     const fake = fakeConnection();
-    pages(fake);
     inShell(true);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
     await vi.advanceTimersByTimeAsync(0);
 
     setHidden(true);
@@ -278,17 +242,16 @@ describe('the return re-read', () => {
     setHidden(false);
     visibilityChanged();
 
-    expect(vi.mocked(rereadHome), 'one return, one read').toHaveBeenCalledTimes(1);
+    expect(fake.calls, 'one return, one probe').toEqual(['probe']);
     stop();
   });
 
-  /** A return while the socket is down asks nothing: the reconnect's own
-   *  re-ask is the fresher read, and a refresh on a dead socket would not
-   *  go anywhere anyway. */
+  /** A return while the socket is down probes nothing: its reconnect is the
+   *  connection's own business, and the reconnect re-subscribes what is
+   *  held. */
   it('asks nothing while the socket is not open', async () => {
     const fake = fakeConnection();
-    pages(fake);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
     fake.setStatus('connecting');
 
     await returnAfter(5_000);
@@ -303,9 +266,8 @@ describe('the return re-read', () => {
    */
   it('asks nothing after it is stopped, and gives the listener back', async () => {
     const fake = fakeConnection();
-    pages(fake);
     inShell(true);
-    const stop = watchReturn(fake.connection, () => LEAD);
+    const stop = watchReturn(fake.connection);
     await vi.advanceTimersByTimeAsync(0);
     const unlisten = stops.at(-1);
 
@@ -322,32 +284,21 @@ describe('the return re-read', () => {
   });
 });
 
-describe('the resync itself', () => {
-  beforeEach(() => {
-    vi.mocked(rereadHome).mockReset();
-    vi.mocked(rereadBoard).mockReset();
-    vi.mocked(rereadSeat).mockReset();
-  });
-
+describe('the probe itself', () => {
   it('does nothing at all on a connection that is not open', () => {
     const fake = fakeConnection();
-    pages(fake);
     fake.setStatus('closed');
 
-    resync(fake.connection, LEAD);
+    resync(fake.connection);
 
     expect(fake.calls).toEqual([]);
-    expect(vi.mocked(rereadSeat)).not.toHaveBeenCalled();
   });
 
-  /** The seat is the shown one, and only when there is one. */
-  it('asks the seat only when one is shown', () => {
+  it('probes an open connection', () => {
     const fake = fakeConnection();
-    pages(fake);
 
-    resync(fake.connection, null);
+    resync(fake.connection);
 
-    expect(fake.calls).toEqual(['probe', 'home', 'board', 'pulse']);
-    expect(vi.mocked(rereadSeat)).not.toHaveBeenCalled();
+    expect(fake.calls).toEqual(['probe']);
   });
 });

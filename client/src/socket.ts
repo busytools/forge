@@ -349,20 +349,22 @@ export interface Connection {
    */
   probe(): void;
   /**
-   * The page's pulse, where the transport has one: "I am here, and drawing".
+   * Whether this transport keeps each seat's record itself and answers a
+   * replacement with its own whole read.
    *
-   * **The shell parks a page whose pulse is stale and answers the spell with
-   * the drawn seat's whole record.** The beat that ends a return names itself
-   * as a return so the shell leaves the shown seat to the re-read the page is
-   * sending at that moment - a wake with no such read is what the shell
-   * catches the seat up for. It also spends the home and board read the shell
-   * had been holding for that same return; the shell never re-encodes either
-   * on a spell.
+   * **One replacement is one read.** A REPLACES frame (`connected`,
+   * `session_replaced`, `spawning`) carries the occupant's session facts and
+   * no transcript, so the new occupant's state is owed one whole read. The
+   * desktop's shell holds the socket and folds every seat's frames into the
+   * record a parked page is later handed, so it asks that read and forwards
+   * the answer; a page asking too spends a second whole encode of the same
+   * seat on every replacement (measured at 2-6 re-subscribes per swap).
    *
-   * Absent where the page has no shell: the web transport's connection is the
-   * socket itself, and nothing there reconciles a spell.
+   * Absent where the page is the only reader - the web transport's
+   * connection is the socket itself - and there the page's own read is the
+   * one a replacement gets.
    */
-  pulse?(): void;
+  answersReplacements?: boolean;
   close(): void;
 }
 

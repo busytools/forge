@@ -35,9 +35,9 @@ draw time from the row's own timestamps and the instant the record landed
 (`client/src/board/clock.ts`), so a watched board ticks every five seconds
 without a read: the `wrote ... ago` line, the card's worked time, and the
 chip and waiting-card ages all move together. A page nobody is watching asks
-nothing; the record and its frames were kept while it was away, and a return
-draws them and then asks once for what the hide made stale, through the same
-page guards every read uses.
+nothing, and a return asks nothing either: one socket connection carries every
+subscription as a stream, so the record and its frames kept arriving while the
+page was away, and the return draws them.
 
 The header has its own rhythm: the breadcrumb (`back` and the project's
 name) shares one line and one baseline with the seat chips and `done`, the

@@ -133,8 +133,8 @@
    *
    * A parked page's timers stop with it, and its clock would otherwise
    * measure the whole hide before the next frame lands. **Only a hide the
-   * return re-read also counts** (`RETURN_HIDE_MS`): a brief alt-tab leaves
-   * the page's read current, and re-arming the bound for it would hide a
+   * return probe also counts** (`RETURN_HIDE_MS`): a brief alt-tab leaves
+   * the page's frames current, and re-arming the bound for it would hide a
    * line that is still true.
    */
   let hiddenAt: number | null =

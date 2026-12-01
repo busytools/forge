@@ -39,7 +39,6 @@ import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
 import { applyTake, applyUpdate, isTakeUpdate, REPLACES, variantOf } from './apply';
-import { markReturn } from './returns';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -127,7 +126,16 @@ interface Seat {
    * record and re-issuing it as the seat's review read would put a fetch
    * behind it that nobody asked for.
    */
-  wanted: { review?: boolean; returned?: boolean } | null;
+  wanted: { review?: boolean; replace?: string | null } | null;
+  /**
+   * The occupant an in-flight read was asked for by a REPLACES frame.
+   *
+   * `undefined` when an ordinary read is in flight, `null` when the frame
+   * that asked it named no occupant (`spawning`), and the occupant id
+   * otherwise. A burst of REPLACES frames for one swap joins the read it set:
+   * `spawning` then `connected` is one replacement, not two.
+   */
+  replaceFor: string | null | undefined;
   /**
    * Whether an ask of ours is in flight.
    *
@@ -219,7 +227,7 @@ interface Seat {
    */
   open: () => void;
   /** Ask for the record again: see `reread`. */
-  reread: (options?: { review?: boolean; returned?: boolean }) => void;
+  reread: (options?: { review?: boolean; replace?: string | null }) => void;
   /** Write the view as it stands: see `flush`. */
   paint: () => void;
 }
@@ -459,15 +467,11 @@ function seats(connection: Connection): Map<string, Seat> {
 export function rereadSeat(
   connection: Connection,
   slot: SessionSlot,
-  options?: { review?: boolean; returned?: boolean },
+  options?: { review?: boolean },
 ): void {
   const seat = seats(connection).get(subjectKey({ session: slot }));
   if (seat === undefined) return;
   if (options?.review !== undefined) seat.review = options.review;
-  // The return intent rides the ask itself, not this call: a seat with no
-  // subscription asks nothing, and a seat with one in flight defers the ask -
-  // both cases must mark the read when it actually goes out, or the answer
-  // that spends the mark is somebody else's.
   seat.reread(options);
 }
 
@@ -594,6 +598,7 @@ function createSeat(
     askingReview: false,
     readReview: false,
     wanted: null,
+    replaceFor: undefined,
     asking: false,
     epoch: null,
     lastSeq: 0,
@@ -930,11 +935,10 @@ function createSeat(
    * ask on.** A visited seat keeps its subscription, so this guard is reached
    * only by a seat never opened - and the first visit's own subscribe is its
    * ask. A held seat asks whether or not a page is drawing it: the frames
-   * never stopped for it, and a return re-reads only the seat the page SHOWS
-   * (`connect/resync.ts`), so this is the only ask a seat away from the
-   * reader has.
+   * never stopped for it, so a reader that returns to a seat away from the
+   * screen finds its record current rather than waiting on a read.
    */
-  function reread(options?: { review?: boolean; returned?: boolean }): void {
+  function reread(options?: { review?: boolean; replace?: string | null }): void {
     // **A read rides a subscription, so a seat the connection does not hold
     // asks nothing**: its store is not evidence (a refused or lost ask
     // answers one too), and the first subscribe is its read when one comes
@@ -955,14 +959,16 @@ function createSeat(
       const want = { ...(options ?? {}) };
       const prior = seat.wanted;
       const priorIsReview = prior !== null && (prior.review ?? seat.review);
-      // **A return's intent is not a scope and never outranked away**: the
-      // want it rides may be replaced by a newer one, and the read that goes
-      // out must still be the return's.
-      if (prior?.returned === true) want.returned = true;
+      if (want.replace === undefined && prior?.replace !== undefined) {
+        want.replace = prior.replace;
+      }
       if (!(priorIsReview && want.review === false)) seat.wanted = want;
       return;
     }
     seat.asking = true;
+    // **What the ask is for**, so a burst of frames naming the same
+    // replacement joins it rather than buying a second encode.
+    seat.replaceFor = options?.replace;
     // **A one-shot scope, not the seat's.** A notice-driven read needs the
     // record and not a base refresh; the held intent is left as it is.
     const scope = options?.review ?? seat.review;
@@ -970,19 +976,6 @@ function createSeat(
     // Where the stream stood when the ask left, so the answer can be read
     // against what has arrived since.
     seat.askedAt = seat.seen;
-    // **The mark rides the refresh that actually goes out**, here and in the
-    // want this path defers. Nothing is marked by a call that asked nothing.
-    //
-    // **Set after this dispatch, not inside it.** When this read is the want
-    // a just-arrived answer served, that answer is being delivered right now,
-    // and listeners run in registration order with the seat's before the
-    // chat's: a mark set here would be spent by the chat on the answer that
-    // triggered it, leaving this read's own answer unmarked. A microtask
-    // lands before any later frame, so this read's answer is the first to
-    // meet the mark.
-    if (options?.returned === true && held !== null) {
-      queueMicrotask(() => markReturn(connection, held));
-    }
     connection.refresh(subject, { review: scope });
   }
 
@@ -1308,13 +1301,13 @@ function createSeat(
     // seat waking up, connecting, or taking a new occupant. What they carry
     // is not a record - the seat's own session facts, and no transcript (the
     // wire empties it; a seat's history arrives as a page, never as an update
-    // payload) - so only a read answers them.
+    // payload) - so the new occupant's state is owed one whole read.
     if (name !== null && REPLACES.includes(name)) {
       // **A new occupant is a new epoch, and the count starts again at 1.**
       // Learned from the frame itself, so an answer still in flight from the
       // old stream is refused by its epoch rather than adopted.
-      const occupant = payload['session_id'];
-      if (typeof occupant === 'string' && occupant !== seat.epoch) {
+      const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
+      if (occupant !== null && occupant !== seat.epoch) {
         seat.epoch = occupant;
         seat.lastSeq = 0;
         seat.seen = 0;
@@ -1322,7 +1315,24 @@ function createSeat(
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
       }
-      reread();
+      // **One replacement is one read.** The shell holds the socket and folds
+      // every seat's record, so it answers a replacement itself (`acted`) and
+      // forwards the answer here as the ordinary snapshot frame; a read from
+      // this page too spends a second whole encode of the same seat (measured
+      // at 2-6 re-subscribes per swap). Where the page is the only reader -
+      // the web - its own read is the one the replacement gets.
+      if (connection.answersReplacements !== true) {
+        // **A burst for one swap joins the read it started.** `spawning`
+        // names no occupant and joins any replacement read in flight, so a
+        // `spawning` then `connected` pair is one read; a frame naming an
+        // occupant joins the read asked for that same one, and a different
+        // occupant asks anew.
+        const joined =
+          seat.asking &&
+          seat.replaceFor !== undefined &&
+          (seat.replaceFor === null || seat.replaceFor === occupant);
+        if (!joined) reread({ replace: occupant });
+      }
       return;
     }
 

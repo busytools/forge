@@ -120,16 +120,16 @@
     connection.showing(shownSeat(route));
   });
 
-  // **A return from the background re-reads what the hide made stale.** The
+  // **A return from the background probes the link and reads nothing.** The
   // visibility signal is every build's; the shell adds the mobile resume,
-  // which Android needs because its window never reports focus. The watcher
-  // reads the route when it fires, so a seat the page left is not re-read.
-  // On the shell the bridge's stale-beat reconcile names the same return, and
-  // it skips what this just asked for (`Bridge::reconcile`).
+  // which Android needs because its window never reports focus. The deltas
+  // kept flowing while the page was away, so the probe is the whole of what a
+  // return asks: a dead socket becomes the reconnect, and the reconnect is
+  // owed the whole read (rule 32).
   $effect(() => {
     const open = connection;
     if (open === null) return;
-    return watchReturn(open, () => shownSeat(route));
+    return watchReturn(open);
   });
 
   /**

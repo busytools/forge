@@ -1480,25 +1480,17 @@ describe("the connection's own facts", () => {
   });
 
   /**
-   * **The return's pulse names itself as a return.** The shell leaves the
-   * home, the board and the shown seat to the re-reads the return is sending,
-   * and re-reads only what nothing else will; an unnamed beat would make it
-   * encode the home and the board a second time on the same return.
+   * **The shell answers a replacement itself.** A REPLACES frame carries the
+   * new occupant's session facts and no transcript, so the seat's record is
+   * owed one whole read - and the shell's own record fold is where the
+   * desktop asks it, forwarding the answer to this page as the ordinary
+   * snapshot frame. A page reading too would spend a second whole encode of
+   * the same seat on every replacement.
    */
-  it('the return pulses as a return, whatever the document reads', async () => {
-    vi.useFakeTimers();
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-    try {
-      const connection = await opened();
-      connection.pulse?.();
-      expect(invoke).toHaveBeenCalledWith('client_heartbeat', {
-        visible: true,
-        returned: true,
-      });
-      connection.close();
-    } finally {
-      delete (document as { hidden?: unknown }).hidden;
-    }
+  it('says the shell answers replacements itself', async () => {
+    const connection = await opened();
+    expect(connection.answersReplacements).toBe(true);
+    connection.close();
   });
 
   /**
@@ -1537,10 +1529,10 @@ describe("the connection's own facts", () => {
   });
 
   /**
-   * **A visibility change alone sends no beat.** The beat that answers a
-   * spell is the return re-read's `pulse`, sent after its asks; an immediate
-   * beat from this listener would race those asks and make the shell read the
-   * same subjects twice.
+   * **A visibility change alone sends no beat.** A return asks the link one
+   * question - the probe (`connect/resync.ts`) - and the beat is the
+   * connection's own cadence; an immediate beat from this listener would be
+   * a second, unnamed signal for the same return.
    */
   it('a visibility change alone sends no heartbeat', async () => {
     const connection = await opened();

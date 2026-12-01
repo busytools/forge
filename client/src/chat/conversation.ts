@@ -27,7 +27,6 @@ import { MORE_TURNS, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { inFlightOf } from '../session/apply';
-import { takeReturn } from '../session/returns';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -2234,9 +2233,10 @@ export class Chat {
     // it - the status handler asks on the reconnect, and a return meeting
     // the same in-flight ask holds its want.
     //
-    // The return's own read is marked where it is asked (`session/live.ts`,
-    // through `connect/resync.ts`), not here: a route return never leaves this
-    // page, and a background return never calls this function at all.
+    // A background return asks nothing at all (`connect/resync.ts` probes the
+    // link and reads nothing), so this is the drop's read alone: a route
+    // return never leaves this page, and a background return never calls this
+    // function.
     if (this.missed && !this.refresh()) this.returnWanted = true;
   }
 
@@ -3428,9 +3428,10 @@ export class Chat {
     this.emptyBeats = 0;
     // **A swap is the one page ask a subscribe does not answer** (#2420): a
     // `session_replaced` arrives on the subscription the client already holds,
-    // and nothing re-subscribes it, so no snapshot follows to seed the new
-    // occupant - this ask is the only way its page arrives. It is therefore
-    // `ask` rather than the guarded `refresh`.
+    // and the whole read that follows it (`session/live.ts`, or the shell's
+    // own on the desktop) carries the record rather than a conversation page,
+    // so this ask is the only way the new occupant's page arrives. It is
+    // therefore `ask` rather than the guarded `refresh`.
     this.ask(null);
   }
 
@@ -3788,20 +3789,19 @@ export class Chat {
   private armed(data: unknown): void {
     // **Only the snapshots that are the ONLY word on a uuid reconcile it: the
     // first after a start (a fresh attacher is handed no `prompt_queued`
-    // backlog), the first after a drop (the lifecycle frames of anything
-    // that settled in the gap died with the socket), and the answer to a
-    // return's own read (a prompt queued while the reader was away reached
-    // nobody here).** A later healthy snapshot can be older than the live
-    // frames it meets - a read the server built before a send can be
-    // delivered after it - and acting on its listing would undo what the
-    // frames just settled: releasing a hold draws a row the pile is still
-    // drawing, and arming one retracts a row that already started.
-    // **Spent whatever made this snapshot authoritative.** `||` would
-    // short-circuit past the spend when `landed` or `missed` already said yes,
-    // and the mark would then arm a later ordinary snapshot - a chat column
-    // mounting around a return is exactly that shape.
-    const returned = takeReturn(this.connection, this.slot);
-    const fresh = !this.landed || this.missed || returned;
+    // backlog) and the first after a drop (the lifecycle frames of anything
+    // that settled in the gap died with the socket).** A later healthy
+    // snapshot can be older than the live frames it meets - a read the server
+    // built before a send can be delivered after it - and acting on its
+    // listing would undo what the frames just settled: releasing a hold draws
+    // a row the pile is still drawing, and arming one retracts a row that
+    // already started.
+    //
+    // **A return is not one of them.** The socket stayed open while the page
+    // was away, so a prompt queued meanwhile reached this column as its own
+    // `prompt_queued` frame and armed the hold there (`connect/resync.ts`
+    // reads nothing on a return).
+    const fresh = !this.landed || this.missed;
     this.landed = true;
     // `state` is the wire's own record inside the snapshot, the same nesting
     // `sessionFrom` reads: the queue is a sibling of `scan_cwd` there.

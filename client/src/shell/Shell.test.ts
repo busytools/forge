@@ -1629,8 +1629,8 @@ describe('a link that is open but has gone quiet', () => {
    * **A return is not silence, and a blink is not a return.** A parked
    * page's clock stops with it, and a line measured across a long hide would
    * flash on wake before the shell's next word lands. Only a hide the return
-   * re-read also counts (`RETURN_HIDE_MS`) restarts the window: a brief
-   * alt-tab leaves the read current, and clearing the line for it would
+   * probe also counts (`RETURN_HIDE_MS`) restarts the window: a brief
+   * alt-tab leaves the frames current, and clearing the line for it would
    * re-arm the bound on a line that is still true.
    */
   it('restarts the clock only after a hide long enough to count', async () => {
