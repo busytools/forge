@@ -256,7 +256,8 @@ read as one system.
   draws as a collapsed notice naming what it is (`OpenRouter deferred-tools
   continuation state`, or `redacted thinking` for a block without that
   prefix), with the kind and the payload's size under the open, and the block
-  itself behind the raw control.
+  itself behind the raw control. A sub-agent's block draws the same marker
+  line inside its dispatch expansion.
 - **A frame the page has no face for yet draws as itself, marked
   provisional.** An unknown top-level frame and an unknown content block, and
   the CLI's own system lines for an API error, an informational line and a

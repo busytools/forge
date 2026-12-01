@@ -231,6 +231,52 @@ describe('a dispatch read into its timeline', () => {
     expect(first?.kind === 'thought' && first.text).toBe('Two files, then the diff.');
   });
 
+  it('draws the instance own redacted_thinking blocks rather than dropping them', () => {
+    // The session draws this block as a provider marker; a subagent's frames
+    // only reach this timeline, so an arm missing here would draw the block
+    // nowhere (rule 25).
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'tu-task',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'redacted_thinking',
+                data: 'openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=',
+              },
+            ],
+          },
+        },
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'tu-task',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'redacted_thinking', data: 'Emw+abc' }],
+          },
+        },
+      ],
+      'tu-task',
+    );
+
+    expect(frames.lines, 'one line per block').toHaveLength(2);
+    const [envelope, plain] = frames.lines;
+    expect(envelope?.kind, 'a marker line of its own').toBe('notice');
+    expect(envelope?.kind === 'notice' && envelope.text).toBe(
+      'OpenRouter deferred-tools continuation state',
+    );
+    expect(envelope?.kind === 'notice' && envelope.mark, 'the wire type is the chip').toBe(
+      'redacted_thinking',
+    );
+    expect(plain?.kind === 'notice' && plain.text, 'a block without the envelope').toBe(
+      'redacted thinking',
+    );
+  });
+
   it("draws the instance's own hook batch where its steps are, batch whole", () => {
     // Ved's rule for #3054: opening a sub-agent shows its steps AND its hooks,
     // never the hooks in the main conversation. The line carries the batch the

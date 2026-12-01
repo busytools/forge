@@ -283,6 +283,19 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
           // dropped here it would be the one frame type with no row at all.
           const text = typeof block.thinking === 'string' ? block.thinking.trim() : '';
           if (text !== '') lines.push({ kind: 'thought', text });
+        } else if (frame.type === 'assistant' && block.type === 'redacted_thinking') {
+          // The instance's provider continuation state, which the session
+          // draws as a marker row. A subagent's frames only reach this
+          // timeline, so an arm missing here would draw the block nowhere
+          // (rule 25).
+          const data = typeof block.data === 'string' ? block.data : '';
+          lines.push({
+            kind: 'notice',
+            text: data.startsWith('openrouter-deferred-tools.')
+              ? 'OpenRouter deferred-tools continuation state'
+              : 'redacted thinking',
+            mark: 'redacted_thinking',
+          });
         } else if (frame.type === 'user' && block.type === 'tool_result') {
           const owner = at.get(str(block.tool_use_id) ?? '');
           if (owner === undefined) continue;
