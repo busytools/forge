@@ -340,10 +340,19 @@ impl<'de> Deserialize<'de> for ContentBlock {
                     .to_string(),
                 extras: extras_of(&raw, &["type", "thinking", "signature"]),
             }),
-            "redacted_thinking" => Ok(ContentBlock::RedactedThinking {
-                data: raw.get("data").and_then(Value::as_str).unwrap_or_default().to_string(),
-                extras: extras_of(&raw, &["type", "data"]),
-            }),
+            "redacted_thinking" => {
+                if let Some(Value::String(data)) = raw.get("data") {
+                    Ok(ContentBlock::RedactedThinking {
+                        data: data.clone(),
+                        extras: extras_of(&raw, &["type", "data"]),
+                    })
+                } else {
+                    // The API block always carries string `data`; any other
+                    // shape is not this block, and stays verbatim in Unknown
+                    // rather than gaining a `data` key a replay would send.
+                    Ok(ContentBlock::Unknown { type_str: ty.clone(), raw })
+                }
+            }
             "tool_use" => Ok(ContentBlock::ToolUse {
                 id: raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
                 name: raw.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -490,6 +499,25 @@ mod tests_content_roundtrip {
         assert_eq!(data, "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=");
         let re = serde_json::to_value(&block).expect("serialize");
         assert_eq!(raw, re, "the block crosses whole");
+    }
+
+    /// A `redacted_thinking` block that is not the API's string-data shape is
+    /// not this block. It must cross verbatim through `Unknown` rather than
+    /// gaining or replacing a `data` key a replay would send back.
+    #[test]
+    fn malformed_redacted_thinking_crosses_verbatim() {
+        let absent = json!({"type": "redacted_thinking", "other": 1});
+        let block: ContentBlock = serde_json::from_value(absent.clone()).expect("parse");
+        let ContentBlock::Unknown { type_str, .. } = &block else {
+            panic!("expected the Unknown fallback for a missing data");
+        };
+        assert_eq!(type_str, "redacted_thinking");
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), absent);
+
+        let non_string = json!({"type": "redacted_thinking", "data": 42});
+        let block: ContentBlock = serde_json::from_value(non_string.clone()).expect("parse");
+        assert!(matches!(block, ContentBlock::Unknown { .. }));
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), non_string);
     }
 
     #[test]
