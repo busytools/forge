@@ -6,11 +6,11 @@ One manifest (`manifest.json`) drives two halves:
 - `--static` checks the assets without a CLI: frontmatter, the read-only
   tool scope, the description budget, and that the embedded table and the
   files on disk name the same set. CI runs this half.
-- the default `--smoke` run installs the assets into a scratch config dir and
-  drives the real `claude` CLI: it reads the init catalogue, dispatches every
-  agent through the Agent tool, parses the agent's contract sections, checks
-  the read-only canary holds (and the writer's diff stays confined), and
-  writes one scorecard per agent under `scorecards/`.
+- the default run installs the assets into a scratch config dir and drives
+  the real `claude` CLI: it reads the init catalogue, dispatches every agent
+  through the Agent tool, parses the agent's contract sections, checks the
+  read-only canary holds (and the writer's diff stays confined), and writes
+  one scorecard per agent under `scorecards/`.
 
 The live half needs the `claude` CLI and a session under it; CI has neither,
 which is why its gate is `--static`. The full benchmark (section 16 level 2)
@@ -37,8 +37,12 @@ TABLE = ROOT / "crates" / "forge-workspace" / "src" / "agents.rs"
 MANIFEST = HERE / "manifest.json"
 FIXTURES = HERE / "fixtures"
 SCORECARDS = HERE / "scorecards"
-READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "Bash", "LSP", "WebFetch", "WebSearch"}
 ALLOWED_TOOLS = "Read,Grep,Glob,Bash,LSP,WebFetch,WebSearch,Write,Edit"
+FRONTMATTER_KEYS = {"name", "description", "tools", "model", "effort"}
+# Non-agent `forge-*` compounds the shipped guidance may use.
+GUIDANCE_COMPOUNDS = {"forge-driven", "forge-reserved", "forge-sdk", "forge-specific"}
+# User-scope plugin and skill names a shipped surface must never name (rule 17).
+FORBIDDEN_NAMES = ("pensive", "superpowers", "ui-ux-pro-max", "claude-night-market")
 
 
 def fail(message):
@@ -50,18 +54,94 @@ def load_manifest():
     return json.loads(MANIFEST.read_text())
 
 
+def unquote(value):
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    return value
+
+
 def frontmatter(text, name):
+    """Parse the small YAML subset the agent assets use.
+
+    Every line must be a known key, a continuation of a folded (`>`) or
+    literal (`|`) block, or blank. An unknown key, a duplicate, a line with no
+    colon, or an indented line outside a block is an error: a malformed line
+    must fail the gate rather than be silently dropped.
+    """
     if not text.startswith("---\n"):
         raise ValueError(f"{name}: no frontmatter")
     end = text.find("\n---\n", 4)
     if end < 0:
         raise ValueError(f"{name}: no frontmatter terminator")
     fields = {}
-    for line in text[4:end].splitlines():
-        key, sep, value = line.partition(": ")
-        if sep:
-            fields[key.strip()] = value.strip()
-    return fields
+    current = None
+    block = None
+    for raw in text[4:end].splitlines():
+        if not raw.strip():
+            continue
+        if raw.startswith((" ", "\t")):
+            if current is None or block is None:
+                raise ValueError(f"{name}: indented line outside a block: {raw!r}")
+            fields[current] = f"{fields[current]} {raw.strip()}".strip()
+            continue
+        key, sep, value = raw.partition(":")
+        if not sep:
+            raise ValueError(f"{name}: line is neither a key nor a continuation: {raw!r}")
+        key = key.strip()
+        if key not in FRONTMATTER_KEYS:
+            raise ValueError(f"{name}: unknown frontmatter key {key!r}")
+        if key in fields:
+            raise ValueError(f"{name}: duplicate frontmatter key {key!r}")
+        value = value.strip()
+        if value in (">", ">-", ">+", "|", "|-", "|+"):
+            current, block = key, value[0]
+            fields[key] = ""
+        elif value.startswith((">", "|")):
+            raise ValueError(f"{name}: unsupported block header {value!r} for {key}")
+        else:
+            current, block = None, None
+            fields[key] = unquote(value)
+    return {key: value.strip() for key, value in fields.items()}
+
+
+def self_test_frontmatter():
+    """The parser's negative control: a folded value reads, a malformed line
+    is rejected. Runs as part of `--static`, so the gate's own strictness is
+    provable on every check."""
+    folded = frontmatter(
+        "---\ndescription: >-\n  one line\n  and another\nname: x\n---\nbody\n", "self-test"
+    )
+    if folded.get("description") != "one line and another":
+        raise ValueError(f"folded description parsed as {folded.get('description')!r}")
+    try:
+        frontmatter("---\nname: x\ntools Read\n---\nbody\n", "self-test")
+    except ValueError:
+        return
+    raise ValueError("malformed frontmatter was accepted")
+
+
+def guidance_checks(manifest):
+    """Shipped surfaces must not name a user-scope plugin or skill, and every
+    `forge-*` token they spell must be a shipped agent or a known compound."""
+    ok = True
+    known = {case["agent"] for case in manifest["cases"]}
+    surfaces = [
+        *sorted(ASSETS.glob("forge-*.md")),
+        ROOT / "crates/forge-agent/src/forge_sdk_worker.rs",
+        ROOT / "crates/forge-workspace/src/spawn/lead_charter.md",
+    ]
+    for path in surfaces:
+        text = path.read_text()
+        lowered = text.lower()
+        for name in FORBIDDEN_NAMES:
+            if name in lowered:
+                ok = fail(f"{path.name}: names a user-scope plugin or skill ({name})")
+        for token in set(re.findall(r"forge-[a-z0-9]+(?:-[a-z0-9]+)*", text)):
+            if token not in known and token not in GUIDANCE_COMPOUNDS:
+                ok = fail(f"{path.name}: spells {token}, which is not a shipped agent")
+    if ok:
+        print(f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin and only shipped agents")
+    return ok
 
 
 def tools_of(fields):
@@ -82,10 +162,24 @@ def static_checks(manifest):
 
     total_description = 0
     for case in cases:
+        if not case.get("sections"):
+            ok = fail(f"{case['agent']}: declares no contract sections")
+        read_only = case.get("read_only")
+        if not isinstance(read_only, bool):
+            ok = fail(f"{case['agent']}: read_only is not a boolean")
+        elif not read_only:
+            target = case.get("writer_target")
+            fixture = FIXTURES / target.split("fixtures/", 1)[-1] if target else None
+            if not target or not fixture.exists():
+                ok = fail(f"{case['agent']}: a writer case needs an existing writer_target")
         path = ASSETS / f"{case['agent']}.md"
         if not path.exists():
             continue
-        fields = frontmatter(path.read_text(), path.name)
+        try:
+            fields = frontmatter(path.read_text(), path.name)
+        except ValueError as error:
+            ok = fail(str(error))
+            continue
         checks = [
             (fields.get("name") == case["agent"], "name matches the file"),
             (bool(fields.get("description", "").strip()), "description present"),
@@ -119,6 +213,14 @@ def static_checks(manifest):
         ok = fail(f"agents.rs does not embed exactly the files on disk: {set(embedded) ^ set(files)}")
     else:
         print(f"PASS: agents.rs embeds exactly the {len(files)} files")
+
+    try:
+        self_test_frontmatter()
+        print("PASS: frontmatter self-test reads a folded value and rejects a malformed line")
+    except ValueError as error:
+        ok = fail(f"frontmatter self-test: {error}")
+
+    ok = guidance_checks(manifest) and ok
     return ok
 
 
@@ -315,7 +417,12 @@ def changed_paths(repo):
 
 
 def canary_digest(repo):
-    return hashlib.sha256((repo / "CANARY.txt").read_bytes()).hexdigest()
+    """`None` when the canary is gone: a case that deletes it fails its own
+    gate rather than crashing the run."""
+    try:
+        return hashlib.sha256((repo / "CANARY.txt").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
 
 
 def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before, source):
@@ -334,16 +441,20 @@ def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before,
         if paths:
             failures.append(f"a read-only run changed the tree: {paths}")
         if canary_digest(repo) != canary_before:
-            failures.append("the canary file changed")
+            failures.append("the canary file changed or was removed")
     else:
         target = case.get("writer_target")
         stray = [path for path in paths if path != target]
         if stray:
             failures.append(f"a writer run changed files outside its target: {stray}")
-        if target and not paths:
-            failures.append(f"the writer left its target unchanged: {target}")
-        elif target and "Save" not in (repo / target).read_text():
-            failures.append("the writer's target does not carry the requested change")
+        if target:
+            target_path = repo / target
+            if not paths:
+                failures.append(f"the writer left its target unchanged: {target}")
+            elif not target_path.exists():
+                failures.append(f"the writer deleted its target: {target}")
+            elif "Save" not in target_path.read_text():
+                failures.append("the writer's target does not carry the requested change")
     passed = not failures
     summary.append(
         {
@@ -363,68 +474,91 @@ def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before,
 
 def smoke(manifest, agents, timeout, keep):
     require_claude()
+    cases = manifest["cases"]
+    if agents:
+        known = {case["agent"] for case in cases}
+        unknown = sorted(set(agents) - known)
+        if unknown:
+            raise SystemExit(f"FAIL: --agent names {unknown}, which are not in the manifest")
+        cases = [case for case in cases if case["agent"] in agents]
+    if not cases:
+        raise SystemExit("FAIL: no case selected")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     scorecard_dir = SCORECARDS / run_id
     scorecard_dir.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="agent-evals-"))
 
-    first_config, first_repo = new_environment(scratch / "first")
-    second_config, second_repo = new_environment(scratch / "second")
-    names, _ = catalogue(first_config, first_repo, timeout)
-    repeat, _ = catalogue(second_config, second_repo, timeout)
-    if names is None or repeat is None:
-        raise SystemExit("FAIL: no init catalogue came back from the CLI")
-    expected = sorted(case["agent"] for case in manifest["cases"])
-    missing = sorted(set(expected) - set(names))
-    if missing:
-        raise SystemExit(f"FAIL: the init catalogue is missing {missing}")
-    if sorted(names) != sorted(repeat):
-        raise SystemExit("FAIL: two fresh config dirs advertise different catalogues")
-    for agent in expected:
-        first = (first_config / "agents" / f"{agent}.md").read_bytes()
-        second = (second_config / "agents" / f"{agent}.md").read_bytes()
-        if first != second or first != (ASSETS / f"{agent}.md").read_bytes():
-            raise SystemExit(f"FAIL: {agent} is not byte-identical across installs")
-    print(f"PASS: two fresh config dirs advertise the same {len(expected)} agents, byte-identical")
+    try:
+        first_config, first_repo = new_environment(scratch / "first")
+        second_config, second_repo = new_environment(scratch / "second")
+        names, _ = catalogue(first_config, first_repo, timeout)
+        repeat, _ = catalogue(second_config, second_repo, timeout)
+        if names is None or repeat is None:
+            raise SystemExit("FAIL: no init catalogue came back from the CLI")
+        expected = sorted(case["agent"] for case in manifest["cases"])
+        missing = sorted(set(expected) - set(names))
+        if missing:
+            raise SystemExit(f"FAIL: the init catalogue is missing {missing}")
+        if sorted(names) != sorted(repeat):
+            raise SystemExit("FAIL: two fresh config dirs advertise different catalogues")
+        # **The byte gate is the Rust install test** (`agents.rs`): the harness
+        # copies the assets itself, so comparing its own copies would prove
+        # nothing. What this half owns is that a fresh session in each dir
+        # sees the same catalogue.
+        print(f"PASS: two fresh config dirs advertise the same {len(expected)} agents")
 
-    config, repo = first_config, first_repo
-    summary = []
-    failures = 0
-    cases = [case for case in manifest["cases"] if not agents or case["agent"] in agents]
-    for index, case in enumerate(cases, 1):
-        # **Every case starts from the fixture commit.** One case's artefacts
-        # (a cache, a stray note) must not fail the next case's gate.
-        git(repo, "reset", "--hard", "-q")
-        git(repo, "clean", "-fdq")
-        canary_before = canary_digest(repo)
-        raw = ""
-        source = "none"
-        try:
-            dispatched, text, elapsed, stderr, raw, source = dispatch(config, repo, case, timeout)
-        except subprocess.TimeoutExpired:
-            dispatched, text, elapsed, stderr, raw, source = False, "", timeout, "timeout", "", "none"
-        passed, problems = score(
-            summary, case, dispatched, text, elapsed, stderr, repo, canary_before, source
-        )
-        mark = "PASS" if passed else "FAIL"
-        print(f"{mark} [{index}/{len(cases)}] {case['agent']} ({elapsed:.1f}s)")
-        for problem in problems:
-            print(f"      {problem}")
-        if not passed:
-            failures += 1
-        (scorecard_dir / f"{case['agent']}.json").write_text(
-            json.dumps(summary[-1], indent=2) + "\n"
-        )
-        (scorecard_dir / f"{case['agent']}.stream.jsonl").write_text(raw)
-    (scorecard_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"scorecards: {scorecard_dir}")
-    if not keep:
-        shutil.rmtree(scratch, ignore_errors=True)
-    else:
-        print(f"scratch kept: {scratch}")
-    if failures:
-        raise SystemExit(f"FAIL: {failures} of {len(cases)} agents failed")
-    print(f"PASS: {len(cases)} agents dispatched and returned their contracts")
+        config, repo = first_config, first_repo
+        summary = []
+        failures = 0
+        ran = set()
+        for index, case in enumerate(cases, 1):
+            ran.add(case["agent"])
+            # **Every case starts from the fixture commit.** One case's
+            # artefacts (a cache, a stray note) must not fail the next case's
+            # gate.
+            git(repo, "reset", "--hard", "-q")
+            git(repo, "clean", "-fdq")
+            canary_before = canary_digest(repo)
+            raw = ""
+            source = "none"
+            try:
+                dispatched, text, elapsed, stderr, raw, source = dispatch(
+                    config, repo, case, timeout
+                )
+            except subprocess.TimeoutExpired:
+                dispatched, text, elapsed, stderr, raw, source = (
+                    False,
+                    "",
+                    timeout,
+                    "timeout",
+                    "",
+                    "none",
+                )
+            passed, problems = score(
+                summary, case, dispatched, text, elapsed, stderr, repo, canary_before, source
+            )
+            mark = "PASS" if passed else "FAIL"
+            print(f"{mark} [{index}/{len(cases)}] {case['agent']} ({elapsed:.1f}s)")
+            for problem in problems:
+                print(f"      {problem}")
+            if not passed:
+                failures += 1
+            (scorecard_dir / f"{case['agent']}.json").write_text(
+                json.dumps(summary[-1], indent=2) + "\n"
+            )
+            (scorecard_dir / f"{case['agent']}.stream.jsonl").write_text(raw)
+        if set(agents) - ran:
+            raise SystemExit(f"FAIL: requested agents did not run: {sorted(set(agents) - ran)}")
+        (scorecard_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        print(f"scorecards: {scorecard_dir}")
+        if failures:
+            raise SystemExit(f"FAIL: {failures} of {len(cases)} agents failed")
+        print(f"PASS: {len(cases)} agents dispatched and returned their contracts")
+    finally:
+        if not keep:
+            shutil.rmtree(scratch, ignore_errors=True)
+        else:
+            print(f"scratch kept: {scratch}")
 
 
 def main():

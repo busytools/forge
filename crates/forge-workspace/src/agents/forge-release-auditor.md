@@ -1,6 +1,6 @@
 ---
 name: forge-release-auditor
-description: Gives one release a go or no-go, with evidence per gate: version consistency, CI at the released head, build configuration, artifact provenance, migrations, update manifest, rollback.
+description: "Gives one release a go or no-go, with evidence per gate: version consistency, CI at the released head, build configuration, artifact provenance, migrations, update manifest, rollback."
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit
