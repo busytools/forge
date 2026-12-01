@@ -48,6 +48,7 @@
     land = null,
     feedbackLand = null,
     onanswer = () => {},
+    onattempt = () => {},
     onabandon = () => {},
     onsending = () => {},
     onmic = () => {},
@@ -144,6 +145,13 @@
     /** A take's words that landed in this box, which come with the keyboard. */
     land?: string | null;
     onanswer?: (toolId: string | null) => void;
+    /**
+     * A vault answer has left the reader, or `null` when the send failed
+     * outright. The ending for a sent id is theirs even if the crossing is
+     * never confirmed, so a late landing is not drawn as another view's
+     * answer - but a frame the socket refused to carry never left.
+     */
+    onattempt?: (id: string | null) => void;
     onabandon?: () => void;
     /**
      * A send-back has left the reader and is on its way: the card stands
@@ -1144,10 +1152,15 @@
     vaultSentBack = decision === 'send_back';
     vaultTimedOut = null;
     vaultRefusal = null;
+    onattempt(id);
     void (async () => {
       const crossing = await sendVault(command);
       vaultSending = false;
       if (crossing === 'failed') {
+        // **A frame the socket refused to carry never left.** The id must
+        // not be claimed for this reader, or another view's answer to the
+        // same call would be suppressed as the reader's own.
+        onattempt(null);
         vaultRefusal = 'the answer was not sent; try again';
         return;
       }

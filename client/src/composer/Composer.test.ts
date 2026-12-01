@@ -7356,6 +7356,7 @@ describe('the dock', () => {
         'a different decision waits behind it',
       ).toBe(true);
       expect(action('Send back with a note').hasAttribute('disabled')).toBe(true);
+      expect(drawn(), 'Escape is not promised while it cannot act').not.toContain('Esc declines');
 
       // The other decision cannot go; the same verb can.
       action('Decline').click();
@@ -7368,6 +7369,77 @@ describe('the dock', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  /**
+   * **A timed-out answer that lands later is the reader's own.** The ending
+   * for that id must not be drawn as another view's answer: the box
+   * remembers the id it sent.
+   */
+  it("does not attribute the reader's own timed-out answer to another view", async () => {
+    vi.useFakeTimers();
+    try {
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+      shared.wedged = true;
+
+      action('Approve').click();
+      await crossed();
+      vi.advanceTimersByTime(NO_WORD_AFTER_MS);
+      await crossed();
+
+      // The queued answer lands after the bound, and the ask leaves the
+      // record.
+      harness.say({
+        kind: 'update',
+        update: {
+          vault_ask_resolved: {
+            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            id: '0192e1c0-0000-7000-8000-0000000000cc',
+            ending: 'approved',
+          },
+        },
+      });
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+
+      expect(drawn(), "the reader's own answer is not another view's").not.toContain(
+        'from another view',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **A frame the socket refused to carry is nobody's attempt.** After a
+   * failed send, another view's answer to the same call must be named as
+   * another view's - not suppressed as the reader's own.
+   */
+  it("names another view's answer after the reader's own send failed", async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+    shared.dead = true;
+
+    action('Approve').click();
+    await crossed();
+    expect(drawn(), 'the send failed').toContain('the answer was not sent');
+
+    shared.dead = false;
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_resolved: {
+          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          ending: 'approved',
+        },
+      },
+    });
+    harness.page.record = record({ pending_asks: [] });
+    flushSync();
+
+    expect(drawn(), "another view's answer is named").toContain('from another view');
   });
 
   it('unlocks before approving a locked vault call, and carries the password and 2FA', async () => {
@@ -7620,6 +7692,39 @@ describe('the dock', () => {
     flushSync();
     expect(drawn(), 'the sending line goes with the settled call').not.toContain(
       'Sending your note to the agent',
+    );
+  });
+
+  /**
+   * **An abandoned ending is the one ending a reader who answered must be
+   * told.** Every other ending repeats the click; `abandoned` says the
+   * answer did not land and nothing ran, so it is drawn where the card stood
+   * rather than suppressed with the sending line.
+   */
+  it('tells a reader their own answer was abandoned, rather than repeating the click', async () => {
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
+
+    action('Approve').click();
+    await crossed();
+    expect(drawn(), 'the answer is marked on the crossing').toContain(
+      'it holds until the core takes it',
+    );
+
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_resolved: {
+          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          ending: 'abandoned',
+        },
+      },
+    });
+    harness.page.record = record({ pending_asks: [] });
+    flushSync();
+
+    expect(drawn(), 'the ending is drawn where the card stood').toContain(
+      'asking session went away',
     );
   });
 

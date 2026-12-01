@@ -687,13 +687,21 @@
       const id = typeof payload['id'] === 'string' ? payload['id'] : null;
       if (id === null || id !== held.shownVault) return;
       // The reader's own answer: the sending line goes with the settled call,
-      // and the ending would only repeat the click. A send-back's line is not
-      // an ending, so it is cleared here rather than stranded.
-      if (held.answered === id) {
+      // and the ending would only repeat the click - **except `abandoned`,
+      // which is not a repeat.** An abandoned ending says the answer did not
+      // land and nothing ran, which is exactly what the reader who pressed
+      // it needs told; every other ending only names what they chose.
+      // **An answer this box sent counts as the reader's even when its
+      // crossing was never confirmed**: a timed-out answer that lands later
+      // is not another view's.
+      const ending = payload['ending'];
+      const own = held.answered === id || held.attemptedVault === id;
+      if (held.attemptedVault === id) held.attemptedVault = null;
+      if (own && ending !== 'abandoned') {
         held.ended = null;
         return;
       }
-      held.ended = vaultAskEndingLine(payload['ending']);
+      held.ended = vaultAskEndingLine(ending);
     });
   });
 
@@ -1709,6 +1717,17 @@
   }
 
   /**
+   * The reader has sent a vault answer - or `null` when the send failed
+   * outright. The ending for a sent id belongs to this box even if the
+   * crossing is never confirmed, so a late landing of a timed-out answer is
+   * drawn as the reader's own; a frame the socket refused to carry is
+   * nobody's attempt.
+   */
+  function attempting(id: string | null): void {
+    box.attemptedVault = id;
+  }
+
+  /**
    * A held draft's send-back is on its way. The card stands down with the
    * press, so the line where it stood is what tells the reader the press
    * registered and that nothing went to Slack; a refusal replaces it with
@@ -2180,6 +2199,7 @@
               feedbackLand={box.feedbackLanded}
               carried={box.carried}
               onanswer={remember}
+              onattempt={attempting}
               onabandon={abandon}
               onsending={sendingBack}
               onmic={(from: 'dock' | 'feedback') => {

@@ -122,6 +122,12 @@ export class Box {
    * what tells a stand-down for THIS call from one for the next.
    */
   shownVault: string | null = null;
+  /**
+   * The held vault call this box sent an answer for, whether or not the
+   * crossing was ever confirmed. It is what tells a late ending for the
+   * reader's own timed-out answer from another view's answer.
+   */
+  attemptedVault: string | null = null;
   /** The line the reader's own typing has dismissed, which the next take clears. */
   dismissed = $state<string | null>(null);
   /**
