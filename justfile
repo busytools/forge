@@ -52,6 +52,19 @@ script-tests:
     python3 scripts/test_check_updater_signature.py
     python3 scripts/test_notarize_client.py
 
+# The shipped agent portfolio's eval harness. With no argument it runs the
+# static checks and then the live smoke: two fresh scratch config dirs
+# installed from the assets, the init catalogue read from each and compared,
+# then every case in evals/agents/manifest.json dispatched through the Agent
+# tool in the real CLI, with the contract and the read-only canary checked
+# and one scorecard per agent under evals/agents/scorecards/.
+#
+# `--static` stops after the asset checks (frontmatter, tool scopes, the
+# description budget, table-versus-directory drift); that is the half CI runs,
+# because the live half needs the claude CLI and an account under it.
+agent-evals *args:
+    python3 evals/agents/run.py {{args}}
+
 # Rewrite files to match rustfmt. The shell is a workspace root of its own,
 # so it takes its own invocation.
 fmt:

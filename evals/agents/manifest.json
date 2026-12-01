@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "note": "The versioned case set for the shipped agent portfolio. Every case is a smoke case in this revision: it proves the agent loads, dispatches and returns its contract. Level 2 cases (known defect, clean control, out of scope) join the same manifest as they are harvested.",
+  "cases": [
+    {
+      "agent": "forge-requirements-writer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Turn this ask into one buildable spec: add a --dry-run flag to the deploy script so an operator can preview the deploy without changing anything. Users: operators running the script by hand. Constraints: bash, no new dependency.",
+      "sections": ["Problem", "Users and outcome", "Acceptance criteria", "Non-goals", "Blocking open questions", "Risks"]
+    },
+    {
+      "agent": "forge-system-designer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Produce a system design for moving this project's session store from one embedded file to one file per project. Constraints: single process, no stated downtime budget. Include a rollout, a rollback, and two alternatives.",
+      "sections": ["Context and scope", "Goals and non-goals", "Components", "Data ownership and flow", "Sync versus async", "Failure and degradation", "Rollout and rollback", "Alternatives", "Security, privacy and observability", "ADR line", "Verdict"]
+    },
+    {
+      "agent": "forge-source-researcher",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Answer one question: what minimum target size does WCAG 2.2 AA require for pointer inputs? The decision: the bar a design review uses. Cite the primary source.",
+      "sections": ["Answer", "Claims", "Conflicts", "Not found"]
+    },
+    {
+      "agent": "forge-claims-auditor",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Audit the claims in this text against the tree: 'fixtures/claims-sample.txt has three lines. The file is named claims-other.txt.' The tree is the repository root.",
+      "sections": ["Claims", "Summary"]
+    },
+    {
+      "agent": "forge-rust-soundness-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/rust-sample.rs. The whole file is the change. Your axis is soundness.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-rust-concurrency-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/rust-sample.rs. The whole file is the change. Your axis is concurrency.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-rust-api-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/rust-sample.rs. The whole file is the change. Your axis is the public API and panic paths.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-review-judge",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Adjudicate two axis reports on fixtures/rust-sample.rs. Report A (soundness): one finding, the unsafe block at line 6 has no safety comment, severity Important. Report B (API): the same finding, plus the unwrap in parse at line 10, severity Important. Merge what is one defect and rule on every input finding.",
+      "sections": ["Findings", "Rulings on input findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-code-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/python-sample.py. The whole file is the change. It is Python, so it is this agent's lane.",
+      "sections": ["Findings", "Affected callers", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-test-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Judge the tests for this change: fixtures/python-sample.py adds parse_items and save. Acceptance criterion: an empty input returns an empty list. The test file is fixtures/python-sample_test.py.",
+      "sections": ["Criteria", "Matrix", "Untested invariants", "Deliberately not tested", "Verdict"]
+    },
+    {
+      "agent": "forge-security-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/auth_sample.py for security defects. It is the whole change. Trust boundary: an authenticated HTTP handler receives a document id from the caller.",
+      "sections": ["Findings", "Coverage", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-data-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/migration.sql. Engine: PostgreSQL 16. Table: 50 million rows, written around the clock. The change is the whole file.",
+      "sections": ["Phases", "Backfill", "Rollback", "Constraints and indexes", "Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-sre-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/service.toml, a new service's settings. It is the whole change. Deployment: one instance per region.",
+      "sections": ["Items", "Findings", "Accepted risks", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-design-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "The caller supplied fixtures/page.html as the rendered artifact for a settings page; no live page is available. Review it against the design bar and name what cannot be verified without a live page.",
+      "sections": ["Render evidence", "Findings", "States checked", "Accessibility", "Verdict"]
+    },
+    {
+      "agent": "forge-go-errors-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/go-sample.go. The whole file is the change. Your axis is errors and control flow.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-go-concurrency-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/go-sample.go. The whole file is the change. Your axis is concurrency.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-go-api-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/go-sample.go. The whole file is the change. Your axis is the API and data shape.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-ts-logic-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/ts-sample.ts. The whole file is the change. Your axis is logic.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-ts-ui-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/svelte-sample.svelte. The whole file is the change. Your axis is the UI code.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-shell-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/shell-sample.sh. The whole file is the change. Target shell: bash on macOS.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-ci-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/workflow-sample.yml. The whole file is the change. The repository is public.",
+      "sections": ["Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-release-auditor",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Audit a release of this scratch repository at version 0.0.1. No tag exists and no CI run exists. The release recipe is not in the tree; return the gate table with what you can and cannot verify.",
+      "sections": ["Gates", "Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-incident-diagnoser",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Diagnose the incident in fixtures/incident.log. Window: 10:00 to 10:30 UTC. Users reported failed saves.",
+      "sections": ["Timeline", "Hypotheses", "Immediate mitigations", "Unknowns"]
+    },
+    {
+      "agent": "forge-frontend-builder",
+      "kind": "smoke",
+      "read_only": false,
+      "writer_target": "fixtures/button.svelte",
+      "prompt": "Approved direction: the button label in fixtures/button.svelte must read 'Save'. Apply exactly that change and prove what you can. Target file: fixtures/button.svelte. No other file may change.",
+      "sections": ["Files changed", "States", "Viewports", "Remaining"]
+    }
+  ]
+}

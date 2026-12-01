@@ -1,0 +1,17 @@
+name: build
+on:
+  pull_request_target:
+env:
+  TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: echo "${{ github.event.pull_request.title }}"
+      - uses: some-org/some-action@main
+        env:
+          TOKEN: ${{ secrets.DEPLOY_TOKEN }}

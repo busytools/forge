@@ -31,9 +31,9 @@ jobs:
   # depends on every job, and fails when a job that ran failed or when a job
   # whose paths changed was skipped. A skipped job therefore means "nothing it
   # covers moved", never "the gate passed without looking". Only the `changes`
-  # job, the Unicode gate and the aggregate itself are unfiltered: the first
-  # names the paths, the gate scans every file type, and the aggregate reports
-  # when everything else skipped.
+  # job, the Unicode gate, the agent definitions check and the aggregate
+  # itself are unfiltered: the first names the paths, the two gates scan every
+  # file type, and the aggregate reports when everything else skipped.
   #
   # `gate` is the fail-safe group: a change to the gate's own definition
   # (this file, the composite action, the justfile) runs everything.
@@ -162,6 +162,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: ./docs/book/ui-word-count.sh
+
+  # **The shipped agent definitions are part of the binary.** A malformed
+  # frontmatter, a definition missing from the embedded table, or an asset on
+  # disk that no table entry embeds would otherwise reach users with a green
+  # build; the Rust tests pin the install semantics, and this check pins the
+  # directory-versus-table set they cannot see. The live dispatch half of
+  # `just agent-evals` needs the claude CLI and an account under it, which CI
+  # does not have; this is the static half. No path filter: it costs seconds,
+  # and an agent change is exactly what it exists for.
+  agent-checks:
+    name: agent definitions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 evals/agents/run.py --static
 
   script-tests:
     # The display name stays `release script tests` until the ruleset stops
@@ -597,6 +612,7 @@ jobs:
       - fmt
       - unicode-punct
       - ui-word-count
+      - agent-checks
       - script-tests
       - clippy
       - clippy-macos
