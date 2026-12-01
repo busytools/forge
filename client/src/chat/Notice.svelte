@@ -76,7 +76,7 @@
           </div>
         {/each}
         <details class="raw" bind:open={rawOpen}>
-          <summary><Chevron />raw frame</summary>
+          <summary><Chevron />raw payload</summary>
           {#if rawOpen}<pre>{notice.raw}</pre>{/if}
         </details>
       </div>
