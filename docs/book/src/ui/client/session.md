@@ -249,6 +249,14 @@ read as one system.
   never asked for.
 - **A settled failure with nothing to open onto** says so in words rather
   than drawing an empty body.
+- **A `redacted_thinking` block is a marker, not a gap.** The provider returns
+  encrypted reasoning in one, and OpenRouter rides its deferred-tools
+  continuation state inside such a block - its `data` starts
+  `openrouter-deferred-tools.`, which is how the page tells the two apart. It
+  draws as a collapsed notice naming what it is (`OpenRouter deferred-tools
+  continuation state`, or `redacted thinking` for a block without that
+  prefix), with the kind and the payload's size under the open, and the block
+  itself behind the raw control.
 - **A frame the page has no face for yet draws as itself, marked
   provisional.** An unknown top-level frame and an unknown content block, and
   the CLI's own system lines for an API error, an informational line and a

@@ -4684,6 +4684,45 @@ describe('the frames the fold had no row for', () => {
     expect(notice?.raw, 'and the block itself stays reachable').toContain('"payload"');
   });
 
+  it('draws an OpenRouter deferred-tools block as a provider marker, collapsed', () => {
+    // The provider carries its deferred-tools continuation state inside a
+    // `redacted_thinking` block (OpenRouter's envelope prefix on `data`), and
+    // the CLI keeps it on the wire and in its transcript. It is not reader
+    // content and not a gap: the row names the provider, and the payload stays
+    // reachable behind the open (rule 25).
+    const data = 'openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=';
+    const units = fold([said([{ type: 'redacted_thinking', data }])]);
+
+    expect(kinds(units), 'the block draws rather than vanishing').toEqual(['notice']);
+    const notice = noticeOf(units[0]);
+    expect(notice?.mark, 'the wire type stays the chip').toBe('redacted_thinking');
+    expect(notice?.text, 'the row names the provider and what the state is').toBe(
+      'OpenRouter deferred-tools continuation state',
+    );
+    expect(notice?.severity).toBe('info');
+    expect(notice?.fields, 'the open body says what the block is').toEqual([
+      { label: 'kind', value: 'deferred-tools continuation' },
+      { label: 'data', value: `${data.length} chars` },
+    ]);
+    expect(notice?.raw, 'and the block itself stays reachable').toContain(
+      'openrouter-deferred-tools.',
+    );
+  });
+
+  it('draws a redacted_thinking block without the envelope as redacted thinking', () => {
+    const units = fold([said([{ type: 'redacted_thinking', data: 'Emw+abc' }])]);
+
+    const notice = noticeOf(units[0]);
+    expect(notice?.text, 'the API block name, not a provider it did not name').toBe(
+      'redacted thinking',
+    );
+    expect(notice?.fields).toEqual([
+      { label: 'kind', value: 'encrypted reasoning' },
+      { label: 'data', value: '7 chars' },
+    ]);
+    expect(notice?.raw, 'and the block itself stays reachable').toContain('Emw+abc');
+  });
+
   it('folds a permission denial onto the call row it refused, and draws no second row', () => {
     // A refusal is a `system/permission_denied` frame with no result of its
     // own, so the call row is where it draws: the frame's own subtype is the

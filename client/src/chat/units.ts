@@ -3750,6 +3750,32 @@ export function fold(
         continue;
       }
 
+      if (block.type === 'redacted_thinking') {
+        // Encrypted reasoning the provider will not show, and - for
+        // OpenRouter - the carrier of its deferred-tools continuation state,
+        // which rides the `data` payload behind that provider's prefix. It is
+        // not reader content and not a gap: the row names what the block is,
+        // collapsed, and keeps the payload behind the open (rule 25) rather
+        // than drawing the generic unhandled line the type used to reach.
+        const data = typeof block.data === 'string' ? block.data : '';
+        const openrouter = data.startsWith('openrouter-deferred-tools.');
+        push({
+          kind: 'notice',
+          key: keyOf(at, frame, blockAt),
+          notice: provisional(
+            'redacted_thinking',
+            'info',
+            openrouter ? 'OpenRouter deferred-tools continuation state' : 'redacted thinking',
+            block,
+            facts(
+              fact('kind', openrouter ? 'deferred-tools continuation' : 'encrypted reasoning'),
+              fact('data', data === '' ? null : `${data.length} chars`),
+            ),
+          ),
+        });
+        continue;
+      }
+
       if (block.type === 'queued_command') {
         const words = queuedText(block.prompt);
         // **An absorbed cron fire draws its block from this carrier too.**

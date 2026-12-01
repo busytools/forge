@@ -289,6 +289,8 @@ export interface Block {
   /** The prompt's own id, on a `queued_command` block: the sender's minted one. */
   source_uuid?: unknown;
   thinking?: unknown;
+  /** The opaque payload of a `redacted_thinking` block. */
+  data?: unknown;
 }
 
 /** The blocks of a frame's content, for a frame that carries any. */
