@@ -196,9 +196,10 @@ describe('the web gate', () => {
   /// **A passkey the manager saved but the gate cannot use is reported as
   /// that**, not as "this browser has no PRF": the browser answered, the
   /// manager saved a credential, and the person has something to remove.
-  /// **No record is written, so no marker is written either**: the next press
-  /// creates instead of opening a discoverable picker with no candidates.
-  it('names the passkey manager that saved a PRF-less passkey, and marks nothing', async () => {
+  /// **The marker a create set is cleared**: the passkey is proven unusable,
+  /// so the next press creates instead of opening a discoverable picker with
+  /// no candidates.
+  it('names the passkey manager that saved a PRF-less passkey, and clears the marker', async () => {
     Object.defineProperty(globalThis.navigator, 'credentials', {
       configurable: true,
       value: {
@@ -214,7 +215,7 @@ describe('the web gate', () => {
     await expect(attempt).rejects.toThrow('passkey manager');
     await expect(attempt).rejects.toThrow('password');
     expect(holds('vault'), 'nothing is recorded').toBe(false);
-    expect(minted('vault'), 'no record, no marker').toBe(false);
+    expect(minted('vault'), 'the marker the create set is cleared').toBe(false);
   });
 
   /// **A marker from a build that marked before proving the credential is
@@ -569,12 +570,13 @@ describe('the web gate', () => {
     await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
     await expect(attempt).rejects.not.toThrow('The operation is not allowed');
     expect(holds('vault')).toBe(false);
-    expect(minted('vault')).toBe(false);
+    expect(minted('vault'), 'the created passkey is marked for the retry').toBe(true);
   });
 
-  /// **A refused follow-up assertion leaves the marker exactly as it was.**
-  /// The create reported the PRF enabled, so the passkey may work; only an
-  /// answered assertion with no PRF may clear the marker.
+  /// **A refused follow-up assertion leaves the marker in place.** The create
+  /// reported the PRF enabled, so the passkey may work; only an answered
+  /// assertion with no PRF, or a create reporting the PRF not enabled, may
+  /// clear the marker.
   it('keeps the marker when the follow-up assertion is refused on focus', async () => {
     globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
     let asked = 0;
@@ -623,6 +625,35 @@ describe('the web gate', () => {
     await expect(attempt).rejects.not.toThrow('remove it');
     expect(minted('vault'), 'the marker is as it was').toBe(true);
     expect(holds('vault')).toBe(false);
+  });
+
+  /// **The retry scans for the passkey the refused press created**, instead
+  /// of minting a second one beside it: the create marked the purpose before
+  /// the PRF was proven, and the discoverable answer names that credential.
+  it('retries by discovering the passkey a refused create left behind', async () => {
+    let asked = 0;
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: (options: Record<string, unknown>) => {
+          created.push(options);
+          return Promise.resolve(anEnabledCredential());
+        },
+        get: (options: Record<string, unknown>) => {
+          asserted.push(options);
+          asked += 1;
+          return asked === 1 ? Promise.reject(aDismissal()) : Promise.resolve(aCredential(PRF));
+        },
+      },
+    });
+
+    await expect(gate.store('vault', 'first-key')).rejects.toThrow('press enrol again');
+    await gate.store('vault', 'second-key');
+
+    expect(created, 'one passkey, not two').toHaveLength(1);
+    const retry = asserted[1]?.['publicKey'] as Record<string, unknown> | undefined;
+    expect(retry?.['allowCredentials'], 'the retry discovers, it does not name').toBeUndefined();
+    expect(await gate.release('vault')).toEqual({ outcome: 'released', blob: 'second-key' });
   });
 
   /// **A focus refusal is not a dead record.** The held passkey is intact;
@@ -784,6 +815,7 @@ describe('the web gate', () => {
 
     expect(asserted).toHaveLength(0);
     expect(holds('vault')).toBe(false);
+    expect(minted('vault'), 'the marker the create set is cleared').toBe(false);
   });
 
   /// A record the asserted PRF cannot open is dropped, so the next unlock

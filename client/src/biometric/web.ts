@@ -363,11 +363,14 @@ async function createPasskey(
     throw why;
   }
   if (created === null) throw new Error('the browser created no passkey');
+  // **The credential exists in the person's manager from here on**, whatever
+  // the PRF answers. The marker records it now, before the PRF is proven, so
+  // a retry scans for this passkey instead of minting a second one; the
+  // unusable ending below clears it. The discover fall-through makes a marker
+  // with no record safe: an empty scan creates rather than dead-ending.
+  markMinted(purpose);
   const credential = toBase64(new Uint8Array(created.rawId));
   const prf = prfOutput(created);
-  // **The marker waits for a record.** A marker with no record sends the next
-  // press to a discoverable scan that may have nothing to find; the record is
-  // what proves a usable passkey is held.
   if (prf !== null) return { credential, prf };
   // **Created but withheld.** Some authenticators report PRF enabled without
   // returning the output at creation; one assertion fetches it, so a working
@@ -380,17 +383,16 @@ async function createPasskey(
       // **A rejection proves nothing about the passkey.** The create reported
       // the PRF enabled, so the credential may well work; a dismissed,
       // timed-out or focus-refused prompt cannot clear the marker or claim it
-      // unusable. The marker stays exactly as it was and the press is asked
-      // for again.
+      // unusable. The marker stays, and the press is asked for again.
       if (isFocusSentence(why)) throw focusRefusal();
       throw new Error(CREATE_UNPROVEN);
     }
     if (asserted !== null) return { credential, prf: asserted };
   }
-  // **Only an ANSWERED assertion with no PRF proves the credential unusable.**
-  // A create this browser just made and cannot use is not a passkey to look
-  // for later: clear the marker so the next press creates instead of opening
-  // a discoverable picker that may have no candidates.
+  // **A create proven unusable is not a passkey to look for later.** That is
+  // an answered assertion with no PRF, or a create that reports the PRF not
+  // enabled. Clear the marker so the next press creates instead of opening a
+  // discoverable picker that may have no candidates.
   clearMinted(purpose);
   throw new Error(NO_UNLOCK_CREATED);
 }
@@ -488,10 +490,12 @@ function mintedName(purpose: string): string {
 /**
  * Write the purpose's record and mark it minted here, in that order.
  *
- * **The marker is the record's shadow.** Written only once a record exists,
- * it says a passkey this purpose can use is held; a marker without a record
- * sends a later enrol to a discoverable scan that may have nothing to find.
- * The two are kept in one place so no write can land one without the other.
+ * **The marker and the record are two facts.** The marker says a passkey this
+ * purpose minted here may exist - written when a record lands, and also when
+ * a create returns a credential before its PRF is proven. The record is what
+ * proves a usable one is held. A marker without a record sends a later enrol
+ * to a discoverable scan, and the scan's fall-through to create keeps that
+ * from dead-ending.
  */
 function keepRecord(purpose: string, record: WebRecord): void {
   writeRecord(purpose, record);
