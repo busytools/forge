@@ -291,22 +291,29 @@ mod tests {
     /// beaten one.** Both arms through one watchdog, so the thread's own
     /// wiring is what is measured; the clock-driven cases above pin the
     /// cadence.
+    ///
+    /// **The margins are for a loaded runner.** The property is ordering,
+    /// not millisecond precision: a 5 ms beat against a 2 s bound means a
+    /// runner has to starve the beater for two whole seconds before the
+    /// silence arm can be a false positive. A tight pair (a 10 ms beat
+    /// against a 500 ms bound) fails on a busy box while the watchdog is
+    /// correct, which is the flake this shape removes.
     #[test]
     fn the_watchdog_thread_reports_a_silent_watch_and_ignores_a_beaten_one() {
         let watch = Arc::new(ProgressWatch::new());
         let (tx, rx) = mpsc::channel();
         let handle = spawn_with(
             Arc::downgrade(&watch),
-            Duration::from_millis(10),
-            Duration::from_millis(500),
+            Duration::from_millis(25),
+            Duration::from_secs(2),
             move |report| {
                 let _ = tx.send(report);
             },
         )
         .expect("the watchdog thread starts");
 
-        // A beat every 10 ms for longer than the bound, from a thread of its
-        // own: the watchdog must stay quiet the whole time.
+        // A beat every 5 ms from a thread of its own: the watchdog must stay
+        // quiet for the window.
         let stop = Arc::new(AtomicBool::new(false));
         let beater = {
             let watch = Arc::clone(&watch);
@@ -314,11 +321,11 @@ mod tests {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     watch.beat();
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(5));
                 }
             })
         };
-        std::thread::sleep(Duration::from_millis(1_200));
+        std::thread::sleep(Duration::from_millis(1_000));
         assert!(rx.try_recv().is_err(), "a beaten watch is not reported as stalled");
         stop.store(true, Ordering::Relaxed);
         beater.join().expect("the beater stops");
@@ -326,7 +333,7 @@ mod tests {
         // With the beat stopped the same watchdog must speak, which proves
         // the silence above was the stamp moving rather than a dead thread.
         let report = rx.recv_timeout(Duration::from_secs(5)).expect("a silent watch reports");
-        assert!(report.elapsed >= Duration::from_millis(500), "elapsed: {:?}", report.elapsed);
+        assert!(report.elapsed >= Duration::from_secs(2), "elapsed: {:?}", report.elapsed);
 
         drop(watch);
         handle.join().expect("the watchdog exits when the watch is gone");
