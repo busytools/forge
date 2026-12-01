@@ -6947,10 +6947,10 @@ impl Workspace {
 
     /// Route a command that carries no frame of its own.
     pub(crate) fn route(self: &Arc<Self>, mut cmd: Command) -> Result<(), DispatchError> {
-        // The stall watchdog's subject: most user commands and every
-        // machinery delivery cross this funnel, so the last op the runtime
-        // took is usually named here. A forge-command prompt answered inline
-        // in `dispatch_answered` returns before this point and records
+        // The stall watchdog's subject: most user commands and every delivery
+        // that reaches routing cross this funnel, so the last op the runtime
+        // took is usually named here. Only a forge-command prompt answered
+        // inline in `dispatch_answered` returns before this point and records
         // nothing; the subject's age in the report is what keeps that
         // absence honest rather than making the name look current. Written
         // before the routing decisions, because a command that never reaches

@@ -118,9 +118,13 @@ pub(crate) fn seat_op(seat: &crate::SessionSlot, op: &str) -> String {
 }
 
 /// The seat a command carries though `Command::key()` answers `None`: the
-/// answer and delivery variants are app-level because the registry is
+/// answer, delivery, dictation and review-thread variants route against
 /// workspace state rather than a `SessionTask`'s, but each still names the
 /// seat it is about.
+///
+/// **Exhaustive on purpose.** The match lists every command, so a new
+/// variant cannot be added without deciding here whether it carries a seat
+/// the report should name.
 fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
     match command {
         Command::RespondSlackPost { key, .. }
@@ -128,14 +132,81 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::RespondTerminalHandOff { key, .. }
         | Command::AnswerDocumentHandOff { key, .. }
         | Command::RespondSettingsWrite { key, .. }
-        | Command::RespondVaultAsk { key, .. } => Some(key),
+        | Command::RespondVaultAsk { key, .. }
+        | Command::DictateStream { key, .. }
+        | Command::DictateStop { key, .. } => Some(key),
         Command::DeliverPeerPrompt { caller, .. }
         | Command::DeliverWorkerPrompt { caller, .. }
         | Command::DeliverWorkerPromptToLead { caller, .. } => Some(caller),
         Command::SpawnWorker { spawned_by, .. } => Some(spawned_by),
         Command::CloseSession { session_key } => Some(session_key),
         Command::SubmitReview { origin, .. } => Some(origin),
-        _ => None,
+        Command::UpsertReviewThread { origin, .. } => origin.as_ref(),
+        // Everything else routes by `Command::key()` or carries no seat.
+        Command::Prompt { .. }
+        | Command::PromptUnder { .. }
+        | Command::Cancel { .. }
+        | Command::CancelQueuedPrompt { .. }
+        | Command::ReadCallOutput { .. }
+        | Command::SetMode { .. }
+        | Command::SetModel { .. }
+        | Command::NewSession { .. }
+        | Command::ResumeSession { .. }
+        | Command::Handoff { .. }
+        | Command::RespondPermission { .. }
+        | Command::BiometricEnrol { .. }
+        | Command::BiometricRewrite { .. }
+        | Command::BiometricRelease { .. }
+        | Command::BiometricRevoke { .. }
+        | Command::VaultLock
+        | Command::VaultEnrolmentMaterial { .. }
+        | Command::VaultUnlock { .. }
+        | Command::RespondQuestion { .. }
+        | Command::SetDictateOverride { .. }
+        | Command::ResetDictateOverrides { .. }
+        | Command::DictateCatalogueCheck
+        | Command::DictateInstall { .. }
+        | Command::DictateActivate { .. }
+        | Command::DictateDeactivate { .. }
+        | Command::DictateBench { .. }
+        | Command::DictateBenchStop
+        | Command::VoiceBenchStart
+        | Command::VoiceBenchStop
+        | Command::DictateReadAloudStart { .. }
+        | Command::DictateReadAloudStop { .. }
+        | Command::DictateReadAloudDelete { .. }
+        | Command::DictateBenchDelete { .. }
+        | Command::DictateUninstall { .. }
+        | Command::PluginInstall { .. }
+        | Command::PluginUpdate { .. }
+        | Command::PluginUpdateAll
+        | Command::PluginCheckUpdates
+        | Command::MarketplaceAdd { .. }
+        | Command::MarketplaceRepair { .. }
+        | Command::SpawnProject { .. }
+        | Command::TaskVerdict { .. }
+        | Command::TaskAnswer { .. }
+        | Command::TaskAck { .. }
+        | Command::TaskSnooze { .. }
+        | Command::BoardSeen { .. }
+        | Command::TaskRank { .. }
+        | Command::TaskAssign { .. }
+        | Command::TaskCreate { .. }
+        | Command::TaskMove { .. }
+        | Command::TaskReopen { .. }
+        | Command::TaskReserve { .. }
+        | Command::TaskRestore { .. }
+        | Command::TaskDetail { .. }
+        | Command::CloseWorker { .. }
+        | Command::DespawnWorker { .. }
+        | Command::DeliverGotifyMessage { .. }
+        | Command::SetReviewThreadStatus { .. }
+        | Command::DeleteReviewThread { .. }
+        | Command::VoiceMode { .. }
+        | Command::VoicePreview { .. }
+        | Command::FileUploadBegin { .. }
+        | Command::FileUploadResume { .. }
+        | Command::FileUploadEnd { .. } => None,
     }
 }
 
@@ -203,7 +274,17 @@ mod tests {
     fn recording_an_op_names_the_subject() {
         let watch = ProgressWatch::new();
         assert_eq!(watch.sample().subject, None, "a new watch names nothing");
+        // A beat and a pause put the stamp strictly below the window, so a
+        // record that stored the stamp (or zero) instead of now cannot slip
+        // through it.
+        watch.beat();
+        std::thread::sleep(Duration::from_millis(2));
         let before = watch.now_ms();
+        assert!(
+            before > watch.sample().stamp_ms,
+            "the fixture keeps the stamp below the window: stamp {} not under {before}",
+            watch.sample().stamp_ms,
+        );
 
         watch.record_op("Busytools/forge/lead: Cancel");
 
@@ -220,8 +301,8 @@ mod tests {
 
     /// **Every seat-carrying arm of the table names its seat.** One case per
     /// arm: the six answer variants are app-level by routing but still say
-    /// which seat they are about, and the worker and review commands name
-    /// the seat that issued them.
+    /// which seat they are about, and the worker, close and review commands
+    /// name the seat they act for or on.
     #[test]
     fn every_seat_carrying_command_names_its_seat() {
         let seat = || SessionSlot::new("Busytools", "forge", "lead");
@@ -297,7 +378,8 @@ mod tests {
                 "DeliverWorkerPromptToLead",
                 Command::DeliverWorkerPromptToLead {
                     caller: seat(),
-                    target_lead_key: seat(),
+                    // A distinct recipient, so naming the wrong field reds.
+                    target_lead_key: SessionSlot::new("Busytools", "forge", "someone-else"),
                     wrapped,
                     respond: None,
                 },
@@ -329,6 +411,42 @@ mod tests {
                     summary: None,
                     thread_ids: Vec::new(),
                     origin: seat(),
+                    respond: None,
+                },
+            ),
+            (
+                "DictateStream",
+                Command::DictateStream {
+                    key: seat(),
+                    options: crate::DictateAxes::default(),
+                    surface: None,
+                    initiator: None,
+                },
+            ),
+            ("DictateStop", Command::DictateStop { key: seat(), submit: false, initiator: None }),
+            (
+                "UpsertReviewThread",
+                Command::UpsertReviewThread {
+                    project: "forge".to_owned(),
+                    branch: "main".to_owned(),
+                    thread: forge_primitives::review::ReviewThread {
+                        id: "t-1".to_owned(),
+                        anchor: forge_primitives::review::ReviewAnchor {
+                            path: "src/main.rs".to_owned(),
+                            side: forge_primitives::review::ReviewSide::New,
+                            line: 1,
+                            content_hash: 0,
+                            context: Vec::new(),
+                            base_ref: "main".to_owned(),
+                        },
+                        comments: Vec::new(),
+                        status: forge_primitives::review::ReviewStatus::Open,
+                        created_at: "2026-01-01T00:00:00Z".to_owned(),
+                        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                        commit: None,
+                    },
+                    origin: Some(seat()),
+                    sent_words: None,
                     respond: None,
                 },
             ),
