@@ -2,10 +2,11 @@
 //! reads from outside the runtime.
 //!
 //! The stamp is an `AtomicU64` of milliseconds on a process-local
-//! `Instant`. Only the periodic beat writes it, because a stamp moved from a
-//! work loop would keep reporting progress for a runtime that can no longer
-//! run that work. What a runtime path may record is the subject - the last
-//! command dispatch was asked to run - and the watchdog reads it with a
+//! `Instant`. Only the periodic beat writes it - save the boot's one arming
+//! beat before the watchdog starts - because a stamp moved from a work loop
+//! would keep reporting progress for a runtime that can no longer run that
+//! work. What a runtime path may record is the subject - the last command
+//! dispatch was asked to run, and when - and the watchdog reads it with a
 //! `try_lock`, so a thread that cannot take the lock still gets its report
 //! out, only without a name.
 
@@ -14,6 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{Command, Workspace};
+
+/// The last operation a runtime path named, and when it named it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedOp {
+    pub text: String,
+    /// Milliseconds since the watch's epoch when the op was recorded.
+    pub at_ms: u64,
+}
 
 /// How often the runtime beats. The watchdog's report is due one bound after
 /// the last beat, so this is also the resolution of the elapsed it reports.
@@ -26,14 +35,14 @@ pub struct ProgressSample {
     pub stamp_ms: u64,
     /// The last operation a runtime path named, when it could be read
     /// without waiting.
-    pub subject: Option<String>,
+    pub subject: Option<RecordedOp>,
 }
 
 /// The runtime's proof of life, shared between the beat and the watchdog.
 pub struct ProgressWatch {
     epoch: Instant,
     stamp_ms: AtomicU64,
-    subject: parking_lot::Mutex<Option<String>>,
+    subject: parking_lot::Mutex<Option<RecordedOp>>,
 }
 
 impl ProgressWatch {
@@ -51,14 +60,16 @@ impl ProgressWatch {
         millis(self.epoch.elapsed())
     }
 
-    /// Record one beat. The periodic task is the only caller.
+    /// Record one beat. The periodic task is the only caller, save the
+    /// boot's one arming beat before the watchdog starts.
     pub fn beat(&self) {
         self.stamp_ms.store(self.now_ms(), Ordering::Release);
     }
 
     /// Name the operation a runtime path is entering or has just taken.
+    /// The record carries when, so a report can say how stale the name is.
     pub fn record_op(&self, op: impl Into<String>) {
-        *self.subject.lock() = Some(op.into());
+        *self.subject.lock() = Some(RecordedOp { text: op.into(), at_ms: self.now_ms() });
     }
 
     /// One sample for the watchdog: the stamp, and the last named op when
@@ -94,9 +105,34 @@ fn millis(duration: Duration) -> u64 {
 pub(crate) fn subject_for(command: &Command) -> String {
     let debug = format!("{command:?}");
     let variant = debug.split([' ', '{']).next().unwrap_or(debug.as_str());
-    match command.key() {
-        Some(key) => format!("{}: {variant}", key.display()),
+    match command.key().or_else(|| carried_seat(command)) {
+        Some(seat) => seat_op(seat, variant),
         None => variant.to_owned(),
+    }
+}
+
+/// A subject built from a seat and an op name, in the one shape a sample
+/// carries: `org/project/label: Op`.
+pub(crate) fn seat_op(seat: &crate::SessionSlot, op: &str) -> String {
+    format!("{}: {op}", seat.display())
+}
+
+/// The seat a command carries though `Command::key()` answers `None`: the
+/// answer and delivery variants are app-level because the registry is
+/// workspace state rather than a `SessionTask`'s, but each still names the
+/// seat it is about.
+fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
+    match command {
+        Command::RespondSlackPost { key, .. }
+        | Command::RespondBrowserHandOff { key, .. }
+        | Command::RespondTerminalHandOff { key, .. }
+        | Command::AnswerDocumentHandOff { key, .. }
+        | Command::RespondSettingsWrite { key, .. }
+        | Command::RespondVaultAsk { key, .. } => Some(key),
+        Command::DeliverPeerPrompt { caller, .. }
+        | Command::DeliverWorkerPrompt { caller, .. }
+        | Command::DeliverWorkerPromptToLead { caller, .. } => Some(caller),
+        _ => None,
     }
 }
 
@@ -164,14 +200,14 @@ mod tests {
     fn recording_an_op_names_the_subject() {
         let watch = ProgressWatch::new();
         assert_eq!(watch.sample().subject, None, "a new watch names nothing");
+        std::thread::sleep(Duration::from_millis(2));
 
         watch.record_op("Busytools/forge/lead: Cancel");
 
-        assert_eq!(
-            watch.sample().subject.as_deref(),
-            Some("Busytools/forge/lead: Cancel"),
-            "the last recorded op is what a sample carries",
-        );
+        let recorded =
+            watch.sample().subject.expect("the last recorded op is what a sample carries");
+        assert_eq!(recorded.text, "Busytools/forge/lead: Cancel");
+        assert!(recorded.at_ms > 0, "the record carries when, so a report can age it");
     }
 
     /// **The subject names the op and the seat, never the payload.** A
@@ -189,7 +225,10 @@ mod tests {
 
         let subject = super::subject_for(&command);
 
-        assert_eq!(subject, "RespondSlackPost", "an app-level op is named without a seat");
+        assert_eq!(
+            subject, "Busytools/forge/lead: RespondSlackPost",
+            "an app-level answer still names the seat it is about",
+        );
         assert!(!subject.contains("own words"), "the payload stays out of the log: {subject}");
         assert_eq!(
             super::subject_for(&Command::Cancel {
@@ -197,6 +236,11 @@ mod tests {
             }),
             "Busytools/forge/lead: Cancel",
             "a routed op names its seat",
+        );
+        assert_eq!(
+            super::subject_for(&Command::DictateBenchStop),
+            "DictateBenchStop",
+            "an op that carries no seat at all is still named",
         );
     }
 
@@ -221,9 +265,42 @@ mod tests {
             .progress_watch()
             .sample()
             .subject
-            .expect("dispatch names the command it was asked to run");
+            .expect("dispatch names the command it was asked to run")
+            .text;
         assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
         assert!(subject.contains("Cancel"), "and the op: {subject}");
+    }
+
+    /// **A machinery delivery reaches the subject too.** Cron fires, peer
+    /// prompts, Gotify and Slack deliveries route without crossing
+    /// `dispatch`, and the row asks for the last op the runtime took
+    /// whichever door it came through.
+    #[test]
+    fn a_machinery_delivery_records_its_op() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::new("Busytools", "forge", "lead");
+
+        let refused = workspace
+            .dispatch_workspace_prompt_under(
+                &key,
+                "a cron fire".to_owned(),
+                crate::PromptSource::Forge,
+                "uuid-1".to_owned(),
+            )
+            .expect_err("the stub has no session task for the seat");
+
+        assert!(
+            !refused.to_string().is_empty(),
+            "the refusal is its own record; this test is about what the delivery wrote first",
+        );
+        let subject = workspace
+            .progress_watch()
+            .sample()
+            .subject
+            .expect("a delivery names the op it handed over")
+            .text;
+        assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
+        assert!(subject.contains("PromptUnder"), "and the op: {subject}");
     }
 
     /// The beat runs on the runtime rather than being a stamp that only the

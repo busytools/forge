@@ -14,7 +14,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use forge_workspace::progress::{ProgressSample, ProgressWatch};
+use forge_workspace::progress::{ProgressSample, ProgressWatch, RecordedOp};
 
 /// A stall is reported once the stamp has not moved for this long, and the
 /// report repeats on the same bound for as long as the stall lasts.
@@ -32,21 +32,27 @@ pub struct StallReport {
     /// The bound the elapsed crossed, so the line states its own threshold.
     pub bound: Duration,
     /// The last operation a runtime path named, when it named one.
-    pub subject: Option<String>,
+    pub subject: Option<RecordedOp>,
+    /// How old that name was when the report was due: a wedge unrelated to
+    /// the last dispatch would otherwise read as if that op was in flight.
+    pub subject_age: Option<Duration>,
 }
 
 impl StallReport {
     /// Write the one WARN a due report is. This is forge's own health rather
     /// than a session's work, so the level is `warn` (rule 20), and the
     /// subject carries the seat when dispatch had recorded one.
-    pub fn log(&self) {
-        let subject = self.subject.as_deref().unwrap_or("<none>");
+    pub fn log(self) {
+        let subject = self.subject.as_ref().map_or("<none>", |record| record.text.as_str());
+        let subject_age =
+            self.subject_age.map_or_else(|| "<none>".to_owned(), |age| age.as_millis().to_string());
         tracing::warn!(
             target: "forge_server::stall",
             event_name = "server_stalled",
             elapsed_ms = u64::try_from(self.elapsed.as_millis()).unwrap_or(u64::MAX),
             bound_seconds = self.bound.as_secs(),
             subject = %subject,
+            subject_age_ms = %subject_age,
             "the runtime has made no progress past its bound; the watchdog runs outside it, \
              so the server is stalled rather than crashed",
         );
@@ -96,7 +102,15 @@ impl Detector {
             return None;
         }
         self.last_report = Some(LastReport { stamp_ms: sample.stamp_ms, at_ms: now_ms });
-        Some(StallReport { elapsed, bound: self.bound, subject: sample.subject.clone() })
+        Some(StallReport {
+            elapsed,
+            bound: self.bound,
+            subject: sample.subject.clone(),
+            subject_age: sample
+                .subject
+                .as_ref()
+                .map(|record| Duration::from_millis(now_ms.saturating_sub(record.at_ms))),
+        })
     }
 }
 
@@ -104,45 +118,60 @@ impl Detector {
 ///
 /// The thread ends when the watch does: the workspace it belongs to is gone,
 /// and there is nothing left to report about.
-pub fn spawn(watch: &Arc<ProgressWatch>) {
+pub fn spawn(watch: &Arc<ProgressWatch>) -> std::io::Result<std::thread::JoinHandle<()>> {
     // **Armed with a beat, not with the workspace's age.** The watch's clock
     // starts at construction, which is before the startup gate - a gate that
     // legitimately runs for minutes would otherwise read as a stall on the
     // first sample, before the periodic beat has had its first turn.
     watch.beat();
-    tracing::debug!(
-        target: "forge_server::stall",
-        event_name = "stall_watchdog_started",
-        bound_seconds = STALL_BOUND.as_secs(),
-        sample_ms = SAMPLE_INTERVAL.as_millis(),
-        "the runtime's stall watchdog is armed on its own thread",
-    );
-    if let Err(error) =
-        spawn_with(Arc::downgrade(watch), SAMPLE_INTERVAL, STALL_BOUND, |report| report.log())
-    {
-        tracing::error!(
-            target: "forge_server::stall",
-            event_name = "stall_watchdog_spawn_failed",
-            %error,
-            consequence = "a stalled runtime has no in-process reporter this run",
-            "the stall watchdog thread could not be started",
-        );
+    match spawn_with(
+        Arc::downgrade(watch),
+        SAMPLE_INTERVAL,
+        STALL_BOUND,
+        STALL_BOUND,
+        StallReport::log,
+    ) {
+        Ok(handle) => {
+            // **Only a thread that really started says so.** The line is a
+            // reader's proof the instrument is armed, so it follows the
+            // spawn rather than announcing an attempt.
+            tracing::debug!(
+                target: "forge_server::stall",
+                event_name = "stall_watchdog_started",
+                bound_seconds = STALL_BOUND.as_secs(),
+                sample_ms = SAMPLE_INTERVAL.as_millis(),
+                "the runtime's stall watchdog is armed on its own thread",
+            );
+            Ok(handle)
+        }
+        Err(error) => {
+            tracing::error!(
+                target: "forge_server::stall",
+                event_name = "stall_watchdog_spawn_failed",
+                %error,
+                consequence = "a stalled runtime has no in-process reporter this run",
+                "the stall watchdog thread could not be started",
+            );
+            Err(error)
+        }
     }
 }
 
-/// [`spawn`] with the cadence, the bound and the sink injected, so a test
-/// drives the real thread against a real watch without waiting a minute.
+/// [`spawn`] with the cadence, the bound, the repeat and the sink injected,
+/// so a test drives the real thread against a real watch without waiting a
+/// minute.
 pub fn spawn_with<E>(
     watch: Weak<ProgressWatch>,
     sample_interval: Duration,
     bound: Duration,
+    repeat: Duration,
     emit: E,
 ) -> std::io::Result<std::thread::JoinHandle<()>>
 where
     E: Fn(StallReport) + Send + 'static,
 {
     std::thread::Builder::new().name("forge-stall-watchdog".to_owned()).spawn(move || {
-        let mut detector = Detector::new(bound, bound);
+        let mut detector = Detector::new(bound, repeat);
         loop {
             std::thread::sleep(sample_interval);
             let Some(watch) = watch.upgrade() else {
@@ -152,7 +181,19 @@ where
             let sample = watch.sample();
             drop(watch);
             if let Some(report) = detector.poll(now_ms, &sample) {
-                emit(report);
+                // **A bad sink must not kill the reporter.** This thread is
+                // the only thing that can report a stalled runtime, so one
+                // panicking emit is recorded and the loop keeps sampling; the
+                // next repeat tries again.
+                let emitted =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(report)));
+                if emitted.is_err() {
+                    tracing::error!(
+                        target: "forge_server::stall",
+                        event_name = "stall_watchdog_emit_panicked",
+                        "the watchdog's own report panicked; the reporter keeps sampling",
+                    );
+                }
             }
         }
     })
@@ -160,15 +201,18 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Detector, SAMPLE_INTERVAL, STALL_BOUND, spawn_with};
-    use forge_workspace::progress::{ProgressSample, ProgressWatch};
+    use super::{Detector, SAMPLE_INTERVAL, STALL_BOUND, spawn, spawn_with};
+    use forge_workspace::progress::{ProgressSample, ProgressWatch, RecordedOp};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn sample(stamp_ms: u64, subject: Option<&str>) -> ProgressSample {
-        ProgressSample { stamp_ms, subject: subject.map(str::to_owned) }
+    fn sample(stamp_ms: u64, subject: Option<(&str, u64)>) -> ProgressSample {
+        ProgressSample {
+            stamp_ms,
+            subject: subject.map(|(text, at_ms)| RecordedOp { text: text.to_owned(), at_ms }),
+        }
     }
 
     /// **The shipped bounds are the documented pair.** The row is one WARN a
@@ -184,7 +228,7 @@ mod tests {
     /// fields a reader greps are part of the contract.
     #[test]
     fn a_held_stamp_warns_once_per_bound() {
-        let held = sample(0, Some("Busytools/forge/lead: PromptUnder"));
+        let held = sample(0, Some(("Busytools/forge/lead: PromptUnder", 0)));
         let mut detector = Detector::new(STALL_BOUND, STALL_BOUND);
 
         let caught = crate::test_support::logged(|| {
@@ -210,6 +254,10 @@ mod tests {
             assert!(
                 fields.contains("subject=Busytools/forge/lead: PromptUnder"),
                 "and the last recorded subject: {fields}",
+            );
+            assert!(
+                fields.contains(&format!("subject_age_ms={elapsed}")),
+                "and how stale that name was when the report was due: {fields}",
             );
         }
     }
@@ -247,6 +295,7 @@ mod tests {
         assert_eq!(report.elapsed, STALL_BOUND, "the elapsed is the holding time");
         assert_eq!(report.bound, STALL_BOUND);
         assert_eq!(report.subject, None, "nothing was recorded, so nothing is claimed");
+        assert_eq!(report.subject_age, None, "and nothing is aged");
     }
 
     /// **A stall that ends starts over.** After a report and a fresh beat,
@@ -272,19 +321,47 @@ mod tests {
         assert_eq!(report.elapsed, STALL_BOUND);
     }
 
-    /// **Arming beats the stamp.** The watch's clock starts at workspace
-    /// construction, before the startup gate; without this beat a gate that
-    /// ran for minutes would report as a stall before the periodic beat's
-    /// first turn.
+    /// **The composition is pinned**: `spawn` starts a thread, beats the
+    /// stamp once, and says so only once the thread exists. The line's
+    /// fields are read back, so a `spawn` that passed any other cadence or
+    /// bound than the shipped pair fails here; dropping the `spawn_with`
+    /// call leaves no handle to join.
     #[test]
-    fn arming_the_watchdog_beats_the_stamp() {
+    fn spawn_arms_the_watch_and_reports_the_shipped_bounds() {
         let watch = Arc::new(ProgressWatch::new());
         let before = watch.sample().stamp_ms;
         std::thread::sleep(Duration::from_millis(2));
 
-        super::spawn(&watch);
+        let mut started = None;
+        let caught = crate::test_support::logged(|| {
+            started = Some(spawn(&watch).expect("the watchdog thread starts"));
+        });
 
         assert!(watch.sample().stamp_ms > before, "the boot's arming is a beat of its own");
+        let fields = caught
+            .iter()
+            .find(|(level, fields)| {
+                *level == tracing::Level::DEBUG
+                    && fields.contains("event_name=\"stall_watchdog_started\"")
+            })
+            .map(|(_, fields)| fields)
+            .expect("a started thread says so");
+        assert!(
+            fields.contains(&format!("bound_seconds={}", STALL_BOUND.as_secs())),
+            "the line names the shipped bound: {fields}",
+        );
+        assert!(
+            fields.contains(&format!("sample_ms={}", SAMPLE_INTERVAL.as_millis())),
+            "and the shipped cadence: {fields}",
+        );
+
+        // **The handle is a real thread, and it ends with the watch.** Without
+        // that, a test could not tell a started watchdog from a dropped call.
+        drop(watch);
+        started
+            .expect("the handle was captured")
+            .join()
+            .expect("the watchdog exits with the watch");
     }
 
     /// **The real thread reports a silent runtime and stays quiet for a
@@ -305,6 +382,7 @@ mod tests {
         let handle = spawn_with(
             Arc::downgrade(&watch),
             Duration::from_millis(25),
+            Duration::from_secs(2),
             Duration::from_secs(2),
             move |report| {
                 let _ = tx.send(report);
@@ -335,6 +413,48 @@ mod tests {
         let report = rx.recv_timeout(Duration::from_secs(5)).expect("a silent watch reports");
         assert!(report.elapsed >= Duration::from_secs(2), "elapsed: {:?}", report.elapsed);
 
+        // **And it repeats on the bound, not on the sample.** One second
+        // after the first report there must be nothing, and the next bound
+        // must produce the second. A `spawn_with` that passed a zero repeat
+        // would speak again immediately and redden the first half.
+        assert!(
+            rx.recv_timeout(Duration::from_secs(1)).is_err(),
+            "a repeat is due one bound after the report, not one sample",
+        );
+        let second = rx.recv_timeout(Duration::from_secs(3)).expect("the stall repeats");
+        assert!(second.elapsed >= Duration::from_secs(3), "elapsed: {:?}", second.elapsed);
+
+        drop(watch);
+        handle.join().expect("the watchdog exits when the watch is gone");
+    }
+
+    /// **The watchdog reports while the runtime's worker is blocked.** The
+    /// one body claim with only a type-level guard is that the reporter is
+    /// not a tokio task; a current-thread runtime whose only worker sleeps
+    /// past the bound can poll nothing, so a flag the emit closure sets is
+    /// proof the report came from the watchdog's own OS thread.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_watchdog_reports_while_the_runtime_worker_is_blocked() {
+        let watch = Arc::new(ProgressWatch::new());
+        let reported = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&reported);
+        let handle = spawn_with(
+            Arc::downgrade(&watch),
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+            move |_| flag.store(true, Ordering::SeqCst),
+        )
+        .expect("the watchdog thread starts");
+
+        // The current thread is this runtime's only worker. Sleeping it is a
+        // runtime that cannot poll a task at all, for twice the bound.
+        std::thread::sleep(Duration::from_millis(400));
+
+        assert!(
+            reported.load(Ordering::SeqCst),
+            "the report lands while the runtime cannot poll a task",
+        );
         drop(watch);
         handle.join().expect("the watchdog exits when the watch is gone");
     }

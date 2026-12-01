@@ -6231,6 +6231,10 @@ impl Workspace {
                 sender: None,
             },
         ) {
+            // A held prompt never reaches `route`, so it records its own op:
+            // the runtime took the delivery and parked it, and that is the
+            // last thing it was asked to do here.
+            self.progress.record_op(crate::progress::seat_op(key, "PromptUnder"));
             return Ok(());
         }
         // The row a refusal draws, built before the command takes the prompt's
@@ -6520,11 +6524,6 @@ impl Workspace {
     /// delivery takes `dispatch_workspace_prompt_from` and draws at the CLI's
     /// `started`, so neither path forges the refusal's frame.
     fn dispatch_answered(self: &Arc<Self>, cmd: Command) -> Result<(), DispatchError> {
-        // The stall watchdog's subject: what dispatch was asked to run, named
-        // by the op and the seat. Written before routing, because a command
-        // that never reaches a task is still the last thing the runtime was
-        // asked to do when it stopped.
-        self.progress.record_op(crate::progress::subject_for(&cmd));
         // The id is minted HERE, before the prose is taken, so the prompt and
         // its lifecycle frames carry one thing by id: a plain `Prompt` becomes
         // the `PromptUnder` the rest of the tree already treats identically,
@@ -6948,6 +6947,12 @@ impl Workspace {
 
     /// Route a command that carries no frame of its own.
     pub(crate) fn route(self: &Arc<Self>, mut cmd: Command) -> Result<(), DispatchError> {
+        // The stall watchdog's subject: every user command and every
+        // machinery delivery crosses this funnel on its way to a task, so
+        // this is where the last op the runtime took is named. Written before
+        // the routing decisions, because a command that never reaches a task
+        // is still what the runtime was asked to do when it stopped.
+        self.progress.record_op(crate::progress::subject_for(&cmd));
         // A spawn a caller could not complete is completed here, ahead of
         // routing: a client has no config to read, so what it sends carries no
         // settings, and a spawn that ran on those alone would carry no

@@ -219,13 +219,16 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     }
 
     install_shipped_skills(config_dir);
+    // **The runtime's own silence is reported from outside it.** The watchdog
+    // arms itself with one beat and runs on an OS thread of its own, so a
+    // runtime whose workers are all blocked can still write the warning that
+    // says so. Armed before the subsystem wave, so a wedge inside that
+    // synchronous wave is reportable too; the periodic beat it reads starts
+    // in the wave. After the startup gate, which may legitimately run for
+    // minutes before any subsystem exists. A thread that cannot start is
+    // logged by `spawn` itself.
+    let _ = crate::stall::spawn(&workspace.progress_watch());
     start_subsystems(&workspace);
-    // **The runtime's own silence is reported from outside it.** The wave
-    // just started the beat that moves the stamp; this thread samples it on
-    // an OS thread of its own, so a runtime whose workers are all blocked can
-    // still write the warning that says so. Started after the startup gate,
-    // which may legitimately run for minutes before any subsystem exists.
-    crate::stall::spawn(&workspace.progress_watch());
     #[cfg(target_os = "macos")]
     {
         let fleet = install_browser(&workspace)?;
@@ -694,9 +697,9 @@ impl forge_workspace::browser::BrowserHost for HostedBrowser {
 /// `start_*` call the wave drops is invisible to any test that starts its
 /// subsystem directly.
 fn start_subsystems(workspace: &Arc<Workspace>) {
-    // The stall instrument starts before the wave's work, so a wedge in the
-    // wave itself is reportable: the beat is what proves the runtime is
-    // still scheduling, and the watchdog outside it reads that stamp.
+    // The periodic beat the watchdog reads starts before the wave's work, so
+    // the stamp is fresh from the first second rather than from the first
+    // dispatch.
     workspace.start_progress_beat();
 
     // Kick off the per-account boot-time loading state machine (one task
@@ -1910,17 +1913,15 @@ port = 49201
         let source = include_str!("boot.rs");
         // Production only: the needles also occur as string literals below.
         let production = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or(source);
-        // The beat is started inside the wave, so the wave's call is the
-        // beat's own arming point.
-        let armed = production
-            .find("start_subsystems(&workspace);")
-            .expect("boot.rs no longer starts the subsystem wave");
         let watchdog = production
             .find("crate::stall::spawn(")
             .expect("boot.rs no longer starts the stall watchdog");
+        let wave = production
+            .find("start_subsystems(&workspace);")
+            .expect("boot.rs no longer starts the subsystem wave");
         assert!(
-            armed < watchdog,
-            "the wave (which starts the beat) is armed before the watchdog that samples it",
+            watchdog < wave,
+            "the watchdog is armed before the wave, so a wedge inside the wave is reportable",
         );
         assert!(
             production.contains("workspace.start_progress_beat();"),
