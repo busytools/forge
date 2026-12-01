@@ -144,14 +144,26 @@ impl VaultAsks {
             None => false,
         };
         let ending = if delivered { ending } else { VaultAskEnding::Abandoned };
-        tracing::debug!(
-            event_name = "vault_ask_resolved",
-            seat = ?held.seat,
-            id = %id,
-            ending = ending_name(ending),
-            delivered,
-            "a vault call left the registry with its answer"
-        );
+        // **The event name follows the ending.** An answer whose receiver
+        // was gone did not land, so its record is an abandonment, never a
+        // resolution - the same rule `settle` follows.
+        if delivered {
+            tracing::debug!(
+                event_name = "vault_ask_resolved",
+                seat = ?held.seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call left the registry with its answer"
+            );
+        } else {
+            tracing::debug!(
+                event_name = "vault_ask_abandoned",
+                seat = ?held.seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was abandoned when its answer could not be delivered"
+            );
+        }
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: held.seat.clone(), id, ending });
         self.sink.resolve(&held.seat, id);
         true
@@ -171,21 +183,29 @@ impl VaultAsks {
         let Some(held) = asks.remove(&id) else { return false };
         drop(asks);
         let seat = held.seat;
-        // The sweep and the drop guard come here with `Abandoned`; the
-        // answer path's own clean-up comes here with the answer's ending
-        // when no resolve took the entry first.
-        let event = if matches!(ending, VaultAskEnding::Abandoned) {
-            "vault_ask_abandoned"
+        // The sweep and the drop guard are the only callers that reach an
+        // entry: `resolve` takes it and sends the answer before the answer
+        // path's own clean-up runs, so that clean-up finds nothing here.
+        // **The event name follows the ending, here and in `resolve`**: an
+        // abandoned ending is always `vault_ask_abandoned`, every other
+        // ending `vault_ask_resolved`.
+        if matches!(ending, VaultAskEnding::Abandoned) {
+            tracing::debug!(
+                event_name = "vault_ask_abandoned",
+                seat = ?seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was abandoned without an answer"
+            );
         } else {
-            "vault_ask_resolved"
-        };
-        tracing::debug!(
-            event_name = event,
-            seat = ?seat,
-            id = %id,
-            ending = ending_name(ending),
-            "a vault call ended with no answer to resolve it"
-        );
+            tracing::debug!(
+                event_name = "vault_ask_resolved",
+                seat = ?seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was resolved with its answer's ending"
+            );
+        }
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: seat.clone(), id, ending });
         self.sink.resolve(&seat, id);
         true
@@ -749,6 +769,7 @@ mod tests {
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(capture.clone())
+            .with_ansi(false)
             .with_max_level(tracing::Level::DEBUG)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
@@ -763,19 +784,85 @@ mod tests {
         asks.abandon(&seat);
 
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        for event in [
-            "vault_ask_parked",
-            "vault_ask_resolved",
-            "vault_ask_answer_refused",
-            "vault_ask_abandoned",
-        ] {
-            assert!(log.contains(event), "the {event} step is recorded: {log}");
+        // One record per step, read line by line: a duplicate emission and a
+        // missing field must both fail, which a substring read cannot catch.
+        let lines: Vec<&str> = log.lines().collect();
+        let events = |name: &str| -> Vec<&str> {
+            lines.iter().copied().filter(|line| line.contains(name)).collect()
+        };
+
+        // Two calls were parked - the answered one and the swept one.
+        let parked = events("vault_ask_parked");
+        assert_eq!(parked.len(), 2, "one parked record per call: {log}");
+
+        let resolved = events("vault_ask_resolved");
+        assert_eq!(resolved.len(), 1, "one resolved record, never a duplicate: {log}");
+        let answered_id = answered.to_string();
+        let resolved_line = resolved[0];
+        assert!(
+            resolved_line.contains(&answered_id),
+            "the resolved record names the answered id: {log}"
+        );
+        assert!(
+            resolved_line.contains("ending=\"approved\""),
+            "the resolved record's ending is exactly approved: {resolved_line:?}"
+        );
+
+        let refused = events("vault_ask_answer_refused");
+        assert_eq!(refused.len(), 1, "the spent id's answer is refused once: {log}");
+        assert!(refused[0].contains(&answered_id), "the refusal names the spent id: {log}");
+
+        let abandoned_events = events("vault_ask_abandoned");
+        assert_eq!(abandoned_events.len(), 1, "one abandoned record: {log}");
+        let abandoned_id = abandoned.to_string();
+        let abandoned_line = abandoned_events[0];
+        assert!(abandoned_line.contains(&abandoned_id), "the abandoned record names its id: {log}");
+        assert!(
+            abandoned_line.contains("ending=\"abandoned\""),
+            "the abandoned record's ending is exactly abandoned: {abandoned_line:?}"
+        );
+
+        // **The whole seat on every record, not the org alone**: a record
+        // that dropped the project or the label must fail.
+        let expected_seat = format!("{seat:?}");
+        let every: Vec<&str> =
+            parked.iter().copied().chain(resolved).chain(refused).chain(abandoned_events).collect();
+        for line in every {
+            assert!(
+                line.contains(&expected_seat),
+                "every record names the full seat ({expected_seat}): {line}"
+            );
         }
-        assert!(log.contains("approved"), "the answer's ending is named: {log}");
-        assert!(log.contains("abandoned"), "the sweep's ending is named: {log}");
-        assert!(log.contains(&answered.to_string()), "the answered id is named: {log}");
-        assert!(log.contains(&abandoned.to_string()), "the abandoned id is named: {log}");
-        assert!(log.contains("Default"), "the seat is named: {log}");
+    }
+
+    /// **An answer whose receiver is gone did not land.** Its record is an
+    /// abandonment, never a resolution: the event name follows the ending,
+    /// so a log reader cannot see `vault_ask_resolved` for a call that was
+    /// abandoned.
+    #[test]
+    fn an_undelivered_answer_is_recorded_as_abandoned() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (asks, _emit, _sink) = harness();
+        let seat = caller();
+        let (id, held) = asks.register(&seat, a_draft(), false);
+        // The blocked handler's future is gone: the answer cannot land.
+        drop(held);
+        assert!(asks.resolve(id, &seat, approve()));
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("vault_ask_abandoned"), "the step is an abandonment: {log}");
+        assert!(
+            !log.contains("vault_ask_resolved"),
+            "a failed delivery is never a resolution: {log}"
+        );
+        assert!(log.contains("ending=\"abandoned\""), "the ending is named: {log}");
     }
 }
 
