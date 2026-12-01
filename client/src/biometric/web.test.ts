@@ -543,6 +543,9 @@ describe('the web gate', () => {
     const attempt = gate.store('vault', 'the-purpose-key');
 
     await expect(attempt).rejects.toThrow('click again with this page focused');
+    // **The name is the seam the lifecycle reads**, so it is pinned here and
+    // not only in the message.
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
     await expect(attempt).rejects.not.toThrow('The operation is not allowed');
     expect(holds('vault')).toBe(false);
     expect(minted('vault'), 'a refused create marked nothing').toBe(false);
@@ -563,6 +566,7 @@ describe('the web gate', () => {
     const attempt = gate.store('vault', 'the-purpose-key');
 
     await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
     await expect(attempt).rejects.not.toThrow('The operation is not allowed');
     expect(holds('vault')).toBe(false);
     expect(minted('vault')).toBe(false);
@@ -636,6 +640,7 @@ describe('the web gate', () => {
     const attempt = gate.store('vault', 'second-key');
 
     await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
     await expect(attempt).rejects.not.toThrow('The operation is not allowed');
     expect(holds('vault'), 'the record survives a focus refusal').toBe(true);
     expect(minted('vault')).toBe(true);
@@ -660,6 +665,7 @@ describe('the web gate', () => {
     const attempt = gate.store('vault', 'the-purpose-key');
 
     await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
     expect(created, 'no create while the page is unfocused').toHaveLength(0);
     expect(minted('vault'), 'the passkey may still be there to find').toBe(true);
   });
