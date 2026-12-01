@@ -1276,35 +1276,43 @@ simply replicate what Claude CLI does and then merge it. This goes for all the
 fixes on the port."*
 
 **The batch loop and the completion bar (Ved's process, 2026-12-01).** Port
-work lands in batches, and the flow is fixed:
+work runs as a continuous cycle, and the flow is fixed:
 
-- **One batch carries every known port change** at the moment it is cut -
-  never a subset, and never a second batch for something already known.
-- **A dedicated convert worker composes the batch**: it merges the fixer
-  branches, runs the port gate once, builds the release candidate with a
-  fresh compile-time nonce, and verifies it against a scratch prefix. The
-  convert worker is not the verifier.
-- **A different, independent verifier runs the full instrument set** at the
-  candidate and then at the installed artifact; that candidate-SHA verdict is
-  the gate. The verifier never fixes.
+- **Convergence runs continuously and never waits on a verification run.**
+  A standing convergence worker widens the instrument net, finds divergences
+  at the installed artifact and the trunk, and files each as a board row
+  under the port epic; fixers close those rows on their own branches. The
+  verifier gates the install, not this work.
+- **The batch is cut when convergence reports the net fully captured** and
+  every known divergence has a green fix. "Known" means the open rows under
+  the port epic plus everything the current convergence round has filed; the
+  lead declares the cut. From that moment the batch carries every known port
+  change - never a subset, and never a second batch for something already
+  known.
+- **A dedicated convert worker composes the batch** (the role Ved named): it
+  merges the fixer branches, runs the port repository's own check once on the
+  composed head, builds the release candidate with a fresh compile-time
+  nonce, and checks the candidate against a scratch prefix. The convert
+  worker is not the verifier.
+- **A different, independent verifier** - one that wrote none of the batch's
+  fixes - runs the full net at the candidate binary. That candidate-SHA
+  verdict is the install gate: a clean verdict lets the lead push the batch
+  to the port's trunk and install it; a red one blocks the install and the
+  failure becomes a row. After the install the verifier runs the same set at
+  the installed artifact; a red there reopens the batch rather than passing
+  silently.
 - **The next batch contains only the issues that verification surfaced.**
   Nothing else joins it. Then run again.
-- **Convergence never waits on a verification run.** Widening, finding and
-  fixing run continuously; the verifier gates the install, not the work. The
-  batch is composed after convergence reports the net fully captured - not
-  before, and not with convergence paused for a sweep.
-- **A standing convergence worker keeps widening the net and finding
-  divergences** between batches; its findings become rows, and their fixes
-  ride a later batch.
-- **The lead does not compose inline**: it dispatches, checks the evidence,
-  and pushes and installs on the verifier's clean candidate verdict (Ved's
-  standing authorization).
+- **The lead does not merge branches or build candidates itself**: it
+  dispatches, checks the evidence, and pushes and installs on the verifier's
+  clean verdict (Ved's standing authorization).
 
-**The completion bar.** The convergence keeps expanding until the instrument
-net has fully captured everything; its completion is coverage, not a schedule.
-Porting is done only when an independent convergence round finds ZERO issues
-and an independent verification finds ZERO issues. Until both are zero, no
-session may state that no porting work remains. Ved, 2026-12-01: *"the
+**The completion bar.** Convergence keeps expanding until every axis of the
+reference's surface has either a paired probe or a recorded reason it cannot
+have one. Porting is done only when an independent convergence round (one
+that wrote none of the fixes under test) finds ZERO issues and an independent
+verification finds ZERO issues. Until both are zero, no session may state
+that no porting work remains. Ved, 2026-12-01: *"the
 convergence should keep expanding until it has fully captured everything"*
 and *"convergence should give zero issues, verification should
 give zero issues, and that's when we can guarantee you say there is no other
