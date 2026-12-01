@@ -237,6 +237,26 @@ pub(crate) struct TaskPatch {
 }
 
 impl TaskPatch {
+    /// Whether the patch states a field to move. `version` is the write's
+    /// lock, not a move, and the defaulted link lists state nothing.
+    fn moves_nothing(&self) -> bool {
+        self.subject.is_none()
+            && self.active_form.is_none()
+            && self.detail.is_none()
+            && self.status.is_none()
+            && self.owner.is_none()
+            && self.parent.is_none()
+            && self.estimate.is_none()
+            && self.rank.is_none()
+            && self.verify.is_none()
+            && self.parked.is_none()
+            && self.links_add.is_empty()
+            && self.links_remove.is_empty()
+            && self.evidence.is_none()
+            && self.due.is_none()
+            && self.default.is_none()
+    }
+
     /// Apply the stated fields to `task`. `org` and `project` name the
     /// caller's project, which is where an owner label is resolved;
     /// `estimate` arrives pre-parsed so an unparseable one is refused
@@ -732,6 +752,26 @@ impl TasksFacade for ProdTasksFacade {
         id: &TaskId,
         patch: TaskPatch,
     ) -> Result<Task, TasksError> {
+        // **A write that names no field is refused, not landed.** `id` and
+        // `version` alone move nothing; landing them bumps the version and
+        // answers with the unchanged row, so a caller whose payload lost
+        // every field reads success and believes it wrote (measured
+        // 2026-12-01: 11 no-field writes landed in one worker's transcript,
+        // 16 no-field writes were emitted in another and 15 landed, the
+        // longest run 12). The refusal is loud, and the row stays where
+        // the caller read it. A partial payload is the documented contract
+        // and is never refused: the server cannot tell a field left
+        // unstated on purpose from one the caller meant to send.
+        if patch.moves_nothing() {
+            return Err(TasksError::Refused(
+                "a write names the field it moves: `id` and `version` alone change nothing, so \
+                 this would land as a no-op and bump the version. State at least one of \
+                 `subject`, `active_form`, `detail`, `status`, `owner`, `parent`, `rank`, \
+                 `verify`, `parked`, `links_add` (with a target), `links_remove` (by exact \
+                 target), `evidence`, `estimate`, or `due` with `default`"
+                    .to_owned(),
+            ));
+        }
         let ws = self.workspace.upgrade().ok_or(TasksError::UnknownCallerProject)?;
         let cx = caller_context(&ws, caller).ok_or(TasksError::UnknownCallerProject)?;
         // **A failed boot load is not a row to update.** The set is missing
@@ -1694,6 +1734,394 @@ mod prod_facade_tests {
         );
     }
 
+    /// **A write that names no field is refused, not landed.** `id` and
+    /// `version` alone move nothing; landing them bumps the version and
+    /// answers with the unchanged row, so a caller whose payload lost its
+    /// fields reads success and believes it wrote (measured 2026-12-01:
+    /// 11 no-field writes landed in one worker's transcript; the other
+    /// emitted 16, of which 15 landed and one was refused stale, in runs
+    /// up to 12). The refusal is loud, and the row stays exactly where the
+    /// caller read it.
+    #[test]
+    fn an_update_that_names_no_field_is_refused_and_moves_nothing() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("untouched", None, None)).expect("lead creates");
+        let refused = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch { version: Some(row.version), ..TaskPatch::default() },
+            )
+            .expect_err("a write that moves nothing is refused");
+        let TasksError::Refused(said) = &refused else {
+            panic!("the refusal is the caller-facing one: {refused:?}");
+        };
+        assert!(said.contains("names the field it moves"), "the rule is stated: {said}");
+        for field in [
+            "`subject`",
+            "`active_form`",
+            "`detail`",
+            "`status`",
+            "`owner`",
+            "`parent`",
+            "`rank`",
+            "`verify`",
+            "`parked`",
+            "`links_add` (with a target)",
+            "`links_remove` (by exact target)",
+            "`evidence`",
+            "`estimate`",
+            "`due` with `default`",
+        ] {
+            assert!(
+                said.contains(field),
+                "the refusal names {field}, so deleting the list fails here: {said}",
+            );
+        }
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(stored, row, "a refused no-op leaves the whole row as it was read");
+    }
+
+    /// **The deadline pair arrives whole.** `due` alone and `default`
+    /// alone are each refused by name, and neither touches the row.
+    /// Deleting either `moves_nothing` clause does not let the half-write
+    /// land: `moves_nothing` is an AND of `.is_none()` checks, so with
+    /// one clause gone the remaining checks stay true and the generic
+    /// no-field refusal fires first. This test still catches that,
+    /// because it asserts the deadline-pair sentence rather than just an
+    /// error; deleting the pair's own refusal would let the half-write
+    /// land and fails here too.
+    #[test]
+    fn a_deadline_states_its_due_and_its_default_together() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("timed", None, None)).expect("lead creates");
+
+        let due_only = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    due: Some("1h".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a due without its default is refused");
+        assert_eq!(
+            due_only,
+            TasksError::Refused(
+                "a deadline names its default-if-ignored: escalate, expire or reask".to_owned()
+            ),
+            "the refusal names the half the caller is missing",
+        );
+
+        let default_only = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    default: Some(DefaultIfIgnored::Reask),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a default without its due is refused");
+        assert_eq!(
+            default_only,
+            TasksError::Refused("a default-if-ignored needs the `due` it runs at".to_owned()),
+            "the refusal names the half the caller is missing",
+        );
+
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(stored, row, "neither half-write moves the row");
+    }
+
+    /// **Every movable field passes the guard and lands on the row.**
+    /// `moves_nothing` is a chain of fifteen negated clauses, and a typo
+    /// in one either refuses a field the caller stated or lets an empty
+    /// write through. The table has 14 cases for 15 fields because `due`
+    /// and `default` arrive as one deadline and each half alone is
+    /// refused by its own rule, so they share the case that must land;
+    /// their two refusals have their own test. Each case runs through the
+    /// production seam: the write must not be refused, it must bump the
+    /// version once, and the stored row must show the change the field
+    /// names.
+    #[test]
+    fn every_movable_field_is_accepted_and_applied() {
+        type Prepare = Box<dyn Fn(&Arc<dyn TasksFacade>, &SessionSlot, &Task) -> TaskPatch>;
+        type Check = Box<dyn Fn(&Task)>;
+        let cases: Vec<(&'static str, Prepare, Check)> = vec![
+            (
+                "subject",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    subject: Some("after".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.subject, "after")),
+            ),
+            (
+                "active_form",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    active_form: Some("moving the row".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.active_form.as_deref(), Some("moving the row"))),
+            ),
+            (
+                "detail",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    detail: Some("why it moves".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.detail.as_deref(), Some("why it moves"))),
+            ),
+            (
+                "status",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    status: Some(TaskStatus::InProgress),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.status, TaskStatus::InProgress)),
+            ),
+            (
+                "owner",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    owner: Some("lead".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| {
+                    assert_eq!(task.owner.as_ref().map(SessionSlot::label), Some("lead"));
+                }),
+            ),
+            (
+                "parent",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    // A parent that names no row is kept as the stated
+                    // words: a child may point at a row that is gone.
+                    parent: Some("gone-parent".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| {
+                    assert_eq!(task.parent.as_ref().map(TaskId::as_str), Some("gone-parent"));
+                }),
+            ),
+            (
+                "estimate",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    estimate: Some("2h".to_owned()),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| {
+                    assert_eq!(task.estimate.as_ref().map(|e| e.words.as_str()), Some("2h"));
+                }),
+            ),
+            (
+                "rank",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    rank: Some(3),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.rank, Some(3))),
+            ),
+            (
+                "verify",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    verify: Some(Verify::User),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| assert_eq!(task.verify, Some(Verify::User))),
+            ),
+            (
+                "parked",
+                Box::new(|facade, lead, row| {
+                    let owned = facade
+                        .update_task(
+                            lead,
+                            &row.id,
+                            TaskPatch {
+                                owner: Some("lead".to_owned()),
+                                version: Some(row.version),
+                                ..TaskPatch::default()
+                            },
+                        )
+                        .expect("the lead owns the row before parking its wait");
+                    let waited = facade
+                        .wait_task(
+                            lead,
+                            &row.id,
+                            WaitingKind::Resource,
+                            Some("a runner".to_owned()),
+                            None,
+                            None,
+                            None,
+                            owned.version,
+                        )
+                        .expect("the row waits before it is parked");
+                    TaskPatch {
+                        parked: Some(true),
+                        version: Some(waited.version),
+                        ..TaskPatch::default()
+                    }
+                }),
+                Box::new(|task| {
+                    assert_eq!(
+                        task.waiting_on.as_ref().map(|wait| wait.parked),
+                        Some(true),
+                        "the park lands on the wait it defers",
+                    );
+                }),
+            ),
+            (
+                "links_add",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    links_add: vec![TaskLinkDraft {
+                        kind: None,
+                        label: None,
+                        target: "docs/x.md".to_owned(),
+                    }],
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| {
+                    assert!(
+                        task.links.iter().any(|link| link.target == "docs/x.md"),
+                        "the stated link lands",
+                    );
+                }),
+            ),
+            (
+                "links_remove",
+                Box::new(|facade, lead, row| {
+                    let linked = facade
+                        .update_task(
+                            lead,
+                            &row.id,
+                            TaskPatch {
+                                links_add: vec![TaskLinkDraft {
+                                    kind: None,
+                                    label: None,
+                                    target: "docs/x.md".to_owned(),
+                                }],
+                                version: Some(row.version),
+                                ..TaskPatch::default()
+                            },
+                        )
+                        .expect("seed the link the remove names");
+                    TaskPatch {
+                        links_remove: vec!["docs/x.md".to_owned()],
+                        version: Some(linked.version),
+                        ..TaskPatch::default()
+                    }
+                }),
+                Box::new(|task| assert!(task.links.is_empty(), "the stated target is removed")),
+            ),
+            (
+                "evidence",
+                Box::new(|_facade, _lead, row| TaskPatch {
+                    evidence: Some(EvidenceDraft {
+                        commit: Some("df654b7a".to_owned()),
+                        repo: None,
+                        path: None,
+                        lead_verified: None,
+                        excerpt: Some("the gate's sample".to_owned()),
+                    }),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                }),
+                Box::new(|task| {
+                    let evidence = task.evidence.as_ref().expect("the claim rides the row");
+                    assert_eq!(evidence.commit.as_deref(), Some("df654b7a"));
+                    assert_eq!(evidence.excerpt.as_deref(), Some("the gate's sample"));
+                }),
+            ),
+            (
+                "due/default",
+                Box::new(|facade, lead, row| {
+                    let owned = facade
+                        .update_task(
+                            lead,
+                            &row.id,
+                            TaskPatch {
+                                owner: Some("lead".to_owned()),
+                                version: Some(row.version),
+                                ..TaskPatch::default()
+                            },
+                        )
+                        .expect("the lead owns the row before it waits");
+                    let waited = facade
+                        .wait_task(
+                            lead,
+                            &row.id,
+                            WaitingKind::Resource,
+                            Some("a runner".to_owned()),
+                            None,
+                            None,
+                            None,
+                            owned.version,
+                        )
+                        .expect("the row waits before it takes a deadline");
+                    TaskPatch {
+                        due: Some("1h".to_owned()),
+                        default: Some(DefaultIfIgnored::Reask),
+                        version: Some(waited.version),
+                        ..TaskPatch::default()
+                    }
+                }),
+                Box::new(|task| {
+                    let due = task.waiting_on.as_ref().and_then(|wait| wait.due.as_ref());
+                    assert_eq!(
+                        due.map(|deadline| deadline.default),
+                        Some(DefaultIfIgnored::Reask),
+                        "the deadline and its named default land on the wait",
+                    );
+                    let at = due.map(|deadline| deadline.at).expect("the deadline is stamped");
+                    let now = SystemTime::now();
+                    let low = now + std::time::Duration::from_secs(3300);
+                    let high = now + std::time::Duration::from_secs(3900);
+                    assert!(
+                        at >= low && at <= high,
+                        "the stated hour is the deadline's own time: {at:?}",
+                    );
+                }),
+            ),
+        ];
+
+        for (field, prepare, check) in cases {
+            let (ws, facade, lead, _worker) = fixture();
+            let row = facade.create_task(&lead, draft("before", None, None)).expect("lead creates");
+            let patch = prepare(&facade, &lead, &row);
+            let expected_version = patch.version.expect("every case names the version it read");
+            let updated = facade.update_task(&lead, &row.id, patch).unwrap_or_else(|err| {
+                panic!("{field}: the guard must accept a stated `{field}`: {err:?}")
+            });
+            assert_eq!(updated.version, expected_version + 1, "{field}: the write landed");
+            let stored = ws
+                .tasks_for_project("myproj")
+                .into_iter()
+                .find(|task| task.id == row.id)
+                .expect("the row is stored");
+            assert_eq!(stored, updated, "{field}: the store holds what the write returned");
+            check(&stored);
+        }
+    }
+
     /// The descriptions say the user gate and the decision wait are the
     /// lead's; both doors enforce it rather than only saying so.
     #[test]
@@ -2610,7 +3038,11 @@ mod prod_facade_tests {
 
         for stated in ["other", "nope"] {
             assert_eq!(
-                facade.update_task(&lead, &TaskId::from(stated), TaskPatch::default()),
+                facade.update_task(
+                    &lead,
+                    &TaskId::from(stated),
+                    TaskPatch { status: Some(TaskStatus::Pending), ..TaskPatch::default() },
+                ),
                 Err(TasksError::NoSuchTask { id: stated.to_owned() }),
                 "{stated} names no row in this project",
             );
