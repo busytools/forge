@@ -2360,6 +2360,26 @@ pub enum SessionUpdate {
         waiting: usize,
         message: String,
     },
+    /// The review store moved for `(project, branch)`: a thread was written,
+    /// deleted or re-stated, or a review was sealed.
+    ///
+    /// **The only announcement a client's own review write has.** The MCP
+    /// reply/resolve path batches its tally into a
+    /// [`Self::ReviewActivityNotice`] at the caller's turn end, but the
+    /// review page's writes go through the `Command` bus, answer their own
+    /// client, and reach no one else - so a second client holding the same
+    /// seat would draw the rows it read before. This frame is what the
+    /// transport patches that seat from; it carries no row of its own.
+    ///
+    /// **No key, because the branch names the seat, not the writer.** A real
+    /// branch belongs to every seat on it (the page draws its own branch's
+    /// rows), and a tree scope (`tree:<org>/<project>/<label>`) names its
+    /// seat outright. The transport resolves the scope against the seats it
+    /// watches and patches the ones that can have moved.
+    ReviewsChanged {
+        project: String,
+        branch: String,
+    },
     /// Dictation models are loaded and the composer may offer to
     /// dictate. App-global (no key): the engine is process-wide and
     /// every session's composer shares the availability; the event's
@@ -2669,6 +2689,7 @@ impl SessionUpdate {
             | Self::PluginsRollbackSucceeded { .. }
             | Self::PluginsRollbackFailed { .. }
             | Self::WorkerStatusChanged { .. }
+            | Self::ReviewsChanged { .. }
             | Self::DictateAvailability { .. }
             | Self::FatalError { .. }
             | Self::DictateModelsChanged { .. }
@@ -3062,6 +3083,11 @@ impl std::fmt::Debug for SessionUpdate {
             Self::VaultLockChanged { locked } => {
                 f.debug_struct("VaultLockChanged").field("locked", locked).finish()
             }
+            Self::ReviewsChanged { project, branch } => f
+                .debug_struct("ReviewsChanged")
+                .field("project", project)
+                .field("branch", branch)
+                .finish(),
             Self::CatalogLoaded => f.write_str("CatalogLoaded"),
             Self::CliVersionChanged => f.write_str("CliVersionChanged"),
             Self::AccountsChanged { accounts } => f

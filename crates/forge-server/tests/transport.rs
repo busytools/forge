@@ -334,6 +334,35 @@ async fn next_server_within(socket: &mut Client, ms: u64) -> Option<ServerMessag
     }
 }
 
+/// The next patch for `seat` whose body names `field`, or `None` inside `ms`.
+///
+/// **A patch is what a seat's own frames cannot carry**, so a test that
+/// asserts one is asserting the delta path itself: the alternative - another
+/// whole snapshot - is exactly what these tests must never see.
+async fn seat_patch_carrying(
+    socket: &mut Client,
+    seat: &SessionSlot,
+    field: &str,
+    ms: u64,
+) -> Option<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let msg = tokio::time::timeout(left, socket.next()).await.ok()?.expect("a message");
+        let Message::Text(text) = msg.expect("no error") else { continue };
+        let frame: ServerMessage = serde_json::from_str(&text).expect("decode");
+        if let ServerMessage::Patch { subject: Subject::Session(got), data, .. } = &frame
+            && got == seat
+            && data.get(field).is_some()
+        {
+            return Some(data.clone());
+        }
+    }
+}
+
 /// The server's next message as raw text, or `None` inside `ms`.
 ///
 /// For the messages the typed reader refuses: a `no_audio` outcome carries a
@@ -8711,6 +8740,1046 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     assert!(
         threads.iter().any(|held| held["id"] == "t-first"),
         "the first read's answer lost the review the notice announced: {record}",
+    );
+}
+
+/// **A branch move reaches a subscribed seat as a patch, and only as a
+/// patch.** `WorkChanged` carries the count, the chain and the base state;
+/// what it cannot carry is the diff those are read against. A page left open
+/// across a commit, a checkout or a landed base fetch must see the `diff`
+/// slice move without a whole read - otherwise it draws a fresh chain beside
+/// the files of an older base, labelled current.
+#[tokio::test]
+async fn a_branch_move_patches_the_diff_without_a_whole_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let upstream = tempfile::tempdir().expect("upstream");
+    let fleet = Fleet::in_dir_with_server_and_env(root.path(), &[("TestOrg", &["proj"])], "", &[])
+        .expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    a_repo_with_a_stale_base(&repo, upstream.path());
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert!(
+        matches!(plain["diff"]["branch_ahead"], serde_json::Value::Object(_)),
+        "precondition: the record draws a branch layer to go stale: {plain}",
+    );
+
+    // The branch the seat measures moves under it, and the watch stores and
+    // announces the row that move produced.
+    let mut moved =
+        fleet.workspace().work_snapshot(&lead_seat()).expect("the seat's scan is stored");
+    moved.diff.branch = forge_primitives::git::GitBranch::Named("feature-2".to_owned());
+    moved.diff.branch_ahead = forge_primitives::git_diff::LayerState::Clean;
+    moved.read_at = std::time::Instant::now();
+    fleet.workspace().store_work_snapshot(&lead_seat(), moved);
+
+    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "diff", 5_000)
+        .await
+        .expect("the seat's diff never crossed as a patch");
+    assert_ne!(
+        patch["diff"]["branch_ahead"], plain["diff"]["branch_ahead"],
+        "the branch layer moved and the patch did not carry it: {patch}",
+    );
+
+    // A patch, not a second read dressed as one.
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the branch move bought a whole read: {frame:?}",
+        );
+    }
+}
+
+/// **Another session's connect patches the `/resume` list.** A lead's list is
+/// the project's session catalogue, and a session connecting in the same tree
+/// adds its row there - so a page left open across a park must hear the list
+/// move without a whole read, or the picker offers what it drew hours ago.
+#[tokio::test]
+async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tree = dir.path().join("tree");
+    // Two projects declared on ONE directory: the second seat stands in for
+    // another client's session in the same tree, which is what the resume
+    // catalogue groups by.
+    let config = format!(
+        "[[orgs]]\nname = \"TestOrg\"\naccounts = [\"Acct\"]\n\n\
+         [[orgs.projects]]\nname = \"proj\"\npath = \"{tree}\"\n\n\
+         [[orgs]]\nname = \"OtherOrg\"\naccounts = [\"Acct\"]\n\n\
+         [[orgs.projects]]\nname = \"other\"\npath = \"{tree}\"\n\n\
+         [[accounts]]\ndisplay_name = \"Acct\"\ntoken = \"t\"\n\
+         models = [\"claude-sonnet-5\"]\nprovider = \"anthropic\"\n",
+        tree = tree.display(),
+    );
+    std::fs::create_dir_all(dir.path().join("forge")).expect("the config dir");
+    std::fs::write(dir.path().join("forge/forge.toml"), config).expect("the config");
+    let workspace = Arc::new(
+        forge_workspace::Workspace::new_for_test(dir.path().to_owned()).expect("workspace"),
+    );
+    // The settings frame the socket pushes on attach carries a build, and the
+    // fixture names a stand-in so every connection is handed one.
+    workspace.set_settings_version("test-build");
+    workspace.seed_test_user_preferences(serde_json::json!({}));
+    workspace.register_domain_session(lead_seat(), None);
+    let other = SessionSlot::lead("OtherOrg", "other");
+    workspace.register_domain_session(other.clone(), None);
+    let state = Arc::new(TransportState::for_workspace(&workspace));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let updates = state.surface.subscribe_mirror();
+    let served = Arc::clone(&state);
+    tokio::spawn(async move {
+        let _ = serve(served, listener, updates).await;
+    });
+    let url = format!("ws://{addr}/socket");
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert_eq!(
+        plain["resume_sessions"].as_array().map(Vec::len),
+        Some(0),
+        "precondition: nothing is resumable yet: {plain}",
+    );
+
+    // A session the other client ran left its transcript where claude puts
+    // it, and that session connects in the same tree.
+    let cwd = workspace.cwd_for_session(&lead_seat()).expect("the project's directory");
+    let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+    let transcripts = dir.path().join("projects").join(key);
+    std::fs::create_dir_all(&transcripts).expect("the transcript directory");
+    std::fs::write(
+        transcripts.join("other-session.jsonl"),
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"cwd\":\"{cwd}\",\"message\":{{\"content\":\"the other client's prompt\"}}}}\n"
+        ),
+    )
+    .expect("the transcript");
+    workspace.emit_for_test(SessionUpdate::Connected {
+        key: other,
+        session_id: SessionId::from("other-session"),
+        cwd: cwd.clone(),
+        current_model: a_current_model(),
+        available_models: Vec::new(),
+        mode: None,
+        history: Vec::new(),
+        dropped: 0,
+        compaction_count: 0,
+    });
+
+    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "resume_sessions", 5_000)
+        .await
+        .expect("the resume list never crossed as a patch");
+    let rows = patch["resume_sessions"].as_array().expect("the list is an array");
+    assert!(
+        rows.iter().any(|row| row["session_id"] == "other-session"),
+        "the patch did not carry the session the other client left: {patch}",
+    );
+
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the connect bought a whole read: {frame:?}",
+        );
+    }
+}
+
+/// **A review on a seat's tree patches `tree_reviews`.** The tree half is
+/// placed against the seat's working files and no frame carries it; the
+/// notice a review turn lands is its only announcement, and it must reach the
+/// seat as a patch rather than a whole read.
+#[tokio::test]
+async fn a_review_on_a_seats_tree_patches_tree_reviews_without_a_whole_read() {
+    let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    let scope = forge_primitives::review::tree_scope_ref(&lead_seat());
+    assert_eq!(
+        plain["tree_reviews"]["threads"]["value"].as_array().map(Vec::len),
+        Some(0),
+        "precondition: the seat's tree holds no reviews yet: {plain}",
+    );
+
+    // **The write is the only announcement.** A second client's files page
+    // writes under the seat's tree scope, and that scope is what names this
+    // seat: no notice is emitted here, so a broken tree arm fails the test.
+    let mut thread = a_review_thread("t-tree", forge_primitives::ReviewStatus::Open);
+    thread.anchor.base_ref = scope.clone();
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::UpsertReviewThread {
+            project: "proj".to_owned(),
+            branch: scope,
+            thread,
+            origin: Some(lead_seat()),
+            sent_words: None,
+            respond: None,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "tree_reviews", 5_000)
+        .await
+        .expect("the tree reviews never crossed as a patch");
+    let threads =
+        patch["tree_reviews"]["threads"]["value"].as_array().expect("the tree threads read");
+    assert!(
+        threads.iter().any(|held| held["id"] == "t-tree"),
+        "the patch did not carry the tree's review: {patch}",
+    );
+
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the tree review bought a whole read: {frame:?}",
+        );
+    }
+}
+
+/// **Another seat's tree scope is not this seat's news.** A tree scope names
+/// exactly one seat, so a write under it must patch that seat and no other -
+/// otherwise every files page in the project would be patched by every
+/// comment.
+#[tokio::test]
+async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
+    let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    fleet.add_worker("TestOrg", "proj", "w").expect("the worker is seeded");
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let _ = snapshot_answering(&mut conn).await;
+
+    let other_scope =
+        forge_primitives::review::tree_scope_ref(&SessionSlot::worker("TestOrg", "proj", "w"));
+    let mut thread = a_review_thread("t-other", forge_primitives::ReviewStatus::Open);
+    thread.anchor.base_ref = other_scope.clone();
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::UpsertReviewThread {
+            project: "proj".to_owned(),
+            branch: other_scope.clone(),
+            thread,
+            origin: Some(lead_seat()),
+            sent_words: None,
+            respond: None,
+        },
+    )
+    .await;
+    // The write landed where it was aimed: the negative below is about the
+    // OTHER seat hearing nothing, not about a write that never happened.
+    let landed =
+        fleet.workspace().load_review_threads("proj", &other_scope).expect("the store reads");
+    assert!(
+        landed.iter().any(|held| held.id == "t-other"),
+        "the other seat's write did not land: {landed:?}",
+    );
+
+    // Past the coalescing window: the watcher's seat is not the scope's, so
+    // no patch is owed.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    while let Some(frame) = next_server_within(&mut conn, 100).await {
+        assert!(
+            !matches!(
+                frame,
+                ServerMessage::Patch { subject: Subject::Session(_), .. }
+                    | ServerMessage::Snapshot { subject: Subject::Session(_), .. }
+            ),
+            "another seat's tree write patched this seat: {frame:?}",
+        );
+    }
+}
+
+/// **A review page's checked base survives a seat patch.** The patch's own
+/// re-read checks no base, so it must not restate the checked one as
+/// unverified - the page would draw "could not be checked" for a base its own
+/// read had just checked, and keep drawing it until the measured base moved.
+#[tokio::test]
+async fn a_review_pages_checked_base_survives_a_seat_patch() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    a_local_repo(&repo);
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: true,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert_eq!(
+        plain["diff"]["base"], "local",
+        "precondition: the review read checked a local base: {plain}",
+    );
+
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::UpsertReviewThread {
+            project: "proj".to_owned(),
+            branch: "feature".to_owned(),
+            thread: a_review_thread("t-base", forge_primitives::ReviewStatus::Open),
+            origin: Some(lead_seat()),
+            sent_words: None,
+            respond: None,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("the review write never crossed as a patch");
+    let record = drain_seat_patches(&mut conn, &lead_seat(), merged(plain, &patch), 400).await;
+    assert_eq!(
+        record["diff"]["base"], "local",
+        "the patch restated a base it never checked: {record}",
+    );
+}
+
+/// **A checked base survives a branch move too.** The chain moving re-reads
+/// the seat for its new diff; the base beside it is still the one the page's
+/// read checked, not the unverified state of a read that did not look.
+#[tokio::test]
+async fn a_review_pages_checked_base_survives_a_branch_move() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    a_local_repo(&repo);
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: true,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert_eq!(
+        plain["diff"]["base"], "local",
+        "precondition: the review read checked a local base: {plain}",
+    );
+
+    // **Two moves, drained one after the other.** The second patch is diffed
+    // against the base the first one stored, so a heal that fixed only the
+    // outgoing patch and kept the raw one would turn the base unverified on
+    // the second. Each patch's re-read serves the scan the seat holds - the
+    // review read stores one, and the watch's own pass may replace it - while
+    // the content read runs git at the branch tip, so the chain that crosses
+    // is the repository's.
+    let mut record = plain;
+    for (name, ahead) in [("W more", 2u32), ("V more", 3)] {
+        std::fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
+        git_at(&repo, &["add", "-A"]);
+        git_at(&repo, &["commit", "-qm", name]);
+        fleet.emit(SessionUpdate::WorkChanged {
+            key: lead_seat(),
+            work: forge_workspace::work::WorkState {
+                branch: Some("feature".to_owned()),
+                changed: Some(0),
+                ..Default::default()
+            },
+            git: forge_primitives::git_diff::GitWorkView {
+                default_branch: Some("main".to_owned()),
+                worktree: None,
+                ahead: Some(forge_primitives::git_diff::GitBranchAhead {
+                    commit_count: ahead,
+                    stats: forge_primitives::git_diff::GitDiffStats::default(),
+                    commits: Vec::new(),
+                }),
+                base: Some(forge_primitives::git_diff::BaseState::Local),
+                base_error: None,
+            },
+            pr: None,
+            closes: Vec::new(),
+        });
+
+        let patch = seat_patch_carrying(&mut conn, &lead_seat(), "diff", 5_000)
+            .await
+            .unwrap_or_else(|| panic!("the move to {name} never crossed as a patch"));
+        assert_ne!(
+            patch["diff"]["branch_ahead"], record["diff"]["branch_ahead"],
+            "the patch carried the chain the record already held: {patch}",
+        );
+        record = drain_seat_patches(&mut conn, &lead_seat(), merged(record, &patch), 400).await;
+        assert_eq!(
+            record["diff"]["base"], "local",
+            "the move to {name} reset a base the page had checked: {record}",
+        );
+    }
+}
+
+/// **A worktree-only move patches the tree half.** The files page's threads
+/// are placed against the seat's working files on every read, so a file
+/// moving above an anchor moves the placement - and no frame carries it.
+#[tokio::test]
+async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
+    let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let cwd = std::path::PathBuf::from(
+        fleet.workspace().cwd_for_session(&lead_seat()).expect("the project's directory"),
+    );
+    std::fs::create_dir_all(cwd.join("src")).expect("the tree");
+    std::fs::write(cwd.join("src/lib.rs"), "one\ntwo\nthree\n").expect("the file");
+    let scope = forge_primitives::review::tree_scope_ref(&lead_seat());
+    let mut thread = a_review_thread("t-move", forge_primitives::ReviewStatus::Open);
+    thread.anchor.path = "src/lib.rs".to_owned();
+    thread.anchor.line = 2;
+    thread.anchor.content_hash = forge_workspace::env::git_diff::resolver::anchor_hash("two");
+    thread.anchor.context = vec!["one".to_owned(), "two".to_owned(), "three".to_owned()];
+    thread.anchor.base_ref = scope.clone();
+    // Seeded before any subscriber: nothing announces it, the seed read draws
+    // it.
+    assert!(
+        fleet.workspace().upsert_review_thread("proj", &scope, thread),
+        "the tree thread is seeded",
+    );
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert_eq!(
+        plain["tree_reviews"]["threads"]["value"][0]["resolution"]["line"], 2,
+        "precondition: the thread sits where it was written: {plain}",
+    );
+
+    // A line above the anchor: the same tree, a different placement.
+    std::fs::write(cwd.join("src/lib.rs"), "zero\none\ntwo\nthree\n").expect("the file");
+    fleet.emit(SessionUpdate::WorkChanged {
+        key: lead_seat(),
+        work: forge_workspace::work::WorkState {
+            branch: None,
+            changed: Some(1),
+            ..Default::default()
+        },
+        git: forge_primitives::git_diff::GitWorkView {
+            worktree: Some(forge_primitives::git_diff::GitDiffStats {
+                files: Vec::new(),
+                total_files: 1,
+                total_added: 1,
+                total_removed: 0,
+            }),
+            ..Default::default()
+        },
+        pr: None,
+        closes: Vec::new(),
+    });
+
+    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "tree_reviews", 5_000)
+        .await
+        .expect("the worktree move never crossed as a patch");
+    let moved = &patch["tree_reviews"]["threads"]["value"][0]["resolution"];
+    assert_eq!(
+        moved["line"], 3,
+        "the patch carried the placement the record already held: {patch}",
+    );
+    assert_eq!(moved["moved_from"], 2, "and names the line it moved from: {patch}");
+
+    // A patch, not a second read dressed as one.
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the worktree move bought a whole read: {frame:?}",
+        );
+    }
+}
+
+/// **A session's own review reply patches the held seat.** The MCP write
+/// paths announce `reviews_changed` at the write, not only through the
+/// turn-end notice - so a different client on the same scope hears it even
+/// when the notice never fires.
+#[tokio::test]
+async fn a_sessions_review_reply_patches_the_held_seat() {
+    let (url, fleet) = a_server_on_the_feature_branch().await;
+    assert!(
+        fleet.workspace().upsert_review_thread(
+            "proj",
+            "feature",
+            a_review_thread("t-reply", forge_primitives::ReviewStatus::Open),
+        ),
+        "the thread the reply answers is seeded",
+    );
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["reviews"]["threads"]["value"][0]["comments"].as_array().map(Vec::len),
+        Some(1),
+        "precondition: the thread holds its written comment: {plain}",
+    );
+
+    // The agent's answer, as `review__reply` writes it: no turn-end notice
+    // is involved.
+    let caller = SessionSlot::worker("TestOrg", "proj", "w");
+    fleet
+        .workspace()
+        .review_reply(&caller, "proj", "feature", "t-reply", "w", "done", "2026-12-01T00:00:00Z")
+        .expect("the reply lands");
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("the reply never crossed as a patch");
+    let comments = patch["reviews"]["threads"]["value"][0]["comments"]
+        .as_array()
+        .expect("the thread's comments");
+    assert!(
+        comments.iter().any(|comment| comment["text"] == "done"),
+        "the patch did not carry the reply: {patch}",
+    );
+}
+
+/// **A session's own resolve patches the held seat too.** The second MCP
+/// write path announces at the write, not through the turn-end notice.
+#[tokio::test]
+async fn a_sessions_review_resolve_patches_the_held_seat() {
+    let (url, fleet) = a_server_on_the_feature_branch().await;
+    assert!(
+        fleet.workspace().upsert_review_thread(
+            "proj",
+            "feature",
+            a_review_thread("t-resolve", forge_primitives::ReviewStatus::Open),
+        ),
+        "the thread the resolve names is seeded",
+    );
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["reviews"]["threads"]["value"][0]["status"], "Open",
+        "precondition: the thread is open: {plain}",
+    );
+
+    let caller = SessionSlot::worker("TestOrg", "proj", "w");
+    fleet
+        .workspace()
+        .review_resolve(&caller, "proj", "feature", "t-resolve")
+        .expect("the resolve lands");
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("the resolve never crossed as a patch");
+    assert_eq!(
+        patch["reviews"]["threads"]["value"][0]["status"], "Resolved",
+        "the patch did not carry the resolution: {patch}",
+    );
+}
+
+/// **A home subscriber hears no review write.** The frame names no seat and
+/// no home field carries a review row; only the seat record does.
+#[tokio::test]
+async fn a_home_subscriber_hears_no_review_write() {
+    use forge_primitives::review::tree_scope_ref;
+
+    let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut home = connect(&url).await;
+    send(
+        &mut home,
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+    )
+    .await;
+    let (subject, ..) = snapshot_answering(&mut home).await;
+    assert_eq!(subject, Subject::Home, "precondition: the connection holds the home");
+
+    let scope = tree_scope_ref(&lead_seat());
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::UpsertReviewThread {
+            project: "proj".to_owned(),
+            branch: scope.clone(),
+            thread: a_review_thread("t-home", forge_primitives::ReviewStatus::Open),
+            origin: Some(lead_seat()),
+            sent_words: None,
+            respond: None,
+        },
+    )
+    .await;
+    // The write landed: the negative below is about the home's silence, not
+    // about a write that never happened.
+    let landed = fleet.workspace().load_review_threads("proj", &scope).expect("the store reads");
+    assert!(
+        landed.iter().any(|held| held.id == "t-home"),
+        "the review write did not land: {landed:?}",
+    );
+
+    // Past the coalescing window: the write reached no home subscriber, and
+    // the home was not re-read.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    while let Some(frame) = next_server_within(&mut home, 100).await {
+        assert!(
+            !matches!(
+                frame,
+                ServerMessage::Patch { subject: Subject::Home, .. }
+                    | ServerMessage::Snapshot { subject: Subject::Home, .. }
+            ),
+            "a review write reached the home: {frame:?}",
+        );
+        if let ServerMessage::Update { update, .. } = &frame {
+            assert!(
+                !matches!(&**update, SessionUpdate::ReviewsChanged { .. }),
+                "the review write crossed to a home subscriber: {frame:?}",
+            );
+        }
+    }
+}
+
+/// One `git` command in `dir`, asserting it succeeded.
+fn git_at(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} at {}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+/// A repository whose base is local: `main` exists and no remote does, so a
+/// review read probes it and answers `local`, while an ordinary read answers
+/// `unverified` - the pair a patch must never overwrite.
+fn a_local_repo(dir: &std::path::Path) {
+    git_at(dir, &["init", "-q", "-b", "main"]);
+    git_at(dir, &["config", "user.email", "test@example.test"]);
+    git_at(dir, &["config", "user.name", "test"]);
+    git_at(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("base.txt"), "base\n").expect("write");
+    git_at(dir, &["add", "-A"]);
+    git_at(dir, &["commit", "-qm", "X base"]);
+    git_at(dir, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(dir.join("feat.txt"), "feat\n").expect("write");
+    git_at(dir, &["add", "-A"]);
+    git_at(dir, &["commit", "-qm", "Z feat"]);
+}
+
+/// `record` with `patch`'s fields applied, as a client's fold does.
+fn merged(mut record: serde_json::Value, patch: &serde_json::Value) -> serde_json::Value {
+    let (Some(held), Some(parts)) = (record.as_object_mut(), patch.as_object()) else {
+        return record;
+    };
+    for (key, value) in parts {
+        held.insert(key.clone(), value.clone());
+    }
+    record
+}
+
+/// Apply every seat patch that arrives inside `ms` to `record`.
+async fn drain_seat_patches(
+    socket: &mut Client,
+    seat: &SessionSlot,
+    mut record: serde_json::Value,
+    ms: u64,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return record;
+        }
+        let Ok(left_ms) = u64::try_from(left.as_millis()) else { return record };
+        let Some(frame) = next_server_within(socket, left_ms).await else { return record };
+        if let ServerMessage::Patch { subject: Subject::Session(got), data, .. } = frame
+            && got == *seat
+        {
+            record = merged(record, &data);
+        }
+    }
+}
+
+/// A server whose seat reads a branch named `feature`, so a review written
+/// under it is the seat's own scope.
+///
+/// One stored scan is the whole of it: the record names the branch the review
+/// rows live under, and the seat's watch serves the store rather than scanning
+/// a tree.
+async fn a_server_on_the_feature_branch() -> (String, Fleet) {
+    let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let cwd = fleet.workspace().cwd_for_session(&lead_seat()).expect("the project's directory");
+    fleet.workspace().store_work_snapshot(&lead_seat(), a_feature_scan(&cwd));
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+    (url, fleet)
+}
+
+fn a_feature_scan(cwd: &str) -> forge_workspace::work::WorkSnapshot {
+    forge_workspace::work::WorkSnapshot {
+        diff: forge_primitives::git_diff::GitDiffSnapshot {
+            branch: forge_primitives::git::GitBranch::Named("feature".to_owned()),
+            pushed_sha: None,
+            // **A lookup that never ran is a lookup that is due**, and the
+            // watch would re-scan the missing tree and drop the branch this
+            // fixture is about. Stamped fresh, the stored scan is what the
+            // seat reads.
+            pr_fetched_at: Some(std::time::SystemTime::now()),
+            default_branch: None,
+            repo_gate: forge_primitives::git_diff::RepoGate::InRepo,
+            worktree: forge_primitives::git_diff::LayerState::Clean,
+            branch_ahead: forge_primitives::git_diff::LayerState::Clean,
+            pr: None,
+            closes: Vec::new(),
+        },
+        cwd: std::path::PathBuf::from(cwd),
+        read_at: Instant::now(),
+        base: None,
+        base_at: None,
+        base_error: None,
+    }
+}
+
+fn a_review_thread(
+    id: &str,
+    status: forge_primitives::ReviewStatus,
+) -> forge_primitives::review::ReviewThread {
+    use forge_primitives::review::{ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide};
+
+    forge_primitives::review::ReviewThread {
+        id: id.to_owned(),
+        anchor: ReviewAnchor {
+            path: "src/lib.rs".to_owned(),
+            side: ReviewSide::New,
+            line: 1,
+            content_hash: 1,
+            context: vec!["fn main() {}".to_owned()],
+            base_ref: "feature".to_owned(),
+        },
+        comments: vec![ReviewComment {
+            author: ReviewAuthor::User,
+            text: "this line".to_owned(),
+            at: "2026-12-01T00:00:00Z".to_owned(),
+            review_id: None,
+        }],
+        status,
+        created_at: "2026-12-01T00:00:00Z".to_owned(),
+        updated_at: "2026-12-01T00:00:00Z".to_owned(),
+        commit: None,
+    }
+}
+
+/// A client holding the seat, its first read taken.
+async fn a_seat_watcher(url: &str) -> Client {
+    let mut watcher = connect(url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["work"]["branch"], "feature",
+        "precondition: the seat reads the branch the review rows are keyed by: {plain}",
+    );
+    assert_eq!(
+        plain["reviews"]["threads"]["value"].as_array().map(Vec::len),
+        Some(0),
+        "precondition: the seat holds no review rows yet: {plain}",
+    );
+    watcher
+}
+
+/// Dispatch `command` from a second client and wait for its answer, as its
+/// review page does.
+///
+/// **The writer is returned, not dropped**: a socket closed on the frame's
+/// heels can take the frame with it, and a test that then waits for a patch
+/// would be waiting on a write that never happened.
+async fn written_by_a_second_client(url: &str, command: Command) -> Client {
+    let mut writer = connect(url).await;
+    send(&mut writer, ClientMessage::Command { command: Box::new(command), reply_to: Some(1) })
+        .await;
+    loop {
+        match next_server_within(&mut writer, 5_000).await {
+            Some(ServerMessage::Reply { reply_to: 1, .. }) => break,
+            Some(_) => {}
+            None => panic!("the write never answered its own reply"),
+        }
+    }
+    writer
+}
+
+/// Dispatch a command whose outcome rides the subscription rather than a
+/// reply, from a second client.
+async fn dispatched_by_a_second_client(url: &str, command: Command) -> Client {
+    let mut writer = connect(url).await;
+    send(&mut writer, ClientMessage::Command { command: Box::new(command), reply_to: None }).await;
+    writer
+}
+
+/// **A thread written by one client patches the seat another client holds.**
+/// The write answers its writer and nothing else; without the announcement a
+/// second page would draw the rows it read before, for as long as it stayed
+/// open.
+#[tokio::test]
+async fn a_second_clients_thread_write_patches_the_held_seat() {
+    let (url, _fleet) = a_server_on_the_feature_branch().await;
+    let mut watcher = a_seat_watcher(&url).await;
+
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::UpsertReviewThread {
+            project: "proj".to_owned(),
+            branch: "feature".to_owned(),
+            thread: a_review_thread("t-write", forge_primitives::ReviewStatus::Open),
+            origin: Some(lead_seat()),
+            sent_words: None,
+            respond: None,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("a second client's thread write never crossed as a patch");
+    let rows = patch["reviews"]["threads"]["value"].as_array().expect("the threads read");
+    assert!(
+        rows.iter().any(|row| row["id"] == "t-write"),
+        "the patch did not carry the thread the other client wrote: {patch}",
+    );
+    while let Some(frame) = next_server_within(&mut watcher, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the write bought a whole read: {frame:?}",
+        );
+    }
+}
+
+/// **A thread deleted by one client patches the seat another client holds.**
+#[tokio::test]
+async fn a_second_clients_thread_delete_patches_the_held_seat() {
+    let (url, fleet) = a_server_on_the_feature_branch().await;
+    assert!(
+        fleet.workspace().upsert_review_thread(
+            "proj",
+            "feature",
+            a_review_thread("t-gone", forge_primitives::ReviewStatus::Open),
+        ),
+        "the thread the delete names is seeded",
+    );
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["reviews"]["threads"]["value"].as_array().map(Vec::len),
+        Some(1),
+        "precondition: the seat holds the seeded thread: {plain}",
+    );
+
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::DeleteReviewThread {
+            project: "proj".to_owned(),
+            branch: "feature".to_owned(),
+            thread_id: "t-gone".to_owned(),
+            respond: None,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("a second client's thread delete never crossed as a patch");
+    let rows = patch["reviews"]["threads"]["value"].as_array().expect("the threads read");
+    assert!(
+        rows.iter().all(|row| row["id"] != "t-gone"),
+        "the patch still carries the thread the other client deleted: {patch}",
+    );
+}
+
+/// **A status re-stated by one client patches the seat another client holds.**
+#[tokio::test]
+async fn a_second_clients_status_write_patches_the_held_seat() {
+    let (url, fleet) = a_server_on_the_feature_branch().await;
+    assert!(
+        fleet.workspace().upsert_review_thread(
+            "proj",
+            "feature",
+            a_review_thread("t-state", forge_primitives::ReviewStatus::Open),
+        ),
+        "the thread the status names is seeded",
+    );
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["reviews"]["threads"]["value"][0]["status"], "Open",
+        "precondition: the thread is open: {plain}",
+    );
+
+    let _writer = dispatched_by_a_second_client(
+        &url,
+        Command::SetReviewThreadStatus {
+            project: "proj".to_owned(),
+            branch: "feature".to_owned(),
+            thread_id: "t-state".to_owned(),
+            status: forge_primitives::ReviewStatus::Resolved,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("a second client's status write never crossed as a patch");
+    assert_eq!(
+        patch["reviews"]["threads"]["value"][0]["status"], "Resolved",
+        "the patch did not carry the status the other client set: {patch}",
+    );
+}
+
+/// **A review sealed by one client patches the seat another client holds.**
+#[tokio::test]
+async fn a_second_clients_seal_patches_the_held_seat() {
+    let (url, fleet) = a_server_on_the_feature_branch().await;
+    assert!(
+        fleet.workspace().upsert_review_thread(
+            "proj",
+            "feature",
+            a_review_thread("t-seal", forge_primitives::ReviewStatus::Open),
+        ),
+        "the thread the seal files is seeded",
+    );
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut watcher).await;
+    assert_eq!(
+        plain["reviews"]["reviews"]["value"].as_array().map(Vec::len),
+        Some(0),
+        "precondition: the seat holds no sealed review: {plain}",
+    );
+
+    let _writer = written_by_a_second_client(
+        &url,
+        Command::SubmitReview {
+            project: "proj".to_owned(),
+            branch: "feature".to_owned(),
+            summary: Some("round one".to_owned()),
+            thread_ids: vec!["t-seal".to_owned()],
+            origin: lead_seat(),
+            respond: None,
+        },
+    )
+    .await;
+
+    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+        .await
+        .expect("a second client's seal never crossed as a patch");
+    let sealed = patch["reviews"]["reviews"]["value"].as_array().expect("the reviews read");
+    assert!(
+        sealed.iter().any(|row| row["summary"] == "round one"),
+        "the patch did not carry the review the other client sealed: {patch}",
     );
 }
 

@@ -814,6 +814,7 @@ describe('a landing', () => {
         },
       },
     ]);
+    expect(seat.rereads, 'the write announces itself, so no read is asked').toEqual([]);
   });
 
   it('offers respond on a parked thread a round holds', async () => {

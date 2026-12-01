@@ -372,12 +372,16 @@ pub mod wire;
 /// without material keeps it for its next release. A v39 client would never
 /// rewrite a rotated sealed blob, so it would fall back to the password on
 /// its next start; the two halves move together.
-/// `baselines/socket/40/` is the record a v40 server emitted.
+/// **v41 adds `reviews_changed`.** A review store write - a thread written,
+/// deleted or re-stated, or a review sealed - now announces `(project,
+/// branch)`, and a connection holding the scope's seat re-reads it. No
+/// client's review page needs a whole read to see a second client's write.
+/// `baselines/socket/41/` is the record a v41 server emitted.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
