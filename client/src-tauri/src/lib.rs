@@ -572,18 +572,16 @@ mod commands {
         bridge.terminal_input(id, bytes);
     }
 
-    /// The page's pulse: whether it is drawing, and whether it carries a return.
+    /// The page's pulse: whether it is drawing.
     ///
-    /// **Both are the page's own reading**, and both are `Option` because a
-    /// page older than the flag sends neither: absent means visible and not a
-    /// return, which is the behaviour every build had before them.
+    /// **The value is the page's own reading**, and it is `Option` because a
+    /// page older than the flag sends none: absent reads as visible, which
+    /// is the behaviour every build had before it. A return reads nothing
+    /// here - the beat only finds the page visible again, and the reconcile
+    /// hands back what the park held.
     #[tauri::command]
-    pub fn client_heartbeat(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        visible: Option<bool>,
-        returned: Option<bool>,
-    ) {
-        bridge.heartbeat(visible, returned);
+    pub fn client_heartbeat(bridge: tauri::State<'_, Arc<Bridge>>, visible: Option<bool>) {
+        bridge.heartbeat(visible);
     }
 
     /// End one connection for good; no retry follows.
