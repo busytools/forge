@@ -668,18 +668,18 @@ impl Tool for Update {
                 "due": {
                     "type": "string",
                     "description": "A deadline for the row's current wait (\"30m\", \"2h\", \
-                                    \"1d\"), which must be a wait on the person: the drive runs \
-                                    a deadline default only for one, so a lead, dependency or \
-                                    resource wait refuses it. It arrives with `default` or not \
-                                    at all; a look takes one as any wait on the person does.",
+                                    \"1d\"), which must be an unparked wait on the person: the \
+                                    drive runs a deadline default only for one, so every other \
+                                    wait refuses it. It arrives with `default` or not at all; a \
+                                    look takes one as any unparked wait on the person does.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
-                    "description": "The NAMED default that runs when `due` passes on a wait on \
-                                    the person: escalate tells the lead the ask went \
-                                    unanswered; expire ends the row canceled with the reason \
-                                    and keeps the record; reask re-notifies the lead and \
+                    "description": "The NAMED default that runs when `due` passes on an \
+                                    unparked wait on the person: escalate tells the lead the \
+                                    ask went unanswered; expire ends the row canceled with the \
+                                    reason and keeps the record; reask re-notifies the lead and \
                                     re-arms the deadline. There is no approve default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
@@ -2756,8 +2756,8 @@ mod tests {
             .expect("the due property carries a description")
             .to_owned();
         assert!(
-            due.contains("which must be a wait on the person")
-                && due.contains("a lead, dependency or resource wait refuses it"),
+            due.contains("which must be an unparked wait on the person")
+                && due.contains("the drive runs a deadline default only for one"),
             "the due property says what a deadline rides: {due}",
         );
         let default = update.input_schema()["properties"]["default"]["description"]
@@ -2765,7 +2765,7 @@ mod tests {
             .expect("the default property carries a description")
             .to_owned();
         assert!(
-            default.contains("runs when `due` passes on a wait on the person"),
+            default.contains("runs when `due` passes on an unparked wait on the person"),
             "the default property names where it runs: {default}",
         );
     }

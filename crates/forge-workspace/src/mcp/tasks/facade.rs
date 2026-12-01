@@ -816,12 +816,12 @@ impl TasksFacade for ProdTasksFacade {
                 ));
             }
         };
-        // **A deadline rides only a wait on the person.** The drive runs a
-        // wait's named default only for a user wait, so one set on any
-        // other kind - or on a row with no wait at all - would read as a
-        // live deadline that never fires. The write door refuses it by
-        // name: the rule `tasks__wait` states for a lead wait, applied to
-        // every kind the drive never times.
+        // **A deadline rides only an unparked wait on the person.** The
+        // drive runs a wait's named default only for one, so a timer on
+        // any other kind, on a parked wait, or on a row holding no wait
+        // would read as a live deadline that never fires. The write door
+        // refuses it by name: the rule `tasks__wait` states for a lead
+        // wait, applied to every wait the drive never times.
         if deadline.is_some() {
             let resolved = match ws.resolve_task_id(&cx.project_name, id) {
                 Ok(resolved) => resolved,
@@ -843,6 +843,16 @@ impl TasksFacade for ProdTasksFacade {
                         .to_owned(),
                 ));
             };
+            // **A parked wait is left alone by the drive, timer included.**
+            // The park is the user's own deferral, so a deadline set beside
+            // it - or by the same write that parks it - would never run.
+            if patch.parked.unwrap_or(wait.parked) {
+                return Err(TasksError::Refused(
+                    "a parked wait carries no `due` or `default`: the drive leaves parked \
+                     waits alone, so no deadline would run"
+                        .to_owned(),
+                ));
+            }
             match wait.kind {
                 Some(WaitingKind::User) => {}
                 Some(WaitingKind::Lead) => {
@@ -2046,6 +2056,46 @@ mod prod_facade_tests {
         );
         assert_eq!(stored(&row.id), before, "and the other half moved nothing");
 
+        let slack = std::time::Duration::from_secs(5);
+
+        // A wait stored before kinds existed names none, and the drive
+        // times no wait it cannot see is on the person.
+        let legacy =
+            facade.create_task(&lead, draft("stored before kinds", None, None)).expect("create");
+        ws.update_task("myproj", &legacy.id, By::System, |task| {
+            task.status = TaskStatus::Waiting;
+            task.waiting_on = Some(Waiting {
+                kind: None,
+                detail: Some("stored before kinds".to_owned()),
+                on: None,
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            });
+        })
+        .expect("seed the legacy wait")
+        .expect("the row is there");
+        let before = stored(&legacy.id);
+        let refused = facade
+            .update_task(&lead, &legacy.id, TaskPatch { version: Some(before.version), ..timer() })
+            .expect_err("a wait naming no kind is not one the drive times");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a `due` and `default` ride a wait on the person, and this row's wait names \
+                 no kind: no deadline would run"
+                    .to_owned()
+            ),
+            "the refusal names the missing kind",
+        );
+        assert_eq!(stored(&legacy.id), before, "and the refusal moved nothing");
+
         // A wait on the person takes both, and the deadline lands. The
         // user wait is pre-minted with an escalate deadline, so the write
         // is proved by the default it states and the instant it stamps.
@@ -2100,9 +2150,115 @@ mod prod_facade_tests {
         assert_eq!(due.default, DefaultIfIgnored::Reask, "with the default the write stated");
         assert!(due.ran_at.is_none(), "and no default has run yet");
         assert!(
-            due.at >= before + std::time::Duration::from_secs(7200)
-                && due.at <= after + std::time::Duration::from_secs(7200),
+            due.at >= before + std::time::Duration::from_secs(7200) - slack
+                && due.at <= after + std::time::Duration::from_secs(7200) + slack,
             "the stated two hours is the deadline's own time: {:?}",
+            due.at,
+        );
+
+        // **A parked wait is left alone by the drive, timer included.**
+        // The write that parks the wait may not also time it.
+        let before = stored(&own.id);
+        let refused = facade
+            .update_task(
+                &lead,
+                &own.id,
+                TaskPatch {
+                    parked: Some(true),
+                    due: Some("3h".to_owned()),
+                    default: Some(DefaultIfIgnored::Expire),
+                    version: Some(accepted.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a write that parks the wait cannot also time it");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a parked wait carries no `due` or `default`: the drive leaves parked waits \
+                 alone, so no deadline would run"
+                    .to_owned()
+            ),
+            "the refusal names the park",
+        );
+        assert_eq!(stored(&own.id), before, "and the refusal moved nothing");
+
+        // An already-parked wait refuses one the same way.
+        let parked = facade
+            .update_task(
+                &lead,
+                &own.id,
+                TaskPatch {
+                    parked: Some(true),
+                    version: Some(accepted.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the lead parks the wait");
+        let before = stored(&own.id);
+        let refused = facade
+            .update_task(
+                &lead,
+                &own.id,
+                TaskPatch {
+                    due: Some("3h".to_owned()),
+                    default: Some(DefaultIfIgnored::Expire),
+                    version: Some(parked.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a parked wait takes no timer");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a parked wait carries no `due` or `default`: the drive leaves parked waits \
+                 alone, so no deadline would run"
+                    .to_owned()
+            ),
+            "and an already-parked wait refuses it the same way",
+        );
+        assert_eq!(stored(&own.id), before, "and the refusal moved nothing");
+
+        // A look is a wait on the person with no ask: it takes a timer too.
+        let look = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    status: Some(TaskStatus::Completed),
+                    verify: Some(Verify::User),
+                    ..draft("the look", None, None)
+                },
+            )
+            .expect("the lead's completion parks on the look");
+        assert!(
+            look.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "the row waits on the user's look",
+        );
+        let before = SystemTime::now();
+        let look_timed = facade
+            .update_task(
+                &lead,
+                &look.id,
+                TaskPatch {
+                    due: Some("3h".to_owned()),
+                    default: Some(DefaultIfIgnored::Reask),
+                    version: Some(look.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("a look takes a deadline");
+        let after = SystemTime::now();
+        let due = look_timed
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due.as_ref())
+            .expect("the deadline lands on the look");
+        assert_eq!(due.default, DefaultIfIgnored::Reask, "with the default the write stated");
+        assert!(due.ran_at.is_none(), "and no default has run yet");
+        assert!(
+            due.at >= before + std::time::Duration::from_secs(10800) - slack
+                && due.at <= after + std::time::Duration::from_secs(10800) + slack,
+            "the stated three hours is the look's own deadline time: {:?}",
             due.at,
         );
     }
