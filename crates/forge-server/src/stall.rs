@@ -161,6 +161,19 @@ pub fn spawn(watch: &Arc<ProgressWatch>) -> std::io::Result<std::thread::JoinHan
     }
 }
 
+/// The ERROR a report's own sink panic leaves: the report was lost, and the
+/// line says what it carried so the stall is not silent about it.
+fn log_emit_panic(elapsed: Duration, subject: Option<&str>) {
+    tracing::error!(
+        target: "forge_server::stall",
+        event_name = "stall_watchdog_emit_panicked",
+        elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        subject = %subject.unwrap_or("<none>"),
+        consequence = "this report was lost; the reporter keeps sampling",
+        "the watchdog's own report panicked",
+    );
+}
+
 /// [`spawn`] with the cadence, the bound, the repeat and the sink injected,
 /// so a test drives the real thread against a real watch without waiting a
 /// minute.
@@ -194,14 +207,7 @@ where
                 let emitted =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(report)));
                 if emitted.is_err() {
-                    tracing::error!(
-                        target: "forge_server::stall",
-                        event_name = "stall_watchdog_emit_panicked",
-                        elapsed_ms = u64::try_from(lost_elapsed.as_millis()).unwrap_or(u64::MAX),
-                        subject = %lost_subject.as_deref().unwrap_or("<none>"),
-                        consequence = "this report was lost; the reporter keeps sampling",
-                        "the watchdog's own report panicked",
-                    );
+                    log_emit_panic(lost_elapsed, lost_subject.as_deref());
                 }
             }
         }
@@ -357,11 +363,12 @@ mod tests {
     }
 
     /// **The composition is pinned**: `spawn` starts a thread, beats the
-    /// stamp once, and says so only once the thread exists. The line is read
-    /// back for the shipped cadence, bound and repeat, and for the thread's
-    /// own name - which it takes from the handle, so a line emitted before
-    /// the spawn would not compile. Dropping the `spawn_with` call leaves no
-    /// handle to join.
+    /// stamp once, and says so only once the thread exists. The assertions
+    /// read the line's literals back and its thread name, which comes from
+    /// the handle, so a line emitted before the spawn would not compile.
+    /// What `spawn` passes to `spawn_with` is not observed here: the line
+    /// and the call are fed from the same constants by construction.
+    /// Dropping the `spawn_with` call leaves no handle to join.
     #[test]
     fn spawn_arms_the_watch_and_reports_the_shipped_bounds() {
         let watch = Arc::new(ProgressWatch::new());
@@ -392,7 +399,7 @@ mod tests {
         );
         assert!(
             fields.contains(&format!("repeat_seconds={}", STALL_BOUND.as_secs())),
-            "and the repeat the thread actually runs: {fields}",
+            "and the repeat the line states: {fields}",
         );
         assert!(
             fields.contains("thread=forge-stall-watchdog"),
@@ -504,6 +511,39 @@ mod tests {
         assert!(calls.load(Ordering::SeqCst) >= 2, "the loop sampled again after the panic");
         drop(watch);
         handle.join().expect("the watchdog exits when the watch is gone");
+    }
+
+    /// **The lost report is named.** A sink that panicked took one report
+    /// with it, so the ERROR says which stall it was and what it carried -
+    /// the elapsed and the subject - or the lost report is the silence the
+    /// watchdog exists to break.
+    #[test]
+    fn the_lost_report_is_named_when_an_emit_panics() {
+        let caught = crate::test_support::logged(|| {
+            super::log_emit_panic(
+                Duration::from_secs(61),
+                Some("Busytools/forge/lead: PromptUnder"),
+            );
+        });
+
+        let fields = caught
+            .iter()
+            .find(|(level, _)| *level == tracing::Level::ERROR)
+            .map(|(_, fields)| fields)
+            .expect("the panic is one ERROR");
+        assert!(
+            fields.contains("event_name=\"stall_watchdog_emit_panicked\""),
+            "the record names the lost emit: {fields}",
+        );
+        assert!(fields.contains("elapsed_ms=61000"), "and the stall it carried: {fields}");
+        assert!(
+            fields.contains("subject=Busytools/forge/lead: PromptUnder"),
+            "and the subject: {fields}",
+        );
+        assert!(
+            fields.contains("consequence=\"this report was lost; the reporter keeps sampling\""),
+            "and what a reader should expect next: {fields}",
+        );
     }
 
     /// **The watchdog reports while the runtime's worker is blocked.** The
