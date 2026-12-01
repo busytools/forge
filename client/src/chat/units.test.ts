@@ -4698,10 +4698,10 @@ describe('the frames the fold had no row for', () => {
 
     expect(kinds(units), 'the call is the only row the turn draws').toEqual(['leaves']);
     const [row] = callsOf(units[0]);
-    expect(row?.leaf.continuation?.text, 'the call names the provider state it continues').toBe(
+    expect(row?.leaf.providerState?.text, 'the call names the provider state it continues').toBe(
       'OpenRouter deferred-tools continuation state',
     );
-    expect(row?.leaf.continuation?.raw, 'and the block itself stays reachable').toContain(
+    expect(row?.leaf.providerState?.raw, 'and the block itself stays reachable').toContain(
       'openrouter-deferred-tools.',
     );
   });
@@ -4713,10 +4713,10 @@ describe('the frames the fold had no row for', () => {
     ]);
 
     const [row] = callsOf(units[0]);
-    expect(row?.leaf.continuation?.text, 'the API block name, not a provider it did not name').toBe(
+    expect(row?.leaf.providerState?.text, 'the API block name, not a provider it did not name').toBe(
       'redacted thinking',
     );
-    expect(row?.leaf.continuation?.raw).toContain('Emw+abc');
+    expect(row?.leaf.providerState?.raw).toContain('Emw+abc');
   });
 
   it('anchors a continuation block to a call drawn as a peer card', () => {
@@ -4732,8 +4732,8 @@ describe('the frames the fold had no row for', () => {
     ]);
 
     const [card] = cardsOf(units[0]);
-    expect(card?.continuation?.text).toBe('OpenRouter deferred-tools continuation state');
-    expect(card?.continuation?.raw).toContain('openrouter-deferred-tools.');
+    expect(card?.providerState?.text).toBe('OpenRouter deferred-tools continuation state');
+    expect(card?.providerState?.raw).toContain('openrouter-deferred-tools.');
   });
 
   it('does not let a block ride a call it does not continue across a question', () => {
@@ -4747,7 +4747,7 @@ describe('the frames the fold had no row for', () => {
     ]);
 
     const later = callsOf(units[0]).find((row) => row.leaf.id === 'toolu_later');
-    expect(later?.leaf.continuation, 'the later call does not wear it').toBeUndefined();
+    expect(later?.leaf.providerState, 'the later call does not wear it').toBeUndefined();
     expect(noticesOf(units), 'the block draws its own line').toContain('redacted thinking');
   });
 

@@ -48,8 +48,8 @@ import {
   leafOf,
   omittedRecord,
   type Block,
-  type Continuation,
   type Denial,
+  type ProviderState,
   type TaskFact,
   type ToolLeaf,
 } from './leaves';
@@ -316,7 +316,7 @@ export interface PeerCard {
    * continues, so the block anchors here the same way it anchors to a call
    * row, with the block itself behind the card's raw control (rule 25).
    */
-  continuation?: Continuation;
+  providerState?: ProviderState;
 }
 
 /** One thing the model thought, as a row of the work. */
@@ -774,7 +774,7 @@ function marker(mark: string, text: string, raw: unknown, fields: NoticeField[] 
  * payload behind the open (rule 25). Exported so a sub-agent's expansion
  * draws the same row rather than a refusal line.
  */
-export function continuationMarker(text: string, raw: string): Notice {
+export function providerStateMarker(text: string, raw: string): Notice {
   return marker('redacted_thinking', text, raw);
 }
 
@@ -785,7 +785,7 @@ export function continuationMarker(text: string, raw: string): Notice {
  * own prefix; any other payload of the type is the API's encrypted reasoning.
  * Both anchor to the call the same way, so only the words differ.
  */
-export function continuationOf(block: Block): Continuation {
+export function providerStateOf(block: Block): ProviderState {
   const data = typeof block.data === 'string' ? block.data : '';
   return {
     text: data.startsWith('openrouter-deferred-tools.')
@@ -2336,7 +2336,7 @@ export function fold(
    * that never finds a call in its turn draws a single minimal line instead,
    * at the boundary that closes the turn (rule 25).
    */
-  let continuation: { text: string; raw: string; key: string } | null = null;
+  let providerState: { text: string; raw: string; key: string } | null = null;
   for (const [at, frame] of frames.entries()) {
     // A dispatched agent's frames are not the conversation, and its verdict is
     // not the session's: a sub-agent's failed result says nothing about the
@@ -2854,14 +2854,14 @@ export function fold(
    * none draws a single minimal line where it arrived rather than a row of its
    * own or a drop, and the payload stays behind the open (rule 25).
    */
-  const drawOrphanContinuation = (): void => {
-    if (continuation === null) return;
-    const held = continuation;
-    continuation = null;
+  const drawOrphanProviderState = (): void => {
+    if (providerState === null) return;
+    const held = providerState;
+    providerState = null;
     push({
       kind: 'notice',
       key: held.key,
-      notice: continuationMarker(held.text, held.raw),
+      notice: providerStateMarker(held.text, held.raw),
     });
   };
 
@@ -3518,7 +3518,7 @@ export function fold(
       sawResult = true;
       // A block still waiting here never found its call, and the turn is
       // closing: it draws its one line inside this turn before the report.
-      drawOrphanContinuation();
+      drawOrphanProviderState();
       flushWork();
       // The turn ended, so a command print after it is not the same command.
       // The report below is spliced rather than pushed, and a push is what
@@ -3548,7 +3548,7 @@ export function fold(
 
     if (frame.type === 'error') {
       // No result frame follows a fatal error, so the turn closes here too.
-      drawOrphanContinuation();
+      drawOrphanProviderState();
       // The string is all the turn leaves: no result frame follows, so there
       // is no report row to hang it on. The view this client replaced surfaced
       // the same string on the same frame, for the same reason.
@@ -3632,7 +3632,7 @@ export function fold(
           if (taskEnd !== null) {
             // A task ending is a boundary this carrier passes: a held
             // continuation belongs to the turn that closed here.
-            drawOrphanContinuation();
+            drawOrphanProviderState();
             // **A sub-agent's ending draws on the sub-agent's row.** The
             // dispatch row already carries the finish - its card flips when
             // the agent ends - so a notice beside it is the same fact twice
@@ -3810,7 +3810,7 @@ export function fold(
         if (frame.type === 'user') {
           // A reader's own prompt opens a new turn, so a continuation block
           // still waiting belongs to the turn that just closed.
-          drawOrphanContinuation();
+          drawOrphanProviderState();
           // The attachments ride the frame's first turn of words: a second
           // text block in the same frame is the same reader saying more, not
           // the same file sent twice.
@@ -3847,9 +3847,9 @@ export function fold(
         // envelope). The fold holds it and anchors it to that call's row; a
         // block that never finds one draws a single line in its turn instead
         // (rule 25).
-        if (continuation !== null) drawOrphanContinuation();
-        continuation = {
-          ...continuationOf(block),
+        if (providerState !== null) drawOrphanProviderState();
+        providerState = {
+          ...providerStateOf(block),
           key: keyOf(at, frame, blockAt),
         };
         continue;
@@ -3877,7 +3877,7 @@ export function fold(
         }
         if (isCompletion(block, words)) {
           // A completion is a boundary this carrier passes too.
-          drawOrphanContinuation();
+          drawOrphanProviderState();
           // **A copy the server forged draws nothing, whatever it says.** It
           // is the ending fact that already ended its call in the pass above
           // (`endingOwnsARow`); the CLI's own row is the copy that draws.
@@ -3965,7 +3965,7 @@ export function fold(
         // Otherwise it is a turn the reader took, so what the frame attached
         // rides it exactly as it rides one they typed - and a held
         // continuation belongs to the turn that just closed.
-        drawOrphanContinuation();
+        drawOrphanProviderState();
         push({
           kind: 'user',
           key: keyOf(at, frame, blockAt),
@@ -3994,7 +3994,7 @@ export function fold(
         // the call's turn, rather than as a second row beside it. The block
         // cannot anchor to a call this row does not draw.
         if (name === 'TaskStop' && id !== '' && page.drawn.has(id)) {
-          drawOrphanContinuation();
+          drawOrphanProviderState();
           continue;
         }
 
@@ -4008,9 +4008,9 @@ export function fold(
         if (card !== null) {
           // A card is a call's row, so the continuation block before the call
           // anchors to it exactly as it anchors to a call row.
-          if (continuation !== null && frame.type === 'assistant') {
-            card.continuation = { text: continuation.text, raw: continuation.raw };
-            continuation = null;
+          if (providerState !== null && frame.type === 'assistant') {
+            card.providerState = { text: providerState.text, raw: providerState.raw };
+            providerState = null;
           }
           pending.push({
             tag: 'card',
@@ -4037,7 +4037,7 @@ export function fold(
             // A question card is not the row a continuation anchors to, so
             // the held block draws its own line rather than riding a later
             // call it does not continue.
-            drawOrphanContinuation();
+            drawOrphanProviderState();
             push(card);
             continue;
           }
@@ -4046,7 +4046,7 @@ export function fold(
             // a call here repeats the prompt the dock already holds. The
             // continuation still draws its line, and the dock is not the call
             // it continues.
-            drawOrphanContinuation();
+            drawOrphanProviderState();
             continue;
           }
         }
@@ -4066,9 +4066,9 @@ export function fold(
         // The continuation block that arrived right before this call anchors
         // here, where its state belongs: the row wears it as a chip and keeps
         // the block itself behind its raw control.
-        if (continuation !== null && frame.type === 'assistant') {
-          leaf.continuation = { text: continuation.text, raw: continuation.raw };
-          continuation = null;
+        if (providerState !== null && frame.type === 'assistant') {
+          leaf.providerState = { text: providerState.text, raw: providerState.raw };
+          providerState = null;
         }
         // Recorded before the row is pushed: whatever settles a call later,
         // this fold drew a row for it, and a refusal it names belongs here.
@@ -4128,7 +4128,7 @@ export function fold(
   // turn has no result (a crash) still draws a continuation block that found
   // no call; the live walk waits for the turn's own boundary instead, so a
   // block arriving one frame before its call is not drawn twice.
-  if (!live) drawOrphanContinuation();
+  if (!live) drawOrphanProviderState();
   // **A turn with nothing else keeps its endings' markers.** The suppression
   // above is the dispatch-row rule; a page that later gains the dispatch can
   // take away the only line a held turn had, and a turn drawing nothing is

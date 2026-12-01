@@ -20,16 +20,16 @@ import {
   blocksOf,
   leafOf,
   type Block,
-  type Continuation,
   type Denial,
+  type ProviderState,
   type TaskFact,
   type ToolLeaf,
 } from './leaves';
 import {
   carriedValue,
-  continuationMarker,
-  continuationOf,
   hookBatchOf,
+  providerStateMarker,
+  providerStateOf,
   type HookBatchLeaf,
   type Notice,
 } from './units';
@@ -115,7 +115,7 @@ interface CallDraft {
   /** The frame's own structured result, where an edit's hunks live. */
   record: unknown;
   /** The provider state the assistant message before this call carried. */
-  continuation?: Continuation;
+  providerState?: ProviderState;
 }
 
 /**
@@ -233,7 +233,7 @@ export function dispatchFrames(
    * arrives in its own assistant message right before the tool_use it
    * belongs to, so it anchors to the next call the instance makes.
    */
-  let continuation: Continuation | null = null;
+  let providerState: ProviderState | null = null;
   /** What the roster said about each child call, by call id. */
   const tasks = new Map<string, TaskFact>();
   let brief: string | null = null;
@@ -305,9 +305,9 @@ export function dispatchFrames(
             result: undefined,
             record: undefined,
           };
-          if (continuation !== null) {
-            draft.continuation = continuation;
-            continuation = null;
+          if (providerState !== null) {
+            draft.providerState = providerState;
+            providerState = null;
           }
           lines.push(draft);
           at.set(id, draft);
@@ -323,13 +323,13 @@ export function dispatchFrames(
           // The provider state the next call continues: anchored to that
           // call's row like the session's fold anchors it. One that never
           // finds a call draws a single line in this expansion (rule 25).
-          if (continuation !== null) {
+          if (providerState !== null) {
             lines.push({
               kind: 'marker',
-              notice: continuationMarker(continuation.text, continuation.raw),
+              notice: providerStateMarker(providerState.text, providerState.raw),
             });
           }
-          continuation = continuationOf(block);
+          providerState = providerStateOf(block);
         } else if (frame.type === 'user' && block.type === 'tool_result') {
           const owner = at.get(str(block.tool_use_id) ?? '');
           if (owner === undefined) continue;
@@ -424,10 +424,10 @@ export function dispatchFrames(
   // walk stops here with a block held one frame before its call, so the line
   // waits for the walk that settles - the same guard the session's fold
   // keeps.
-  if (!live && continuation !== null) {
+  if (!live && providerState !== null) {
     lines.push({
       kind: 'marker',
-      notice: continuationMarker(continuation.text, continuation.raw),
+      notice: providerStateMarker(providerState.text, providerState.raw),
     });
   }
 
@@ -459,7 +459,7 @@ export function dispatchFrames(
       );
       // The provider state the assistant message before this call carried,
       // anchored to the row the instance made.
-      if (line.continuation !== undefined) leaf.continuation = line.continuation;
+      if (line.providerState !== undefined) leaf.providerState = line.providerState;
       return { kind: 'call', leaf };
     }),
     beats,

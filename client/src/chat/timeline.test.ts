@@ -263,11 +263,11 @@ describe('a dispatch read into its timeline', () => {
     const first = frames.lines[0];
     expect(first?.kind).toBe('call');
     expect(
-      first?.kind === 'call' && first.leaf.continuation?.text,
+      first?.kind === 'call' && first.leaf.providerState?.text,
       'the call names the provider state it continues',
     ).toBe('OpenRouter deferred-tools continuation state');
     expect(
-      first?.kind === 'call' && first.leaf.continuation?.raw,
+      first?.kind === 'call' && first.leaf.providerState?.raw,
       'and the block itself stays reachable',
     ).toContain('openrouter-deferred-tools.');
   });

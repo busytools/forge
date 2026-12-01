@@ -581,11 +581,11 @@
       <span class="st"><span class="ring"></span></span>
     {/if}
     <span class="tn">{call.title}</span>
-    {#if call.continuation !== undefined}
+    {#if call.providerState !== undefined}
       <!-- The provider state the assistant message before this call carried:
            anchored here rather than drawing a row of its own, with the block
            itself behind the raw control in the body. -->
-      <span class="fam-chip" title={call.continuation.text}>provider state</span>
+      <span class="fam-chip" title={call.providerState.text}>provider state</span>
     {/if}
     {#if call.stop !== null}
       <!-- The task a `TaskStop` ended, stated on the row: the CLI sends no
@@ -856,16 +856,16 @@
       {/if}
     </div>
   {/if}
-  {#if opened && call.continuation !== undefined}
+  {#if opened && call.providerState !== undefined}
     <!-- The provider continuation state this call's own row carries. The
          block is not reader content; the line names it and the payload stays
          behind one more control (rule 25). -->
     <div class="body prov">
       <div class="provline">
-        <span class="tn">{call.continuation.text}</span>
+        <span class="tn">{call.providerState.text}</span>
         <details class="raw" bind:open={provRaw}>
           <summary><Chevron />raw block</summary>
-          {#if provRaw}<pre>{call.continuation.raw}</pre>{/if}
+          {#if provRaw}<pre>{call.providerState.raw}</pre>{/if}
         </details>
       </div>
     </div>

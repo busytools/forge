@@ -202,11 +202,11 @@ export interface ToolLeaf {
    * call it belongs to instead of a row of its own, with the block itself
    * behind the row's raw control (rule 25).
    */
-  continuation?: Continuation;
+  providerState?: ProviderState;
 }
 
 /** A provider continuation block, anchored to the call it continues. */
-export interface Continuation {
+export interface ProviderState {
   /** What the block is, as the row's body says it. */
   text: string;
   /** The block exactly as it arrived, for the raw control. */

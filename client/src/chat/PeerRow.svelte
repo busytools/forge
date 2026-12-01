@@ -83,11 +83,11 @@
       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
       {@html renderInlineProse(joinedLine(title.tail))}
     </span>
-    {#if card.continuation !== undefined}
+    {#if card.providerState !== undefined}
       <!-- The provider state the assistant message before this call carried:
            anchored to the call's row like a tool row's, so the block never
            draws a row of its own. -->
-      <span class="fam-chip" title={card.continuation.text}>provider state</span>
+      <span class="fam-chip" title={card.providerState.text}>provider state</span>
     {/if}
     {#if card.org !== null}<span class="org">{card.org}</span>{/if}
     <Chevron />
@@ -134,14 +134,14 @@
           </div>
         {/each}
       </div>
-      {#if card.continuation !== undefined}
+      {#if card.providerState !== undefined}
         <!-- The block this call's turn continues: its payload stays reachable
              here rather than the block drawing a row of its own (rule 25). -->
         <div class="provline">
-          <span class="tn">{card.continuation.text}</span>
+          <span class="tn">{card.providerState.text}</span>
           <details class="raw" bind:open={provRaw}>
             <summary><Chevron />raw block</summary>
-            {#if provRaw}<pre>{card.continuation.raw}</pre>{/if}
+            {#if provRaw}<pre>{card.providerState.raw}</pre>{/if}
           </details>
         </div>
       {/if}
