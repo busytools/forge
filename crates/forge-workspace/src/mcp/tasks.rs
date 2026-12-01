@@ -666,17 +666,19 @@ impl Tool for Update {
                 "due": {
                     "type": "string",
                     "description": "A deadline for the row's current wait (\"30m\", \"2h\", \
-                                    \"1d\"). It arrives with `default` or not at all; a look \
-                                    takes one as any waiting row does.",
+                                    \"1d\"), which must be a wait on the person: the drive runs \
+                                    a deadline default only for one, so a lead, dependency or \
+                                    resource wait refuses it. It arrives with `default` or not \
+                                    at all; a look takes one as any wait on the person does.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
-                    "description": "The NAMED default that runs when `due` passes: escalate \
-                                    tells the lead the ask went unanswered; expire ends the \
-                                    row canceled with the reason and keeps the record; reask \
-                                    re-notifies the lead and re-arms the deadline. There is \
-                                    no approve default.",
+                    "description": "The NAMED default that runs when `due` passes on a wait on \
+                                    the person: escalate tells the lead the ask went \
+                                    unanswered; expire ends the row canceled with the reason \
+                                    and keeps the record; reask re-notifies the lead and \
+                                    re-arms the deadline. There is no approve default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
             },

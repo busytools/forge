@@ -810,6 +810,54 @@ impl TasksFacade for ProdTasksFacade {
                 ));
             }
         };
+        // **A deadline rides only a wait on the person.** The drive runs a
+        // wait's named default only for a user wait, so one set on any
+        // other kind - or on a row with no wait at all - would read as a
+        // live deadline that never fires. The write door refuses it by
+        // name, the same rule `tasks__wait` states for the waits it can
+        // time.
+        if deadline.is_some() {
+            let resolved = match ws.resolve_task_id(&cx.project_name, id) {
+                Ok(resolved) => resolved,
+                Err(IdError::NotFound) => {
+                    return Err(missing_task_error(&ws, &cx.project_name, id));
+                }
+                Err(error @ IdError::Ambiguous(_)) => {
+                    return Err(TasksError::Refused(error.to_string()));
+                }
+            };
+            let tasks = ws.tasks_for_project(&cx.project_name);
+            let wait = tasks
+                .iter()
+                .find(|task| task.id == resolved)
+                .ok_or_else(|| missing_task_error(&ws, &cx.project_name, id))?
+                .waiting_on
+                .as_ref();
+            match wait.and_then(|wait| wait.kind) {
+                Some(WaitingKind::User) => {}
+                Some(WaitingKind::Lead) => {
+                    return Err(TasksError::Refused(
+                        "a lead wait carries no `ask`, `due` or `default`: it is the lead's \
+                         to answer, not a timer's"
+                            .to_owned(),
+                    ));
+                }
+                Some(WaitingKind::Dependency) => {
+                    return Err(TasksError::Refused(
+                        "a dependency wait carries no `due` or `default`: the row it names \
+                         ends it, not a timer"
+                            .to_owned(),
+                    ));
+                }
+                Some(WaitingKind::Resource) | None => {
+                    return Err(TasksError::Refused(
+                        "a `due` and `default` ride a wait on the person, and this row's wait \
+                         is not one: no deadline would run"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
         let at = SystemTime::now();
         let expected = patch.version;
         ws.update_task_at_version(
@@ -1820,6 +1868,177 @@ mod prod_facade_tests {
         let wait = waited.waiting_on.as_ref().expect("the wait");
         assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
         assert_eq!(wait.question.as_deref(), Some("ship it?"), "and the ask rides as data");
+    }
+
+    /// **A deadline rides only a wait on the person.** The drive runs a
+    /// wait's named default only for a user wait, so one an update planted
+    /// on a lead or dependency wait would read as a live deadline that
+    /// never fires. The write door refuses it by name, the same rule the
+    /// wait door states; a wait on the person takes both, and the pair
+    /// rule is unchanged.
+    ///
+    /// Mutant: drop the kind gate in `update_task` - a lead and a
+    /// dependency wait each take a deadline the drive never runs, and the
+    /// refusals below never fire.
+    #[test]
+    fn a_timer_lands_only_on_a_wait_on_the_person() {
+        let (_ws, facade, lead, worker) = fixture();
+        let blocker = facade.create_task(&lead, draft("the blocker", None, None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the worker's", Some("reviewer"), None))
+            .expect("create");
+        let timer = || TaskPatch {
+            due: Some("2h".to_owned()),
+            default: Some(DefaultIfIgnored::Escalate),
+            ..TaskPatch::default()
+        };
+
+        let refused = facade
+            .update_task(
+                &lead,
+                &blocker.id,
+                TaskPatch { version: Some(blocker.version), ..timer() },
+            )
+            .expect_err("a row that is not waiting has no wait to time");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a `due` and `default` ride a wait on the person, and this row's wait is not \
+                 one: no deadline would run"
+                    .to_owned()
+            ),
+            "the refusal says what a deadline rides",
+        );
+
+        let lead_wait = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Lead,
+                None,
+                Some("ship it?".to_owned()),
+                None,
+                None,
+                row.version,
+            )
+            .expect("the worker blocks on its lead");
+        let refused = facade
+            .update_task(&lead, &row.id, TaskPatch { version: Some(lead_wait.version), ..timer() })
+            .expect_err("a lead wait carries no timer");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a lead wait carries no `ask`, `due` or `default`: it is the lead's to \
+                 answer, not a timer's"
+                    .to_owned()
+            ),
+            "the update door states the wait door's sentence",
+        );
+
+        let dependency = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                Some(&blocker.id),
+                None,
+                lead_wait.version,
+            )
+            .expect("the worker waits on the blocker");
+        let refused = facade
+            .update_task(
+                &worker,
+                &row.id,
+                TaskPatch { version: Some(dependency.version), ..timer() },
+            )
+            .expect_err("a dependency wait carries no timer");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a dependency wait carries no `due` or `default`: the row it names ends it, \
+                 not a timer"
+                    .to_owned()
+            ),
+            "a dependency wait is ended by its row, not a timer",
+        );
+
+        // The pair rule is the pair's own and runs before the kind gate.
+        let refused = facade
+            .update_task(
+                &worker,
+                &row.id,
+                TaskPatch {
+                    due: Some("2h".to_owned()),
+                    version: Some(dependency.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a deadline names its default");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a deadline names its default-if-ignored: escalate, expire or reask".to_owned()
+            ),
+            "the pair rule is unchanged",
+        );
+        let refused = facade
+            .update_task(
+                &worker,
+                &row.id,
+                TaskPatch {
+                    default: Some(DefaultIfIgnored::Reask),
+                    version: Some(dependency.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a default names the deadline it runs at");
+        assert_eq!(
+            refused,
+            TasksError::Refused("a default-if-ignored needs the `due` it runs at".to_owned()),
+            "and the other half of the pair too",
+        );
+
+        // A wait on the person takes both, and the deadline lands.
+        let own = facade
+            .create_task(&lead, draft("the lead's own ask", Some("lead"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &worker,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("Which way?", &["this", "that"])),
+                dependency.version,
+            )
+            .expect_err("only the lead asks the person");
+        assert!(
+            matches!(&asked, TasksError::Refused(said) if said.contains("only the project lead")),
+            "the ask on the person is the lead's door: {asked:?}",
+        );
+        let asked = facade
+            .wait_task(
+                &lead,
+                &own.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("Which way?", &["this", "that"])),
+                own.version,
+            )
+            .expect("the lead asks the person");
+        let accepted = facade
+            .update_task(&lead, &own.id, TaskPatch { version: Some(asked.version), ..timer() })
+            .expect("a wait on the person takes a deadline");
+        let wait = accepted.waiting_on.as_ref().expect("the wait");
+        assert_eq!(wait.kind, Some(WaitingKind::User), "it is still a wait on the person");
+        let due = wait.due.as_ref().expect("the deadline lands");
+        assert_eq!(due.default, DefaultIfIgnored::Escalate, "with its named default");
     }
 
     /// The lead's verification is the lead's to write, not only to move a
