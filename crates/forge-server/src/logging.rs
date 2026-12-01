@@ -128,11 +128,16 @@ impl LoggingRuntime {
 /// is observed rather than asserted.
 ///
 /// `forge_tools::vault` carries the held vault call's lifecycle records -
-/// parked, resolved, refused, abandoned, each with the seat and the id.
-/// They are `debug` because they are forge's own bookkeeping rather than
-/// anyone's problem, and without the directive they land nowhere: the
-/// 2026-12-01 incident was undiagnosable from the log because no step of a
-/// vault ask's life was recorded at any level the default filter keeps.
+/// parked, resolved, an answer for a call that is no longer waiting, and
+/// abandoned - each with the seat and the id. They are `debug` because they
+/// are forge's own bookkeeping rather than anyone's problem, and without the
+/// directive they land nowhere. In the 2026-12-01 incident the commands were
+/// in the log - `command_dispatched`, which the `forge_server` directive
+/// keeps, recorded all three answers - but the ask registry's own life left
+/// no record, so the stall could not be read from the ask's side. The common
+/// refusal - an answer for a call that never waited at all - is the
+/// workspace's pre-dispatch guard, which is unlogged and predates these
+/// records.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
@@ -548,16 +553,6 @@ mod tests {
             "the lite-read target has a directive of its own ({scan_directive}): \
              {DEFAULT_LOG_DIRECTIVES}",
         );
-        // `forge_tools::vault` carries the held vault call's lifecycle
-        // records - parked, resolved, refused, abandoned. They are the only
-        // trace a stuck approval leaves, and the 2026-12-01 incident was
-        // undiagnosable from the log because none of them landed anywhere.
-        let vault_target = "forge_tools::vault=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == vault_target),
-            "the vault ask lifecycle keeps its directive ({vault_target}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
         // `forge_workspace::output_tail` carries the tail read's
         // unreadable-line record, demoted there for the same reason: a line
         // the watched command wrote that cannot be decoded is that command's
@@ -688,6 +683,28 @@ mod tests {
         assert!(
             caught.contains("output_tail_line_unreadable"),
             "the demoted record must land under the default directives: {caught}",
+        );
+    }
+
+    /// **The vault ask lifecycle is `debug`, so the default directives are
+    /// the only thing that keeps it readable.** Driven through a real
+    /// registry's own park and resolve under this crate's target, not a
+    /// target written here: the 2026-12-01 incident is the case the records
+    /// exist for, and a directive that matched no record would pass a
+    /// string read while the log still said nothing.
+    #[test]
+    fn the_vault_ask_lifecycle_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(
+            forge_tools::vault::ask::testing::emit_a_parked_and_resolved_call,
+        );
+
+        assert!(
+            caught.contains("vault_ask_parked"),
+            "the parked record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("vault_ask_resolved"),
+            "the resolved record must land under the default directives: {caught}",
         );
     }
 

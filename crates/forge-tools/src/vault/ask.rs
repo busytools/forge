@@ -736,11 +736,14 @@ mod tests {
         );
     }
 
-    /// **Every step of a held call's life leaves a record.** The 2026-12-01
-    /// incident was undiagnosable from the log: nothing about a vault ask's
-    /// park, answer, refusal or abandonment was ever written, so the stall
-    /// and the settle had to be inferred from the transcript. Each step names
-    /// the seat, the id, and the ending where there is one.
+    /// **Every step of a held call's life leaves a record.** In the
+    /// 2026-12-01 incident the commands were in the log -
+    /// `command_dispatched` recorded all three answers - but the ask
+    /// registry's own steps were not, so the stall and the settle could not
+    /// be read from the ask's side. Each record names the seat, the id, and
+    /// the ending where there is one. (The record for an answer to a call
+    /// that was never waiting is the registry's race; the pre-dispatch guard
+    /// is workspace-side and stays unlogged here.)
     #[test]
     fn every_lifecycle_step_is_logged_with_its_seat_and_id() {
         let capture = LogCapture::default();
@@ -773,5 +776,55 @@ mod tests {
         assert!(log.contains(&answered.to_string()), "the answered id is named: {log}");
         assert!(log.contains(&abandoned.to_string()), "the abandoned id is named: {log}");
         assert!(log.contains("Default"), "the seat is named: {log}");
+    }
+}
+
+/// The held call's lifecycle through a real registry, for another crate's
+/// log-filter test.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::sync::Arc;
+
+    use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultDraft, VaultTool};
+    use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
+    use parking_lot::RwLock;
+    use uuid::Uuid;
+
+    use super::VaultAsks;
+    use crate::vault::{VaultEmit, VaultUpdate};
+
+    struct SilentEmit;
+
+    impl VaultEmit for SilentEmit {
+        fn emit(&self, _update: VaultUpdate) -> bool {
+            true
+        }
+    }
+
+    struct SilentSink;
+
+    impl AskSink for SilentSink {
+        fn note(&self, _seat: &SessionSlot, _kind: PendingInteractionKind) {}
+        fn resolve(&self, _seat: &SessionSlot, _id: Uuid) {}
+    }
+
+    /// Park one call and answer it, so the registry emits its parked and
+    /// resolved records under this crate's own target and event names.
+    pub fn emit_a_parked_and_resolved_call() {
+        let asks =
+            VaultAsks::new(Arc::new(RwLock::new(None)), Arc::new(SilentEmit), Arc::new(SilentSink));
+        let seat = SessionSlot::lead("Busytools", "forge");
+        let (id, _held) =
+            asks.register(&seat, VaultDraft::new(VaultTool::Get, "read a password"), false);
+        let _ = asks.resolve(
+            id,
+            &seat,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
+        );
     }
 }
