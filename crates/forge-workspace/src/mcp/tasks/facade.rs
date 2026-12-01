@@ -2135,18 +2135,20 @@ mod prod_facade_tests {
                             },
                         )
                         .expect("the lead owns the row before it waits");
+                    // A deadline rides only a wait on the person, and a
+                    // bare user wait is refused: the ask is what makes it.
                     let waited = facade
                         .wait_task(
                             lead,
                             &row.id,
-                            WaitingKind::Resource,
-                            Some("a runner".to_owned()),
+                            WaitingKind::User,
                             None,
                             None,
                             None,
+                            Some(decision_ask("Which way?", &["this", "that"])),
                             owned.version,
                         )
-                        .expect("the row waits before it takes a deadline");
+                        .expect("the row waits on the person before it takes a deadline");
                     TaskPatch {
                         due: Some("1h".to_owned()),
                         default: Some(DefaultIfIgnored::Reask),
