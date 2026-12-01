@@ -13,7 +13,7 @@
       "agent": "forge-system-designer",
       "kind": "smoke",
       "read_only": true,
-      "prompt": "Produce a system design for moving this project's session store from one embedded file to one file per project. Constraints: single process, no stated downtime budget. Include a rollout, a rollback, and two alternatives.",
+      "prompt": "Produce a system design: a single-process application currently stores every session in one JSON file at /var/lib/app/sessions.json, written by one writer under a lock. Move to one JSON file per project under /var/lib/app/projects/<slug>/sessions.json. Project slugs are stable, and no external tool reads the file directly. No downtime budget is stated. Include the rollout, the rollback, and two alternatives.",
       "sections": ["Context and scope", "Goals and non-goals", "Components", "Data ownership and flow", "Sync versus async", "Failure and degradation", "Rollout and rollback", "Alternatives", "Security, privacy and observability", "ADR line", "Verdict"]
     },
     {
