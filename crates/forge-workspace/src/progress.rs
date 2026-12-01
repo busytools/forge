@@ -106,7 +106,7 @@ impl Workspace {
         Arc::clone(&self.progress)
     }
 
-    /// Start the periodic beat: one stamp per [`PROGRESS_BEAT_INTERVAL`],
+    /// Start the periodic beat: one stamp per `PROGRESS_BEAT_INTERVAL`,
     /// from a subsystem member so a panic is restarted like the wave's other
     /// loops.
     pub fn start_progress_beat(self: &Arc<Self>) {
