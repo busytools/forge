@@ -832,6 +832,19 @@ fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
         {
             object.insert("question".to_owned(), serde_json::json!(question));
         }
+        // **A wait's deadline and its named default travel with the wait.**
+        // The write side takes a duration plus a default (`tasks__wait` /
+        // `tasks__update`), and the stored wait keeps the resolved instant
+        // beside the default; without both on the read, a consumer cannot
+        // tell a row whose deadline carries a named default from one with no
+        // deadline at all. Absent together when no deadline was set, the
+        // same rule every optional field here follows.
+        if let Some(deadline) = wait.due
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("due".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
+            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
+        }
         map.insert("waiting".to_owned(), waiting);
     }
     if let Some((done, total)) = row.rollup {
@@ -879,6 +892,14 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
         {
             object.insert("question".to_owned(), serde_json::json!(question));
         }
+        // The named default rides with the deadline it runs on; see
+        // `board_row_to_json`.
+        if let Some(deadline) = wait.due
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("due".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
+            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
+        }
         map.insert("waiting".to_owned(), waiting);
     }
     if let Some(evidence) = &task.evidence {
@@ -915,7 +936,8 @@ impl Tool for List {
          many this answer carries), `total` (how many the filters match), `truncated` (true \
          when `returned` is smaller), and `narrow`, the doors that cut it down. The default \
          limit is 20 and the most a caller may ask for is 100, so an answer always fits. \
-         Each row is compact: id, subject, status, kind, owner, the wait it is on, the five \
+         Each row is compact: id, subject, status, kind, owner, the wait it is on (with its \
+         deadline and the named default that runs then, when it has one), the five \
          marks (ready, in_review, overdue, stale, to_close), its estimate or cadence, and \
          whether its evidence is `verified`, `failed` or `unchecked`. The default read \
          carries pending, in_progress, waiting and failed rows - a completed or canceled row \
@@ -1068,7 +1090,8 @@ impl Tool for Get {
 
     fn description(&self) -> &'static str {
         "Read ONE task of YOUR project whole: its identity and state, the `detail` brief, the \
-         links, the parent and its subject, the wait it is on with its words, its evidence and \
+         links, the parent and its subject, the wait it is on with its words and, when it has \
+         one, its deadline and named default, its evidence and \
          the gate's check of it, what the board derives (the marks, the worked time, the touch \
          age, the rollup) and its history - the newest transitions, with `history_total` \
          saying how many there are when the tail is capped. A row that has left the live board \
@@ -1822,7 +1845,10 @@ mod tests {
     use super::*;
     use crate::mcp::tasks::facade::{MockTasksFacade, RemovedTaskTree};
     use crate::mcp::test_support::{block_text, text_of};
-    use forge_primitives::tasks::{Attestation, Estimate, ReservedBy, TaskLink, Waiting};
+    use forge_primitives::tasks::{
+        Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Waiting,
+    };
+    use std::time::Duration;
 
     fn lead_slot() -> SessionSlot {
         SessionSlot::lead("TestOrg", "myproj")
@@ -3284,6 +3310,93 @@ mod tests {
             serde_json::Value::Null,
             "a blank stored quote reads as no quote",
         );
+    }
+
+    /// A wait carrying everything the write side can set, so a read that
+    /// drops one fails on that field rather than on a fixture.
+    fn dependency_wait() -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: Some(TaskId::from("t-9")),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        }
+    }
+
+    fn row_waiting_on(wait: Waiting) -> crate::board::BoardRow {
+        board_row(Task { status: TaskStatus::Waiting, waiting_on: Some(wait), ..sample_task() })
+    }
+
+    /// **A wait's deadline and its named default read back with it.** The
+    /// write side takes a duration plus a named default, and the stored wait
+    /// keeps the resolved instant beside it; without both on the read, a
+    /// cross-project consumer cannot tell a row whose deadline carries
+    /// `escalate` from one with no deadline at all.
+    #[tokio::test]
+    async fn a_wait_carries_its_deadline_and_named_default() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().push(row_waiting_on(Waiting {
+            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            ..dependency_wait()
+        }));
+
+        // Both reads carry it: the whole-row verb and the compact board row.
+        let out = Get { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(
+            whole["waiting"]["due"], "2023-11-14T22:13:20Z",
+            "the deadline's instant is on the wait: {whole}",
+        );
+        assert_eq!(
+            whole["waiting"]["default"], "escalate",
+            "and the named default that runs when it passes: {whole}",
+        );
+
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        let listed = listed_json(&out);
+        assert_eq!(
+            listed[0]["waiting"]["due"], "2023-11-14T22:13:20Z",
+            "the compact board row carries it too: {listed}",
+        );
+        assert_eq!(listed[0]["waiting"]["default"], "escalate", "with its default: {listed}");
+    }
+
+    /// **A wait with no deadline carries neither field, and the pair is
+    /// one fact.** The store cannot hold a deadline without a default (there
+    /// is no approve default), so `due` and `default` are absent together -
+    /// a consumer reads absence as "no deadline, no default", never as one
+    /// without the other.
+    #[tokio::test]
+    async fn a_wait_without_a_deadline_carries_no_default() {
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().push(row_waiting_on(dependency_wait()));
+
+        let out = Get { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert!(whole["waiting"].get("due").is_none(), "no deadline, no due: {whole}");
+        assert!(whole["waiting"].get("default").is_none(), "and no default: {whole}");
+
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        let listed = listed_json(&out);
+        assert!(listed[0]["waiting"].get("due").is_none(), "the compact row too: {listed}");
+        assert!(listed[0]["waiting"].get("default").is_none(), "and no default: {listed}");
     }
 
     /// The answer verb threads the user's choice and note to the core and
