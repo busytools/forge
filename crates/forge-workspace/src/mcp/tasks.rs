@@ -499,7 +499,10 @@ impl Tool for Update {
 
     fn description(&self) -> &'static str {
         "Change a task in YOUR project by id, stating only the fields to move - everything else \
-         is left alone. Pass `version` with the version you read and a write that would land \
+         is left alone. A write that names no movable field at all - only `id` and `version` - \
+         is refused rather than landed as a no-op: the total loss reads as an error, never as \
+         an unchanged row. A partial payload is a legal write. Pass `version` with the version \
+         you read and a write that would land \
          on a row another writer has since changed is refused with the current version, so a \
          lost update is visible. `status` is the usual one (pending / in_progress / waiting / \
          completed / failed / canceled), and `owner` takes a session label (\"lead\" for the \
@@ -1822,7 +1825,9 @@ mod tests {
     use super::*;
     use crate::mcp::tasks::facade::{MockTasksFacade, RemovedTaskTree};
     use crate::mcp::test_support::{block_text, text_of};
-    use forge_primitives::tasks::{Attestation, Estimate, ReservedBy, TaskLink, Waiting};
+    use forge_primitives::tasks::{
+        Attestation, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Verify, Waiting,
+    };
 
     fn lead_slot() -> SessionSlot {
         SessionSlot::lead("TestOrg", "myproj")
@@ -2126,6 +2131,92 @@ mod tests {
         assert_eq!(patch.links_add[0].target, "x");
         assert_eq!(patch.subject, None, "an unstated field is left alone");
         assert_eq!(patch.owner, None, "an unstated field is left alone");
+    }
+
+    /// **Every movable field parses into the patch it names.** The
+    /// reported failure was a call that reached the board as `id` and
+    /// `version` alone (2026-12-01), so the parse is pinned one case per
+    /// field - fifteen cases for fifteen fields - through the tool into
+    /// the write seam: a field dropped on the way to the patch fails its
+    /// own case here.
+    #[tokio::test]
+    async fn update_parses_every_movable_field() {
+        type Check = fn(&TaskPatch);
+        let cases: Vec<(&'static str, serde_json::Value, Check)> = vec![
+            ("subject", serde_json::json!({ "subject": "new row text" }), |patch| {
+                assert_eq!(patch.subject.as_deref(), Some("new row text"));
+            }),
+            ("active_form", serde_json::json!({ "active_form": "moving the row" }), |patch| {
+                assert_eq!(patch.active_form.as_deref(), Some("moving the row"));
+            }),
+            ("detail", serde_json::json!({ "detail": "why it moves" }), |patch| {
+                assert_eq!(patch.detail.as_deref(), Some("why it moves"));
+            }),
+            ("status", serde_json::json!({ "status": "in_progress" }), |patch| {
+                assert_eq!(patch.status, Some(TaskStatus::InProgress));
+            }),
+            ("owner", serde_json::json!({ "owner": "lead" }), |patch| {
+                assert_eq!(patch.owner.as_deref(), Some("lead"));
+            }),
+            ("parent", serde_json::json!({ "parent": "gone-parent" }), |patch| {
+                assert_eq!(patch.parent.as_deref(), Some("gone-parent"));
+            }),
+            ("estimate", serde_json::json!({ "estimate": "2h" }), |patch| {
+                assert_eq!(patch.estimate.as_deref(), Some("2h"));
+            }),
+            ("rank", serde_json::json!({ "rank": 3 }), |patch| {
+                assert_eq!(patch.rank, Some(3));
+            }),
+            ("verify", serde_json::json!({ "verify": "user" }), |patch| {
+                assert_eq!(patch.verify, Some(Verify::User));
+            }),
+            ("parked", serde_json::json!({ "parked": true }), |patch| {
+                assert_eq!(patch.parked, Some(true));
+            }),
+            (
+                "links_add",
+                serde_json::json!({ "links_add": [{ "target": "docs/x.md" }] }),
+                |patch| {
+                    assert_eq!(patch.links_add.len(), 1);
+                    assert_eq!(patch.links_add[0].target, "docs/x.md");
+                },
+            ),
+            ("links_remove", serde_json::json!({ "links_remove": ["docs/x.md"] }), |patch| {
+                assert_eq!(patch.links_remove, vec!["docs/x.md".to_owned()]);
+            }),
+            (
+                "evidence",
+                serde_json::json!({
+                    "evidence": { "commit": "df654b7a", "excerpt": "the gate's sample" }
+                }),
+                |patch| {
+                    let evidence = patch.evidence.as_ref().expect("the claim reaches the seam");
+                    assert_eq!(evidence.commit.as_deref(), Some("df654b7a"));
+                    assert_eq!(evidence.excerpt.as_deref(), Some("the gate's sample"));
+                },
+            ),
+            ("due", serde_json::json!({ "due": "1h" }), |patch| {
+                assert_eq!(patch.due.as_deref(), Some("1h"));
+            }),
+            ("default", serde_json::json!({ "default": "reask" }), |patch| {
+                assert_eq!(patch.default, Some(DefaultIfIgnored::Reask));
+            }),
+        ];
+
+        for (field, fragment, check) in cases {
+            let facade = Arc::new(MockTasksFacade::default());
+            *facade.update_result.lock() = Some(Ok(sample_task()));
+            let mut value = serde_json::json!({ "id": "t-1", "version": 4 });
+            let object = value.as_object_mut().expect("an object");
+            for (key, part) in fragment.as_object().expect("an object fragment") {
+                object.insert(key.clone(), part.clone());
+            }
+            let out = Update { facade: facade.clone(), slot: lead_slot() }.call(input(value)).await;
+            assert!(!out.is_error, "{field} parses: {out:?}");
+            let patch = &facade.updated.lock()[0].2;
+            assert_eq!(patch.version, Some(4), "{field} keeps the version it was given");
+            check(patch);
+        }
     }
 
     fn sample_task() -> Task {
