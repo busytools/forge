@@ -3448,7 +3448,7 @@ mod tests {
             whole["waiting"]["due_at"], "2023-11-14T22:13:20Z",
             "the deadline is on the whole row: {whole}",
         );
-        assert_eq!(whole["waiting"]["default"], "escalate", "and the default beside it: {whole}",);
+        assert_eq!(whole["waiting"]["default"], "escalate", "and the default beside it: {whole}");
         assert_eq!(
             whole["waiting"]["ran_at"], "2023-11-15T00:13:20Z",
             "the default's own run is on the wait: {whole}",
