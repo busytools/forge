@@ -1835,6 +1835,7 @@ const EVERY_VARIANT = [
   'prompt_lifecycle',
   'prompt_cancel_resolved',
   'review_activity_notice',
+  'reviews_changed',
   'dictate_availability',
   'dictate_started',
   'dictate_level',
@@ -1917,9 +1918,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (82 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (83 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(82);
+    ).toBe(83);
   });
 
   it('classifies every variant the core can send', () => {
