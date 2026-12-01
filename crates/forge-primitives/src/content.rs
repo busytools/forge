@@ -501,8 +501,13 @@ mod tests_content_roundtrip {
             panic!("expected the RedactedThinking variant");
         };
         assert_eq!(data, "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=");
-        let re = serde_json::to_value(&block).expect("serialize");
-        assert_eq!(raw, re, "the block crosses whole");
+        // The canonical case compares serialisations, not Values: a Value
+        // compare is order-insensitive and would pass a reorder.
+        assert_eq!(
+            serde_json::to_string(&block).expect("serialize"),
+            raw.to_string(),
+            "the block crosses byte for byte"
+        );
     }
 
     /// A `redacted_thinking` block that is not the API's string-data shape is
