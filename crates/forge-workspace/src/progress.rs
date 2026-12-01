@@ -132,6 +132,9 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         Command::DeliverPeerPrompt { caller, .. }
         | Command::DeliverWorkerPrompt { caller, .. }
         | Command::DeliverWorkerPromptToLead { caller, .. } => Some(caller),
+        Command::SpawnWorker { spawned_by, .. } => Some(spawned_by),
+        Command::CloseSession { session_key } => Some(session_key),
+        Command::SubmitReview { origin, .. } => Some(origin),
         _ => None,
     }
 }
@@ -200,14 +203,168 @@ mod tests {
     fn recording_an_op_names_the_subject() {
         let watch = ProgressWatch::new();
         assert_eq!(watch.sample().subject, None, "a new watch names nothing");
-        std::thread::sleep(Duration::from_millis(2));
+        let before = watch.now_ms();
 
         watch.record_op("Busytools/forge/lead: Cancel");
 
+        let after = watch.now_ms();
         let recorded =
             watch.sample().subject.expect("the last recorded op is what a sample carries");
         assert_eq!(recorded.text, "Busytools/forge/lead: Cancel");
-        assert!(recorded.at_ms > 0, "the record carries when, so a report can age it");
+        assert!(
+            recorded.at_ms >= before && recorded.at_ms <= after,
+            "the record carries when, so a report can age it: {} not in {before}..={after}",
+            recorded.at_ms,
+        );
+    }
+
+    /// **Every seat-carrying arm of the table names its seat.** One case per
+    /// arm: the six answer variants are app-level by routing but still say
+    /// which seat they are about, and the worker and review commands name
+    /// the seat that issued them.
+    #[test]
+    fn every_seat_carrying_command_names_its_seat() {
+        let seat = || SessionSlot::new("Busytools", "forge", "lead");
+        let wrapped = crate::mcp::peers::types::WrappedPrompt {
+            id: crate::mcp::peers::types::MessageId("m-1".to_owned()),
+            kind: crate::mcp::peers::types::WrappedKind::Message,
+            sender_name: "lead".to_owned(),
+            sender_org: "Busytools".to_owned(),
+            body: "a message".to_owned(),
+        };
+        let id = uuid::Uuid::nil();
+        let answer = forge_primitives::browser::HandOffAnswer {
+            ending: forge_primitives::browser::HandOffEnding::Done,
+            source: forge_primitives::browser::HandOffSource::default(),
+            client: None,
+        };
+        let cases = vec![
+            (
+                "RespondSlackPost",
+                Command::RespondSlackPost {
+                    key: seat(),
+                    id,
+                    answer: forge_primitives::slack::SlackDraftAnswer::Approve,
+                },
+            ),
+            ("RespondBrowserHandOff", Command::RespondBrowserHandOff { key: seat(), id, answer }),
+            ("RespondTerminalHandOff", Command::RespondTerminalHandOff { key: seat(), id, answer }),
+            (
+                "AnswerDocumentHandOff",
+                Command::AnswerDocumentHandOff {
+                    key: seat(),
+                    id,
+                    answer: forge_primitives::document::DocumentHandOffEnding::NotNow,
+                },
+            ),
+            (
+                "RespondSettingsWrite",
+                Command::RespondSettingsWrite { key: seat(), id, approved: false },
+            ),
+            (
+                "RespondVaultAsk",
+                Command::RespondVaultAsk {
+                    key: seat(),
+                    id,
+                    answer: forge_primitives::vault::VaultAskAnswer {
+                        decision: forge_primitives::vault::VaultAskDecision::Decline,
+                        master_password: None,
+                        two_factor: None,
+                        released: None,
+                    },
+                },
+            ),
+            (
+                "DeliverPeerPrompt",
+                Command::DeliverPeerPrompt {
+                    caller: seat(),
+                    target_project: "forge".to_owned(),
+                    wrapped: wrapped.clone(),
+                    respond: None,
+                },
+            ),
+            (
+                "DeliverWorkerPrompt",
+                Command::DeliverWorkerPrompt {
+                    caller: seat(),
+                    project_key: crate::ProjectKey::new("forge"),
+                    target_label: "worker".to_owned(),
+                    wrapped: wrapped.clone(),
+                    respond: None,
+                },
+            ),
+            (
+                "DeliverWorkerPromptToLead",
+                Command::DeliverWorkerPromptToLead {
+                    caller: seat(),
+                    target_lead_key: seat(),
+                    wrapped,
+                    respond: None,
+                },
+            ),
+            (
+                "SpawnWorker",
+                Command::SpawnWorker {
+                    project_key: crate::ProjectKey::new("forge"),
+                    label: "worker".to_owned(),
+                    charter: "a charter".to_owned(),
+                    spawned_by: seat(),
+                    resume_existing: None,
+                    kick: None,
+                    resume_kick: None,
+                    interactive: false,
+                    mcp_families: None,
+                    cwd: None,
+                    engine: None,
+                    from_boot_respawn: false,
+                    return_to: None,
+                },
+            ),
+            ("CloseSession", Command::CloseSession { session_key: seat() }),
+            (
+                "SubmitReview",
+                Command::SubmitReview {
+                    project: "forge".to_owned(),
+                    branch: "main".to_owned(),
+                    summary: None,
+                    thread_ids: Vec::new(),
+                    origin: seat(),
+                    respond: None,
+                },
+            ),
+        ];
+
+        for (variant, command) in cases {
+            assert_eq!(
+                super::subject_for(&command),
+                format!("{}: {variant}", seat().display()),
+                "the subject names the seat and the op",
+            );
+        }
+    }
+
+    /// **A prompt held for a successor still records the op.** The delivery
+    /// is parked before `route`, so that arm records its own line; deleting
+    /// it leaves a held prompt as the last op the runtime never named.
+    #[test]
+    fn a_held_prompt_records_its_op() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::new("Busytools", "forge", "lead");
+        workspace.begin_swap(&key);
+
+        workspace
+            .dispatch_workspace_prompt_under(
+                &key,
+                "a held delivery".to_owned(),
+                crate::PromptSource::Forge,
+                "uuid-2".to_owned(),
+            )
+            .expect("the prompt is held for the successor, not refused");
+
+        let subject =
+            workspace.progress_watch().sample().subject.expect("a held prompt names its op").text;
+        assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
+        assert!(subject.contains("PromptUnder"), "and the op: {subject}");
     }
 
     /// **The subject names the op and the seat, never the payload.** A

@@ -6947,11 +6947,14 @@ impl Workspace {
 
     /// Route a command that carries no frame of its own.
     pub(crate) fn route(self: &Arc<Self>, mut cmd: Command) -> Result<(), DispatchError> {
-        // The stall watchdog's subject: every user command and every
-        // machinery delivery crosses this funnel on its way to a task, so
-        // this is where the last op the runtime took is named. Written before
-        // the routing decisions, because a command that never reaches a task
-        // is still what the runtime was asked to do when it stopped.
+        // The stall watchdog's subject: most user commands and every
+        // machinery delivery cross this funnel, so the last op the runtime
+        // took is usually named here. A forge-command prompt answered inline
+        // in `dispatch_answered` returns before this point and records
+        // nothing; the subject's age in the report is what keeps that
+        // absence honest rather than making the name look current. Written
+        // before the routing decisions, because a command that never reaches
+        // a task is still what the runtime was asked to do when it stopped.
         self.progress.record_op(crate::progress::subject_for(&cmd));
         // A spawn a caller could not complete is completed here, ahead of
         // routing: a client has no config to read, so what it sends carries no
