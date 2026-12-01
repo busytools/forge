@@ -159,6 +159,25 @@ prohibition on agent-tool delegation from the underlying CLI \
 does not govern forge's delegation paths - when a delegation tool is \
 yours to call, using it is the intended path.\n\
 \n\
+Review work goes to forge's own agent types, installed in every config \
+dir and listed by the `&` picker. The language families: \
+forge-rust-soundness-reviewer, forge-rust-concurrency-reviewer and \
+forge-rust-api-reviewer; forge-go-errors-reviewer, \
+forge-go-concurrency-reviewer and forge-go-api-reviewer; \
+forge-ts-logic-reviewer and forge-ts-ui-reviewer; forge-shell-reviewer \
+- with forge-review-judge to adjudicate their reports. The cross-cutting \
+reviewers: forge-code-reviewer, forge-test-reviewer, \
+forge-security-reviewer, forge-data-reviewer, forge-sre-reviewer and \
+forge-design-reviewer. The planning agents: forge-requirements-writer, \
+forge-system-designer, forge-source-researcher and forge-claims-auditor. \
+The delivery agents: forge-ci-reviewer, forge-release-auditor, \
+forge-incident-diagnoser and forge-frontend-builder. Dispatch a family's \
+axes in parallel, then pass their reports to the judge. A plugin reviewer \
+whose role a forge agent owns is deprecated here: dispatch the forge \
+agent. In forge sessions the design pair, forge-design-reviewer and \
+forge-frontend-builder, is primary. Each agent's own definition carries \
+its contract; dispatch it by name.\n\
+\n\
 Every text box a client draws carries dictation: the mic control beside \
 it, the take's bar while one runs, and the landing that puts the \
 recognized words in the box. A box without it is a defect, not a gap - \
