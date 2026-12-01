@@ -1275,6 +1275,38 @@ Ved, 2026-11-29: *"We are not going to invent anything, we are just going to
 simply replicate what Claude CLI does and then merge it. This goes for all the
 fixes on the port."*
 
+**The batch loop and the completion bar (Ved's process, 2026-12-01).** Port
+work lands in batches, and the flow is fixed:
+
+- **One batch carries every known port change** at the moment it is cut -
+  never a subset, and never a second batch for something already known.
+- **A dedicated convert worker composes the batch**: it merges the fixer
+  branches, runs the port gate once, builds the release candidate with a
+  fresh compile-time nonce, and verifies it against a scratch prefix. The
+  convert worker is not the verifier.
+- **A different, independent verifier runs the full instrument set** at the
+  candidate and then at the installed artifact; that candidate-SHA verdict is
+  the gate. The verifier never fixes.
+- **The next batch contains only the issues that verification surfaced.**
+  Nothing else joins it. Then run again.
+- **A standing convergence worker keeps widening the net and finding
+  divergences** between batches; its findings become rows, and their fixes
+  ride a later batch.
+- **The lead does not compose inline**: it dispatches, checks the evidence,
+  and pushes and installs on the verifier's clean candidate verdict (Ved's
+  standing authorization).
+
+**The completion bar.** Porting is done only when an independent convergence
+round finds ZERO issues and an independent verification finds ZERO issues.
+Until both are zero, no session may state that no porting work remains.
+Ved, 2026-12-01: *"convergence should give zero issues, verification should
+give zero issues, and that's when we can guarantee you say there is no other
+porting work to do. All the things have been ported."* And on the flow:
+*"all the port changes in one batch, verify them in an individual worker,
+convert them in a different worker, and then if you have any more issues that
+came out of it, those should be the only issues that came out of it, and then
+run again and do another batch."*
+
 The transfer record, the open ledger and the convergence checklist are at
 `~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
 `origin/main` in `~/Projects/claude-headless-rs`, which is a **bare
