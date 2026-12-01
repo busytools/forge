@@ -3746,6 +3746,13 @@ pub(crate) fn carry_checked_base(subject: &Subject, old: &Value, new: &mut Value
     let Some(new_diff) = new.get_mut("diff").and_then(Value::as_object_mut) else {
         return;
     };
+    // **No branch layer, no base claim.** The pair describes a layer that is
+    // there to be measured; a diff with nothing ahead of its base carries
+    // neither, and putting one back draws a base line for a layer the record
+    // does not have.
+    if new_diff.get("base").is_none_or(Value::is_null) {
+        return;
+    }
     for field in ["base", "base_error"] {
         match old_diff.get(field) {
             Some(held) => {
@@ -4465,6 +4472,56 @@ mod patches {
             Some(serde_json::json!({ "reviews": new["reviews"] })),
             "a review row crossed as its own field",
         );
+    }
+
+    /// **A patch states the base its connection holds, and only where a
+    /// branch layer exists to describe.** The re-read behind a patch checks
+    /// no base, so the pair it answers is overwritten with the checked one -
+    /// as the whole field a seat patch sends, and as the base stored for the
+    /// next diff, which is the same value.
+    #[test]
+    fn a_patch_carries_the_checked_base_and_only_over_a_branch_layer() {
+        let subject = Subject::Session(fixture_seat());
+        let projected = |base: Value, error: Value| {
+            serde_json::json!({
+                "diff": {
+                    "worktree": "clean",
+                    "branch_ahead": "clean",
+                    "base": base,
+                    "base_error": error,
+                    "truncated": false,
+                },
+            })
+        };
+        let held = projected(serde_json::json!("local"), Value::Null);
+
+        let mut fresh = projected(serde_json::json!("unverified"), Value::Null);
+        carry_checked_base(&subject, &held, &mut fresh);
+        assert_eq!(
+            fresh["diff"]["base"],
+            serde_json::json!("local"),
+            "the checked state did not cross",
+        );
+
+        let held_failed = projected(serde_json::json!("current"), serde_json::json!("earlier"));
+        let mut failed = projected(serde_json::json!("unverified"), serde_json::json!("boom"));
+        carry_checked_base(&subject, &held_failed, &mut failed);
+        assert_eq!(failed["diff"]["base"], serde_json::json!("current"));
+        assert_eq!(
+            failed["diff"]["base_error"],
+            serde_json::json!("earlier"),
+            "the words did not cross with the state",
+        );
+
+        // A diff with no branch layer has no base to describe, and one over
+        // it draws a line for a layer the record does not carry.
+        let mut bare = projected(Value::Null, Value::Null);
+        carry_checked_base(&subject, &held, &mut bare);
+        assert_eq!(bare["diff"]["base"], Value::Null, "a bare diff grew a base claim");
+
+        let mut home = serde_json::json!({ "diff": { "base": "unverified" } });
+        carry_checked_base(&Subject::Home, &held, &mut home);
+        assert_eq!(home["diff"]["base"], "unverified", "a non-seat subject's diff was rewritten");
     }
 
     /// **The base a patch is diffed against is the projection, not the

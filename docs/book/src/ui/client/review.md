@@ -339,9 +339,9 @@ A worker's answer lands as a pushed patch, and the drawn round, the drawn
 thread and the header are always the store's own answer - its first read and
 the patches applied to it - rather than the page's guess at what the write
 did. **This page's own writes arrive the same way**: a review command
-announces `reviews_changed`, so the record's review fields are patched to
-every client holding the seat, this one included, and the page does not
-re-read after its own write.
+announces `reviews_changed`, so the review fields are patched to every seat
+whose record reads that branch - a tree scope names exactly one seat - and
+the page does not re-read after its own write.
 
 **Every box on the page dictates, the way the composer's box does.** The
 comment box, the reply box in either half and the round's summary field each

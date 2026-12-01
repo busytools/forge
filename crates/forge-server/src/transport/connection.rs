@@ -114,16 +114,17 @@ struct StreamRecord {
     /// base is the handful of fields its patch can name rather than the
     /// conversation and the file index no patch ever carries.
     projection: serde_json::Value,
-    /// The branch a seat's `diff` slice was last measured against.
+    /// The tree a seat's `diff` and review slices were last drawn against.
     ///
-    /// **`WorkChanged` is the frame that moves a seat's working row, and most
-    /// of its moves are the uncommitted tree** - the file list, its marks and
-    /// counts, a PR lookup. The branch layer is what a diff read is valid
-    /// against: which branch, what it is ahead of, and what the last base
-    /// check measured. Held beside the base so a mark can tell the two apart
-    /// without a read, and so only a branch move or a landed base fetch pays a
-    /// seat encode. `None` for a subject whose record is not a seat's, and for
-    /// a seat whose read is still in flight.
+    /// **`WorkChanged` is the frame that moves a seat's working row.** The
+    /// branch layer (which branch, what it is ahead of, what the last base
+    /// check measured) and the uncommitted tree both decide what the record's
+    /// slices say, so a move in either re-reads the seat; the PR row and the
+    /// issues a PR closes do not, and cross as the frame they already are.
+    /// Held beside the base so a mark can tell the two apart without a read:
+    /// the price is one seat encode per announced tree move, bounded by the
+    /// patch coalesce. `None` for a subject whose record is not a seat's, and
+    /// for a seat whose read is still in flight.
     stamp: Option<BranchStamp>,
 }
 
