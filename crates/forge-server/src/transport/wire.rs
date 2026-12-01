@@ -9383,13 +9383,13 @@ mode = \"toggle\"
         let fleet = crate::testing::Fleet::in_dir_with_server(
             dir.path(),
             &[("TestOrg", &["proj"])],
-            "[server]\nconversation_memory_budget_bytes = 536870912\n",
+            "[server]\nconversation_memory_budget_bytes = 268435456\n",
         )
         .expect("a fleet");
         let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
         assert_eq!(
             state.conversations.budget_bytes(),
-            536_870_912,
+            268_435_456,
             "the file's value reaches the transport",
         );
         assert!(state.conversations.has_ring_evictor(), "and a non-zero budget brings the evictor");

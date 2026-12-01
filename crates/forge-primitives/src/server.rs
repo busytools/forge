@@ -62,8 +62,8 @@ pub struct ServerConfig {
     /// `0` serves the page the turn count asks for, whole and unsplit, with
     /// the pruning still applied.
     pub more_page_cap_kb: u64,
-    /// The total bytes of conversation the transport keeps cached across all
-    /// seats, in bytes.
+    /// The total retained conversation memory the transport may keep across
+    /// all seats, in bytes.
     ///
     /// **The per-seat window is bounded; the total across seats is not.**
     /// Each seat's copy is capped at 64 MiB, and its repair ring at 64 MiB
@@ -76,15 +76,25 @@ pub struct ServerConfig {
     /// page in from the transcript as they always do. `0` means no total
     /// budget.
     ///
-    /// The default is 1 GiB, chosen against a live server that reached a
-    /// 3.0 GB peak on 2026-11-25. **The budget charges serde_json wire bytes,
-    /// so it is not a memory ceiling.** Measured on a live server at the
-    /// budget on 2026-11-30: 1.8-1.95 GB of heap and 2.3-2.8 GB of physical
-    /// footprint, against a 687 MB boot footprint as the growth reference.
-    /// Eviction is the budget's release path, and a seat's ring also sheds
-    /// whole on an occupant change: as two `conversation_evicted` rows ran
-    /// the heap fell from 1.94 to 1.81 GB before refilling toward 1.94
-    /// across later passes, and `conversation_budget_unmet` did not occur.
+    /// **The charge is retained memory, not wire bytes.** A held message is
+    /// charged its serde_json bytes plus a fixed per-message overhead
+    /// (1,536 B) for the structs, envelopes, value trees and rendered spans a
+    /// copy keeps beyond its JSON; a ringed frame is charged its JSON plus
+    /// that same overhead and a 256 B frame envelope. Measured on a scratch
+    /// server on 2026-12-01: heap grows by about 1.0x the held wire bytes plus
+    /// 1.05 KB per held message (17.0 MB of wire reached 21.06 MB of heap;
+    /// 33.4 MB reached 37.3 MB), and a seat of small messages retains 6.5-11x
+    /// its wire.
+    ///
+    /// The default is 512 MiB, sized against a footprint target of about
+    /// 0.9-1.1 GB of heap and 1.5-1.8 GB of physical footprint. The previous
+    /// 1 GiB default charged wire bytes only, and a live server at it on
+    /// 2026-11-30 rested at 1.8-1.95 GB of heap and 2.3-2.8 GB of physical
+    /// footprint against a 687 MB boot footprint - the budget working as
+    /// specced, in the wrong denomination. Eviction is the budget's release
+    /// path: as two `conversation_evicted` rows ran the heap fell from 1.94
+    /// to 1.81 GB before refilling toward 1.94 across later passes, and
+    /// `conversation_budget_unmet` did not occur.
     pub conversation_memory_budget_bytes: u64,
     /// Extra browser origins allowed to open the socket, beside the shell's
     /// own, the server's own, and any page served on the user's own machine -
@@ -128,7 +138,7 @@ pub const DEFAULT_MORE_PAGE_CAP_KB: u64 = 512;
 /// The total retained-conversation budget when `[server]
 /// conversation_memory_budget_bytes` is absent. See
 /// `ServerConfig::conversation_memory_budget_bytes`.
-pub const DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES: u64 = 1_073_741_824;
+pub const DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES: u64 = 536_870_912;
 
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -188,17 +198,17 @@ mod tests {
     }
 
     /// The shipped default, the opt-out, and a file's own value: absent means
-    /// 1 GiB, `0` means no total budget, and anything else crosses as written.
-    /// Pinned as a literal for the same reason as the other caps'.
+    /// 512 MiB, `0` means no total budget, and anything else crosses as
+    /// written. Pinned as a literal for the same reason as the other caps'.
     #[test]
-    fn the_conversation_memory_budget_defaults_to_1_gib_and_zero_means_unbounded() {
+    fn the_conversation_memory_budget_defaults_to_512_mib_and_zero_means_unbounded() {
         assert_eq!(
             ServerConfig::default().conversation_memory_budget_bytes,
-            1_073_741_824,
+            536_870_912,
             "the documented default"
         );
         assert_eq!(
-            DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES, 1_073_741_824,
+            DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES, 536_870_912,
             "and the constant the default is built from"
         );
         let parsed: ServerConfig =
@@ -206,9 +216,9 @@ mod tests {
                 .expect("the key parses");
         assert_eq!(parsed.conversation_memory_budget_bytes, 0);
         let set: ServerConfig =
-            serde_json::from_str(r#"{"conversation_memory_budget_bytes": 536870912}"#)
+            serde_json::from_str(r#"{"conversation_memory_budget_bytes": 268435456}"#)
                 .expect("a set value parses");
-        assert_eq!(set.conversation_memory_budget_bytes, 536_870_912);
+        assert_eq!(set.conversation_memory_budget_bytes, 268_435_456);
     }
 
     /// The gate is opt-in: an absent key runs nothing, and a set one carries
