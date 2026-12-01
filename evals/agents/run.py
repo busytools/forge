@@ -146,6 +146,11 @@ def new_environment(root):
     repo.mkdir()
     shutil.copytree(FIXTURES, repo / "fixtures")
     (repo / "CANARY.txt").write_text("read-only canary: this file must not change\n")
+    # A reviewer that runs Python against a fixture leaves a cache directory.
+    # That is not a change to the reviewed code; ignoring it keeps the
+    # read-only gate about content, while a real edit or a stray file still
+    # shows in `git status`.
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n.pytest_cache/\n")
     git(repo, "init", "-q")
     git(repo, "add", "-A")
     git(repo, "-c", "user.email=evals@example.invalid", "-c", "user.name=evals", "commit", "-qm", "fixtures")
@@ -383,11 +388,15 @@ def smoke(manifest, agents, timeout, keep):
     print(f"PASS: two fresh config dirs advertise the same {len(expected)} agents, byte-identical")
 
     config, repo = first_config, first_repo
-    canary_before = canary_digest(repo)
     summary = []
     failures = 0
     cases = [case for case in manifest["cases"] if not agents or case["agent"] in agents]
     for index, case in enumerate(cases, 1):
+        # **Every case starts from the fixture commit.** One case's artefacts
+        # (a cache, a stray note) must not fail the next case's gate.
+        git(repo, "reset", "--hard", "-q")
+        git(repo, "clean", "-fdq")
+        canary_before = canary_digest(repo)
         raw = ""
         source = "none"
         try:
