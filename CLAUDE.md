@@ -1276,7 +1276,10 @@ simply replicate what Claude CLI does and then merge it. This goes for all the
 fixes on the port."*
 
 **The batch loop and the completion bar (Ved's process, 2026-12-01).** Port
-work runs as a continuous cycle, and the flow is fixed:
+work runs as a continuous cycle, and the flow is fixed. Each batch is one cut
+in rule 26's sense - one branch, one review (the verifier's full-net pass),
+one merge to trunk; the loop's batches are separate cuts by Ved's design, not
+one cut sliced.
 
 - **Convergence runs continuously and never waits on a verification run.**
   A standing convergence worker widens the instrument net, finds divergences
@@ -1297,12 +1300,16 @@ work runs as a continuous cycle, and the flow is fixed:
   a subset, and never a second batch for something already known.
 - **A dedicated convert worker composes the batch** (the role Ved named): it
   merges the fixer branches into `port-batch-N` in a fresh gate worktree, runs
-  the port repository's own check once on the composed head (`just check`,
-  then `just rig`), builds the release candidate with a fresh compile-time
-  nonce, and checks the candidate against a scratch prefix. The recipe is the
-  port README's "Installing a candidate": `just install-candidate <nonce>
-  <prefix> <target_dir> <record>`, positional; the prefix is the executable
-  FILE, not a directory; the real prefix needs
+  the port repository's full gate once on the composed head (the README's
+  "full gate": `just check`, `just rig`, the eight `tools/diff.mjs`
+  scenarios, the golden probes, the stdin differential, `just parity` and the
+  request gate), builds the release candidate with a fresh compile-time
+  nonce, and checks the candidate against a scratch prefix. That one gate run
+  is the port's exception to rule 8's "a worker never runs `just check`": the
+  convert worker is the lead's delegate for it, and fixers still never run
+  it. The recipe is the port README's "Installing a candidate": `just
+  install-candidate <nonce> <prefix> <target_dir> <record>`, positional; the
+  prefix is the executable FILE, not a directory; the real prefix needs
   `CLAUDE_HEADLESS_INSTALL_CONFIRM=1`; the build id must equal the source
   digest over the tree. The convert worker is not the verifier.
 - **A different, independent verifier** - one that wrote none of the batch's
@@ -1315,9 +1322,15 @@ work runs as a continuous cycle, and the flow is fixed:
   it; a red blocks the install and becomes a row. After the install the
   verifier runs the same net at the installed artifact; a red there reopens
   the batch rather than passing silently. The verifier never fixes, merges,
-  pushes main, or installs.
-- **The next batch contains only the issues that verification surfaced.**
-  Nothing else joins it. Then run again.
+  pushes main, or installs. The port has no pull requests - the batch is
+  pushed to the port's trunk - so this full-net verdict is the port's review
+  gate, by Ved's process; the PR review loop does not apply to a port trunk
+  push.
+- **After the cut, everything found from then on waits for the next batch**:
+  the issues verification surfaced and any divergence convergence files after
+  the cut. That batch carries exactly those findings and nothing older
+  (anything already known at the previous cut rode the previous batch). Then
+  run again.
 - **The lead does not merge branches or build candidates itself**: it
   dispatches, checks the evidence, and pushes and installs on the verifier's
   clean verdict. Ved's standing authorization covers exactly that push to the
@@ -1329,7 +1342,8 @@ paired probe or a recorded reason it cannot have one, barring Ved's ratified
 exemptions (EX-1..EX-3; the replicated-by-design SF-1..SF-6 are not issues).
 Porting is done only when an independent convergence round (one that wrote
 none of the fixes under test) finds ZERO issues - no open divergence row
-under the port epic, no unprobed axis - and an independent verification finds
+under the port epic, and no axis left without a probe or a recorded reason -
+and an independent verification finds
 ZERO issues - the full net matching at the candidate and the installed
 artifact, every red explained. Until both are zero, no session may state
 that no porting work remains. Ved, 2026-12-01: *"the
