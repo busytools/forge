@@ -63,6 +63,20 @@ function aDisabledCredential(): unknown {
   };
 }
 
+/** Chromium's refusal when the page is not focused as the ceremony opens. */
+function aFocusRefusal(): Error {
+  const refused = new Error(
+    'The operation is not allowed at this time because the page does not have focus.',
+  );
+  refused.name = 'NotAllowedError';
+  return refused;
+}
+
+/** A discovery `get` with no candidate: no credential answered, null. */
+function noCredential(): unknown {
+  return Promise.resolve(null);
+}
+
 let created: Record<string, unknown>[] = [];
 let asserted: Record<string, unknown>[] = [];
 
@@ -169,8 +183,9 @@ describe('the web gate', () => {
   /// **A passkey the manager saved but the gate cannot use is reported as
   /// that**, not as "this browser has no PRF": the browser answered, the
   /// manager saved a credential, and the person has something to remove.
-  /// The marker survives the failure so the next enrol looks for it.
-  it('names the passkey manager that saved a PRF-less passkey, and records nothing', async () => {
+  /// **No record is written, so no marker is written either**: the next press
+  /// creates instead of opening a discoverable picker with no candidates.
+  it('names the passkey manager that saved a PRF-less passkey, and marks nothing', async () => {
     Object.defineProperty(globalThis.navigator, 'credentials', {
       configurable: true,
       value: {
@@ -186,14 +201,63 @@ describe('the web gate', () => {
     await expect(attempt).rejects.toThrow('passkey manager');
     await expect(attempt).rejects.toThrow('password');
     expect(holds('vault'), 'nothing is recorded').toBe(false);
-    expect(minted('vault'), 'the next enrol knows a passkey exists').toBe(true);
+    expect(minted('vault'), 'no record, no marker').toBe(false);
+  });
+
+  /// **A marker from a build that marked before proving the credential is
+  /// stale.** The discoverable scan answers nothing, and the create that
+  /// follows proves unusable, so the marker goes: the next press creates
+  /// rather than scanning an empty manager again.
+  it('clears a stale marker when the create that follows it proves unusable', async () => {
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(aCredential(null)),
+        get: noCredential,
+      },
+    });
+
+    await expect(gate.store('vault', 'the-purpose-key')).rejects.toThrow('passkey manager');
+
+    expect(minted('vault'), 'the stale marker goes with the unusable create').toBe(false);
+    expect(holds('vault')).toBe(false);
+  });
+
+  /// **The discoverable scan answering null is not a dead end**: the press
+  /// creates, and the record names the new credential.
+  it('creates when the discoverable scan answers no credential', async () => {
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: (options: Record<string, unknown>) => {
+          created.push(options);
+          return Promise.resolve(aCredential(PRF));
+        },
+        get: (options: Record<string, unknown>) => {
+          asserted.push(options);
+          return noCredential();
+        },
+      },
+    });
+
+    await gate.store('vault', 'the-purpose-key');
+
+    expect(asserted, 'the scan ran once').toHaveLength(1);
+    expect(created, 'and the press still created').toHaveLength(1);
+    expect(holds('vault')).toBe(true);
+    expect(minted('vault')).toBe(true);
   });
 
   it('answers no enrolment before one is stored', async () => {
     expect(await gate.release('vault')).toEqual({ outcome: 'not_enrolled' });
   });
 
-  it('draws a machine with no platform authenticator as unavailable', async () => {
+  /// **The line names what sealing needs.** A provider that answers without
+  /// PRF saves a passkey that cannot unlock, so "no platform authenticator"
+  /// alone is not the honest bound: the PRF extension is what seals.
+  it('draws a machine with no platform authenticator as unavailable, naming PRF', async () => {
     vi.stubGlobal('PublicKeyCredential', {
       isUserVerifyingPlatformAuthenticatorAvailable: () => Promise.resolve(false),
     });
@@ -202,10 +266,11 @@ describe('the web gate', () => {
 
     expect(availability.available).toBe(false);
     expect(availability.reason).toContain('platform authenticator');
+    expect(availability.reason, 'sealing needs the PRF extension').toContain('PRF');
     expect(availability.reason, 'the password is the route').toContain('password');
   });
 
-  it('names the password when the platform check throws', async () => {
+  it('names the password and PRF when the platform check throws', async () => {
     vi.stubGlobal('PublicKeyCredential', {
       isUserVerifyingPlatformAuthenticatorAvailable: () => Promise.reject(new Error('no')),
     });
@@ -213,6 +278,7 @@ describe('the web gate', () => {
     const availability = await gate.availability();
 
     expect(availability.available).toBe(false);
+    expect(availability.reason).toContain('PRF');
     expect(availability.reason).toContain('password');
   });
 
@@ -251,6 +317,7 @@ describe('the web gate', () => {
 
     expect(availability.available).toBe(false);
     expect(availability.reason).toContain('PRF');
+    expect(availability.reason, 'no provider can seal without it').toContain('provider');
     expect(availability.reason).toContain('password');
   });
 
@@ -414,9 +481,11 @@ describe('the web gate', () => {
     expect(minted('vault'), 'the passkey is still there to find').toBe(true);
   });
 
-  /// **A dismissed discoverable prompt stores nothing.** Falling through to
-  /// create would mint a second credential on a cancel.
-  it('refuses a dismissed discoverable prompt without creating', async () => {
+  /// **A dismissed discoverable prompt is not a dead end.** The browser
+  /// answered the scan with nothing - an empty manager sheet, a cancel, a
+  /// stale marker - so the press falls through to create rather than leaving
+  /// the person with no way to enrol.
+  it('falls back to create when the discoverable prompt is dismissed', async () => {
     await gate.store('vault', 'first-key');
     gate.remove('vault');
     Object.defineProperty(globalThis.navigator, 'credentials', {
@@ -430,13 +499,124 @@ describe('the web gate', () => {
       },
     });
 
+    await gate.store('vault', 'second-key');
+
+    expect(created, 'the dismissal falls through to a create').toHaveLength(2);
+    expect(holds('vault')).toBe(true);
+    // The new record names the credential the create returned; an assertion
+    // against it opens what was sealed.
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(aCredential(PRF)),
+        get: () => Promise.resolve(aCredential(PRF)),
+      },
+    });
+    expect(await gate.release('vault')).toEqual({ outcome: 'released', blob: 'second-key' });
+  });
+
+  /// **Chromium's page-focus refusal is drawn in plain words.** The raw
+  /// sentence names a browser rule the person cannot act on; the card needs
+  /// the action, and the create that was refused marked nothing.
+  it('draws a page-focus refusal from the create in the card own words', async () => {
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.reject(aFocusRefusal()),
+        get: () => Promise.resolve(aCredential(PRF)),
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.not.toThrow('The operation is not allowed');
+    expect(holds('vault')).toBe(false);
+    expect(minted('vault'), 'a refused create marked nothing').toBe(false);
+  });
+
+  /// **The follow-up assertion hits the same focus gate.** A created
+  /// credential whose PRF is fetched by an assertion can lose focus too, and
+  /// the plain words stand in for the browser's sentence there as well.
+  it('draws a page-focus refusal from the follow-up assertion in the card own words', async () => {
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(anEnabledCredential()),
+        get: () => Promise.reject(aFocusRefusal()),
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.not.toThrow('The operation is not allowed');
+    expect(holds('vault')).toBe(false);
+    expect(minted('vault')).toBe(false);
+  });
+
+  /// **A focus refusal is not a dead record.** The held passkey is intact;
+  /// the press can be repeated, so the record and the marker stay.
+  it('draws a page-focus refusal from the held record and keeps it', async () => {
+    await gate.store('vault', 'first-key');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(aCredential(PRF)),
+        get: () => Promise.reject(aFocusRefusal()),
+      },
+    });
+
     const attempt = gate.store('vault', 'second-key');
 
-    await expect(attempt).rejects.toThrow('did not answer');
-    await expect(attempt).rejects.toThrow('password');
-    expect(created, 'a cancel creates nothing').toHaveLength(1);
-    expect(holds('vault')).toBe(false);
-    expect(minted('vault'), 'the passkey the marker records is still there').toBe(true);
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.not.toThrow('The operation is not allowed');
+    expect(holds('vault'), 'the record survives a focus refusal').toBe(true);
+    expect(minted('vault')).toBe(true);
+  });
+
+  /// **A focus refusal on the discoverable scan does not raise a second
+  /// prompt.** The page is unfocused, so a create now would be refused the
+  /// same way; the plain words go straight to the card.
+  it('draws a page-focus refusal from the discoverable scan without creating', async () => {
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: (options: Record<string, unknown>) => {
+          created.push(options);
+          return Promise.resolve(aCredential(PRF));
+        },
+        get: () => Promise.reject(aFocusRefusal()),
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    expect(created, 'no create while the page is unfocused').toHaveLength(0);
+    expect(minted('vault'), 'the passkey may still be there to find').toBe(true);
+  });
+
+  /// **The unlock gesture hits the same focus gate**, and a focus refusal is
+  /// not a dead record: the words name the action and the record stays.
+  it('draws a page-focus refusal on release in the card own words', async () => {
+    await gate.store('vault', 'the-purpose-key');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(aCredential(PRF)),
+        get: () => Promise.reject(aFocusRefusal()),
+      },
+    });
+
+    const released = await gate.release('vault');
+
+    expect(released.outcome).toBe('refused');
+    expect(released.outcome === 'refused' ? released.reason : '').toContain(
+      'click again with this page focused',
+    );
+    expect(holds('vault'), 'a focus refusal leaves the record').toBe(true);
   });
 
   /// **A held passkey that cannot unlock is reported, not replaced.** The
