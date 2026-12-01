@@ -852,6 +852,19 @@ fn redact_content_block(block: &mut Value, state: &mut RedactState) {
                 obj.insert("signature".into(), Value::String("<redacted-signature>".into()));
             }
         }
+        "redacted_thinking" => {
+            // Opaque provider state, value-blind stubbed like a signature:
+            // OpenRouter rides its deferred-tools continuation state in
+            // `data`, and the payload runs to kilobytes - the shape is what a
+            // fixture records, never the bytes.
+            if let Some(Value::String(d)) = obj.get("data") {
+                let bytes = d.len();
+                obj.insert(
+                    "data".into(),
+                    Value::String(format!("<redacted-redacted_thinking-data {bytes}b>")),
+                );
+            }
+        }
         "tool_use" => {
             // Keep `name` (informational), scrub `id` + `input`.
             if let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_string) {
@@ -1292,6 +1305,42 @@ mod tests {
         let original = v.clone();
         scrub_paths_recursive(&mut v);
         assert_eq!(v, original);
+    }
+
+    /// A `redacted_thinking` block's `data` is opaque provider state
+    /// (OpenRouter rides its deferred-tools continuation state in it) and runs
+    /// to kilobytes. The unknown-block fallthrough scrubs only text/content/
+    /// message, so without an arm of its own the payload would travel whole
+    /// into a committed baseline - and the hygiene check, a fixed point of the
+    /// same redactor, would call it clean.
+    #[test]
+    fn a_redacted_thinking_blocks_data_is_stubbed() {
+        let row = json!({
+            "parentUuid": "p",
+            "type": "assistant",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": "deepseek/deepseek-v4.1-flash-20261017",
+                "content": [{
+                    "type": "redacted_thinking",
+                    "data": "openrouter-deferred-tools.c2VjcmV0",
+                }],
+                "stop_reason": "end_turn",
+            },
+            "uuid": "u1",
+            "timestamp": "2026-12-01T00:00:00.000Z",
+            "cwd": "/home/dev",
+            "sessionId": "s1",
+            "version": "2.1.280",
+        });
+        let frame = transform_row(&row);
+        let block = &frame["message"]["content"][0];
+        assert_eq!(
+            block["data"],
+            json!("<redacted-redacted_thinking-data 34b>"),
+            "the payload is value-blind stubbed: {frame}"
+        );
     }
 
     /// Run one persistence row through the transform and parse the wire
