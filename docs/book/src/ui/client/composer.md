@@ -125,7 +125,11 @@ platform has no gate, the card is the password one: a masked master-password fie
 optional 2FA code, with `Approve` unavailable until the password is entered, because the
 approval is what performs the unlock. Its verbs are `Approve`, `Send back with a note` and
 `Decline` - the gesture taking the Approve's place where it leads - and the send-back opens
-the same words field a held post's does.
+the same words field a held post's does. **The card stands until the core's own read takes
+it.** A press does not stand the vault card down: it stays, says the answer is on its way,
+and only the seat's pending read dropping the ask takes it away, so a press whose frame never
+crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
+on the card and the verbs answer again.
 
 ## The five lists
 

@@ -43,6 +43,16 @@ fn ending_of(answer: &VaultAskAnswer) -> VaultAskEnding {
     }
 }
 
+/// The ending's wire spelling, for the lifecycle record.
+fn ending_name(ending: VaultAskEnding) -> &'static str {
+    match ending {
+        VaultAskEnding::Approved => "approved",
+        VaultAskEnding::SentBack => "sent_back",
+        VaultAskEnding::Declined => "declined",
+        VaultAskEnding::Abandoned => "abandoned",
+    }
+}
+
 /// Every vault call currently held, in the registry the host reads.
 pub struct VaultAsks {
     parked: Mutex<HashMap<Uuid, ParkedVaultAsk>>,
@@ -79,6 +89,12 @@ impl VaultAsks {
             id,
             ParkedVaultAsk { seat: caller.clone(), draft: draft.clone(), sender: Some(sender) },
         );
+        tracing::debug!(
+            event_name = "vault_ask_parked",
+            seat = ?caller,
+            id = %id,
+            "a vault call is parked until the person answers it"
+        );
         let stamped = draft.with_unlock_state(needs_unlock);
         // Delivered to whoever is attached; the emit's report on whether an
         // answering subscriber took it no longer decides the call. It stays
@@ -111,6 +127,13 @@ impl VaultAsks {
     pub fn resolve(&self, id: Uuid, caller: &SessionSlot, answer: VaultAskAnswer) -> bool {
         let mut asks = self.parked.lock();
         if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
+            drop(asks);
+            tracing::debug!(
+                event_name = "vault_ask_answer_refused",
+                seat = ?caller,
+                id = %id,
+                "a vault answer arrived for a call that is no longer waiting"
+            );
             return false;
         }
         let Some(held) = asks.remove(&id) else { return false };
@@ -121,6 +144,26 @@ impl VaultAsks {
             None => false,
         };
         let ending = if delivered { ending } else { VaultAskEnding::Abandoned };
+        // **The event name follows the ending.** An answer whose receiver
+        // was gone did not land, so its record is an abandonment, never a
+        // resolution - the same rule `settle` follows.
+        if delivered {
+            tracing::debug!(
+                event_name = "vault_ask_resolved",
+                seat = ?held.seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call left the registry with its answer"
+            );
+        } else {
+            tracing::debug!(
+                event_name = "vault_ask_abandoned",
+                seat = ?held.seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was abandoned when its answer could not be delivered"
+            );
+        }
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: held.seat.clone(), id, ending });
         self.sink.resolve(&held.seat, id);
         true
@@ -140,6 +183,29 @@ impl VaultAsks {
         let Some(held) = asks.remove(&id) else { return false };
         drop(asks);
         let seat = held.seat;
+        // The sweep and the drop guard are the only callers that reach an
+        // entry: `resolve` takes it and sends the answer before the answer
+        // path's own clean-up runs, so that clean-up finds nothing here.
+        // **The event name follows the ending, here and in `resolve`**: an
+        // abandoned ending is always `vault_ask_abandoned`, every other
+        // ending `vault_ask_resolved`.
+        if matches!(ending, VaultAskEnding::Abandoned) {
+            tracing::debug!(
+                event_name = "vault_ask_abandoned",
+                seat = ?seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was abandoned without an answer"
+            );
+        } else {
+            tracing::debug!(
+                event_name = "vault_ask_resolved",
+                seat = ?seat,
+                id = %id,
+                ending = ending_name(ending),
+                "a vault call was resolved with its answer's ending"
+            );
+        }
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: seat.clone(), id, ending });
         self.sink.resolve(&seat, id);
         true
@@ -249,6 +315,37 @@ mod tests {
     struct TestSink {
         noted: Mutex<Vec<(SessionSlot, PendingInteractionKind)>>,
         resolved: Mutex<Vec<(SessionSlot, Uuid)>>,
+    }
+
+    /// A tracing writer the test can read back, the same one the reveal
+    /// module's tests use.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn approve() -> VaultAskAnswer {
+        VaultAskAnswer {
+            decision: VaultAskDecision::Approve,
+            master_password: None,
+            two_factor: None,
+            released: None,
+        }
     }
 
     impl AskSink for TestSink {
@@ -656,6 +753,165 @@ mod tests {
             sink.resolved.lock().as_slice(),
             [(caller(), id)],
             "the host is told the ask settled",
+        );
+    }
+
+    /// **Every step of a held call's life leaves a record.** In the
+    /// 2026-12-01 incident the commands were in the log -
+    /// `command_dispatched` recorded all three answers - but the ask
+    /// registry's own steps were not, so the stall and the settle could not
+    /// be read from the ask's side. Each record names the seat, the id, and
+    /// the ending where there is one. (The record for an answer to a call
+    /// that was never waiting is the registry's race; the pre-dispatch guard
+    /// is workspace-side and stays unlogged here.)
+    #[test]
+    fn every_lifecycle_step_is_logged_with_its_seat_and_id() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (asks, _emit, _sink) = harness();
+        let seat = caller();
+        let (answered, _held) = asks.register(&seat, a_draft(), false);
+        assert!(asks.resolve(answered, &seat, approve()));
+        // A late or repeated answer for the spent id finds nothing waiting.
+        assert!(!asks.resolve(answered, &seat, approve()), "the id is spent");
+        let (abandoned, _held) = asks.register(&seat, a_draft(), false);
+        asks.abandon(&seat);
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        // One record per step, read line by line: a duplicate emission and a
+        // missing field must both fail, which a substring read cannot catch.
+        let lines: Vec<&str> = log.lines().collect();
+        let events = |name: &str| -> Vec<&str> {
+            lines.iter().copied().filter(|line| line.contains(name)).collect()
+        };
+
+        // Two calls were parked - the answered one and the swept one.
+        let parked = events("vault_ask_parked");
+        assert_eq!(parked.len(), 2, "one parked record per call: {log}");
+
+        let resolved = events("vault_ask_resolved");
+        assert_eq!(resolved.len(), 1, "one resolved record, never a duplicate: {log}");
+        let answered_id = answered.to_string();
+        let resolved_line = resolved[0];
+        assert!(
+            resolved_line.contains(&answered_id),
+            "the resolved record names the answered id: {log}"
+        );
+        assert!(
+            resolved_line.contains("ending=\"approved\""),
+            "the resolved record's ending is exactly approved: {resolved_line:?}"
+        );
+
+        let refused = events("vault_ask_answer_refused");
+        assert_eq!(refused.len(), 1, "the spent id's answer is refused once: {log}");
+        assert!(refused[0].contains(&answered_id), "the refusal names the spent id: {log}");
+
+        let abandoned_events = events("vault_ask_abandoned");
+        assert_eq!(abandoned_events.len(), 1, "one abandoned record: {log}");
+        let abandoned_id = abandoned.to_string();
+        let abandoned_line = abandoned_events[0];
+        assert!(abandoned_line.contains(&abandoned_id), "the abandoned record names its id: {log}");
+        assert!(
+            abandoned_line.contains("ending=\"abandoned\""),
+            "the abandoned record's ending is exactly abandoned: {abandoned_line:?}"
+        );
+
+        // **The whole seat on every record, not the org alone**: a record
+        // that dropped the project or the label must fail.
+        let expected_seat = format!("{seat:?}");
+        let every: Vec<&str> =
+            parked.iter().copied().chain(resolved).chain(refused).chain(abandoned_events).collect();
+        for line in every {
+            assert!(
+                line.contains(&expected_seat),
+                "every record names the full seat ({expected_seat}): {line}"
+            );
+        }
+    }
+
+    /// **An answer whose receiver is gone did not land.** Its record is an
+    /// abandonment, never a resolution: the event name follows the ending,
+    /// so a log reader cannot see `vault_ask_resolved` for a call that was
+    /// abandoned.
+    #[test]
+    fn an_undelivered_answer_is_recorded_as_abandoned() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (asks, _emit, _sink) = harness();
+        let seat = caller();
+        let (id, held) = asks.register(&seat, a_draft(), false);
+        // The blocked handler's future is gone: the answer cannot land.
+        drop(held);
+        assert!(asks.resolve(id, &seat, approve()));
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("vault_ask_abandoned"), "the step is an abandonment: {log}");
+        assert!(
+            !log.contains("vault_ask_resolved"),
+            "a failed delivery is never a resolution: {log}"
+        );
+        assert!(log.contains("ending=\"abandoned\""), "the ending is named: {log}");
+    }
+}
+
+/// The held call's lifecycle through a real registry, for another crate's
+/// log-filter test.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::sync::Arc;
+
+    use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultDraft, VaultTool};
+    use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
+    use parking_lot::RwLock;
+    use uuid::Uuid;
+
+    use super::VaultAsks;
+    use crate::vault::{VaultEmit, VaultUpdate};
+
+    struct SilentEmit;
+
+    impl VaultEmit for SilentEmit {
+        fn emit(&self, _update: VaultUpdate) -> bool {
+            true
+        }
+    }
+
+    struct SilentSink;
+
+    impl AskSink for SilentSink {
+        fn note(&self, _seat: &SessionSlot, _kind: PendingInteractionKind) {}
+        fn resolve(&self, _seat: &SessionSlot, _id: Uuid) {}
+    }
+
+    /// Park one call and answer it, so the registry emits its parked and
+    /// resolved records under this crate's own target and event names.
+    pub fn emit_a_parked_and_resolved_call() {
+        let asks =
+            VaultAsks::new(Arc::new(RwLock::new(None)), Arc::new(SilentEmit), Arc::new(SilentSink));
+        let seat = SessionSlot::lead("Busytools", "forge");
+        let (id, _held) =
+            asks.register(&seat, VaultDraft::new(VaultTool::Get, "read a password"), false);
+        let _ = asks.resolve(
+            id,
+            &seat,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: None,
+                two_factor: None,
+                released: None,
+            },
         );
     }
 }

@@ -279,6 +279,16 @@ export interface Wire {
    * throwing here - the window a no-reply dispatch used to call success.
    */
   dead: boolean;
+  /**
+   * Whether a dispatch never answers, as the shell's writer does when it is
+   * wedged: the frame may have crossed, and nothing at this end will say.
+   */
+  wedged: boolean;
+  /**
+   * Whether a dispatch waits for `releaseDispatches`, as the shell's writer
+   * can answer after the connection already moved.
+   */
+  deferred: boolean;
   connection: Pick<
     Connection,
     | 'dispatch'
@@ -295,6 +305,10 @@ export interface Wire {
   >;
   /** Say something to every composer attached, as the server would. */
   say(message: ServerMessage): void;
+  /** Move the connection's status, as a drop or a reconnect does. */
+  move(status: ConnectionStatus): void;
+  /** Answer the dispatches held while `deferred` was set. */
+  releaseDispatches(): void;
   /**
    * Land frames on a seat's own store, which is what the connection holds
    * before any page has folded them into a record.
@@ -315,6 +329,8 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
   const listeners = new Set<(message: ServerMessage) => void>();
   const frames: Uint8Array[] = [];
   const statuses = new Set<(status: ConnectionStatus) => void>();
+  let state: ConnectionStatus = 'open';
+  const waiting: (() => void)[] = [];
   const stores = new Stores();
   const streams = new SubjectStreams({
     store: (subject) => stores.get(subject),
@@ -327,6 +343,8 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
     takes: true,
     down: false,
     dead: false,
+    wedged: false,
+    deferred: false,
     connection: {
       claimVaultEnrolment() {
         // The dock's release path claims; this fake's connection is not a
@@ -339,6 +357,16 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
         if (held.down) throw new Error('the socket is closed');
         if (held.dead) return Promise.reject(new Error('the socket is closed'));
         sent.push({ command });
+        // A writer that never answers: the connection took the command and
+        // nothing at this end will say when - or whether - it crossed.
+        if (held.wedged) return new Promise(() => {});
+        if (held.deferred) {
+          return new Promise((resolve) => {
+            waiting.push(() => {
+              resolve(null);
+            });
+          });
+        }
         return Promise.resolve(null);
       },
       onMessage(fn: (message: ServerMessage) => void) {
@@ -353,7 +381,7 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
         frames.push(bytes);
         return true;
       },
-      status: (): ConnectionStatus => 'open',
+      status: (): ConnectionStatus => state,
       onStatus(fn: (status: ConnectionStatus) => void) {
         statuses.add(fn);
         return () => statuses.delete(fn);
@@ -381,6 +409,13 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
     hold(slot, ...updates) {
       const store = stores.open({ session: slot });
       for (const update of updates) store.push(update);
+    },
+    move(next) {
+      state = next;
+      for (const fn of statuses) fn(next);
+    },
+    releaseDispatches() {
+      while (waiting.length > 0) waiting.shift()?.();
     },
   };
   return held;

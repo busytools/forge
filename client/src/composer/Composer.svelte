@@ -389,14 +389,21 @@
    * the update lands, and a refusal brings it back with the reason. That last
    * clause is the draft's own path: a hand-off's refusal is drawn as the ended
    * line where its dock stood, so it never raises the dock back.
+   *
+   * **A vault call is never stood down by the mark.** The 2026-12-01
+   * incident: a press marked the card answered while its frame never reached
+   * the socket, so the card vanished and the call stayed parked with nothing
+   * on screen saying so. The vault card stays - marked answered once the
+   * frame crossed, so it draws the wait and takes no second answer - until
+   * the seat's pending read drops the ask, which is the only confirmation
+   * that the answer landed.
    */
   const dockAsk = $derived(
     ask !== null &&
       !(
         (ask.kind === 'slack_draft' ||
           ask.kind === 'browser_hand_off' ||
-          ask.kind === 'settings_write' ||
-          ask.kind === 'vault') &&
+          ask.kind === 'settings_write') &&
         box.answered === ask.request.id &&
         box.refusal === null
       )
@@ -680,13 +687,40 @@
       const id = typeof payload['id'] === 'string' ? payload['id'] : null;
       if (id === null || id !== held.shownVault) return;
       // The reader's own answer: the sending line goes with the settled call,
-      // and the ending would only repeat the click. A send-back's line is not
-      // an ending, so it is cleared here rather than stranded.
-      if (held.answered === id) {
+      // and the ending would only repeat the click - **except `abandoned`,
+      // which is not a repeat.** An abandoned ending says the answer did not
+      // land and nothing ran, which is exactly what the reader who pressed
+      // it needs told; every other ending only names what they chose.
+      // **An answer this box sent counts as the reader's even when its
+      // crossing was never confirmed**: a timed-out answer that lands later
+      // is not another view's.
+      const ending = payload['ending'];
+      const own = held.answered === id || held.attemptedVault === id;
+      if (held.attemptedVault === id) held.attemptedVault = null;
+      if (own && ending !== 'abandoned') {
         held.ended = null;
         return;
       }
-      held.ended = vaultAskEndingLine(payload['ending']);
+      held.ended = vaultAskEndingLine(ending);
+    });
+  });
+
+  /**
+   * **A connection that leaves `open` unmarks every vault answer.** The
+   * transport answers only its own acceptance - the browser once the socket
+   * took the frame, the shell once its writer did - so a link that dies in
+   * between can leave a card marked answered while the ask is still parked.
+   * The ask is then re-listed by the next pending read with every verb inert
+   * and no way back but a route remount. **Every held box, not only the one
+   * on screen**: the reader may have switched seats with the call parked, and
+   * the mark lives on the box it was made in. Dropping it lets the next read
+   * decide - ask gone means the answer landed, ask still parked means the
+   * card is live and answerable again.
+   */
+  $effect(() => {
+    return connection.onStatus((status) => {
+      if (status === 'open') return;
+      boxes.clearVaultAnswers();
     });
   });
 
@@ -1181,6 +1215,26 @@
         return;
       }
       if (message.what === 'respond_vault_ask') {
+        // **The card is still standing, so the reason lands on it.** A vault
+        // card no longer stands down on the click: it waits for the seat's
+        // pending read to drop the ask. A refusal means that answer was not
+        // taken, so the card comes back live with the sentence and can be
+        // answered again. With the ask already gone there is no card to
+        // raise, and the reason is drawn where it stood.
+        //
+        // **The tag names the operation, not the ask, and today that is
+        // enough.** The only refusal the core sends under this name is
+        // `NoVaultAskWaiting` - an answer for a call this seat no longer
+        // holds - and a composer sends at most one vault answer for the
+        // card it draws, so the sentence necessarily belongs to that card.
+        // The pre-dispatch guard's refusal is a generic `dispatch` and lands
+        // on the box that sent it. A second reason tagged here would need
+        // the frame to carry an id before this arm could tell two cards
+        // apart.
+        if (box.answered !== null) {
+          box.refusal = message.why;
+          return;
+        }
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
@@ -1654,25 +1708,46 @@
    * A new answer supersedes the refusal it followed: the reason belonged to the
    * attempt that failed, and left standing it would read as a verdict on this
    * one.
+   *
+   * **An answer for a prompt that is no longer the one on screen is not this
+   * box's to mark.** A vault card marks itself answered once its frame has
+   * crossed, and the ask can settle and the next one arrive inside that
+   * window; the stale mark would paint the NEXT card as answered until the
+   * prompt-change effect cleared it.
    */
   function remember(toolId: string | null): void {
+    if (toolId !== null && askToolId(ask) !== toolId) return;
+    // **A vault answer crossing a link that already left `open` is not
+    // marked.** The shell can answer its dispatch after the status move, and
+    // a mark set then would survive the clear that move already ran.
+    if (ownKeyOf(ask)?.startsWith('vault:') === true && connection.status() !== 'open') return;
     box.answered = toolId;
     box.answeredKey = ownKeyOf(ask);
     box.refusal = null;
   }
 
   /**
-   * A send-back is on its way. The card stands down with the press, so the
-   * line where it stood is what tells the reader the press registered and
-   * that nothing went to Slack; a refusal replaces it with the reason.
+   * The reader has sent a vault answer - or `null` when the send failed
+   * outright. The ending for a sent id belongs to this box even if the
+   * crossing is never confirmed, so a late landing of a timed-out answer is
+   * drawn as the reader's own; a frame the socket refused to carry is
+   * nobody's attempt.
+   */
+  function attempting(id: string | null): void {
+    box.attemptedVault = id;
+  }
+
+  /**
+   * A held draft's send-back is on its way. The card stands down with the
+   * press, so the line where it stood is what tells the reader the press
+   * registered and that nothing went to Slack; a refusal replaces it with
+   * the reason. (The vault's send-back line rides its own card, which no
+   * longer stands down on the press.)
    */
   function sendingBack(): void {
     box.ended = {
       tone: 'q',
-      text:
-        ask?.kind === 'vault'
-          ? 'Sending your note to the agent. No operation runs in the vault.'
-          : 'Sending your feedback to the agent. Nothing was sent.',
+      text: 'Sending your feedback to the agent. Nothing was sent.',
     };
   }
 
@@ -2134,6 +2209,7 @@
               feedbackLand={box.feedbackLanded}
               carried={box.carried}
               onanswer={remember}
+              onattempt={attempting}
               onabandon={abandon}
               onsending={sendingBack}
               onmic={(from: 'dock' | 'feedback') => {
