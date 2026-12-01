@@ -16,7 +16,8 @@ just check
 just check-feature-configs
 ```
 
-`cargo fmt --check`, the Unicode punctuation gate, the scripts' own tests,
+`cargo fmt --check`, the Unicode punctuation gate, the shipped agent
+definitions' static gate (`agent-evals-static`), the scripts' own tests,
 the shell crate's rustfmt
 check (`client-tauri-fmt`), the client's
 Prettier check, ESLint, `svelte-check` and

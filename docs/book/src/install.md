@@ -97,7 +97,8 @@ just check
 
 That runs four independent groups concurrently: the fast checks
 (`cargo fmt --check`, the Unicode punctuation gate, the book's client-page
-word-count gate, and the scripts' own tests, `script-tests`: the release
+word-count gate, the shipped agent definitions' static gate,
+`agent-evals-static`, and the scripts' own tests, `script-tests`: the release
 manifest's, the client-dependency bootstrap's, the client-quit script's,
 the main-checkout preflight's, the check-group orchestrator's, the book's
 client-page word-count test's, the client-wasm check's,
