@@ -338,9 +338,10 @@ verbatim on a reply, so a round-trip cannot round the hash off.
 A worker's answer lands as a pushed patch, and the drawn round, the drawn
 thread and the header are always the store's own answer - its first read and
 the patches applied to it - rather than the page's guess at what the write
-did. **This page's own writes still re-read**: a review command writes the
-store and nothing announces it on the wire, so the page asks for the record
-once its write returns.
+did. **This page's own writes arrive the same way**: a review command
+announces `reviews_changed`, so the record's review fields are patched to
+every client holding the seat, this one included, and the page does not
+re-read after its own write.
 
 **Every box on the page dictates, the way the composer's box does.** The
 comment box, the reply box in either half and the round's summary field each

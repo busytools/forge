@@ -857,9 +857,9 @@
       return { went: false, body: null };
     } finally {
       busy = false;
-      // The reviews ride the record, so the write's own outcome arrives by
-      // re-reading it - nothing pushes a review change.
-      open.refresh({ session: slot });
+      // **No re-read.** The store write announces `reviews_changed`, and the
+      // seat's record arrives as a patch - so this page draws its own write
+      // from the same delta every other client does.
     }
   }
 
