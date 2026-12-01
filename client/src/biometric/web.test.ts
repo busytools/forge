@@ -568,6 +568,59 @@ describe('the web gate', () => {
     expect(minted('vault')).toBe(false);
   });
 
+  /// **A refused follow-up assertion leaves the marker exactly as it was.**
+  /// The create reported the PRF enabled, so the passkey may work; only an
+  /// answered assertion with no PRF may clear the marker.
+  it('keeps the marker when the follow-up assertion is refused on focus', async () => {
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    let asked = 0;
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(anEnabledCredential()),
+        get: () => {
+          asked += 1;
+          return asked === 1 ? noCredential() : Promise.reject(aFocusRefusal());
+        },
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
+    expect(asked, 'the scan, then the follow-up assertion').toBe(2);
+    expect(minted('vault'), 'the marker is as it was').toBe(true);
+    expect(holds('vault')).toBe(false);
+  });
+
+  /// **A dismissed follow-up assertion proves nothing.** The create reported
+  /// the PRF enabled, so the passkey may have been saved; the marker stays,
+  /// the card asks for another press, and nothing claims the passkey cannot
+  /// unlock.
+  it('keeps the marker and asks for another press when the follow-up assertion is dismissed', async () => {
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    let asked = 0;
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.resolve(anEnabledCredential()),
+        get: () => {
+          asked += 1;
+          return asked === 1 ? noCredential() : Promise.reject(aDismissal());
+        },
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('may have been saved');
+    await expect(attempt).rejects.toThrow('press enrol again');
+    await expect(attempt).rejects.not.toThrow('remove it');
+    expect(minted('vault'), 'the marker is as it was').toBe(true);
+    expect(holds('vault')).toBe(false);
+  });
+
   /// **A focus refusal is not a dead record.** The held passkey is intact;
   /// the press can be repeated, so the record and the marker stay.
   it('draws a page-focus refusal from the held record and keeps it', async () => {

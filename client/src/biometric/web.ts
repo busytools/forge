@@ -43,6 +43,18 @@ const PICKER_DISMISSED =
   'the passkey prompt did not answer, so nothing was stored; press enrol again to retry, or use the password';
 
 /**
+ * What a follow-up assertion that never answered is told as, when the create
+ * reported the PRF enabled.
+ *
+ * **A rejection proves nothing.** The credential was created with `prf`
+ * reported enabled, so it is positive evidence a working passkey may exist;
+ * a dismissed or timed-out prompt cannot be read as "this passkey cannot
+ * unlock". The marker is left as it was and the press is asked for again.
+ */
+const CREATE_UNPROVEN =
+  'the passkey prompt did not answer, so the passkey could not be proven; it may have been saved - press enrol again to retry, or use the password';
+
+/**
  * Chromium's refusal when the page lost focus as the ceremony opened, in the
  * card's own words.
  *
@@ -365,15 +377,19 @@ async function createPasskey(
     try {
       asserted = await assertPasskey(purpose, new Uint8Array(created.rawId));
     } catch (why) {
-      // A focus refusal created the credential but could not prove it; the
-      // marker still waits for a record, and the create is no dead end.
+      // **A rejection proves nothing about the passkey.** The create reported
+      // the PRF enabled, so the credential may well work; a dismissed,
+      // timed-out or focus-refused prompt cannot clear the marker or claim it
+      // unusable. The marker stays exactly as it was and the press is asked
+      // for again.
       if (isFocusSentence(why)) throw focusRefusal();
-      asserted = null;
+      throw new Error(CREATE_UNPROVEN);
     }
     if (asserted !== null) return { credential, prf: asserted };
   }
-  // **A create this browser just made and cannot use is not a passkey to look
-  // for later.** Clear the marker so the next press creates instead of opening
+  // **Only an ANSWERED assertion with no PRF proves the credential unusable.**
+  // A create this browser just made and cannot use is not a passkey to look
+  // for later: clear the marker so the next press creates instead of opening
   // a discoverable picker that may have no candidates.
   clearMinted(purpose);
   throw new Error(NO_UNLOCK_CREATED);
