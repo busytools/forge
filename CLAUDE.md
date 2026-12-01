@@ -1379,6 +1379,8 @@ are at `~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
 `origin/main` in `~/Projects/claude-headless-rs`, which is a **bare
 repository at its root** - never edit that directory in place; work in a
 worktree, and read its docs from `origin/main` (`git -C
-~/Projects/claude-headless-rs show origin/main:README.md`); the bare repo's
-root still carries a stale working tree on the `compose` branch. The certified artifact restores in one command from
+~/Projects/claude-headless-rs show origin/main:README.md`, and
+`origin/main:CLAUDE.md` for the working rules, including the paired-evidence
+requirement); the bare repo's root still carries a stale working tree on the
+`compose` branch. The certified artifact restores in one command from
 `~/Projects/.gate/artifacts/claude-headless-certified-404493f2`.
