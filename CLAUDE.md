@@ -1281,37 +1281,57 @@ work runs as a continuous cycle, and the flow is fixed:
 - **Convergence runs continuously and never waits on a verification run.**
   A standing convergence worker widens the instrument net, finds divergences
   at the installed artifact and the trunk, and files each as a board row
-  under the port epic; fixers close those rows on their own branches. The
-  verifier gates the install, not this work.
+  under the port epic; its probe branch composes with the batch like a fixer
+  branch. Its mandate is the standing goal (board row `2060a6b9`): widen,
+  find, file; it never fixes port behaviour. The verifier gates the install,
+  not this work.
+- **Fixers close rows on their own branches**: one fixer per row, or one per
+  area when rows share files; each branch comes off the current head, carries
+  one GPG-signed commit per row naming it, and is pushed to the port
+  repository. Fixers never run the port's full gate or the sweep.
 - **The batch is cut when convergence reports the net fully captured** and
   every known divergence has a green fix. "Known" means the open rows under
-  the port epic plus everything the current convergence round has filed; the
-  lead declares the cut. From that moment the batch carries every known port
-  change - never a subset, and never a second batch for something already
-  known.
+  the port epic plus `FINDINGS.md`'s ledger (the live record; the `.gate`
+  `QUEUE.md` is the transfer-time list, not the live one). The lead declares
+  the cut. From that moment the batch carries every known port change - never
+  a subset, and never a second batch for something already known.
 - **A dedicated convert worker composes the batch** (the role Ved named): it
-  merges the fixer branches, runs the port repository's own check once on the
-  composed head, builds the release candidate with a fresh compile-time
-  nonce, and checks the candidate against a scratch prefix. The convert
-  worker is not the verifier.
+  merges the fixer branches into `port-batch-N` in a fresh gate worktree, runs
+  the port repository's own check once on the composed head (`just check`,
+  then `just rig`), builds the release candidate with a fresh compile-time
+  nonce, and checks the candidate against a scratch prefix. The recipe is the
+  port README's "Installing a candidate": `just install-candidate <nonce>
+  <prefix> <target_dir> <record>`, positional; the prefix is the executable
+  FILE, not a directory; the real prefix needs
+  `CLAUDE_HEADLESS_INSTALL_CONFIRM=1`; the build id must equal the source
+  digest over the tree. The convert worker is not the verifier.
 - **A different, independent verifier** - one that wrote none of the batch's
-  fixes - runs the full net at the candidate binary. That candidate-SHA
-  verdict is the install gate: a clean verdict lets the lead push the batch
-  to the port's trunk and install it; a red one blocks the install and the
-  failure becomes a row. After the install the verifier runs the same set at
-  the installed artifact; a red there reopens the batch rather than passing
-  silently.
+  fixes and is not the convergence worker - runs the full net at the
+  candidate binary. The full net is the differential sweep over every probe
+  that runs both binaries (`node tools/probes/sweep.mjs`; its `--list` is the
+  definition), at `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)`, with every red
+  rerun in isolation and explained. That candidate-SHA verdict is the install
+  gate: clean lets the lead push the batch to the port's trunk and install
+  it; a red blocks the install and becomes a row. After the install the
+  verifier runs the same net at the installed artifact; a red there reopens
+  the batch rather than passing silently. The verifier never fixes, merges,
+  pushes main, or installs.
 - **The next batch contains only the issues that verification surfaced.**
   Nothing else joins it. Then run again.
 - **The lead does not merge branches or build candidates itself**: it
   dispatches, checks the evidence, and pushes and installs on the verifier's
-  clean verdict (Ved's standing authorization).
+  clean verdict. Ved's standing authorization covers exactly that push to the
+  port trunk and that install - nothing else.
 
 **The completion bar.** Convergence keeps expanding until every axis of the
-reference's surface has either a paired probe or a recorded reason it cannot
-have one. Porting is done only when an independent convergence round (one
-that wrote none of the fixes under test) finds ZERO issues and an independent
-verification finds ZERO issues. Until both are zero, no session may state
+reference's headless `-p` surface (the pinned `claude` 2.1.280) has either a
+paired probe or a recorded reason it cannot have one, barring Ved's ratified
+exemptions (EX-1..EX-3; the replicated-by-design SF-1..SF-6 are not issues).
+Porting is done only when an independent convergence round (one that wrote
+none of the fixes under test) finds ZERO issues - no open divergence row
+under the port epic, no unprobed axis - and an independent verification finds
+ZERO issues - the full net matching at the candidate and the installed
+artifact, every red explained. Until both are zero, no session may state
 that no porting work remains. Ved, 2026-12-01: *"the
 convergence should keep expanding until it has fully captured everything"*
 and *"convergence should give zero issues, verification should
@@ -1321,6 +1341,10 @@ porting work to do. All the things have been ported."* And on the flow:
 convert them in a different worker, and then if you have any more issues that
 came out of it, those should be the only issues that came out of it, and then
 run again and do another batch."*
+
+The port repository's own README and `FINDINGS.md` travel with it and are
+authoritative for its mechanics; the paths named here are machine-local, and
+a move takes the port's own docs along.
 
 The transfer record, the open ledger and the convergence checklist are at
 `~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
