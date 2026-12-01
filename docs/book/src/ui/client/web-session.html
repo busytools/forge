@@ -1028,6 +1028,18 @@
   details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border: 1px solid var(--line);
     border-radius: var(--r); background: var(--s1); font-family: var(--mono); font-size: 11.5px;
     color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A call's provider continuation state (a redacted_thinking block): the
+     chip rides the row and the block itself sits behind one raw control in
+     the body, rather than drawing a row of its own. */
+  .provline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .provline details.raw > summary { list-style: none; cursor: pointer; display: flex;
+    align-items: center; gap: 5px; color: var(--dim); }
+  .provline details.raw > summary::-webkit-details-marker { display: none; }
+  .provline details.raw[open] > summary .arw { color: var(--accent); }
+  .provline details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border: 1px solid var(--line);
+    border-radius: var(--r); background: var(--s1); font-family: var(--mono); font-size: 11.5px;
+    color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 
   /* The compaction point: the settled form of a compaction. A hint you open
      rather than a block that is already open. The in-flight form lives in the
@@ -2706,7 +2718,10 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           </details>
 
           <details class="leaf">
-            <summary><svg class="ic mk"><use href="#i-plane"/></svg><span class="tn"><span class="dir">sent to</span><span class="k">forge/steward</span> &#183; picking it up</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <!-- A peer message's call carries the provider-state chip when
+                 the assistant message before it continued a redacted_thinking
+                 block, like any other call's row. -->
+            <summary><svg class="ic mk"><use href="#i-plane"/></svg><span class="tn"><span class="dir">sent to</span><span class="k">forge/steward</span> &#183; picking it up</span><span class="fam-chip">provider state</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body"><div class="pbody"><div class="prose"><p>picking it up</p></div><div class="kv"><span class="k">sent</span><span class="v">id m-7f3a92e0 &#183; to Busytools/forge/steward</span></div></div></div>
           </details>
           <details class="leaf">
@@ -2827,7 +2842,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 <div class="nfact"><span class="k">branch</span><span class="v">vcs-frames</span></div>
                 <div class="nfact"><span class="k">url</span><span class="v">https://github.com/busytools/forge/pull/2688</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2845,7 +2860,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 <div class="nfact"><span class="k">original model</span><span class="v">claude-fable-5-1</span></div>
                 <div class="nfact"><span class="k">fallback model</span><span class="v">claude-opus-5-5</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2861,7 +2876,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 <div class="nfact"><span class="k">path</span><span class="v">/home/ved/.claude/projects/forge/memory/the-switch-watch.md</span></div>
                 <div class="nfact"><span class="k">content</span><span class="v">A distilled paragraph from the memory store.</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2881,7 +2896,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 <div class="nfact"><span class="k">context usage</span><span class="v">{"percent":12}</span></div>
                 <div class="nfact"><span class="k">usage report</span><span class="v">{"total_cost_usd":1.23}</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2895,7 +2910,7 @@ docs: The sprite a row draws, by the class it belongs to.</div>
               <div class="nbody">
                 <div class="nfact"><span class="k">trigger</span><span class="v">android_manifest</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2945,7 +2960,41 @@ Contains simple_expansion</div>
                 <div class="nfact"><span class="k">reason</span><span class="v">Contains simple_expansion</span></div>
                 <div class="nfact"><span class="k">decision</span><span class="v">other</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
+                </details>
+              </div>
+            </div>
+          </details>
+
+          <!-- A redacted_thinking block: the provider returns encrypted
+               reasoning in one, and OpenRouter carries its deferred-tools
+               continuation state inside the block's `data` under the
+               `openrouter-deferred-tools.` prefix. The block arrives right
+               before the tool call it continues, so it draws as a `provider
+               state` chip on that call's row and the block itself stays behind
+               the raw control. -->
+          <details class="leaf">
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">Run the tool loop probe</span><span class="fam-chip">provider state</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body prov">
+              <div class="provline">
+                <span class="tn">OpenRouter deferred-tools continuation state</span>
+                <details class="raw">
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw block</summary>
+                </details>
+              </div>
+            </div>
+          </details>
+
+          <!-- Where no drawn call follows in the turn - a TaskStop-skipped
+               call, a question card or the dock, a turn with no call - the
+               block draws the marker row itself: the session's notice face,
+               payload behind the open, never a content row of its own. -->
+          <details class="leaf nrow">
+            <summary><span class="lead"><svg class="ic gl"><use href="#i-info"/></svg><span class="tn">OpenRouter deferred-tools continuation state</span></span><span class="chip">redacted_thinking</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="nbody">
+                <details class="raw">
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>
@@ -2964,7 +3013,7 @@ Contains simple_expansion</div>
                 <div class="nfact"><span class="k">attempt</span><span class="v">1 of 300</span></div>
                 <div class="nfact"><span class="k">retry in</span><span class="v">610ms</span></div>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw payload</summary>
                 </details>
               </div>
             </div>

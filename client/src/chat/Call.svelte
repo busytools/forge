@@ -12,6 +12,7 @@
   import Hooks from './Hooks.svelte';
   import MarkdownDiff from './MarkdownDiff.svelte';
   import MarkdownPanel from './MarkdownPanel.svelte';
+  import Notice from './Notice.svelte';
   import { iconOf, isBrowserTool, isEdit, mcpParts } from './families';
   import { omittedText, opensByDefault, type CallBody, type ToolLeaf } from './leaves';
   import { formatOf } from '../format/policy';
@@ -100,6 +101,8 @@
    * that edge only ever fires for a block that arrived late.
    */
   let opened = $state(untrack(() => open));
+  /** The provider block's raw control is closed until asked, like the notice's. */
+  let provRaw = $state(false);
 
   $effect(() => {
     if (open && !untrack(() => opened)) opened = true;
@@ -534,7 +537,7 @@
    * the page's (#2354).
    */
   const sub = $derived(
-    card !== undefined && opened ? dispatchTimeline(turns ?? [], call.id) : null,
+    card !== undefined && opened ? dispatchTimeline(turns ?? [], call.id, running) : null,
   );
 
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
@@ -578,6 +581,12 @@
       <span class="st"><span class="ring"></span></span>
     {/if}
     <span class="tn">{call.title}</span>
+    {#if call.providerState !== undefined}
+      <!-- The provider state the assistant message before this call carried:
+           anchored here rather than drawing a row of its own, with the block
+           itself behind the raw control in the body. -->
+      <span class="fam-chip" title={call.providerState.text}>provider state</span>
+    {/if}
     {#if call.stop !== null}
       <!-- The task a `TaskStop` ended, stated on the row: the CLI sends no
            ending for it, so this is the stop's only mark without opening. -->
@@ -683,6 +692,11 @@
                 <span class="tn">{line.text}</span>
                 <span class="chip">{line.mark}</span>
               </div>
+            {:else if line.kind === 'marker'}
+              <!-- The provider continuation block with no call to anchor to:
+                   the session's own marker row, its payload behind the open,
+                   never the refusal line (rule 25). -->
+              <Notice notice={line.notice} />
             {:else}
               <div class="sg-pr"><Prose text={line.text} /></div>
             {/if}
@@ -840,6 +854,20 @@
           <div class="patchline">{#if size !== null}<span class="patchsize">{size}</span>{/if}{#each marks as mark (mark)}<span class="patchmark">{mark}</span>{/each}</div>
         {/if}
       {/if}
+    </div>
+  {/if}
+  {#if opened && call.providerState !== undefined}
+    <!-- The provider continuation state this call's own row carries. The
+         block is not reader content; the line names it and the payload stays
+         behind one more control (rule 25). -->
+    <div class="body prov">
+      <div class="provline">
+        <span class="tn">{call.providerState.text}</span>
+        <details class="raw" bind:open={provRaw}>
+          <summary><Chevron />raw block</summary>
+          {#if provRaw}<pre>{call.providerState.raw}</pre>{/if}
+        </details>
+      </div>
     </div>
   {/if}
 </details>

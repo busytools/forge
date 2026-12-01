@@ -211,8 +211,11 @@ cargo run -p forge-test-harness --example sdk_redact_session -- \
 ```
 
 The committed `real_session_*` baselines live under the pinned CLI
-version's directory, regenerated at each upgrade from fresh
-multi-turn sessions (media block, tool round, stop-hook summary).
+version's directory, regenerated at each upgrade: `sample`, `image` and
+`pdf` from fresh multi-turn sessions (media block, tool round, stop-hook
+summary), and `redacted_thinking` from a real session carrying
+OpenRouter's deferred-tools block, its payload stubbed by the session
+redactor.
 
 ## Coverage map (wire surfaces vs. scenarios)
 
@@ -228,6 +231,7 @@ multi-turn sessions (media block, tool round, stop-hook summary).
 | `assistant` (text)                          | all                                         |
 | `assistant` (`tool_use`)                    | bash_tool, pretooluse_hook, post_tool_use_hook, post_tool_use_failure_hook, in_process_mcp, subagent, stop_task |
 | `assistant` (`thinking`)                    | subagent                                    |
+| `assistant` (`redacted_thinking`)           | real_session_redacted_thinking              |
 | `user` (text)                               | all                                         |
 | `user` (`tool_result`)                      | bash_tool, pretooluse_hook, in_process_mcp  |
 | `rate_limit_event`                          | all                                         |

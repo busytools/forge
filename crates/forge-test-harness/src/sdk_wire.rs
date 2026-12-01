@@ -802,11 +802,26 @@ mod tests {
         let report = report_for(
             r#"{"type":"assistant","session_id":"s1","parent_tool_use_id":null,
                 "message":{"id":"m1","role":"assistant","model":"claude-opus-5",
-                "content":[{"type":"redacted_thinking","data":"abc"}]}}"#,
+                "content":[{"type":"future_block","data":"abc"}]}}"#,
         );
-        assert_eq!(report.unmodelled_content_block_types, ["redacted_thinking"]);
+        assert_eq!(report.unmodelled_content_block_types, ["future_block"]);
         assert_only(&report, "block");
         assert!(!report.is_clean());
+    }
+
+    /// `redacted_thinking` is a modelled block now: OpenRouter rides its
+    /// deferred-tools continuation state in one, and the decode preserves the
+    /// data verbatim, so it must not read as a gap.
+    #[test]
+    fn modelled_redacted_thinking_stays_clean() {
+        let report = report_for(
+            r#"{"type":"assistant","session_id":"s1","parent_tool_use_id":null,
+                "message":{"id":"m1","role":"assistant","model":"claude-opus-5",
+                "content":[{"type":"redacted_thinking",
+                    "data":"openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0="}]}}"#,
+        );
+        assert!(report.is_clean(), "{report:#?}");
+        assert!(report.unmodelled_content_block_types.is_empty());
     }
 
     #[test]

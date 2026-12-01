@@ -2453,6 +2453,23 @@ details.leaf.running > summary { color: var(--text); }
 /* The 6px top is the row's own former padding folded in, so the body keeps its
    distance from the line now that the summary carries none. */
 .body { margin: 6px 0 6px 27px; }
+/* A call's provider continuation state (a redacted_thinking block): the chip
+   rides the row and the block itself sits behind one raw control here, rather
+   than the block drawing a row of its own. */
+.provline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+.provline details.raw > summary { list-style: none; cursor: pointer; display: flex;
+  align-items: center; gap: 5px; color: var(--dim); }
+.provline details.raw > summary::-webkit-details-marker { display: none; }
+.provline details.raw[open] > summary .arw { color: var(--accent); }
+.provline details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border: 1px solid var(--line);
+  border-radius: var(--r); background: var(--s1); font-family: var(--mono); font-size: 11.5px;
+  color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  /* The provider block's raw control is a row control on a finger, so it
+     takes the same 44px target as the page's other controls. */
+  .provline details.raw > summary { min-height: 44px; }
+}
 /* The chrome a code panel and a call's plain body share, declared once. Other
    result shapes - MCP prose, search hits, a dispatch's output, a Skill body -
    keep their own. A hook row's `.term` does NOT compose this: hook output

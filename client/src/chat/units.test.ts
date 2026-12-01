@@ -4684,6 +4684,108 @@ describe('the frames the fold had no row for', () => {
     expect(notice?.raw, 'and the block itself stays reachable').toContain('"payload"');
   });
 
+  it('anchors a redacted_thinking block to the call it continues', () => {
+    // OpenRouter's deferred-tools state rides a `redacted_thinking` block in
+    // its own assistant message, immediately before the tool_use it
+    // continues. The block is not reader content: it draws as a chip on that
+    // call's row, never as a row of its own, and its payload stays behind the
+    // row's raw control (rule 25).
+    const data = 'openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=';
+    const units = fold([
+      said([{ type: 'redacted_thinking', data }], { uuid: 'a1' }),
+      said([use('toolu_after', 'Bash', { command: 'echo hi' })], { uuid: 'a2' }),
+    ]);
+
+    expect(kinds(units), 'the call is the only row the turn draws').toEqual(['leaves']);
+    const [row] = callsOf(units[0]);
+    expect(row?.leaf.providerState?.text, 'the call names the provider state it continues').toBe(
+      'OpenRouter deferred-tools continuation state',
+    );
+    expect(row?.leaf.providerState?.raw, 'and the block itself stays reachable').toContain(
+      'openrouter-deferred-tools.',
+    );
+  });
+
+  it('anchors a redacted_thinking block without the envelope as redacted thinking', () => {
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a1' }),
+      said([use('toolu_plain', 'Read', { file_path: 'src/lib.rs' })], { uuid: 'a2' }),
+    ]);
+
+    const [row] = callsOf(units[0]);
+    expect(
+      row?.leaf.providerState?.text,
+      'the API block name, not a provider it did not name',
+    ).toBe('redacted thinking');
+    expect(row?.leaf.providerState?.raw).toContain('Emw+abc');
+  });
+
+  it('anchors a continuation block to a call drawn as a peer card', () => {
+    // A peer message's call draws as a card, and the card is still the call
+    // the block continues: the provider state rides there rather than
+    // surfacing as a line of its own.
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'openrouter-deferred-tools.abc' }], { uuid: 'a1' }),
+      said(
+        [use('toolu_peer', 'mcp__forge__agents__send_message', { project: 'x', message: 'hi' })],
+        { uuid: 'a2' },
+      ),
+    ]);
+
+    const [card] = cardsOf(units[0]);
+    expect(card?.providerState?.text).toBe('OpenRouter deferred-tools continuation state');
+    expect(card?.providerState?.raw).toContain('openrouter-deferred-tools.');
+  });
+
+  it('does not let a block ride a call it does not continue across a question', () => {
+    // A question's row is a card (or the dock), and the block before it has
+    // no call to anchor to: it draws its line rather than surviving to the
+    // next ordinary call, which it does not continue.
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a1' }),
+      said([use('toolu_q', 'AskUserQuestion', { questions: [] })], { uuid: 'a2' }),
+      said([use('toolu_later', 'Bash', { command: 'echo hi' })], { uuid: 'a3' }),
+    ]);
+
+    const later = callsOf(units[0]).find((row) => row.leaf.id === 'toolu_later');
+    expect(later?.leaf.providerState, 'the later call does not wear it').toBeUndefined();
+    expect(noticesOf(units), 'the block draws its own line').toContain('redacted thinking');
+  });
+
+  it('holds a block while the turn is live and draws it once in a settled read', () => {
+    // The block arrives one frame before its call, so the live fold must not
+    // draw it yet; a settled read of a turn that never closed (a crash) draws
+    // exactly one marker row and keeps the payload.
+    const frames = [said([{ type: 'redacted_thinking', data: 'Emw+abc' }])];
+    expect(noticesOf(fold(frames, null, true)), 'live: held for the call').toEqual([]);
+    const settled = fold(frames);
+    expect(noticesOf(settled), 'settled: exactly one marker').toEqual(['redacted thinking']);
+    const notice = noticeOf(settled[0]);
+    expect(notice?.mark).toBe('redacted_thinking');
+    expect(notice?.raw).toContain('Emw+abc');
+  });
+
+  it('draws a continuation block with no following call as one line in its turn', () => {
+    // A turn that ends without a call to anchor to: one minimal line, in the
+    // turn it arrived in, with the payload behind the open - never a drop and
+    // never a row of the call's own.
+    const units = fold([
+      said([text('before')], { uuid: 'a1' }),
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a2' }),
+      { type: 'result', uuid: 'r1', subtype: 'success', is_error: false },
+    ]);
+
+    expect(kinds(units), 'the text, the orphan line, the report').toEqual([
+      'text',
+      'notice',
+      'report',
+    ]);
+    const notice = noticeOf(units[1]);
+    expect(notice?.text).toBe('redacted thinking');
+    expect(notice?.mark).toBe('redacted_thinking');
+    expect(notice?.raw, 'and the block itself stays reachable').toContain('Emw+abc');
+  });
+
   it('folds a permission denial onto the call row it refused, and draws no second row', () => {
     // A refusal is a `system/permission_denied` frame with no result of its
     // own, so the call row is where it draws: the frame's own subtype is the

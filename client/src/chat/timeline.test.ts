@@ -80,7 +80,9 @@ describe('a dispatch read into its timeline', () => {
           ? line.leaf.title
           : line.kind === 'hook'
             ? `hooks \u{b7} ${line.batch.actions}`
-            : line.text,
+            : line.kind === 'marker'
+              ? line.notice.text
+              : line.text,
       ),
       'calls and prose in the order they arrived',
     ).toEqual(['subagent', 'The pane folds its own cards.', 'git log --oneline -3']);
@@ -229,6 +231,90 @@ describe('a dispatch read into its timeline', () => {
     const first = frames.lines[0];
     expect(first?.kind, 'a thought is a line of its own').toBe('thought');
     expect(first?.kind === 'thought' && first.text).toBe('Two files, then the diff.');
+  });
+
+  it('anchors the instance own redacted_thinking to the call it continues', () => {
+    // The provider state arrives in its own assistant message right before
+    // the call it continues; the expansion anchors it to that call's row the
+    // way the session's fold does, rather than drawing a line of its own.
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'tu-task',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'redacted_thinking',
+                data: 'openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=',
+              },
+            ],
+          },
+        },
+        call('c1', 'Bash', { command: 'echo hi' }),
+        answer('c1', 'hi'),
+      ],
+      'tu-task',
+    );
+
+    expect(frames.lines, 'the call is the only line the block adds nothing to').toHaveLength(1);
+    const first = frames.lines[0];
+    expect(first?.kind).toBe('call');
+    expect(
+      first?.kind === 'call' && first.leaf.providerState?.text,
+      'the call names the provider state it continues',
+    ).toBe('OpenRouter deferred-tools continuation state');
+    expect(
+      first?.kind === 'call' && first.leaf.providerState?.raw,
+      'and the block itself stays reachable',
+    ).toContain('openrouter-deferred-tools.');
+  });
+
+  it('draws a block with no following call as one line in the expansion', () => {
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'tu-task',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'redacted_thinking', data: 'Emw+abc' }],
+          },
+        },
+      ],
+      'tu-task',
+    );
+
+    expect(frames.lines, 'one marker line, never a drop').toHaveLength(1);
+    const first = frames.lines[0];
+    expect(first?.kind, 'the session marker row, not a refusal notice').toBe('marker');
+    expect(first?.kind === 'marker' && first.notice.text).toBe('redacted thinking');
+    expect(first?.kind === 'marker' && first.notice.mark).toBe('redacted_thinking');
+    expect(first?.kind === 'marker' && first.notice.raw, 'the payload stays reachable').toContain(
+      'Emw+abc',
+    );
+  });
+
+  it('waits for the settling walk before drawing a held block into a live row', () => {
+    // A block arrives one frame before its call; a live expansion that drew it
+    // now would show a line for one render and take it back when the call
+    // lands. The session's fold guards the same case with its own `live` flag.
+    const held = [
+      dispatch(),
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'tu-task',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'redacted_thinking', data: 'Emw+abc' }],
+        },
+      },
+    ];
+    expect(dispatchFrames(held, 'tu-task', true).lines, 'live: no premature line').toHaveLength(0);
+    expect(dispatchFrames(held, 'tu-task').lines, 'settled: one line').toHaveLength(1);
   });
 
   it("draws the instance's own hook batch where its steps are, batch whole", () => {

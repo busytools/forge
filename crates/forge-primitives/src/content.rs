@@ -6,7 +6,9 @@
 //! forward-compatible with new Anthropic API blocks (`document`,
 //! future types) without an SDK bump - mirrors the top-level
 //! the SDK's `DecodedLine::Unknown`
-//! fallback.
+//! fallback. A modelled type in a shape this build does not recognise
+//! (a `redacted_thinking` block with no string `data`) lands there too,
+//! so the payload crosses verbatim instead of being rewritten.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -32,6 +34,25 @@ pub enum ContentBlock {
         thinking: String,
         /// Anthropic's signature for the thinking block.
         signature: String,
+        /// Fields of the block's own object that forge does not model.
+        extras: Extras,
+    },
+
+    /// Encrypted reasoning the API returns in place of a thinking block it
+    /// will not show (`redacted_thinking`). The payload is opaque by design,
+    /// and the CLI persists the block verbatim in its session transcript (the
+    /// committed `real_session_redacted_thinking` baseline), so forge
+    /// round-trips the shape rather than rewriting it: a decode that dropped
+    /// or changed the data would no longer hold what the CLI recorded.
+    ///
+    /// OpenRouter also carries its deferred-tools continuation state here,
+    /// with [`data`](Self::RedactedThinking::data) prefixed
+    /// `openrouter-deferred-tools.`. How the CLI echoes or drops the block on
+    /// later requests was measured in this issue's investigation, recorded on
+    /// the task row and not committed as an artifact.
+    RedactedThinking {
+        /// The opaque payload, exactly as the wire carried it.
+        data: String,
         /// Fields of the block's own object that forge does not model.
         extras: Extras,
     },
@@ -166,9 +187,11 @@ pub enum ContentBlock {
     },
 
     /// Forward-compat fallback for content block types forge-sdk
-    /// doesn't model explicitly. Callers can branch on `type_str` +
-    /// inspect `raw` - the decoder never errors on an unrecognised
-    /// block. Mirrors the top-level
+    /// doesn't model explicitly, and for a modelled type in a shape
+    /// this build does not recognise (`redacted_thinking` without a
+    /// string `data`). Callers can branch on `type_str` + inspect
+    /// `raw` - the decoder never errors on an unrecognised block.
+    /// Mirrors the top-level
     /// the SDK's `DecodedLine::Unknown`
     /// fallback pattern.
     Unknown {
@@ -194,6 +217,13 @@ impl Serialize for ContentBlock {
                     "type": "thinking",
                     "thinking": thinking,
                     "signature": signature,
+                }),
+                extras,
+            ),
+            ContentBlock::RedactedThinking { data, extras } => with_extras(
+                serde_json::json!({
+                    "type": "redacted_thinking",
+                    "data": data,
                 }),
                 extras,
             ),
@@ -316,6 +346,19 @@ impl<'de> Deserialize<'de> for ContentBlock {
                     .to_string(),
                 extras: extras_of(&raw, &["type", "thinking", "signature"]),
             }),
+            "redacted_thinking" => {
+                if let Some(Value::String(data)) = raw.get("data") {
+                    Ok(ContentBlock::RedactedThinking {
+                        data: data.clone(),
+                        extras: extras_of(&raw, &["type", "data"]),
+                    })
+                } else {
+                    // The API block always carries string `data`; any other
+                    // shape is not this block, and stays verbatim in Unknown
+                    // rather than gaining a `data` key a replay would send.
+                    Ok(ContentBlock::Unknown { type_str: ty.clone(), raw })
+                }
+            }
             "tool_use" => Ok(ContentBlock::ToolUse {
                 id: raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
                 name: raw.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -442,6 +485,50 @@ mod tests_content_roundtrip {
         .expect("parse");
         let re = serde_json::to_value(&block).expect("serialize");
         assert_eq!(re, json!({"type": "text", "text": "hi"}));
+    }
+
+    /// OpenRouter's deferred-tools continuation state rides the API's
+    /// `redacted_thinking` block, and the CLI keeps it verbatim - so the
+    /// decode must return it byte for byte, extras included, or a replay
+    /// could not hand the provider the state it expects back.
+    #[test]
+    fn redacted_thinking_block_roundtrip() {
+        let raw = json!({
+            "type": "redacted_thinking",
+            "data": "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=",
+            "opaque": true,
+        });
+        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
+        let ContentBlock::RedactedThinking { data, .. } = &block else {
+            panic!("expected the RedactedThinking variant");
+        };
+        assert_eq!(data, "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=");
+        // The canonical case compares serialisations, not Values: a Value
+        // compare is order-insensitive and would pass a reorder.
+        assert_eq!(
+            serde_json::to_string(&block).expect("serialize"),
+            raw.to_string(),
+            "the block crosses byte for byte"
+        );
+    }
+
+    /// A `redacted_thinking` block that is not the API's string-data shape is
+    /// not this block. It must cross verbatim through `Unknown` rather than
+    /// gaining or replacing a `data` key a replay would send back.
+    #[test]
+    fn malformed_redacted_thinking_crosses_verbatim() {
+        let absent = json!({"type": "redacted_thinking", "other": 1});
+        let block: ContentBlock = serde_json::from_value(absent.clone()).expect("parse");
+        let ContentBlock::Unknown { type_str, .. } = &block else {
+            panic!("expected the Unknown fallback for a missing data");
+        };
+        assert_eq!(type_str, "redacted_thinking");
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), absent);
+
+        let non_string = json!({"type": "redacted_thinking", "data": 42});
+        let block: ContentBlock = serde_json::from_value(non_string.clone()).expect("parse");
+        assert!(matches!(block, ContentBlock::Unknown { .. }));
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), non_string);
     }
 
     #[test]

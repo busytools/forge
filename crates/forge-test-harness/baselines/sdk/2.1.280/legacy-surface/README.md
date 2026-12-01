@@ -36,7 +36,7 @@ redaction-checks it like the parent corpus.
 Captured with the same `PINNED_CLI_VERSION` binary as the parent corpus.
 See `.claude/skills/claude-cli-upgrade/` for the dual-corpus ritual.
 
-Three baselines are parent-only. The `real_session_*` triple comes from
+Four baselines are parent-only. The `real_session_*` fixtures come from
 the redaction pipeline rather than a capture, and `set_model` drives
 `claude-sonnet-4-6`, which the capture machine's gateway org does not
 serve, so the scenario 503s here; the same control flow is covered by the

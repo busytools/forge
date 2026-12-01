@@ -852,6 +852,31 @@ fn redact_content_block(block: &mut Value, state: &mut RedactState) {
                 obj.insert("signature".into(), Value::String("<redacted-signature>".into()));
             }
         }
+        "redacted_thinking" => {
+            // Opaque provider state, value-blind stubbed like a signature:
+            // OpenRouter rides its deferred-tools continuation state in
+            // `data`, and the payload runs to kilobytes - the shape is what a
+            // fixture records, never the bytes. Any value is stubbed, string
+            // or not, so a malformed block cannot select this arm and skip
+            // the scrub.
+            if let Some(d) = obj.get_mut("data") {
+                let bytes = match &*d {
+                    Value::String(s) => s.len(),
+                    other => serde_json::to_string(other).map_or(0, |s| s.len()),
+                };
+                *d = Value::String(format!("<redacted-redacted_thinking-data {bytes}b>"));
+            }
+            // The unknown-block fallthrough's collateral scrub, kept here
+            // because this arm owns the type: a malformed block still cannot
+            // carry readable text/content/message into a fixture.
+            for (k, val) in obj.iter_mut() {
+                if let Value::String(s) = val
+                    && (k == "text" || k == "content" || k == "message")
+                {
+                    *val = Value::String(format!("<redacted-{} {}b>", k, s.len()));
+                }
+            }
+        }
         "tool_use" => {
             // Keep `name` (informational), scrub `id` + `input`.
             if let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_string) {
@@ -1292,6 +1317,79 @@ mod tests {
         let original = v.clone();
         scrub_paths_recursive(&mut v);
         assert_eq!(v, original);
+    }
+
+    /// A `redacted_thinking` block's `data` is opaque provider state
+    /// (OpenRouter rides its deferred-tools continuation state in it) and runs
+    /// to kilobytes. The unknown-block fallthrough scrubs only text/content/
+    /// message, so without an arm of its own the payload would travel whole
+    /// into a committed baseline. The hygiene gate would not catch it: it
+    /// re-runs the redactor and compares, so an unredacted payload is a fixed
+    /// point of the same miss rather than a content check of its own.
+    #[test]
+    fn a_redacted_thinking_blocks_data_is_stubbed() {
+        let row = json!({
+            "parentUuid": "p",
+            "type": "assistant",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": "deepseek/deepseek-v4.1-flash-20261017",
+                "content": [{
+                    "type": "redacted_thinking",
+                    "data": "openrouter-deferred-tools.c2VjcmV0",
+                }],
+                "stop_reason": "end_turn",
+            },
+            "uuid": "u1",
+            "timestamp": "2026-12-01T00:00:00.000Z",
+            "cwd": "/home/dev",
+            "sessionId": "s1",
+            "version": "2.1.280",
+        });
+        let frame = transform_row(&row);
+        let block = &frame["message"]["content"][0];
+        assert_eq!(
+            block["data"],
+            json!("<redacted-redacted_thinking-data 34b>"),
+            "the payload is value-blind stubbed: {frame}"
+        );
+
+        // A malformed block (non-string data) still selects this arm, so its
+        // payload must stub and its collateral prose must scrub rather than
+        // falling through with the payload chosen first.
+        let malformed = json!({
+            "parentUuid": "p",
+            "type": "assistant",
+            "message": {
+                "id": "msg_2",
+                "role": "assistant",
+                "content": [{
+                    "type": "redacted_thinking",
+                    "data": {"opaque": "openrouter-deferred-tools.c2VjcmV0"},
+                    "message": "leaky prose",
+                }],
+                "stop_reason": "end_turn",
+            },
+            "uuid": "u2",
+            "timestamp": "2026-12-01T00:00:01.000Z",
+            "cwd": "/home/dev",
+            "sessionId": "s1",
+            "version": "2.1.280",
+        });
+        let frame = transform_row(&malformed);
+        let block = &frame["message"]["content"][0];
+        assert!(
+            block["data"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("<redacted-redacted_thinking-data ")),
+            "non-string data is stubbed value-blind: {frame}"
+        );
+        assert_eq!(
+            block["message"],
+            json!("<redacted-message 11b>"),
+            "the malformed block's collateral prose scrubs too: {frame}"
+        );
     }
 
     /// Run one persistence row through the transform and parse the wire
