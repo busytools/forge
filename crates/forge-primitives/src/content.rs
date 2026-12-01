@@ -6,7 +6,9 @@
 //! forward-compatible with new Anthropic API blocks (`document`,
 //! future types) without an SDK bump - mirrors the top-level
 //! the SDK's `DecodedLine::Unknown`
-//! fallback.
+//! fallback. A modelled type in a shape this build does not recognise
+//! (a `redacted_thinking` block with no string `data`) lands there too,
+//! so the payload crosses verbatim instead of being rewritten.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -183,9 +185,11 @@ pub enum ContentBlock {
     },
 
     /// Forward-compat fallback for content block types forge-sdk
-    /// doesn't model explicitly. Callers can branch on `type_str` +
-    /// inspect `raw` - the decoder never errors on an unrecognised
-    /// block. Mirrors the top-level
+    /// doesn't model explicitly, and for a modelled type in a shape
+    /// this build does not recognise (`redacted_thinking` without a
+    /// string `data`). Callers can branch on `type_str` + inspect
+    /// `raw` - the decoder never errors on an unrecognised block.
+    /// Mirrors the top-level
     /// the SDK's `DecodedLine::Unknown`
     /// fallback pattern.
     Unknown {
