@@ -4719,6 +4719,23 @@ describe('the frames the fold had no row for', () => {
     expect(row?.leaf.continuation?.raw).toContain('Emw+abc');
   });
 
+  it('anchors a continuation block to a call drawn as a peer card', () => {
+    // A peer message's call draws as a card, and the card is still the call
+    // the block continues: the provider state rides there rather than
+    // surfacing as a line of its own.
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'openrouter-deferred-tools.abc' }], { uuid: 'a1' }),
+      said(
+        [use('toolu_peer', 'mcp__forge__agents__send_message', { project: 'x', message: 'hi' })],
+        { uuid: 'a2' },
+      ),
+    ]);
+
+    const [card] = cardsOf(units[0]);
+    expect(card?.continuation?.text).toBe('OpenRouter deferred-tools continuation state');
+    expect(card?.continuation?.raw).toContain('openrouter-deferred-tools.');
+  });
+
   it('draws a continuation block with no following call as one line in its turn', () => {
     // A turn that ends without a call to anchor to: one minimal line, in the
     // turn it arrived in, with the payload behind the open - never a drop and

@@ -307,6 +307,15 @@ export interface PeerCard {
   seat: SeatFacts | null;
   /** What a `list` row opens onto, one row per reachable seat. */
   seats: SeatRow[];
+  /**
+   * The provider continuation state the assistant message before this call
+   * carried, absent for every card nothing preceded.
+   *
+   * A call drawn as a card is still the call a `redacted_thinking` block
+   * continues, so the block anchors here the same way it anchors to a call
+   * row, with the block itself behind the card's raw control (rule 25).
+   */
+  continuation?: Continuation;
 }
 
 /** One thing the model thought, as a row of the work. */
@@ -3975,6 +3984,12 @@ export function fold(
           id !== '' ? id : keyOf(at, frame, blockAt),
         );
         if (card !== null) {
+          // A card is a call's row, so the continuation block before the call
+          // anchors to it exactly as it anchors to a call row.
+          if (continuation !== null && frame.type === 'assistant') {
+            card.continuation = { text: continuation.text, raw: continuation.raw };
+            continuation = null;
+          }
           pending.push({
             tag: 'card',
             // The row and the unit above it are both keyed by this name.
