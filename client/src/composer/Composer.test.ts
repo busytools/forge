@@ -124,6 +124,7 @@ vi.mock('./mic', () => ({
 import Harness from './Harness.svelte';
 import { encodeFrame } from './capture.svelte';
 import { echoes, type PendingSend } from '../chat/echoes.svelte';
+import { NO_WORD_AFTER_MS } from '../chat/queue';
 import { pinnedRow } from '../chat/pinnedRow.svelte';
 import type { TurnInfo } from '../chat/units';
 import { boxKey } from './box.svelte';
@@ -7182,6 +7183,191 @@ describe('the dock', () => {
         },
       },
     ]);
+  });
+
+  /**
+   * **A connection that leaves `open` takes the answered mark with it.** The
+   * transport accepts a frame before the server has it, so a link that dies
+   * in between re-lists the same parked ask on the next connection with the
+   * card still marked answered - every verb inert, no way back but a route
+   * remount. The re-listed ask must be answerable again. **Both statuses a
+   * live transport reports on a drop are driven**: the shell's `connecting`
+   * and the browser's `closed`, so handling only one of them fails.
+   */
+  for (const status of ['connecting', 'closed'] as const) {
+    it(`makes the vault card answerable again on a ${status} drop under the mark`, async () => {
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+
+      action('Approve').click();
+      await crossed();
+      expect(drawn(), 'the answer is marked on the crossing').toContain(
+        'it holds until the core takes it',
+      );
+
+      // The frame was accepted but the link died before the server had it;
+      // the new connection re-lists the same ask.
+      shared.move(status);
+      flushSync();
+      harness.page.record = record({ pending_asks: [vaultAsk()] });
+      flushSync();
+
+      expect(drawn(), 'the re-listed card is live again').not.toContain(
+        'it holds until the core takes it',
+      );
+      action('Decline').click();
+      await crossed();
+      expect(commands(harness), 'and it answers again').toHaveLength(2);
+    });
+  }
+
+  /**
+   * **The mark belongs to the connection, not to the seat on screen.** A
+   * reader can switch seats with a vault answer outstanding; the drop then
+   * lands while another seat is shown, and the mark on the first seat's box
+   * must go too - otherwise the re-listed ask comes back inert.
+   */
+  it('makes the vault card answerable again when the drop lands on another seat', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+
+    action('Approve').click();
+    await crossed();
+    expect(drawn(), 'the answer is marked on the crossing').toContain(
+      'it holds until the core takes it',
+    );
+
+    // The reader moves to another seat while the call is parked.
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({ slot: ELSEWHERE, pending_asks: [] });
+    flushSync();
+
+    // The link drops while the other seat is on screen.
+    shared.move('connecting');
+    flushSync();
+
+    // Back on the seat, the ask is re-listed by the new connection.
+    harness.page.slot = SLOT;
+    harness.page.record = record({ pending_asks: [vaultAsk()] });
+    flushSync();
+
+    expect(drawn(), 'the re-listed card is live again').not.toContain(
+      'it holds until the core takes it',
+    );
+    action('Decline').click();
+    await crossed();
+    expect(commands(harness), 'and it answers again').toHaveLength(2);
+  });
+
+  /**
+   * **A crossing that answers after the connection left `open` is not
+   * marked.** The shell can resolve its dispatch after the status move, so a
+   * mark set then would survive the clear that move already ran.
+   */
+  it('does not mark a vault answer that crossed after the connection left open', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+    shared.deferred = true;
+
+    action('Approve').click();
+    await crossed();
+    expect(drawn(), 'the crossing is drawn').toContain('it holds until the core takes it');
+
+    // The link moves before the shell answers the dispatch.
+    shared.move('connecting');
+    flushSync();
+    shared.releaseDispatches();
+    await crossed();
+
+    expect(drawn(), 'the late crossing is not marked answered').not.toContain(
+      'it holds until the core takes it',
+    );
+    action('Decline').click();
+    await crossed();
+    expect(commands(harness), 'the card answers').toHaveLength(2);
+  });
+
+  /**
+   * **A writer that never answers must not hold the card for ever.** The
+   * shell takes a dispatch and a wedged writer never settles it, so the
+   * crossing is bounded by the queue's own 30 s; the card then says the
+   * answer may still go through and only that verb is offered again. A retry
+   * the core has already settled is refused by name.
+   */
+  it('releases the crossing wait at the bound when the writer never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+      shared.wedged = true;
+
+      action('Approve').click();
+      await crossed();
+
+      expect(drawn(), 'the crossing is drawn').toContain('it holds until the core takes it');
+      expect(action('Approve').hasAttribute('disabled'), 'the verbs wait with it').toBe(true);
+
+      vi.advanceTimersByTime(NO_WORD_AFTER_MS);
+      await crossed();
+
+      expect(drawn(), 'the wait is released with its reason').toContain('may still go through');
+      expect(action('Approve').hasAttribute('disabled'), 'the timed-out verb answers again').toBe(
+        false,
+      );
+
+      shared.wedged = false;
+      action('Approve').click();
+      await crossed();
+      expect(commands(harness), 'the same answer is re-sent').toHaveLength(2);
+      expect(commands(harness)[1]).toEqual(commands(harness)[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **A different decision must not race a timed-out answer.** The shell's
+   * writer is FIFO: an Approve whose crossing timed out may still flush, so a
+   * Decline pressed after the timeout would queue behind it - the vault runs
+   * approved and the reader's later choice is refused. Only the timed-out
+   * verb is offered again.
+   */
+  it('after a timeout offers only the verb that timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+      shared.wedged = true;
+
+      action('Approve').click();
+      await crossed();
+      vi.advanceTimersByTime(NO_WORD_AFTER_MS);
+      await crossed();
+
+      expect(drawn(), 'the timeout says the answer may still go through').toContain(
+        'may still go through',
+      );
+      expect(
+        action('Approve').hasAttribute('disabled'),
+        'the timed-out verb is offered again',
+      ).toBe(false);
+      expect(
+        action('Decline').hasAttribute('disabled'),
+        'a different decision waits behind it',
+      ).toBe(true);
+      expect(action('Send back with a note').hasAttribute('disabled')).toBe(true);
+
+      // The other decision cannot go; the same verb can.
+      action('Decline').click();
+      await crossed();
+      expect(commands(harness), 'the different decision is not sent').toHaveLength(1);
+      shared.wedged = false;
+      action('Approve').click();
+      await crossed();
+      expect(commands(harness), 'the same verb is re-sent').toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('unlocks before approving a locked vault call, and carries the password and 2FA', async () => {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Prose from '../chat/Prose.svelte';
+  import { NO_WORD_AFTER_MS } from '../chat/queue';
   import { availability, reasonOf, type Availability } from '../biometric';
   import {
     enrolmentIdIfMinted,
@@ -940,6 +941,15 @@
   /** Whether the answer in flight is a send-back, whose line says the agent
    *  gets the words and nothing runs in the vault. */
   let vaultSentBack = $state(false);
+  /** The verb whose crossing timed out, while it is still the only one that
+   *  may be sent: the shell's writer is FIFO, so a different decision pressed
+   *  now would queue behind the earlier answer. */
+  let vaultTimedOut = $state<'approve' | 'send_back' | 'decline' | null>(null);
+  /** Whether a vault verb is waiting: an answer is crossing or awaiting the
+   *  core, or another verb's timed-out answer is the only one that may go. */
+  function vaultVerbWaits(verb: 'approve' | 'send_back' | 'decline'): boolean {
+    return vaultSending || answered || (vaultTimedOut !== null && vaultTimedOut !== verb);
+  }
   /** Why the last gesture did not release: the card quotes it and keeps the
    *  password beside it (a refusal never settles the card). */
   let vaultRefusal = $state<string | null>(null);
@@ -1036,7 +1046,7 @@
   });
 
   function openVaultNote(): void {
-    if (answered || ask.kind !== 'vault') return;
+    if (answered || vaultSending || ask.kind !== 'vault') return;
     vaultNoteOpen = true;
   }
 
@@ -1097,6 +1107,12 @@
     released?: { refresh_token: string; user_key: string },
   ): void {
     if (answered || vaultSending || ask.kind !== 'vault') return;
+    // **After a timeout only the verb that timed out may be sent again.**
+    // The shell's writer is FIFO: a different decision pressed now would
+    // queue behind the earlier answer, so the earlier one could run while the
+    // later choice was refused by name - the reader's last choice losing to
+    // the one before it.
+    if (vaultTimedOut !== null && decision !== vaultTimedOut) return;
     if (
       decision === 'approve' &&
       vaultNeedsUnlock &&
@@ -1126,14 +1142,25 @@
     } satisfies Command;
     vaultSending = true;
     vaultSentBack = decision === 'send_back';
+    vaultTimedOut = null;
     vaultRefusal = null;
     void (async () => {
-      if (!(await sendVault(command))) {
-        vaultSending = false;
+      const crossing = await sendVault(command);
+      vaultSending = false;
+      if (crossing === 'failed') {
         vaultRefusal = 'the answer was not sent; try again';
         return;
       }
-      vaultSending = false;
+      if (crossing === 'timeout') {
+        // **The wait is released; the answer is not confirmed.** The frame
+        // may still cross, so only the verb that timed out is offered again
+        // - a different decision would queue behind it and lose. The password
+        // stays typed for the retry, and a re-sent answer the core has
+        // already settled is refused by name on this card.
+        vaultTimedOut = decision;
+        vaultRefusal = 'this answer may still go through; send it again to confirm';
+        return;
+      }
       // **The password is not kept once it has crossed.** A value left in
       // the card can satisfy the next card's approve guard without the
       // person typing anything.
@@ -1148,7 +1175,7 @@
   }
 
   /**
-   * Send one vault answer, and answer whether the frame crossed.
+   * Send one vault answer, and say what became of the crossing.
    *
    * **The promise is not voided here.** The browser transport writes
    * synchronously and answers at once, and the shell's transport answers
@@ -1156,14 +1183,32 @@
    * exactly what earns the answered mark, and a rejection (a link that went
    * between the page's status and the write) has to reach the card rather
    * than vanish into a dropped promise.
+   *
+   * **The crossing is bounded.** A wedged writer accepts a dispatch and
+   * never answers it; without the bound the card would wait behind its
+   * answered mark for ever. The bound is the queue's own 30 s "no word yet":
+   * the frame may have crossed, so the card says the answer may still go
+   * through and offers only the timed-out verb again - a different decision
+   * would queue behind the earlier answer on the shell's FIFO. A retry is
+   * safe: an answer that did land has resolved the ask, and the core refuses
+   * the second one by name.
    */
-  async function sendVault(command: Command): Promise<boolean> {
+  async function sendVault(command: Command): Promise<'sent' | 'failed' | 'timeout'> {
+    let bound: ReturnType<typeof setTimeout> | undefined;
     try {
-      await connection.dispatch(command, slot);
-      return true;
+      return await Promise.race<'sent' | 'timeout'>([
+        connection.dispatch(command, slot).then(() => 'sent' as const),
+        new Promise<'timeout'>((resolve) => {
+          bound = setTimeout(() => {
+            resolve('timeout');
+          }, NO_WORD_AFTER_MS);
+        }),
+      ]);
     } catch (error) {
       report('the vault answer was not sent', error);
-      return false;
+      return 'failed';
+    } finally {
+      if (bound !== undefined) clearTimeout(bound);
     }
   }
 
@@ -1951,7 +1996,7 @@
             <button
               class="btn p bio"
               bind:this={vaultBiometricButton}
-              disabled={releasing}
+              disabled={releasing || vaultVerbWaits('approve')}
               onclick={() => {
                 void approveVault();
               }}
@@ -2234,18 +2279,28 @@
            door. A locked card's Approve waits for unlock material, since the
            approval is what performs the unlock; where the platform gesture
            leads, the gesture button IS the approve and this row carries the
-           two refusals. -->
+           two refusals. **Every verb is drawn unavailable while an answer is
+           on its way** - crossing, awaiting the core's confirmation, or a
+           timed-out answer whose own verb is the only one that may re-send -
+           so a press that cannot act never looks live. -->
         {#if !vaultBiometric}
           <button
             class="btn p"
-            disabled={vaultNeedsUnlock && masterPassword === ''}
+            disabled={vaultVerbWaits('approve') || (vaultNeedsUnlock && masterPassword === '')}
             onclick={() => answerVault('approve')}>Approve</button
           >
         {/if}
-        <button class="btn" bind:this={vaultSendBackButton} onclick={openVaultNote}
-          >Send back with a note</button
+        <button
+          class="btn"
+          disabled={vaultVerbWaits('send_back')}
+          bind:this={vaultSendBackButton}
+          onclick={openVaultNote}>Send back with a note</button
         >
-        <button class="btn d" onclick={() => answerVault('decline')}>Decline</button>
+        <button
+          class="btn d"
+          disabled={vaultVerbWaits('decline')}
+          onclick={() => answerVault('decline')}>Decline</button
+        >
       </div>
       {#if vaultNoteOpen}
         <!-- The send-back's words, on the card the call is drawn on: the
@@ -2253,6 +2308,7 @@
         <SendBack
           bind:value={vaultNote}
           label="the note for the agent"
+          disabled={vaultVerbWaits('send_back')}
           onkeydown={(event: KeyboardEvent) => {
             onVaultNoteKey(event);
           }}
@@ -2310,7 +2366,13 @@
         {#if take !== null}
           <span><kbd>Esc</kbd> cancels the take, then rejects</span>
         {:else if ask.kind === 'vault'}
-          <span><kbd>Esc</kbd> declines</span>
+          <!-- **Escape is offered only while it can act.** After a timeout
+               only the timed-out verb may be sent, so an Esc hint under a
+               timed-out approve or send-back would promise a press the guard
+               refuses in silence; a timed-out decline is what Esc re-sends. -->
+          {#if vaultTimedOut === null || vaultTimedOut === 'decline'}
+            <span><kbd>Esc</kbd> declines</span>
+          {/if}
         {:else}
           <span><kbd>Esc</kbd> reject</span>
         {/if}

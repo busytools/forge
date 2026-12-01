@@ -256,6 +256,23 @@ export class Boxes {
     return this.#held.get(key);
   }
 
+  /**
+   * Drop every vault answered mark, whichever seat holds it.
+   *
+   * **The mark belongs to the connection, not only to the seat on screen.** A
+   * reader can switch seats with a vault answer outstanding; the link then
+   * drops while another seat is shown, and the re-listed ask would come back
+   * marked answered with every verb inert. The mark's key names its kind, so
+   * only vault marks are taken.
+   */
+  clearVaultAnswers(): void {
+    for (const box of this.#held.values()) {
+      if (box.answeredKey === null || !box.answeredKey.startsWith('vault:')) continue;
+      box.answered = null;
+      box.answeredKey = null;
+    }
+  }
+
   /** The box waiting on one core-answered press, by the dispatch id it minted. */
   answered(dispatch: number): Box | undefined {
     for (const box of this.#held.values()) {

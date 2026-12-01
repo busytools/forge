@@ -698,6 +698,25 @@
   });
 
   /**
+   * **A connection that leaves `open` unmarks every vault answer.** The
+   * transport answers only its own acceptance - the browser once the socket
+   * took the frame, the shell once its writer did - so a link that dies in
+   * between can leave a card marked answered while the ask is still parked.
+   * The ask is then re-listed by the next pending read with every verb inert
+   * and no way back but a route remount. **Every held box, not only the one
+   * on screen**: the reader may have switched seats with the call parked, and
+   * the mark lives on the box it was made in. Dropping it lets the next read
+   * decide - ask gone means the answer landed, ask still parked means the
+   * card is live and answerable again.
+   */
+  $effect(() => {
+    return connection.onStatus((status) => {
+      if (status === 'open') return;
+      boxes.clearVaultAnswers();
+    });
+  });
+
+  /**
    * A held draft leaving the core, which no record field carries.
    *
    * Applying the update drops the draft from `pending_asks`; the ENDING rides
@@ -1680,6 +1699,10 @@
    */
   function remember(toolId: string | null): void {
     if (toolId !== null && askToolId(ask) !== toolId) return;
+    // **A vault answer crossing a link that already left `open` is not
+    // marked.** The shell can answer its dispatch after the status move, and
+    // a mark set then would survive the clear that move already ran.
+    if (ownKeyOf(ask)?.startsWith('vault:') === true && connection.status() !== 'open') return;
     box.answered = toolId;
     box.answeredKey = ownKeyOf(ask);
     box.refusal = null;
