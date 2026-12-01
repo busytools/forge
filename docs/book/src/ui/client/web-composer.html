@@ -910,9 +910,11 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A refused unlock does not leave the card gone with a
       tool-row error. The spent card settles and the call re-parks under a fresh id whose line
       names the failure - the master password was refused, or the vault locked while the card
-      waited - with the password field back and Approve waiting for it: the retry happens where
-      the person is. A failed write draws no such card; its card is spent and the tool row says
-      the operation did not run.</p>
+      waited - with the unlock asked again, by the password field or the device gesture where
+      the card leads with it: the retry happens where the person is. A session that locks under
+      an operation card comes back the same way, and its retry runs the operation already
+      approved. A failed write draws no such card; its card is spent and the tool row says the
+      operation did not run.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, the answer on its way <span class="h">386px</span></div>
