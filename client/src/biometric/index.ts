@@ -75,3 +75,15 @@ export function reasonOf(why: unknown): string {
   if (why instanceof Error && why.message !== '') return why.message;
   return 'the platform authenticator did not answer';
 }
+
+/**
+ * Whether a gate refusal is the browser's page-focus sentence.
+ *
+ * **A focus refusal is a no-op on this device's state.** Nothing was proven
+ * unusable and no record was replaced, so the record and the marker stay and
+ * the retry is one click. The web gate names its error for this check; the
+ * shell gates never raise it.
+ */
+export function isFocusRefusal(why: unknown): boolean {
+  return why instanceof Error && why.name === 'FocusRefused';
+}
