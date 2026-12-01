@@ -3307,6 +3307,187 @@ mod session_update_variants {
         );
     }
 
+    /// **The shell's copy of the fold answers to the enum too.** A returning
+    /// page is handed `client/src-tauri/src/records.rs`'s record, and the
+    /// shell folds a frame by the wire name it crosses under. A variant the
+    /// page folds into that record and the shell has no line for is dropped
+    /// from the catch-up with nothing to say so - the six terminal, document
+    /// and mcp variants on #3152 are the instance. So every variant is
+    /// either folded by `seat_update`, answered by a fresh read (`REPLACES`),
+    /// or named in `UNFOLDED` below with the reason it stays out.
+    ///
+    /// **The fold and `REPLACES` are parsed from `records.rs`, not typed
+    /// here**: a hand-typed copy of them would be a list no edit to the
+    /// shell moves. The exclusion list is typed because it is a review, and
+    /// what bounds it is the enum - a name in it the enum does not declare is
+    /// a stale exclusion, and a variant in neither set is a drop waiting to
+    /// happen.
+    #[test]
+    fn every_session_update_variant_is_folded_or_excluded_for_the_shell() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let source = include_str!("protocol.rs");
+        let shell = include_str!("../../../client/src-tauri/src/records.rs");
+        let declared = wire_names(source);
+
+        // **The denominator, and it is the enum's own.** A parse that stops
+        // matching never reaches its closing brace, and an empty result reads
+        // exactly like a clean one; the count is what says the parse saw the
+        // whole enum rather than the head of it. A variant legitimately added
+        // or removed moves this number together with the classification
+        // below.
+        assert!(
+            declared.closed,
+            "the parse never reached the end of `SessionUpdate`, so it is the parse that moved \
+             and not the shell",
+        );
+        assert_eq!(
+            declared.names.len(),
+            82,
+            "`SessionUpdate` no longer has the 82 variants this census was written against",
+        );
+
+        let folded = seat_update_arms(shell);
+        assert!(
+            folded.closed,
+            "the parse never reached the end of `seat_update`'s `match name`, so it is the \
+             parse that moved and not the fold",
+        );
+        let replaces = shell_const(shell, "REPLACES");
+        assert!(
+            !replaces.is_empty(),
+            "the parse found no entries in `records.rs`'s `REPLACES`, so it is the parse that \
+             moved",
+        );
+        let excluded = unfolded_names();
+
+        // **No name may be answered by two of the three sets.** A variant both
+        // folded and excluded is a list that has stopped describing the shell.
+        let mut owners: BTreeMap<&str, &str> = BTreeMap::new();
+        for (owner, names) in [
+            ("seat_update", folded.names.as_slice()),
+            ("REPLACES", replaces.as_slice()),
+            ("UNFOLDED", excluded.as_slice()),
+        ] {
+            for name in names {
+                if let Some(previous) = owners.insert(name.as_str(), owner) {
+                    panic!("`{name}` is classified twice: by {previous} and by {owner}");
+                }
+            }
+        }
+
+        let declared_names: BTreeSet<&str> = declared.names.iter().map(String::as_str).collect();
+
+        let mut unclassified: Vec<&str> = Vec::new();
+        for name in &declared.names {
+            if !owners.contains_key(name.as_str()) {
+                unclassified.push(name);
+            }
+        }
+        assert!(
+            unclassified.is_empty(),
+            "`records.rs`'s `seat_update` neither folds nor excludes {unclassified:?}: a \
+             variant the page folds into its record but the shell lacks is silently dropped \
+             from the return's catch-up, so a returning page keeps the record it last read. \
+             Fold it in client/src-tauri/src/records.rs, or name it in `UNFOLDED` here with \
+             the reason it stays out",
+        );
+
+        let mut stale: Vec<(&str, &str)> = Vec::new();
+        for (name, owner) in &owners {
+            if !declared_names.contains(*name) {
+                stale.push((*name, *owner));
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "the shell classifies {stale:?}, which `SessionUpdate` does not declare: a name \
+             for a frame the wire never sends is one nobody can tell from a live one",
+        );
+    }
+
+    /// The variants `records.rs`'s `seat_update` does not fold, grouped by
+    /// why they stay out.
+    ///
+    /// **A reviewed list, bound to the enum and not to `apply.ts`.** The page
+    /// keeps its own census of these names, and reading that copy here would
+    /// bind one duplicate to another; the enum is what both sides answer to.
+    /// Each group is one decision, and the reasons cite the page's own fold
+    /// where that is what settles it.
+    ///
+    /// The first group is temporary. It is the six variants the shell gains
+    /// arms for on #3152; that PR is open, and when it lands this group is
+    /// deleted and nothing else in the list moves.
+    const UNFOLDED: &[(&[&str], &str)] = &[
+        (
+            &[
+                "document_hand_off_pending",
+                "document_hand_off_resolved",
+                "mcp_operation_error",
+                "terminal_changed",
+                "terminal_hand_off_pending",
+                "terminal_hand_off_resolved",
+            ],
+            "page-handled, and folded here by #3152's six terminal/document/mcp arms; this \
+             group goes when that lands",
+        ),
+        (
+            &[
+                "dictate_started",
+                "dictate_level",
+                "dictate_transcribing",
+                "dictate_progress",
+                "dictate_ended",
+            ],
+            "the page's take handlers: a take belongs to the connection that started it, so \
+             the seat's record has no place for one",
+        ),
+        (
+            &[
+                "accounts_changed",
+                "biometric_enrolments_changed",
+                "call_output",
+                "catalog_loaded",
+                "cli_version_changed",
+                "connector_subscriptions_changed",
+                "cron_schedules_changed",
+                "dictate_availability",
+                "dictate_models_changed",
+                "dictate_overrides",
+                "fatal_error",
+                "forge_account_identity",
+                "gotify_notification_appended",
+                "handoff",
+                "notice",
+                "peer_envelope_appended",
+                "plugins_cli_action_failed",
+                "plugins_cli_action_succeeded",
+                "plugins_inventory_refresh_failed",
+                "plugins_inventory_updated",
+                "plugins_rollback_failed",
+                "plugins_rollback_succeeded",
+                "plugins_update_run_finished",
+                "plugins_update_run_progress",
+                "releasing",
+                "review_activity_notice",
+                "service_status",
+                "set_mode_failed",
+                "set_model_failed",
+                "slack_message_appended",
+                "task_detail",
+                "tasks_changed",
+                "vault_lock_changed",
+                "vault_rotated",
+                "voice_audio",
+                "voice_mode_state",
+                "worker_status_changed",
+            ],
+            "the page's own fold ignores these frames (`apply.ts`'s `IGNORED`): other \
+             subjects' catalogues and news, live-only notices and the connector echoes, none \
+             of which the seat record carries",
+        ),
+    ];
+
     /// The draft ending crosses as the core's own externally tagged enum, and
     /// `draftEndingLine` narrows exactly that shape - a unit variant as its
     /// name, the answered one as a name around its field. Neither side
@@ -3401,10 +3582,10 @@ mod session_update_variants {
         assert_eq!(sample_rate, 12_345);
     }
 
-    /// What one parse of the enum found.
+    /// What one parse of a wire-name source found.
     struct Census {
         names: Vec<String>,
-        /// Whether the parse reached the enum's closing brace.
+        /// Whether the parse reached the source's closing brace.
         closed: bool,
     }
 
@@ -3529,6 +3710,81 @@ mod session_update_variants {
             }
         }
         entries
+    }
+
+    /// Every wire name `records.rs`'s `seat_update` matches on, read out of
+    /// its own `match name` arms.
+    ///
+    /// **The eight-space indent is the anchor.** An arm sits at the match's
+    /// own depth; every string a handler's body carries is deeper, so a
+    /// payload key such as `"msg"` cannot answer for a variant. A pattern may
+    /// name several variants on one line (`"turn_complete" | "turn_cancelled"
+    /// | ...`) or wrap across lines at the same depth, so a pattern is read
+    /// until its `=>`; the catch-all names none and is skipped.
+    fn seat_update_arms(shell: &str) -> Census {
+        let start = shell.find("fn seat_update(").expect("records.rs has a seat_update");
+        let body = &shell[start..];
+        let open = body.find("match name {").expect("seat_update matches the wire name");
+        let mut names = Vec::new();
+        let mut wrapped = false;
+        let mut closed = false;
+        for line in body[open..].lines() {
+            if line == "    }" {
+                closed = true;
+                break;
+            }
+            let Some(pattern) = line.strip_prefix("        ").filter(|rest| !rest.starts_with(' '))
+            else {
+                continue;
+            };
+            if !(wrapped || pattern.starts_with('"') || pattern.starts_with('|')) {
+                // The catch-all (`_ => false,`), and the brace closing an arm.
+                continue;
+            }
+            let (pattern, ends) = match pattern.split_once("=>") {
+                Some((pattern, _)) => (pattern, true),
+                None => (pattern, false),
+            };
+            names.extend(quoted_wire_names(pattern).map(str::to_owned));
+            wrapped = !ends;
+        }
+        Census { names, closed }
+    }
+
+    /// The quoted entries of one `const NAME: [&str; N] = [ ... ]` in
+    /// `records.rs`, read across a wrapped declaration.
+    fn shell_const(shell: &str, name: &str) -> Vec<String> {
+        let heading = format!("const {name}");
+        let mut names = Vec::new();
+        let mut inside = false;
+        for line in shell.lines() {
+            if !inside {
+                let Some(rest) = line.trim_start().strip_prefix(&heading) else { continue };
+                if !rest.starts_with(':') {
+                    continue;
+                }
+                inside = true;
+            }
+            // The type's own `[&str; N]` carries the first `;` on the
+            // declaration line, so only what follows the `=` is read.
+            let values = line.split_once('=').map_or(line, |(_, values)| values);
+            names.extend(quoted_wire_names(values).map(str::to_owned));
+            if values.contains(';') {
+                break;
+            }
+        }
+        names
+    }
+
+    /// The exclusion list as one flat list, in group order.
+    fn unfolded_names() -> Vec<String> {
+        UNFOLDED.iter().flat_map(|(names, _)| names.iter()).map(|name| (*name).to_owned()).collect()
+    }
+
+    /// The names double-quoted in a run of Rust source: the odd segments of a
+    /// split on `"`.
+    fn quoted_wire_names(text: &str) -> impl Iterator<Item = &str> {
+        text.split('"').skip(1).step_by(2).filter(|entry| is_wire_name(entry))
     }
 
     /// The names quoted in a run of text: the odd segments of a split on `'`.
