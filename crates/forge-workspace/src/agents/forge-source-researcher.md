@@ -45,4 +45,4 @@ What you looked for and did not find, so the caller knows the gap rather than as
 
 ## Bounds
 
-No Bash, no file. The failure mode is a fetch loop: the cap and the Not found list are the guard.
+No Bash, no file written. The failure mode is a fetch loop: the cap and the Not found list are the guard.

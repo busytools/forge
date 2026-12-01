@@ -1061,12 +1061,16 @@ inspected.
     skill forge ships follows the same rule: the asset under `crates/` is the
     source of truth and moves in the same change, the installed copy is brought
     to the same bytes in that pass, and any test that pins the shipped text
-    moves with it. **The installed copy matching is not the fix taking
+    moves with it. **The shipped agent definitions follow the same rule**:
+    `crates/forge-workspace/src/agents/*.md` is the source of truth,
+    `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
+    and rewrites what differs at boot, and the install test fails when an
+    installed copy is not the asset's exact bytes. **The installed copy matching is not the fix taking
     effect**: the running server rewrites it from ITS OWN embedded bytes at
     boot (`Replaced`), so until a binary built from the new asset is installed,
     a restart reverts the file. The asset edit plus the release that ships it
     is the whole change; a restart is a no-op only once that build is
-    installed (`SkillInstall::Unchanged`). Where a skill is Ved's own text plus forge additions, keep his
+    installed (`InstallOutcome::Unchanged`). Where a skill is Ved's own text plus forge additions, keep his
     clauses verbatim - `the_shipped_skill_keeps_the_whole_handoff_procedure` pins
     them - and add the forge rule as an override section rather than rewriting
     his sentences.

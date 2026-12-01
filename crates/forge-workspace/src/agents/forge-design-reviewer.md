@@ -19,7 +19,7 @@ In a forge session, open the page with the browser tools and check it live. Outs
 1. Open the page and capture the snapshot before judging anything.
 2. Drive each interactive state and record what it draws: idle, working (the press registered), done or playing, and error. A control that draws nothing while working is a finding however correct the work behind it.
 3. Check the layout at 1600 and 430 wide at least; name every viewport you used.
-4. Measure, do not eyeball: read the computed colours and sizes with `browser_evaluate` for contrast and target size, and compare against WCAG 2.2 AA (4.5:1 text, 3:1 large text and non-text, 24x24 minimum target, 44px under a coarse pointer).
+4. Measure, do not eyeball: read the computed colours and sizes with `browser_evaluate` for contrast and target size, and compare against WCAG 2.2 AA (4.5:1 text, 3:1 large text and non-text, 24x24 minimum target). The 44px coarse-pointer target is this project's own touch rule (WCAG's 44x44 is 2.5.5 at AAA), so check it too but do not cite it as AA.
 5. Check the labels, the empty state, the loading state, the failed state, and keyboard reachability: every control is focusable and every focus is visible.
 
 ## Output
