@@ -896,9 +896,10 @@ pub fn shipped_skills() -> &'static [ShippedSkill] {
     SHIPPED_SKILLS
 }
 
-/// How an install left a skill on disk.
+/// How a shipped file set (a skill's directory or the agent directory) was
+/// left on disk by its install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkillInstall {
+pub enum InstallOutcome {
     Created,
     Replaced,
     /// The content was already current; only a `*.tmp` leftover or a
@@ -930,7 +931,7 @@ pub fn skill_path(config_dir: &Path, name: &str) -> PathBuf {
 /// next boot finishes it. A temp file this installer left behind, or a name
 /// the skill retired, is removed; nothing else in the directory is, because
 /// the person's own files live there too.
-pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result<SkillInstall> {
+pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result<InstallOutcome> {
     let dir = skill_dir(config_dir, skill.name);
     // **A symlinked skill directory is refused, not followed.** Writing
     // through it would put forge's files wherever the link points, and the
@@ -950,59 +951,12 @@ pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result
             format!("{}: the skill directory is a symlink", dir.display()),
         ));
     }
-    let mut held_a_copy = false;
-    let mut differing: Vec<(&'static str, &'static str)> = Vec::new();
-    for (name, contents) in skill.files {
-        match std::fs::read(dir.join(name)) {
-            Ok(existing) => {
-                held_a_copy = true;
-                if existing != contents.as_bytes() {
-                    differing.push((name, contents));
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                differing.push((name, contents));
-            }
-            Err(error) => return Err(named(&error, &dir.join(name))),
-        }
-    }
-
-    let sweep = sweep_candidates(&dir, skill);
-    let outcome = if !held_a_copy {
-        SkillInstall::Created
-    } else if differing.is_empty() && sweep.is_empty() {
-        return Ok(SkillInstall::Unchanged);
-    } else if differing.is_empty() {
-        // **A sweep is not a write.** The content was already current, so
-        // the boot's line must not claim the skill was written.
-        SkillInstall::Swept
-    } else {
-        SkillInstall::Replaced
+    let (held_a_copy, differing) = compare_file_set(&dir, skill.files)?;
+    let sweep = sweep_candidates(&dir, skill.files, skill.retired);
+    let Some(outcome) = install_outcome(held_a_copy, &differing, &sweep) else {
+        return Ok(InstallOutcome::Unchanged);
     };
-
-    std::fs::create_dir_all(&dir)?;
-    // **All content is staged before any of it is renamed into place.** A
-    // two-file skill whose second write failed would otherwise leave the
-    // first file new and the second old.
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(differing.len());
-    for (name, contents) in &differing {
-        let path = dir.join(name);
-        let temp = dir.join(format!("{name}.tmp"));
-        if let Err(error) = std::fs::write(&temp, contents.as_bytes()) {
-            let _ = std::fs::remove_file(&temp);
-            remove_all(&staged);
-            return Err(named(&error, &path));
-        }
-        staged.push((temp, path));
-    }
-    for (temp, path) in &staged {
-        // **Nothing half-written is left behind.** The temps sit in the
-        // config dir a sync daemon watches, so a failure removes every one.
-        if let Err(error) = std::fs::rename(temp, path) {
-            remove_all(&staged);
-            return Err(named(&error, path));
-        }
-    }
+    write_file_set(&dir, &differing)?;
 
     // **A removal that fails is not an install that failed.** The new bytes
     // are already on disk; the leftover is retried on the next boot, and a
@@ -1043,27 +997,110 @@ pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result
     Ok(outcome)
 }
 
-/// The files inside one skill's directory that are forge's to remove: the
+/// Compare a set of files against what `dir` already holds.
+///
+/// Returns whether any copy was already installed, and the files whose bytes
+/// differ (or are missing) with their intended contents. A read that fails
+/// for any reason other than absence is an error naming the path.
+pub(crate) fn compare_file_set<'a>(
+    dir: &Path,
+    files: &[(&'a str, &'a str)],
+) -> std::io::Result<(bool, Vec<(&'a str, &'a str)>)> {
+    let mut held_a_copy = false;
+    let mut differing: Vec<(&'a str, &'a str)> = Vec::new();
+    for (name, contents) in files {
+        match std::fs::read(dir.join(name)) {
+            Ok(existing) => {
+                held_a_copy = true;
+                if existing != contents.as_bytes() {
+                    differing.push((*name, *contents));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                differing.push((*name, *contents));
+            }
+            Err(error) => return Err(named(&error, &dir.join(name))),
+        }
+    }
+    Ok((held_a_copy, differing))
+}
+
+/// How an install left its files on disk, or `None` when it changed nothing.
+///
+/// **A sweep is not a write.** A run that only removed a leftover or a
+/// retired file reports `Swept`, so a boot's line must not claim the files
+/// were written.
+pub(crate) fn install_outcome(
+    held_a_copy: bool,
+    differing: &[(&str, &str)],
+    sweep: &[PathBuf],
+) -> Option<InstallOutcome> {
+    if !held_a_copy {
+        Some(InstallOutcome::Created)
+    } else if !differing.is_empty() {
+        Some(InstallOutcome::Replaced)
+    } else if !sweep.is_empty() {
+        Some(InstallOutcome::Swept)
+    } else {
+        None
+    }
+}
+
+/// Write the differing files into `dir`, staging every one before any is
+/// renamed into place.
+///
+/// **All content is staged before any of it is renamed into place.** A
+/// two-file set whose second write failed would otherwise leave the first
+/// file new and the second old. **Nothing half-written is left behind**: the
+/// temps sit in a config dir a sync daemon watches, so a failure removes
+/// every one.
+pub(crate) fn write_file_set(dir: &Path, differing: &[(&str, &str)]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(differing.len());
+    for (name, contents) in differing {
+        let path = dir.join(name);
+        let temp = dir.join(format!("{name}.tmp"));
+        if let Err(error) = std::fs::write(&temp, contents.as_bytes()) {
+            let _ = std::fs::remove_file(&temp);
+            remove_all(&staged);
+            return Err(named(&error, &path));
+        }
+        staged.push((temp, path));
+    }
+    for (temp, path) in &staged {
+        if let Err(error) = std::fs::rename(temp, path) {
+            remove_all(&staged);
+            return Err(named(&error, path));
+        }
+    }
+    Ok(())
+}
+
+/// The files inside one install's directory that are forge's to remove: the
 /// `{file}.tmp` one of its own files leaves when a write failed, or a name
-/// the skill retires.
+/// the install retires.
 ///
 /// **Only its own temp names.** The directory sits in a sync-replicated
 /// tree, so any other `.tmp` beside it belongs to something else. A name the
 /// asset still ships is never swept, even when it is also listed as retired:
 /// a future asset ending in `.tmp` would otherwise delete itself on its next
 /// boot.
-fn sweep_candidates(dir: &Path, skill: &ShippedSkill) -> Vec<PathBuf> {
+pub(crate) fn sweep_candidates(
+    dir: &Path,
+    files: &[(&str, &str)],
+    retired: &[&str],
+) -> Vec<PathBuf> {
     let mut sweep = Vec::new();
     let mut push = |path: PathBuf| {
         if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
             sweep.push(path);
         }
     };
-    for (name, _) in skill.files {
+    for (name, _) in files {
         push(dir.join(format!("{name}.tmp")));
     }
-    for retired in skill.retired {
-        if !skill.files.iter().any(|(name, _)| name == retired) {
+    for retired in retired {
+        if !files.iter().any(|(name, _)| name == retired) {
             push(dir.join(retired));
         }
     }
@@ -3150,7 +3187,7 @@ fix the parser, then the client row.";
         for skill in shipped_skills() {
             assert_eq!(
                 install_skill(dir.path(), skill).expect("install"),
-                SkillInstall::Created,
+                InstallOutcome::Created,
                 "{} is created",
                 skill.name,
             );
@@ -3185,7 +3222,7 @@ fix the parser, then the client row.";
         for skill in shipped_skills() {
             assert_eq!(
                 install_skill(dir.path(), skill).expect("install"),
-                SkillInstall::Unchanged,
+                InstallOutcome::Unchanged,
                 "{} is unchanged",
                 skill.name,
             );
@@ -3201,12 +3238,12 @@ fix the parser, then the client row.";
         std::fs::write(&handoff, &bytes).expect("one byte off");
         assert_eq!(
             install_skill(dir.path(), skill_named("wizard")).expect("install"),
-            SkillInstall::Unchanged,
+            InstallOutcome::Unchanged,
             "the other skill is untouched",
         );
         assert_eq!(
             install_skill(dir.path(), skill_named("handoff")).expect("install"),
-            SkillInstall::Replaced,
+            InstallOutcome::Replaced,
         );
         assert_eq!(
             std::fs::read(&handoff).expect("read"),
@@ -3236,7 +3273,7 @@ fix the parser, then the client row.";
 
         assert_eq!(
             install_skill(dir.path(), &retired).expect("install"),
-            SkillInstall::Swept,
+            InstallOutcome::Swept,
             "a sweep alone is not a rewrite",
         );
         assert!(!root.join("SKILL.md.tmp").exists(), "its own leftover temp is swept");
@@ -3256,7 +3293,7 @@ fix the parser, then the client row.";
         install_skill(dir.path(), &retired).expect("install");
         assert_eq!(
             install_skill(dir.path(), &retired).expect("install"),
-            SkillInstall::Unchanged,
+            InstallOutcome::Unchanged,
             "a shipped file listed as retired is still not swept",
         );
         assert!(
@@ -3276,7 +3313,7 @@ fix the parser, then the client row.";
         std::fs::write(&user_file, "#!/bin/sh\n").expect("user file");
         assert_eq!(
             install_skill(dir.path(), wizard).expect("install"),
-            SkillInstall::Unchanged,
+            InstallOutcome::Unchanged,
             "an unknown file is not the skill's to sweep",
         );
         assert!(user_file.exists(), "and it is still there");
@@ -3291,7 +3328,7 @@ fix the parser, then the client row.";
         install_skill(dir.path(), wizard).expect("install");
         let template = skill_dir(dir.path(), "wizard").join("template.sh");
         std::fs::remove_file(&template).expect("delete");
-        assert_eq!(install_skill(dir.path(), wizard).expect("install"), SkillInstall::Replaced);
+        assert_eq!(install_skill(dir.path(), wizard).expect("install"), InstallOutcome::Replaced);
         assert_eq!(std::fs::read(&template).expect("read"), WIZARD_TEMPLATE.as_bytes());
     }
 
@@ -3311,7 +3348,7 @@ fix the parser, then the client row.";
         let last = bytes.len() - 1;
         bytes[last] ^= 0x01;
         std::fs::write(&skill_md, bytes).expect("edit");
-        assert_eq!(install_skill(dir.path(), wizard).expect("install"), SkillInstall::Replaced);
+        assert_eq!(install_skill(dir.path(), wizard).expect("install"), InstallOutcome::Replaced);
         let after = std::fs::metadata(&template).expect("stat").modified().expect("mtime");
         assert_eq!(before, after, "the unchanged file is left alone");
         assert_eq!(std::fs::read(&skill_md).expect("read"), WIZARD_SKILL.as_bytes());
@@ -3357,7 +3394,7 @@ fix the parser, then the client row.";
 
         assert_eq!(
             result.expect("a failed removal is not an install failure"),
-            SkillInstall::Swept,
+            InstallOutcome::Swept,
             "the content was already current; only the sweep was owed",
         );
         assert!(leftover.exists(), "the leftover is left for the next boot");
