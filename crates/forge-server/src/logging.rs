@@ -126,6 +126,13 @@ impl LoggingRuntime {
 /// `forge_workspace::handoff` carries one `debug` line per handoff naming
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
+///
+/// `forge_tools::vault` carries the held vault call's lifecycle records -
+/// parked, resolved, refused, abandoned, each with the seat and the id.
+/// They are `debug` because they are forge's own bookkeeping rather than
+/// anyone's problem, and without the directive they land nowhere: the
+/// 2026-12-01 incident was undiagnosable from the log because no step of a
+/// vault ask's life was recorded at any level the default filter keeps.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
@@ -148,6 +155,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::gotify=debug,\
     forge_agent::mcp=debug,\
     forge_workspace::subagent_cards=debug,\
+    forge_tools::vault=debug,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
     llama_cpp_2=error,\
@@ -538,6 +546,16 @@ mod tests {
         assert!(
             DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_directive),
             "the lite-read target has a directive of its own ({scan_directive}): \
+             {DEFAULT_LOG_DIRECTIVES}",
+        );
+        // `forge_tools::vault` carries the held vault call's lifecycle
+        // records - parked, resolved, refused, abandoned. They are the only
+        // trace a stuck approval leaves, and the 2026-12-01 incident was
+        // undiagnosable from the log because none of them landed anywhere.
+        let vault_target = "forge_tools::vault=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == vault_target),
+            "the vault ask lifecycle keeps its directive ({vault_target}): \
              {DEFAULT_LOG_DIRECTIVES}",
         );
         // `forge_workspace::output_tail` carries the tail read's

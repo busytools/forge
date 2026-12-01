@@ -157,7 +157,8 @@
      * prompt**, and the mark says so: the pick is drawn at once and everything
      * else on the dock stands down, so a second Enter is not read as a second
      * answer to a prompt the reader has already answered. A refusal brings it
-     * back live, with the reason.
+     * back live, with the reason. **A vault card is the exception**: it stays,
+     * drawing the same wait, until the seat's pending read drops the ask.
      */
     answered?: boolean;
     /**
@@ -933,6 +934,12 @@
   let wantPassword = $state(false);
   /** Whether the gesture is running, which is the card's working state. */
   let releasing = $state(false);
+  /** Whether an answer is crossing to the socket: the card's controls wait,
+   *  and it says so, until the frame has left this page. */
+  let vaultSending = $state(false);
+  /** Whether the answer in flight is a send-back, whose line says the agent
+   *  gets the words and nothing runs in the vault. */
+  let vaultSentBack = $state(false);
   /** Why the last gesture did not release: the card quotes it and keeps the
    *  password beside it (a refusal never settles the card). */
   let vaultRefusal = $state<string | null>(null);
@@ -1078,18 +1085,29 @@
    * approval is what performs the unlock: either the master password or the
    * material a platform authenticator released. A card whose session is
    * already unlocked sends no unlock material at all.
+   *
+   * **The card is marked answered only once the answer has crossed**, and
+   * the seat's pending read - not this press - is what stands it down. The
+   * 2026-12-01 incident: a press marked the card answered while the frame
+   * never reached the socket, so the card vanished and the call stayed
+   * parked with nothing on screen saying so.
    */
   function answerVault(
     decision: 'approve' | 'send_back' | 'decline',
     released?: { refresh_token: string; user_key: string },
   ): void {
-    if (answered || ask.kind !== 'vault') return;
+    if (answered || vaultSending || ask.kind !== 'vault') return;
     if (
       decision === 'approve' &&
       vaultNeedsUnlock &&
       released === undefined &&
       masterPassword === ''
     ) {
+      // **The guard says why it did not send.** A press that returned in
+      // silence read as ignored; the approval is what unlocks, so it needs
+      // the password (or the gesture) before it can go anywhere.
+      vaultRefusal =
+        'nothing was sent: the vault is locked, so approving it needs the master password';
       return;
     }
     if (decision === 'send_back' && vaultNote.trim() === '') return;
@@ -1103,20 +1121,50 @@
           : { released };
     }
     const outcome = decision === 'send_back' ? { decision, note: vaultNote } : { decision };
-    // **Marked answered only when the command crossed.** A closed socket is
-    // reported by `answer`, and a card marked answered with nothing sent
-    // would leave the person no way to try again.
-    if (!answer({ respond_vault_ask: { key: slot, id, answer: { ...outcome, ...unlock } } })) {
-      vaultRefusal = 'the answer was not sent; try again';
-      return;
+    const command = {
+      respond_vault_ask: { key: slot, id, answer: { ...outcome, ...unlock } },
+    } satisfies Command;
+    vaultSending = true;
+    vaultSentBack = decision === 'send_back';
+    vaultRefusal = null;
+    void (async () => {
+      if (!(await sendVault(command))) {
+        vaultSending = false;
+        vaultRefusal = 'the answer was not sent; try again';
+        return;
+      }
+      vaultSending = false;
+      // **The password is not kept once it has crossed.** A value left in
+      // the card can satisfy the next card's approve guard without the
+      // person typing anything.
+      masterPassword = '';
+      twoFactor = '';
+      // **The ask may have settled while the frame crossed** - another view
+      // can answer the same call - and marking a card that is gone would
+      // land the mark on whichever prompt replaced it.
+      if (ask === null || ask.kind !== 'vault' || ask.request.id !== id) return;
+      onanswer(id);
+    })();
+  }
+
+  /**
+   * Send one vault answer, and answer whether the frame crossed.
+   *
+   * **The promise is not voided here.** The browser transport writes
+   * synchronously and answers at once, and the shell's transport answers
+   * once its writer has put the frame on the socket - so the crossing is
+   * exactly what earns the answered mark, and a rejection (a link that went
+   * between the page's status and the write) has to reach the card rather
+   * than vanish into a dropped promise.
+   */
+  async function sendVault(command: Command): Promise<boolean> {
+    try {
+      await connection.dispatch(command, slot);
+      return true;
+    } catch (error) {
+      report('the vault answer was not sent', error);
+      return false;
     }
-    onanswer(id);
-    if (decision === 'send_back') onsending();
-    // **The password is not kept once it has crossed.** A value left in the
-    // card can satisfy the next card's approve guard without the person
-    // typing anything.
-    masterPassword = '';
-    twoFactor = '';
   }
 
   /**
@@ -1128,7 +1176,7 @@
    * must not cost the person the call they were answering.
    */
   async function approveVault(): Promise<void> {
-    if (answered || ask.kind !== 'vault') return;
+    if (answered || vaultSending || ask.kind !== 'vault') return;
     if (!vaultBiometric) {
       answerVault('approve');
       return;
@@ -1917,15 +1965,9 @@
             <button class="btn link" onclick={useVaultPassword}>
               use the Vaultwarden password
             </button>
-            {#if vaultRefusal !== null}
-              <p class="desc why" role="alert">{vaultRefusal}</p>
-            {/if}
           </div>
         {:else}
           <div class="unlock">
-            {#if vaultRefusal !== null}
-              <p class="desc why" role="alert">{vaultRefusal}</p>
-            {/if}
             <Field
               editor="dock"
               class="fld"
@@ -1956,6 +1998,13 @@
             />
           </div>
         {/if}
+      {/if}
+      {#if vaultRefusal !== null}
+        <!-- Why the last press did not send: the locked card's guard, a
+             gesture that refused, or an answer the socket would not carry.
+             Drawn for every vault card, because a refusal that only an
+             unlock card can show is invisible on an ordinary approve. -->
+        <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else}
       <div class="d-head">
@@ -2215,7 +2264,7 @@
       {/if}
     {/if}
 
-    {#if !answered}
+    {#if !answered && !vaultSending}
       <div class="keys">
         {#if question}
           {#if onWords}
@@ -2282,15 +2331,19 @@
     <div class="refusal">{takeline.text}</div>
   {/if}
 
-  {#if answered && answeredRow === null}
+  {#if (answered || vaultSending) && answeredRow === null}
     <!-- The same mark the reader's own words carry while they are on their
          way, because it is the same wait: an answer that has left the reader
          and has not been taken yet. A wait with a row to ride draws there; an
          answer from the words has none, and neither have the kinds that draw
-         buttons. -->
+         buttons. `vaultSending` is the crossing itself, which a vault card
+         draws rather than standing down on the press. A send-back says what
+         it does, because nothing running in the vault is the reassurance. -->
     <div class="keys">
       <span class="answering"
-        ><span class="ring"></span>sending · it holds until the core takes it</span
+        ><span class="ring"></span>{vaultSentBack
+          ? 'Sending your note to the agent. No operation runs in the vault.'
+          : 'sending · it holds until the core takes it'}</span
       >
     </div>
   {/if}

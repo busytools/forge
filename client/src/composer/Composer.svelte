@@ -389,14 +389,21 @@
    * the update lands, and a refusal brings it back with the reason. That last
    * clause is the draft's own path: a hand-off's refusal is drawn as the ended
    * line where its dock stood, so it never raises the dock back.
+   *
+   * **A vault call is never stood down by the mark.** The 2026-12-01
+   * incident: a press marked the card answered while its frame never reached
+   * the socket, so the card vanished and the call stayed parked with nothing
+   * on screen saying so. The vault card stays - marked answered once the
+   * frame crossed, so it draws the wait and takes no second answer - until
+   * the seat's pending read drops the ask, which is the only confirmation
+   * that the answer landed.
    */
   const dockAsk = $derived(
     ask !== null &&
       !(
         (ask.kind === 'slack_draft' ||
           ask.kind === 'browser_hand_off' ||
-          ask.kind === 'settings_write' ||
-          ask.kind === 'vault') &&
+          ask.kind === 'settings_write') &&
         box.answered === ask.request.id &&
         box.refusal === null
       )
@@ -1181,6 +1188,16 @@
         return;
       }
       if (message.what === 'respond_vault_ask') {
+        // **The card is still standing, so the reason lands on it.** A vault
+        // card no longer stands down on the click: it waits for the seat's
+        // pending read to drop the ask. A refusal means that answer was not
+        // taken, so the card comes back live with the sentence and can be
+        // answered again. With the ask already gone there is no card to
+        // raise, and the reason is drawn where it stood.
+        if (box.answered !== null) {
+          box.refusal = message.why;
+          return;
+        }
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
@@ -1654,25 +1671,31 @@
    * A new answer supersedes the refusal it followed: the reason belonged to the
    * attempt that failed, and left standing it would read as a verdict on this
    * one.
+   *
+   * **An answer for a prompt that is no longer the one on screen is not this
+   * box's to mark.** A vault card marks itself answered once its frame has
+   * crossed, and the ask can settle and the next one arrive inside that
+   * window; the stale mark would paint the NEXT card as answered until the
+   * prompt-change effect cleared it.
    */
   function remember(toolId: string | null): void {
+    if (toolId !== null && askToolId(ask) !== toolId) return;
     box.answered = toolId;
     box.answeredKey = ownKeyOf(ask);
     box.refusal = null;
   }
 
   /**
-   * A send-back is on its way. The card stands down with the press, so the
-   * line where it stood is what tells the reader the press registered and
-   * that nothing went to Slack; a refusal replaces it with the reason.
+   * A held draft's send-back is on its way. The card stands down with the
+   * press, so the line where it stood is what tells the reader the press
+   * registered and that nothing went to Slack; a refusal replaces it with
+   * the reason. (The vault's send-back line rides its own card, which no
+   * longer stands down on the press.)
    */
   function sendingBack(): void {
     box.ended = {
       tone: 'q',
-      text:
-        ask?.kind === 'vault'
-          ? 'Sending your note to the agent. No operation runs in the vault.'
-          : 'Sending your feedback to the agent. Nothing was sent.',
+      text: 'Sending your feedback to the agent. Nothing was sent.',
     };
   }
 

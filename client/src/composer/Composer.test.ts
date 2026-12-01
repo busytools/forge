@@ -405,11 +405,13 @@ function sendBox(): void {
  *
  * The box empties and the echo posts when the transport answers that the
  * frame left (#3072), which is one microtask after a fire-and-forget dispatch
- * on the live transports - so a case that reads either straight after the key
- * waits here first.
+ * on the live transports. A vault answer awaits its crossing inside a
+ * component, where the script's own transpilation spends a few turns before
+ * its continuation runs, so this settles over several - the same bound the
+ * dock's own vault suite uses - and then flushes.
  */
 async function crossed(): Promise<void> {
-  await Promise.resolve();
+  for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
   flushSync();
 }
 
@@ -7058,11 +7060,18 @@ describe('the dock', () => {
     ).toBeNull();
   });
 
-  it('approves a vault call by its own id, with no unlock material when the session is open', () => {
+  /**
+   * **A vault card stands down on the core's word, never on the click.** The
+   * 2026-12-01 incident: the click marked the card answered while the answer
+   * never crossed, so the card disappeared and the ask stayed parked with
+   * nothing on screen saying so. The seat's pending read is the confirmation:
+   * the card stays (saying the answer is on its way) until the ask leaves it.
+   */
+  it('keeps the vault card standing until the pending read says the ask is gone', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
 
     action('Approve').click();
-    flushSync();
+    await crossed();
 
     expect(commands(harness)).toEqual([
       {
@@ -7073,10 +7082,109 @@ describe('the dock', () => {
         },
       },
     ]);
-    expect(document.querySelector('.dock'), 'the dock goes with the answer').toBeNull();
+    expect(
+      document.querySelector('.dock'),
+      'the click does not stand the card down while the core still lists the ask',
+    ).not.toBeNull();
+    expect(drawn(), 'and the card says the answer is on its way').toContain(
+      'it holds until the core takes it',
+    );
+
+    // The ask leaving the seat's pending read is the confirmation that lands
+    // the stand-down.
+    harness.page.record = record({ pending_asks: [] });
+    flushSync();
+    expect(
+      document.querySelector('.dock'),
+      'the pending read is what stands the card down',
+    ).toBeNull();
   });
 
-  it('unlocks before approving a locked vault call, and carries the password and 2FA', () => {
+  /**
+   * **A send that never crossed is not an answer.** The desktop transport
+   * answers its dispatch only once the frame is on the socket, and rejects
+   * when the link went between the page's status and the write; a card that
+   * marked itself answered on the press would vanish with the ask still
+   * parked and nothing sent. The refusal is drawn on the card, which stays.
+   */
+  it('keeps the vault card live when the answer never crossed the socket', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) }, shared);
+    shared.dead = true;
+
+    action('Approve').click();
+    await crossed();
+
+    expect(commands(harness), 'nothing reached the wire').toEqual([]);
+    expect(document.querySelector('.dock'), 'the card is still there').not.toBeNull();
+    expect(drawn(), 'and says why nothing was sent').toContain('the answer was not sent');
+  });
+
+  /**
+   * The locked card's approve guard is a path that drew nothing: a key that
+   * approved with no unlock material returned in silence, so the press looked
+   * ignored. It now says why it did not send, on the card that is still open.
+   */
+  it('says why a locked card did not send when no password was entered', async () => {
+    const harness = open({
+      record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
+    });
+
+    const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
+    if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
+    twoFactor.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await crossed();
+
+    expect(commands(harness), 'nothing was sent').toEqual([]);
+    expect(drawn(), 'the card says why it did not send').toContain('the vault is locked');
+    expect(document.querySelector('.dock'), 'and the card stays open').not.toBeNull();
+  });
+
+  /**
+   * **A crossing answer marks the card it was pressed on, never its
+   * successor.** The vault's answered mark lands after the frame crossed, and
+   * the ask can settle and a fresh card arrive inside that window (the unlock
+   * card resolving into the operation card is exactly that shape). The stale
+   * mark must not stand the next card down as answered.
+   */
+  it('does not mark the next card answered when the ask changes under the crossing', async () => {
+    const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
+
+    action('Approve').click();
+    // The ask settles and the next one arrives before the frame's crossing
+    // answers, so the answered mark is still outstanding.
+    harness.page.record = record({
+      pending_asks: [vaultAsk({ id: '0192e1c0-0000-7000-8000-0000000000dd', item_name: 'mail' })],
+    });
+    flushSync();
+    await crossed();
+
+    expect(drawn(), 'the next card is not drawn as answered').not.toContain(
+      'it holds until the core takes it',
+    );
+    action('Decline').click();
+    await crossed();
+    expect(commands(harness), 'and the next card answers on its own id').toEqual([
+      {
+        respond_vault_ask: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000cc',
+          answer: { decision: 'approve' },
+        },
+      },
+      {
+        respond_vault_ask: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000dd',
+          answer: { decision: 'decline' },
+        },
+      },
+    ]);
+  });
+
+  it('unlocks before approving a locked vault call, and carries the password and 2FA', async () => {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
@@ -7106,12 +7214,12 @@ describe('the dock', () => {
     flushSync();
 
     action('Approve').click();
-    flushSync();
+    await crossed();
 
     expect(commands(harness)).toEqual([vaultAnswerFrames.approve]);
   });
 
-  it('re-parks a locked vault card as the operation approval after the unlock', () => {
+  it('re-parks a locked vault card as the operation approval after the unlock', async () => {
     const harness = open({
       record: record({
         pending_asks: [
@@ -7137,7 +7245,7 @@ describe('the dock', () => {
     twoFactor.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     action('Approve').click();
-    flushSync();
+    await crossed();
     expect(commands(harness), 'the unlock answer crosses first').toEqual([
       vaultAnswerFrames.approve,
     ]);
@@ -7179,7 +7287,7 @@ describe('the dock', () => {
       'the operation approval is available without the password',
     ).toBe(false);
     approve.click();
-    flushSync();
+    await crossed();
 
     expect(commands(harness), 'the second answer carries no unlock material').toEqual([
       vaultAnswerFrames.approve,
@@ -7196,13 +7304,19 @@ describe('the dock', () => {
   /**
    * **An answered card never goes live again.** Another call's unlock
    * restamps a card this composer already answered; the answer stands, and
-   * the card must not take a second one.
+   * the card must not take a second one. The card is still standing, with
+   * the core's confirmation outstanding, so this is a guard rather than a
+   * missing card.
    */
-  it('does not bring an answered card back when a restamp arrives', () => {
+  it('does not take a second answer when a restamp arrives', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
     action('Approve').click();
-    flushSync();
-    expect(document.querySelector('.dock'), 'the dock goes with the answer').toBeNull();
+    await crossed();
+    expect(commands(harness)).toHaveLength(1);
+    expect(
+      document.querySelector('.dock'),
+      'the card stands while the core still lists the ask',
+    ).not.toBeNull();
 
     harness.say({
       kind: 'update',
@@ -7216,10 +7330,16 @@ describe('the dock', () => {
     harness.page.record = record({ pending_asks: [vaultAsk({ needs_unlock: false })] });
     flushSync();
 
-    expect(document.querySelector('.dock'), 'an answered card stays answered').toBeNull();
+    expect(
+      document.querySelector('.dock'),
+      'the restamp does not take the card away',
+    ).not.toBeNull();
+    action('Approve').click();
+    await crossed();
+    expect(commands(harness), 'a second press answers nothing').toHaveLength(1);
   });
 
-  it('declines a locked vault call with Escape in a masked field', () => {
+  it('declines a locked vault call with Escape in a masked field', async () => {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
@@ -7229,7 +7349,7 @@ describe('the dock', () => {
       throw new Error('the locked card drew no masked password field');
     }
     password.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    flushSync();
+    await crossed();
 
     expect(commands(harness)).toEqual([
       {
@@ -7242,7 +7362,7 @@ describe('the dock', () => {
     ]);
   });
 
-  it('sends a vault call back with the note the reader writes', () => {
+  it('sends a vault call back with the note the reader writes', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
 
     action('Send back with a note').click();
@@ -7259,16 +7379,16 @@ describe('the dock', () => {
     expect(sendBackAction().hasAttribute('disabled'), 'words make it available').toBe(false);
 
     sendBackAction().click();
-    flushSync();
+    await crossed();
 
     expect(commands(harness)).toEqual([vaultAnswerFrames.send_back]);
   });
 
-  it('declines a vault call without running it', () => {
+  it('declines a vault call without running it', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
 
     action('Decline').click();
-    flushSync();
+    await crossed();
 
     expect(commands(harness)).toEqual([
       {
@@ -7281,7 +7401,7 @@ describe('the dock', () => {
     ]);
   });
 
-  it('clears the vault sending line when the call resolves, even for its own answer', () => {
+  it('takes the vault sending line away with the settled call', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
 
     action('Send back with a note').click();
@@ -7292,11 +7412,14 @@ describe('the dock', () => {
     note.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     sendBackAction().click();
-    flushSync();
+    await crossed();
     expect(drawn(), 'the press is acknowledged while it is in flight').toContain(
       'Sending your note to the agent',
     );
 
+    // The core settles it and the seat's pending read drops the ask, which
+    // is the confirmation the card was waiting for: the line goes with the
+    // card it was drawn on.
     harness.say({
       kind: 'update',
       update: {
@@ -7307,17 +7430,24 @@ describe('the dock', () => {
         },
       },
     });
+    harness.page.record = record({ pending_asks: [] });
     flushSync();
     expect(drawn(), 'the sending line goes with the settled call').not.toContain(
       'Sending your note to the agent',
     );
   });
 
-  it('draws a vault refusal where the card stood', () => {
+  /**
+   * **A refusal that lands after the click re-raises the card it is about.**
+   * The card no longer stands down on the press, so the sentence is drawn on
+   * the card that is still waiting - and the card is live again, because an
+   * answer the core did not take is not an answer.
+   */
+  it('keeps the vault card standing with its sentence when the core refuses the answer', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
 
     action('Decline').click();
-    flushSync();
+    await crossed();
     harness.say({
       kind: 'error',
       what: 'respond_vault_ask',
@@ -7325,7 +7455,12 @@ describe('the dock', () => {
     });
     flushSync();
 
+    expect(document.querySelector('.dock'), 'the card is still there').not.toBeNull();
     expect(drawn(), 'the reason is not dropped').toContain('no longer waiting');
+    // The refused answer is not an answer: the card takes another one.
+    action('Approve').click();
+    await crossed();
+    expect(commands(harness), 'the card answers again after the refusal').toHaveLength(2);
   });
 
   it('posts the held draft from the verb the reader picks, addressed by its own id', () => {

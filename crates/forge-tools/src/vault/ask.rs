@@ -43,6 +43,16 @@ fn ending_of(answer: &VaultAskAnswer) -> VaultAskEnding {
     }
 }
 
+/// The ending's wire spelling, for the lifecycle record.
+fn ending_name(ending: VaultAskEnding) -> &'static str {
+    match ending {
+        VaultAskEnding::Approved => "approved",
+        VaultAskEnding::SentBack => "sent_back",
+        VaultAskEnding::Declined => "declined",
+        VaultAskEnding::Abandoned => "abandoned",
+    }
+}
+
 /// Every vault call currently held, in the registry the host reads.
 pub struct VaultAsks {
     parked: Mutex<HashMap<Uuid, ParkedVaultAsk>>,
@@ -79,6 +89,12 @@ impl VaultAsks {
             id,
             ParkedVaultAsk { seat: caller.clone(), draft: draft.clone(), sender: Some(sender) },
         );
+        tracing::debug!(
+            event_name = "vault_ask_parked",
+            seat = ?caller,
+            id = %id,
+            "a vault call is parked until the person answers it"
+        );
         let stamped = draft.with_unlock_state(needs_unlock);
         // Delivered to whoever is attached; the emit's report on whether an
         // answering subscriber took it no longer decides the call. It stays
@@ -111,6 +127,13 @@ impl VaultAsks {
     pub fn resolve(&self, id: Uuid, caller: &SessionSlot, answer: VaultAskAnswer) -> bool {
         let mut asks = self.parked.lock();
         if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
+            drop(asks);
+            tracing::debug!(
+                event_name = "vault_ask_answer_refused",
+                seat = ?caller,
+                id = %id,
+                "a vault answer arrived for a call that is no longer waiting"
+            );
             return false;
         }
         let Some(held) = asks.remove(&id) else { return false };
@@ -121,6 +144,14 @@ impl VaultAsks {
             None => false,
         };
         let ending = if delivered { ending } else { VaultAskEnding::Abandoned };
+        tracing::debug!(
+            event_name = "vault_ask_resolved",
+            seat = ?held.seat,
+            id = %id,
+            ending = ending_name(ending),
+            delivered,
+            "a vault call left the registry with its answer"
+        );
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: held.seat.clone(), id, ending });
         self.sink.resolve(&held.seat, id);
         true
@@ -140,6 +171,21 @@ impl VaultAsks {
         let Some(held) = asks.remove(&id) else { return false };
         drop(asks);
         let seat = held.seat;
+        // The sweep and the drop guard come here with `Abandoned`; the
+        // answer path's own clean-up comes here with the answer's ending
+        // when no resolve took the entry first.
+        let event = if matches!(ending, VaultAskEnding::Abandoned) {
+            "vault_ask_abandoned"
+        } else {
+            "vault_ask_resolved"
+        };
+        tracing::debug!(
+            event_name = event,
+            seat = ?seat,
+            id = %id,
+            ending = ending_name(ending),
+            "a vault call ended with no answer to resolve it"
+        );
         let _ = self.emit.emit(VaultUpdate::AskResolved { key: seat.clone(), id, ending });
         self.sink.resolve(&seat, id);
         true
@@ -249,6 +295,37 @@ mod tests {
     struct TestSink {
         noted: Mutex<Vec<(SessionSlot, PendingInteractionKind)>>,
         resolved: Mutex<Vec<(SessionSlot, Uuid)>>,
+    }
+
+    /// A tracing writer the test can read back, the same one the reveal
+    /// module's tests use.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn approve() -> VaultAskAnswer {
+        VaultAskAnswer {
+            decision: VaultAskDecision::Approve,
+            master_password: None,
+            two_factor: None,
+            released: None,
+        }
     }
 
     impl AskSink for TestSink {
@@ -657,5 +734,44 @@ mod tests {
             [(caller(), id)],
             "the host is told the ask settled",
         );
+    }
+
+    /// **Every step of a held call's life leaves a record.** The 2026-12-01
+    /// incident was undiagnosable from the log: nothing about a vault ask's
+    /// park, answer, refusal or abandonment was ever written, so the stall
+    /// and the settle had to be inferred from the transcript. Each step names
+    /// the seat, the id, and the ending where there is one.
+    #[test]
+    fn every_lifecycle_step_is_logged_with_its_seat_and_id() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (asks, _emit, _sink) = harness();
+        let seat = caller();
+        let (answered, _held) = asks.register(&seat, a_draft(), false);
+        assert!(asks.resolve(answered, &seat, approve()));
+        // A late or repeated answer for the spent id finds nothing waiting.
+        assert!(!asks.resolve(answered, &seat, approve()), "the id is spent");
+        let (abandoned, _held) = asks.register(&seat, a_draft(), false);
+        asks.abandon(&seat);
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        for event in [
+            "vault_ask_parked",
+            "vault_ask_resolved",
+            "vault_ask_answer_refused",
+            "vault_ask_abandoned",
+        ] {
+            assert!(log.contains(event), "the {event} step is recorded: {log}");
+        }
+        assert!(log.contains("approved"), "the answer's ending is named: {log}");
+        assert!(log.contains("abandoned"), "the sweep's ending is named: {log}");
+        assert!(log.contains(&answered.to_string()), "the answered id is named: {log}");
+        assert!(log.contains(&abandoned.to_string()), "the abandoned id is named: {log}");
+        assert!(log.contains("Default"), "the seat is named: {log}");
     }
 }
