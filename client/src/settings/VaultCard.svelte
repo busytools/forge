@@ -148,6 +148,10 @@
       </span>
     </div>
 
+    {#if device.outcome === 'enrolled' && device.note !== undefined}
+      <p class="settings-empty" role="status">{device.note}</p>
+    {/if}
+
     {#if failure !== null}
       <p class="settings-empty">The enrolment list could not be read: {failure}</p>
     {:else if clients.length === 0}
