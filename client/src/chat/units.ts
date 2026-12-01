@@ -769,13 +769,6 @@ function marker(mark: string, text: string, raw: unknown, fields: NoticeField[] 
 }
 
 /**
- * A `redacted_thinking` block as the provider state a call's row carries.
- *
- * OpenRouter rides its deferred-tools state in the block's `data` behind its
- * own prefix; any other payload of the type is the API's encrypted reasoning.
- * Both anchor to the call the same way, so only the words differ.
- */
-/**
  * The deliberate marker row a continuation block draws when it finds no call
  * to anchor to: the block's own words, its wire type as the chip, and the
  * payload behind the open (rule 25). Exported so a sub-agent's expansion
@@ -785,6 +778,13 @@ export function continuationMarker(text: string, raw: string): Notice {
   return marker('redacted_thinking', text, raw);
 }
 
+/**
+ * A `redacted_thinking` block as the provider state a call's row carries.
+ *
+ * OpenRouter rides its deferred-tools state in the block's `data` behind its
+ * own prefix; any other payload of the type is the API's encrypted reasoning.
+ * Both anchor to the call the same way, so only the words differ.
+ */
 export function continuationOf(block: Block): Continuation {
   const data = typeof block.data === 'string' ? block.data : '';
   return {
