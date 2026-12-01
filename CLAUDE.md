@@ -1306,9 +1306,10 @@ sliced.
   merges the fixer branches into `port-batch-N` in a fresh gate worktree (a
   detached worktree of the port repo used only for the composition), runs
   the port repository's full gate once on the composed head (the README's
-  "full gate": `just check`, `just rig`, the eight `tools/diff.mjs`
-  scenarios, the golden probes, the stdin differential, `just parity` and the
-  request gate), builds the release candidate with a fresh compile-time
+  "full gate", run in the README's order: `just check`, `just rig`, the eight
+  `tools/diff.mjs` scenarios, the golden probes, the stdin differential,
+  `just parity` and the request gate), builds the release candidate with a
+  fresh compile-time
   nonce, and checks the candidate against a scratch prefix. That one gate run
   is the port's exception to rule 8's "a worker never runs `just check`": the
   convert worker is the lead's delegate for it, and fixers still never run
@@ -1316,13 +1317,17 @@ sliced.
   install-candidate <nonce> <prefix> <target_dir> <record>`, positional; the
   prefix is the executable FILE, not a directory; the real prefix needs
   `CLAUDE_HEADLESS_INSTALL_CONFIRM=1`; the build id must equal the source
-  digest over the tree. The convert worker is not the verifier.
+  digest over the tree. It hands the lead and the verifier the candidate
+  path, its sha256, the nonce, the composed head SHA, the gate log and the
+  fixer branch list. The convert worker is not the verifier.
 - **A different, independent verifier** - one that wrote none of the batch's
   fixes and is not the convergence worker - runs the full net at the
   candidate binary. The full net is the differential sweep over every probe
-  that runs both binaries (`node tools/probes/sweep.mjs`; its `--list` is the
-  definition), at `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)`, with every red
-  rerun in isolation and explained. That candidate-SHA verdict is the install
+  that runs both binaries (`PORT=<candidate path> node
+  tools/probes/sweep.mjs`; its `--list` is the definition; the sweep's
+  default is a debug build, so the path is always bound), at
+  `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)`, with every red rerun in isolation
+  and explained. That candidate-SHA verdict is the install
   gate: clean lets the lead push the batch to the port's trunk and install
   it; a red blocks the install, and the batch is re-composed with the fix and
   re-verified (a cut lands whole; a broken cut is not deferred). After the
@@ -1368,9 +1373,11 @@ The port repository's own README and `FINDINGS.md` travel with it and are
 authoritative for its mechanics; the paths named here are machine-local, and
 a move takes the port's own docs along.
 
-The transfer record, the open ledger and the convergence checklist are at
-`~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
+The transfer record, the transfer-time queue and the convergence checklist
+are at `~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
 `origin/main` in `~/Projects/claude-headless-rs`, which is a **bare
 repository at its root** - never edit that directory in place; work in a
-worktree. The certified artifact restores in one command from
+worktree, and read its docs from `origin/main` (`git -C
+~/Projects/claude-headless-rs show origin/main:README.md`), never from the
+root checkout, which sits on a stale branch. The certified artifact restores in one command from
 `~/Projects/.gate/artifacts/claude-headless-certified-404493f2`.
