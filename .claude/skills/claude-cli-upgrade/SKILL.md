@@ -226,11 +226,15 @@ the PR documents both tool surfaces.
 
 ### Real-session fixtures (regenerate each upgrade)
 
-`real_session_sample`, `real_session_image` and `real_session_pdf` are NOT
-capture-produced. They are redacted on-disk session transcripts, produced
-with the `sdk_redact_session` example, and they are regenerated at every
-upgrade - they are the only coverage for the `image` and `document`
-content blocks. The regeneration before the 2.1.280 one is what surfaced
+`real_session_sample`, `real_session_image`, `real_session_pdf` and
+`real_session_redacted_thinking` are NOT capture-produced. They are
+redacted on-disk session transcripts, produced with the
+`sdk_redact_session` example, and they are regenerated at every upgrade -
+they are the only coverage for the `image` and `document` content blocks
+and, in `real_session_redacted_thinking`, for the `redacted_thinking`
+block: that one comes from a busyblocks session carrying OpenRouter's
+deferred-tools envelope, with the payload stubbed by the session
+redactor. The regeneration before the 2.1.280 one is what surfaced
 `hookInfos` entries arriving without `durationMs`, which is why that
 field is optional end to end.
 

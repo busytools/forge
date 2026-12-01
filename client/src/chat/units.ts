@@ -2329,12 +2329,14 @@ export function fold(
    */
   const skillCalls: Array<{ want: string; leaf: ToolLeaf }> = [];
   /**
-   * The provider continuation block waiting for the tool call it continues.
+   * The provider continuation block waiting for the call it continues.
    *
    * The block arrives as its own assistant message right before the call, so
-   * the fold holds it until that call's row is built and anchors it there. One
-   * that never finds a call in its turn draws a single minimal line instead,
-   * at the boundary that closes the turn (rule 25).
+   * the fold holds it until that call's row is built and anchors it there.
+   * Where no drawn call follows - a `TaskStop`-skipped call, a question card
+   * or its dock, a turn with no call at all - it draws the marker row instead
+   * (rule 25). A live turn keeps holding it for its call, and a later block
+   * supersedes an earlier one before any call arrives.
    */
   let providerState: { text: string; raw: string; key: string } | null = null;
   for (const [at, frame] of frames.entries()) {
@@ -2848,11 +2850,12 @@ export function fold(
   };
 
   /**
-   * Draw a continuation block that never found the call it continues.
+   * Draw a continuation block that cannot anchor to a call.
    *
-   * The block anchors to the first `tool_use` after it in its turn; one with
-   * none draws a single minimal line where it arrived rather than a row of its
-   * own or a drop, and the payload stays behind the open (rule 25).
+   * The block anchors to the first call after it that draws a row; where none
+   * does - a `TaskStop`-skipped call, a question card or its dock, a callless
+   * turn - it draws the marker row where it arrived, and the payload stays
+   * behind the open (rule 25).
    */
   const drawOrphanProviderState = (): void => {
     if (providerState === null) return;
