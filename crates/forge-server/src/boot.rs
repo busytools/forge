@@ -220,6 +220,12 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
 
     install_shipped_skills(config_dir);
     start_subsystems(&workspace);
+    // **The runtime's own silence is reported from outside it.** The wave
+    // just started the beat that moves the stamp; this thread samples it on
+    // an OS thread of its own, so a runtime whose workers are all blocked can
+    // still write the warning that says so. Started after the startup gate,
+    // which may legitimately run for minutes before any subsystem exists.
+    crate::stall::spawn(&workspace.progress_watch());
     #[cfg(target_os = "macos")]
     {
         let fleet = install_browser(&workspace)?;
@@ -688,6 +694,11 @@ impl forge_workspace::browser::BrowserHost for HostedBrowser {
 /// `start_*` call the wave drops is invisible to any test that starts its
 /// subsystem directly.
 fn start_subsystems(workspace: &Arc<Workspace>) {
+    // The stall instrument starts before the wave's work, so a wedge in the
+    // wave itself is reportable: the beat is what proves the runtime is
+    // still scheduling, and the watchdog outside it reads that stamp.
+    workspace.start_progress_beat();
+
     // Kick off the per-account boot-time loading state machine (one task
     // per `[[accounts]]` entry) in the background. Each task drives its
     // account from `Loading` through to a terminal `Ready` or `Bailed`.
@@ -1868,6 +1879,52 @@ port = 49201
         assert!(
             workspace.supervisor().snapshot().iter().any(|member| member.name == "drive"),
             "the boot wave starts the drive",
+        );
+    }
+
+    /// **The wave starts the progress beat**: without the call the stamp
+    /// never moves, and a real stall is reported on the watchdog's first
+    /// bound as if the runtime had been wedged since boot.
+    #[tokio::test]
+    async fn the_boot_wave_starts_the_progress_beat() {
+        let (workspace, _dir) = boot_fixture();
+        assert!(
+            !workspace.supervisor().snapshot().iter().any(|member| member.name == "progress_beat"),
+            "the fixture starts with the beat unstarted, or this test proves nothing",
+        );
+
+        start_subsystems(&workspace);
+
+        assert!(
+            workspace.supervisor().snapshot().iter().any(|member| member.name == "progress_beat"),
+            "the boot wave starts the runtime's progress beat",
+        );
+    }
+
+    /// **The boot arms the watchdog.** `start_core` reaches the machine's
+    /// single-instance lock, so a behavioural test cannot boot it twice; the
+    /// call in the boot function is the pin that the thread is started at
+    /// all. Without it the beat moves a stamp nobody reads.
+    #[test]
+    fn the_boot_starts_the_stall_watchdog() {
+        let source = include_str!("boot.rs");
+        // Production only: the needles also occur as string literals below.
+        let production = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or(source);
+        // The beat is started inside the wave, so the wave's call is the
+        // beat's own arming point.
+        let armed = production
+            .find("start_subsystems(&workspace);")
+            .expect("boot.rs no longer starts the subsystem wave");
+        let watchdog = production
+            .find("crate::stall::spawn(")
+            .expect("boot.rs no longer starts the stall watchdog");
+        assert!(
+            armed < watchdog,
+            "the wave (which starts the beat) is armed before the watchdog that samples it",
+        );
+        assert!(
+            production.contains("workspace.start_progress_beat();"),
+            "the wave still starts the beat the watchdog reads",
         );
     }
 

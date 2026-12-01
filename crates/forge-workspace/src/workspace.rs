@@ -914,6 +914,10 @@ pub struct Workspace {
     /// `pub(crate)` so crate-internal spawn and delivery paths can
     /// reach a session's `DomainSession` directly.
     pub(crate) domain_handles: Mutex<HashMap<SessionSlot, Arc<Mutex<DomainSession>>>>,
+    /// The runtime's progress stamp, which the boot's watchdog samples from
+    /// an OS thread outside the runtime. Created with the workspace so the
+    /// clock a reported elapsed is measured on starts at construction.
+    pub(crate) progress: Arc<crate::progress::ProgressWatch>,
     /// The session that submitted the reviews on a `(project, branch)` -
     /// the target for a worker's review-activity notice. Set by
     /// [`Self::submit_review`]; latest submit wins (the reviewer is one
@@ -2634,6 +2638,7 @@ impl Workspace {
             healing: std::sync::OnceLock::new(),
             held_work_seats: crate::work::HeldSeats::default(),
             domain_handles: Mutex::new(HashMap::new()),
+            progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
             supervisor: Arc::new(forge_supervise::Supervisor::new()),
@@ -6515,6 +6520,11 @@ impl Workspace {
     /// delivery takes `dispatch_workspace_prompt_from` and draws at the CLI's
     /// `started`, so neither path forges the refusal's frame.
     fn dispatch_answered(self: &Arc<Self>, cmd: Command) -> Result<(), DispatchError> {
+        // The stall watchdog's subject: what dispatch was asked to run, named
+        // by the op and the seat. Written before routing, because a command
+        // that never reaches a task is still the last thing the runtime was
+        // asked to do when it stopped.
+        self.progress.record_op(crate::progress::subject_for(&cmd));
         // The id is minted HERE, before the prose is taken, so the prompt and
         // its lifecycle frames carry one thing by id: a plain `Prompt` becomes
         // the `PromptUnder` the rest of the tree already treats identically,
