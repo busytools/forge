@@ -1124,13 +1124,16 @@ of prose on either side.
   carries no `version` and only the fields its frames do not**: the resolved
   composer (`machine_turn`'s abort says only "not a handoff"), the review
   rows, `/resume`'s list and the branch diff. The server watches the four
-  slices' movers and answers with this patch - a machine turn's change and a
-  review turn's tally for the composer; the branch layer and the working
-  tree moving for the diff and for the tree placements the review rows carry;
-  another session's connect and first turn in the same tree, and the boot
-  catalog landing, for a LEAD seat's `/resume` list (a worker's is its own
-  directory, which only its own occupant changes); a review write for the
-  review rows - so none of the four ever needs a whole read. **A patch
+  slices' movers and answers with this patch - a machine turn's change for
+  the composer; a review turn's tally and a review write for the review rows;
+  the branch layer and the working tree moving for the diff and for the tree
+  placements those review rows carry; another NON-WORKER session's connect
+  and first turn in the same tree, and the boot catalog landing, for a LEAD
+  seat's `/resume` list (a worker's is its own directory, which only its own
+  occupant changes) - so each of those moves reaches the page as this patch
+  rather than as a whole read. One boundary: outside a git repository
+  nothing announces a tree move, so a tree placement there waits for the
+  page's own next read. **A patch
   re-read never checks the diff's base**, so the `base`/`base_error` pair it
   carries is the one the connection already holds; only a read that measured
   a base may name one, and a diff with no branch layer carries neither. A

@@ -4393,13 +4393,14 @@ fn mark_patches(
 /// Whether `update` can have moved one of `seat`'s record slices that no
 /// frame carries.
 ///
-/// **The four slices have four different movers, and only one of them is
-/// the seat's own frame.** `diff` and the review placements ride
-/// `WorkChanged`; the review rows ride a review turn's notice and a review
-/// store write; `/resume`'s list rides another session's occupant and the
-/// boot catalog; `composer` keeps its two notices. A variant that carries
-/// none of them leaves the seat alone, which is what keeps a token append
-/// from buying a seat encode.
+/// **The four slices have their own movers, and one of them is the seat's
+/// own frame.** `diff` and the review placements ride `WorkChanged`; the
+/// review rows ride a review turn's tally (`ReviewActivityNotice`) and a
+/// review store write (`ReviewsChanged`); `/resume`'s list rides another
+/// non-worker session's occupant and the boot catalog; `composer` rides
+/// `MachineTurn`, the resolved machine the handoff and a compaction both
+/// feed. A variant that carries none of them leaves the seat alone, which is
+/// what keeps a token append from buying a seat encode.
 fn seat_slices_moved(
     surface: &ViewSurface,
     seat: &SessionSlot,
