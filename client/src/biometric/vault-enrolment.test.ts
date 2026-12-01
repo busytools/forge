@@ -218,6 +218,49 @@ describe('enrolling this device', () => {
     ).toBe(false);
   });
 
+  /// **A material read that throws leaves no record either.** The ceremony
+  /// has already run, so the record it wrote would be an orphan no row names.
+  it('drops the record when the material read throws', async () => {
+    const connection = aConnection((command) => {
+      if (commandName(command) === 'vault_enrolment_material') throw new Error('the socket closed');
+      return true;
+    });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'failed', reason: 'the socket closed' });
+    expect(gateRemove, 'the ceremony record goes with the failed read').toHaveBeenCalledWith(
+      'vault',
+    );
+    expect(
+      connection.calls.some((command) => commandName(command) === 'biometric_enrol'),
+      'the core never sees a row',
+    ).toBe(false);
+  });
+
+  /// **Material that cannot be sealed leaves no record.** The gate key was
+  /// stored, but no blob can be registered under it, so the record would name
+  /// a row that never lands.
+  it('drops the record when the material cannot be sealed', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+    const real = globalThis.crypto;
+    // A random source without WebCrypto: the key is made, the seal is not.
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'failed', reason: 'the material could not be sealed' });
+    expect(gateRemove, 'the ceremony record goes with the unsealed material').toHaveBeenCalledWith(
+      'vault',
+    );
+    expect(
+      connection.calls.some((command) => commandName(command) === 'biometric_enrol'),
+      'the core never sees a row',
+    ).toBe(false);
+  });
+
   /// **A gate refusal on the press costs the core nothing.** The ceremony is
   /// first now, so a focus refusal there is answered without a server call.
   /// **And it is a no-op on the record**: the held passkey still opens
