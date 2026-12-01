@@ -1242,6 +1242,13 @@ that build leaves off.
 
 ## Workflows in skills
 
+- `.claude/skills/agent-portfolio-review/` - the monthly review of the
+  shipped agent portfolio: it re-reads the ledger, the transcript evidence,
+  the current assets and the eval manifest, runs the parity test for any
+  changed agent, and records every decision in
+  `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The
+  lead owns the monthly cron created with `cron__create` and recreates it
+  when the skill's own check finds it missing or stale.
 - `.claude/skills/claude-cli-upgrade/` - CLI version bumps, baseline
   regeneration, and the wire-conformance cheatsheet.
 - `.claude/skills/dev-stack/` - the per-feature scratch stack: a second
