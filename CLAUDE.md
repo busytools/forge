@@ -1338,11 +1338,12 @@ sliced.
   batch process lands no pull request - the batch is pushed to the port's
   trunk - so this full-net verdict is the port's review gate, by Ved's
   process; the PR review loop does not apply to a port trunk push.
-- **After the cut, everything found from then on waits for the next batch**:
-  the issues verification surfaced and any divergence convergence files after
-  the cut. That batch carries exactly those findings and nothing older
-  (anything already known at the previous cut rode the previous batch). Then
-  run again.
+- **Once the batch has landed, everything found from then on waits for the
+  next batch**: the issues its verification surfaced and any divergence
+  convergence files afterwards. A finding that arrives before it lands (a
+  candidate red) re-composes the batch instead. The next batch carries
+  exactly those findings and nothing older (anything already known at the
+  previous cut rode the previous batch). Then run again.
 - **The lead does not merge branches or build candidates itself**: it
   dispatches, checks the evidence, and pushes and installs on the verifier's
   clean verdict. Ved's standing authorization covers exactly that push to the
@@ -1378,6 +1379,6 @@ are at `~/Projects/.gate/logs/port-verify-404493f2/`. The port's trunk is
 `origin/main` in `~/Projects/claude-headless-rs`, which is a **bare
 repository at its root** - never edit that directory in place; work in a
 worktree, and read its docs from `origin/main` (`git -C
-~/Projects/claude-headless-rs show origin/main:README.md`), never from the
-root checkout, which sits on a stale branch. The certified artifact restores in one command from
+~/Projects/claude-headless-rs show origin/main:README.md`); the bare repo's
+root still carries a stale working tree on the `compose` branch. The certified artifact restores in one command from
 `~/Projects/.gate/artifacts/claude-headless-certified-404493f2`.
