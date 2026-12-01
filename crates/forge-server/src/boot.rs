@@ -222,11 +222,13 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     // **The runtime's own silence is reported from outside it.** The watchdog
     // arms itself with one beat and runs on an OS thread of its own, so a
     // runtime whose workers are all blocked can still write the warning that
-    // says so. Armed before the subsystem wave, so a wedge inside that
-    // synchronous wave is reportable too; the periodic beat it reads starts
-    // in the wave. After the startup gate, which may legitimately run for
-    // minutes before any subsystem exists. A thread that cannot start is
-    // logged by `spawn` itself.
+    // says so. Armed before the subsystem wave so the arming beat always
+    // lands before it: the wave's own first statement starts the periodic
+    // beat, and a long wave must not leave the stamp looking stale at its
+    // end. A wedge held on the boot/main thread itself while the workers keep
+    // scheduling is not visible to this instrument. After the startup gate,
+    // which may legitimately run for minutes before any subsystem exists. A
+    // thread that cannot start is logged by `spawn` itself.
     let _ = crate::stall::spawn(&workspace.progress_watch());
     start_subsystems(&workspace);
     #[cfg(target_os = "macos")]
@@ -1904,15 +1906,21 @@ port = 49201
         );
     }
 
-    /// **The boot arms the watchdog.** `start_core` reaches the machine's
-    /// single-instance lock, so a behavioural test cannot boot it twice; the
-    /// call in the boot function is the pin that the thread is started at
-    /// all. Without it the beat moves a stamp nobody reads.
+    /// **The boot arms the watchdog, in the one order that keeps it
+    /// honest.** `start_core` reaches the machine's single-instance lock, so
+    /// a behavioural test cannot boot it twice; the call's position is
+    /// pinned here instead. After the startup gate, because a gate that
+    /// legitimately runs for minutes must not warn as a stall; before the
+    /// wave, so the arming beat lands before the wave's periodic beat starts.
+    /// Without the call the beat moves a stamp nobody reads.
     #[test]
     fn the_boot_starts_the_stall_watchdog() {
         let source = include_str!("boot.rs");
         // Production only: the needles also occur as string literals below.
         let production = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or(source);
+        let gate = production
+            .find("run_startup_gate(&workspace.server_config())?")
+            .expect("boot.rs no longer runs the startup gate");
         let watchdog = production
             .find("crate::stall::spawn(")
             .expect("boot.rs no longer starts the stall watchdog");
@@ -1920,9 +1928,10 @@ port = 49201
             .find("start_subsystems(&workspace);")
             .expect("boot.rs no longer starts the subsystem wave");
         assert!(
-            watchdog < wave,
-            "the watchdog is armed before the wave, so a wedge inside the wave is reportable",
+            gate < watchdog,
+            "the watchdog is armed after the startup gate, so a long gate cannot warn as a stall",
         );
+        assert!(watchdog < wave, "the arming beat lands before the wave's periodic beat starts");
         assert!(
             production.contains("workspace.start_progress_beat();"),
             "the wave still starts the beat the watchdog reads",
