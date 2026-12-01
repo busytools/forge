@@ -527,6 +527,7 @@ impl Workspace {
             })?;
             crate::mcp::review::comment_anchor(&thread, &reviews, status)
         };
+        self.announce_reviews_changed(project, branch);
         self.note_review_activity(caller, project, branch, comment_id, true);
         Ok(anchor)
     }
@@ -573,6 +574,7 @@ impl Workspace {
             }
             crate::mcp::review::comment_anchor(&thread, &reviews, ReviewStatus::Resolved)
         };
+        self.announce_reviews_changed(project, branch);
         self.note_review_activity(caller, project, branch, comment_id, false);
         Ok(anchor)
     }

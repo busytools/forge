@@ -34,8 +34,8 @@ use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
 use super::wire::{
     FileContentWire, OpenTimings, ReviewedThreadWire, StreamVersion, cap_message_record,
-    cap_tool_records, conversation_for, encode_subject, encode_subject_timed, floor_cursor,
-    page_within, patch_for_record, patch_projection, placement_wire,
+    cap_tool_records, carry_checked_base, conversation_for, encode_subject, encode_subject_timed,
+    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -127,18 +127,21 @@ struct StreamRecord {
     stamp: Option<BranchStamp>,
 }
 
-/// The branch identity a seat's record states: what its `diff` slice is
-/// measured against.
+/// The tree identity a seat's record states: what its `diff` and review
+/// slices are drawn against.
 ///
-/// **The fields a `WorkChanged` can move without making the diff stale are
-/// deliberately not here** - the working tree's stats, the PR row and the
-/// issues it closes all ride the same frame, and none of them changes the
-/// base the changed files are read against.
+/// **The uncommitted tree is part of it** because the tree half's threads are
+/// placed against the working files on every record read: a file moving above
+/// an anchor moves the placement, and nothing but a re-read would say so. The
+/// cost of that is a seat encode per announced tree move, coalesced by
+/// [`PATCH_COALESCE`]; the PR row and the issues a PR closes stay out, because
+/// no slice is drawn from either.
 #[derive(Clone, PartialEq)]
 struct BranchStamp {
     branch: Option<String>,
     default_branch: Option<String>,
     ahead: Option<forge_primitives::git_diff::GitBranchAhead>,
+    worktree: Option<forge_primitives::git_diff::GitDiffStats>,
     base: Option<forge_primitives::git_diff::BaseState>,
     base_error: Option<String>,
 }
@@ -150,6 +153,7 @@ impl BranchStamp {
             branch: work.branch.clone(),
             default_branch: git.default_branch.clone(),
             ahead: git.ahead.clone(),
+            worktree: git.worktree.clone(),
             base: git.base,
             base_error: git.base_error.clone(),
         }
@@ -176,6 +180,8 @@ impl BranchStamp {
             branch: str_at(Some(record), &["work", "branch"]),
             default_branch: str_at(Some(record), &["git", "default_branch"]),
             ahead: json_at(&["git", "ahead"]).and_then(|held| serde_json::from_value(held).ok()),
+            worktree: json_at(&["git", "worktree"])
+                .and_then(|held| serde_json::from_value(held).ok()),
             base: json_at(&["git", "base"]).and_then(|held| serde_json::from_value(held).ok()),
             base_error: str_at(Some(record), &["git", "base_error"]),
         }
@@ -4431,11 +4437,13 @@ fn seat_slices_moved(
                 }
             }
         }
-        // **The branch layer is what makes a diff stale, and it is the only
-        // part of the working row a frame cannot be trusted for.** A branch
-        // move, a landed base fetch and a checkout all ride this frame; the
-        // uncommitted tree and the PR row ride it too and change nothing the
-        // diff was read against, so they cross as the frame they already are.
+        // **The branch layer and the uncommitted tree are what make the
+        // diff and the tree placements stale, and no frame carries either as
+        // the record states it.** A branch move, a landed base fetch, a
+        // checkout and a file moving under an anchor all ride this frame, so
+        // each one re-reads the seat; the PR row and the issues a PR closes
+        // ride it too and are drawn from the frame, so they alone leave the
+        // seat alone.
         SessionUpdate::WorkChanged { key, work, git, .. } if key == seat => {
             let moved_stamp = BranchStamp::of(work, git);
             // No base to compare against - the subject's first read is still
@@ -4522,7 +4530,10 @@ where
         // and the fresh record is one too. A field outside the projection can
         // never be patched, so diffing it would only produce a frame the
         // client could not use.
-        let projected = patch_projection(&subject, &new);
+        let mut projected = patch_projection(&subject, &new);
+        // **The re-read did not check the base**, so it may not restate one:
+        // the pair the connection already holds came from a read that did.
+        carry_checked_base(&subject, &held.projection, &mut projected);
         let Some(patch) = patch_for_record(&subject, &held.projection, &projected) else {
             watching.streams.insert(subject, held);
             continue;
@@ -12339,9 +12350,9 @@ mod tests {
     }
 
     /// **A seat's record is dirtied only by what its frames do not carry.**
-    /// Its own frames are its deltas; a `WorkChanged` that moves only the
-    /// uncommitted tree crosses as the frame it is, while one that moves the
-    /// branch layer makes the `diff` slice stale.
+    /// A `WorkChanged` that moves the branch layer, the uncommitted tree or
+    /// a base measurement leaves the `diff` and review slices stale; one
+    /// that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
         let slot = lead();
@@ -12356,10 +12367,19 @@ mod tests {
                 commits: Vec::new(),
             })
         };
+        let stats = |files: usize| {
+            Some(forge_primitives::git_diff::GitDiffStats {
+                files: Vec::new(),
+                total_files: files,
+                total_added: 0,
+                total_removed: 0,
+            })
+        };
         let stamp = BranchStamp {
             branch: Some("feat".to_owned()),
             default_branch: Some("origin/main".to_owned()),
             ahead: ahead(2),
+            worktree: stats(1),
             base: Some(forge_primitives::git_diff::BaseState::Current),
             base_error: None,
         };
@@ -12368,9 +12388,9 @@ mod tests {
             changed: Some(changed),
             ..Default::default()
         };
-        let git = |count| forge_primitives::git_diff::GitWorkView {
+        let git = |count: u32, worktree| forge_primitives::git_diff::GitWorkView {
             default_branch: Some("origin/main".to_owned()),
-            worktree: None,
+            worktree,
             ahead: ahead(count),
             base: Some(forge_primitives::git_diff::BaseState::Current),
             base_error: None,
@@ -12384,16 +12404,20 @@ mod tests {
             },
         );
 
-        // The uncommitted tree moved and the branch layer did not: the diff
-        // was read against the same base, so the frame is the whole change.
-        // A turn ending on the seat itself moves none of its slices either.
+        // The row's PR changed and nothing a slice is drawn from did: the
+        // frame carries that change itself. A turn ending on the seat moves
+        // none of its slices either.
         for quiet in [
             SessionUpdate::TurnCancelled { key: slot.clone() },
             SessionUpdate::WorkChanged {
                 key: slot.clone(),
-                work: work(4),
-                git: git(2),
-                pr: None,
+                work: work(1),
+                git: git(2, stats(1)),
+                pr: Some(forge_primitives::git::GitPrInfo {
+                    number: 7,
+                    url: "https://example.test/pr/7".to_owned(),
+                    draft: false,
+                }),
                 closes: Vec::new(),
             },
         ] {
@@ -12406,10 +12430,31 @@ mod tests {
         assert!(watching.patches_due.is_none(), "and nothing was scheduled");
 
         for noticed in [
+            // The uncommitted tree moved: the tree placements are read
+            // against the working files, so this re-reads the seat.
             SessionUpdate::WorkChanged {
                 key: slot.clone(),
-                work: work(4),
-                git: git(3),
+                work: work(2),
+                git: git(2, stats(2)),
+                pr: None,
+                closes: Vec::new(),
+            },
+            // The branch's chain moved.
+            SessionUpdate::WorkChanged {
+                key: slot.clone(),
+                work: work(1),
+                git: git(3, stats(1)),
+                pr: None,
+                closes: Vec::new(),
+            },
+            // **The base alone moved**, which no count and no chain would say.
+            SessionUpdate::WorkChanged {
+                key: slot.clone(),
+                work: work(1),
+                git: forge_primitives::git_diff::GitWorkView {
+                    base: Some(forge_primitives::git_diff::BaseState::Behind { behind: 1 }),
+                    ..git(2, stats(1))
+                },
                 pr: None,
                 closes: Vec::new(),
             },

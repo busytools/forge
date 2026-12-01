@@ -3726,6 +3726,38 @@ pub(crate) fn patch_projection(subject: &Subject, record: &Value) -> Value {
     }
 }
 
+/// **A patch re-read does not check the base, so it must not claim one.**
+///
+/// The seat patch re-encodes with `review = false`, and that read answers
+/// `unverified` beside any branch layer - the state of a read that did not
+/// look. Carried into a patch, it overwrites the checked pair a review page's
+/// own read produced, and the page's base line then draws a caveat nothing
+/// measured, for as long as the base it measured stays put: its own effect
+/// early-returns when the measured base is unchanged. So the pair the
+/// connection already holds is what the patch states - only the read that
+/// checked a base may name one.
+pub(crate) fn carry_checked_base(subject: &Subject, old: &Value, new: &mut Value) {
+    if !matches!(subject, Subject::Session(_)) {
+        return;
+    }
+    let Some(old_diff) = old.get("diff").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(new_diff) = new.get_mut("diff").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for field in ["base", "base_error"] {
+        match old_diff.get(field) {
+            Some(held) => {
+                new_diff.insert(field.to_owned(), held.clone());
+            }
+            None => {
+                new_diff.remove(field);
+            }
+        }
+    }
+}
+
 /// Every field whose value moved, as itself.
 fn whole_fields(old: &Value, new: &Value) -> Option<Value> {
     let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
