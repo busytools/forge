@@ -26,7 +26,9 @@ use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
 
 use crate::SessionSlot;
-use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
+use crate::mcp::tasks::facade::{
+    AskDraft, LEAD_WAIT_TIMER_REFUSAL, TaskDraft, TaskPatch, TasksError, TasksFacade,
+};
 
 pub(crate) mod facade;
 
@@ -669,17 +671,19 @@ impl Tool for Update {
                 "due": {
                     "type": "string",
                     "description": "A deadline for the row's current wait (\"30m\", \"2h\", \
-                                    \"1d\"). It arrives with `default` or not at all; a look \
-                                    takes one as any waiting row does.",
+                                    \"1d\"), which must be an unparked wait on the person: the \
+                                    drive runs a deadline default only for one, so every other \
+                                    wait refuses it. It arrives with `default` or not at all; a \
+                                    look takes one as any unparked wait on the person does.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
-                    "description": "The NAMED default that runs when `due` passes: escalate \
-                                    tells the lead the ask went unanswered; expire ends the \
-                                    row canceled with the reason and keeps the record; reask \
-                                    re-notifies the lead and re-arms the deadline. There is \
-                                    no approve default.",
+                    "description": "The NAMED default that runs when `due` passes on an \
+                                    unparked wait on the person: escalate tells the lead the \
+                                    ask went unanswered; expire ends the row canceled with the \
+                                    reason and keeps the record; reask re-notifies the lead and \
+                                    re-arms the deadline. There is no approve default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
             },
@@ -1447,11 +1451,7 @@ impl Tool for Wait {
         if args.kind == WaitingKind::Lead
             && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
         {
-            return tool_error(
-                "a lead wait carries no `ask`, `due` or `default`: it is the lead's to answer, \
-                 not a timer's"
-                    .to_owned(),
-            );
+            return tool_error(LEAD_WAIT_TIMER_REFUSAL.to_owned());
         }
         // **A lead wait's question is the whole ask.** The ask-shaped and
         // prose fields it never carries are refused rather than silently
@@ -2832,6 +2832,32 @@ mod tests {
         assert!(
             verify.contains("Can be set here by the lead; a worker asks its lead instead"),
             "the verify property keeps the gate with the lead: {verify}",
+        );
+    }
+
+    /// The deadline fields say what a deadline rides: the drive runs a
+    /// default only for a wait on the person, so the properties refuse the
+    /// other kinds by name rather than promising a firing that never
+    /// comes.
+    #[test]
+    fn the_update_deadline_fields_say_what_a_deadline_rides() {
+        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let due = update.input_schema()["properties"]["due"]["description"]
+            .as_str()
+            .expect("the due property carries a description")
+            .to_owned();
+        assert!(
+            due.contains("which must be an unparked wait on the person")
+                && due.contains("the drive runs a deadline default only for one"),
+            "the due property says what a deadline rides: {due}",
+        );
+        let default = update.input_schema()["properties"]["default"]["description"]
+            .as_str()
+            .expect("the default property carries a description")
+            .to_owned();
+        assert!(
+            default.contains("runs when `due` passes on an unparked wait on the person"),
+            "the default property names where it runs: {default}",
         );
     }
 
