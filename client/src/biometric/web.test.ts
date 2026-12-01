@@ -77,6 +77,19 @@ function noCredential(): unknown {
   return Promise.resolve(null);
 }
 
+/**
+ * Chromium's cancel/timeout refusal. **A `NotAllowedError` that is not about
+ * focus**: the classifier reads the message, so this must not be mistaken for
+ * the focus gate.
+ */
+function aDismissal(): Error {
+  const refused = new Error(
+    'The operation either timed out or was not allowed. See: https://w3c.github.io/webauthn/#sctn-privacy-considerations-client.',
+  );
+  refused.name = 'NotAllowedError';
+  return refused;
+}
+
 let created: Record<string, unknown>[] = [];
 let asserted: Record<string, unknown>[] = [];
 
@@ -495,7 +508,7 @@ describe('the web gate', () => {
           created.push(options);
           return Promise.resolve(aCredential(PRF));
         },
-        get: () => Promise.reject(new Error('NotAllowedError')),
+        get: () => Promise.reject(aDismissal()),
       },
     });
 
@@ -656,14 +669,14 @@ describe('the web gate', () => {
           created.push(options);
           return Promise.resolve(aCredential(PRF));
         },
-        get: () => Promise.reject(new Error('NotAllowedError: the operation is not allowed')),
+        get: () => Promise.reject(aDismissal()),
       },
     });
 
     const attempt = gate.store('vault', 'second-key');
 
     await expect(attempt).rejects.toThrow('did not answer');
-    await expect(attempt).rejects.not.toThrow('NotAllowedError');
+    await expect(attempt).rejects.not.toThrow('timed out');
     expect(created, 'a cancel creates nothing').toHaveLength(1);
     expect(holds('vault'), 'a cancel keeps the record').toBe(true);
     expect(minted('vault')).toBe(true);
