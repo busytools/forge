@@ -428,6 +428,38 @@ mod tests {
         handle.join().expect("the watchdog exits when the watch is gone");
     }
 
+    /// **A panicking sink does not kill the reporter.** The watchdog thread
+    /// is the only thing that can report a stalled runtime, so one bad emit
+    /// is recorded and the loop keeps sampling; the next repeat must arrive.
+    #[test]
+    fn a_panicking_sink_does_not_kill_the_reporter() {
+        let watch = Arc::new(ProgressWatch::new());
+        let (tx, rx) = mpsc::channel();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let handle = spawn_with(
+            Arc::downgrade(&watch),
+            Duration::from_millis(5),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+            move |report| {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("a sink that gives up");
+                }
+                let _ = tx.send(report);
+            },
+        )
+        .expect("the watchdog thread starts");
+
+        let report =
+            rx.recv_timeout(Duration::from_secs(5)).expect("the reporter survives the panic");
+
+        assert!(report.elapsed >= Duration::from_millis(50), "the repeat still reports a stall");
+        assert!(calls.load(Ordering::SeqCst) >= 2, "the loop sampled again after the panic");
+        drop(watch);
+        handle.join().expect("the watchdog exits when the watch is gone");
+    }
+
     /// **The watchdog reports while the runtime's worker is blocked.** The
     /// one body claim with only a type-level guard is that the reporter is
     /// not a tokio task; a current-thread runtime whose only worker sleeps
