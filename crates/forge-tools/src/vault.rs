@@ -175,6 +175,11 @@ pub enum VaultError {
     /// card can tell a retypeable refusal from every other unlock failure.
     #[error("the vault refused the login: the master password or 2FA code was not accepted")]
     LoginRefused,
+    /// The device release was refused: the enrolment's refresh token is
+    /// spent or no longer accepted. A master-password retype fixes it, so
+    /// it carries its own class rather than the login's.
+    #[error("the vault refused the device unlock")]
+    ReleaseRefused,
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden: {0}")]
@@ -189,6 +194,10 @@ pub enum VaultError {
     Crypto(#[from] anyhow::Error),
     #[error("invalid response: {0}")]
     InvalidResponse(String),
+    /// A success status whose body could not be read: the request may have
+    /// been carried out, so a retry has to check first.
+    #[error("the server answered but the reply could not be read: {}", http_class(.0))]
+    UnreadableReply(reqwest::Error),
 }
 
 fn http_class(error: &reqwest::Error) -> &'static str {
