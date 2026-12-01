@@ -4751,6 +4751,19 @@ describe('the frames the fold had no row for', () => {
     expect(noticesOf(units), 'the block draws its own line').toContain('redacted thinking');
   });
 
+  it('holds a block while the turn is live and draws it once in a settled read', () => {
+    // The block arrives one frame before its call, so the live fold must not
+    // draw it yet; a settled read of a turn that never closed (a crash) draws
+    // exactly one marker row and keeps the payload.
+    const frames = [said([{ type: 'redacted_thinking', data: 'Emw+abc' }])];
+    expect(noticesOf(fold(frames, null, true)), 'live: held for the call').toEqual([]);
+    const settled = fold(frames);
+    expect(noticesOf(settled), 'settled: exactly one marker').toEqual(['redacted thinking']);
+    const notice = noticeOf(settled[0]);
+    expect(notice?.mark).toBe('redacted_thinking');
+    expect(notice?.raw).toContain('Emw+abc');
+  });
+
   it('draws a continuation block with no following call as one line in its turn', () => {
     // A turn that ends without a call to anchor to: one minimal line, in the
     // turn it arrived in, with the payload behind the open - never a drop and
