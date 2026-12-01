@@ -4684,42 +4684,59 @@ describe('the frames the fold had no row for', () => {
     expect(notice?.raw, 'and the block itself stays reachable').toContain('"payload"');
   });
 
-  it('draws an OpenRouter deferred-tools block as a provider marker, collapsed', () => {
-    // The provider carries its deferred-tools continuation state inside a
-    // `redacted_thinking` block (OpenRouter's envelope prefix on `data`), and
-    // the CLI keeps it on the wire and in its transcript. It is not reader
-    // content and not a gap: the row names the provider, and the payload stays
-    // reachable behind the open (rule 25).
+  it('anchors a redacted_thinking block to the call it continues', () => {
+    // OpenRouter's deferred-tools state rides a `redacted_thinking` block in
+    // its own assistant message, immediately before the tool_use it
+    // continues. The block is not reader content: it draws as a chip on that
+    // call's row, never as a row of its own, and its payload stays behind the
+    // row's raw control (rule 25).
     const data = 'openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=';
-    const units = fold([said([{ type: 'redacted_thinking', data }])]);
+    const units = fold([
+      said([{ type: 'redacted_thinking', data }], { uuid: 'a1' }),
+      said([use('toolu_after', 'Bash', { command: 'echo hi' })], { uuid: 'a2' }),
+    ]);
 
-    expect(kinds(units), 'the block draws rather than vanishing').toEqual(['notice']);
-    const notice = noticeOf(units[0]);
-    expect(notice?.mark, 'the wire type stays the chip').toBe('redacted_thinking');
-    expect(notice?.text, 'the row names the provider and what the state is').toBe(
+    expect(kinds(units), 'the call is the only row the turn draws').toEqual(['leaves']);
+    const [row] = callsOf(units[0]);
+    expect(row?.leaf.continuation?.text, 'the call names the provider state it continues').toBe(
       'OpenRouter deferred-tools continuation state',
     );
-    expect(notice?.severity).toBe('info');
-    expect(notice?.fields, 'the open body says what the block is').toEqual([
-      { label: 'kind', value: 'deferred-tools continuation' },
-      { label: 'data', value: `${data.length} chars` },
-    ]);
-    expect(notice?.raw, 'and the block itself stays reachable').toContain(
+    expect(row?.leaf.continuation?.raw, 'and the block itself stays reachable').toContain(
       'openrouter-deferred-tools.',
     );
   });
 
-  it('draws a redacted_thinking block without the envelope as redacted thinking', () => {
-    const units = fold([said([{ type: 'redacted_thinking', data: 'Emw+abc' }])]);
+  it('anchors a redacted_thinking block without the envelope as redacted thinking', () => {
+    const units = fold([
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a1' }),
+      said([use('toolu_plain', 'Read', { file_path: 'src/lib.rs' })], { uuid: 'a2' }),
+    ]);
 
-    const notice = noticeOf(units[0]);
-    expect(notice?.text, 'the API block name, not a provider it did not name').toBe(
+    const [row] = callsOf(units[0]);
+    expect(row?.leaf.continuation?.text, 'the API block name, not a provider it did not name').toBe(
       'redacted thinking',
     );
-    expect(notice?.fields).toEqual([
-      { label: 'kind', value: 'encrypted reasoning' },
-      { label: 'data', value: '7 chars' },
+    expect(row?.leaf.continuation?.raw).toContain('Emw+abc');
+  });
+
+  it('draws a continuation block with no following call as one line in its turn', () => {
+    // A turn that ends without a call to anchor to: one minimal line, in the
+    // turn it arrived in, with the payload behind the open - never a drop and
+    // never a row of the call's own.
+    const units = fold([
+      said([text('before')], { uuid: 'a1' }),
+      said([{ type: 'redacted_thinking', data: 'Emw+abc' }], { uuid: 'a2' }),
+      { type: 'result', uuid: 'r1', subtype: 'success', is_error: false },
     ]);
+
+    expect(kinds(units), 'the text, the orphan line, the report').toEqual([
+      'text',
+      'notice',
+      'report',
+    ]);
+    const notice = noticeOf(units[1]);
+    expect(notice?.text).toBe('redacted thinking');
+    expect(notice?.mark).toBe('redacted_thinking');
     expect(notice?.raw, 'and the block itself stays reachable').toContain('Emw+abc');
   });
 

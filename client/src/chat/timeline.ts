@@ -16,8 +16,16 @@
  */
 
 import { taskStatus } from './families';
-import { blocksOf, leafOf, type Block, type Denial, type TaskFact, type ToolLeaf } from './leaves';
-import { carriedValue, hookBatchOf, type HookBatchLeaf } from './units';
+import {
+  blocksOf,
+  leafOf,
+  type Block,
+  type Continuation,
+  type Denial,
+  type TaskFact,
+  type ToolLeaf,
+} from './leaves';
+import { carriedValue, continuationOf, hookBatchOf, type HookBatchLeaf } from './units';
 
 /** One line of the instance's own work. */
 type SubLine =
@@ -96,6 +104,8 @@ interface CallDraft {
   result: Block | undefined;
   /** The frame's own structured result, where an edit's hunks live. */
   record: unknown;
+  /** The provider state the assistant message before this call carried. */
+  continuation?: Continuation;
 }
 
 /**
@@ -202,6 +212,12 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
    * result body would have supplied.
    */
   const refused = new Map<string, Denial>();
+  /**
+   * The provider continuation block waiting for the call it continues. It
+   * arrives in its own assistant message right before the tool_use it
+   * belongs to, so it anchors to the next call the instance makes.
+   */
+  let continuation: Continuation | null = null;
   /** What the roster said about each child call, by call id. */
   const tasks = new Map<string, TaskFact>();
   let brief: string | null = null;
@@ -273,6 +289,10 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
             result: undefined,
             record: undefined,
           };
+          if (continuation !== null) {
+            draft.continuation = continuation;
+            continuation = null;
+          }
           lines.push(draft);
           at.set(id, draft);
         } else if (frame.type === 'assistant' && block.type === 'text') {
@@ -284,18 +304,17 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
           const text = typeof block.thinking === 'string' ? block.thinking.trim() : '';
           if (text !== '') lines.push({ kind: 'thought', text });
         } else if (frame.type === 'assistant' && block.type === 'redacted_thinking') {
-          // The instance's provider continuation state, which the session
-          // draws as a marker row. A subagent's frames only reach this
-          // timeline, so an arm missing here would draw the block nowhere
-          // (rule 25).
-          const data = typeof block.data === 'string' ? block.data : '';
-          lines.push({
-            kind: 'notice',
-            text: data.startsWith('openrouter-deferred-tools.')
-              ? 'OpenRouter deferred-tools continuation state'
-              : 'redacted thinking',
-            mark: 'redacted_thinking',
-          });
+          // The provider state the next call continues: anchored to that
+          // call's row like the session's fold anchors it. One that never
+          // finds a call draws a single line in this expansion (rule 25).
+          if (continuation !== null) {
+            lines.push({
+              kind: 'notice',
+              text: continuation.text,
+              mark: 'redacted_thinking',
+            });
+          }
+          continuation = continuationOf(block);
         } else if (frame.type === 'user' && block.type === 'tool_result') {
           const owner = at.get(str(block.tool_use_id) ?? '');
           if (owner === undefined) continue;
@@ -385,6 +404,12 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
     }
   }
 
+  // A block with no following call cannot anchor: one minimal line in the
+  // expansion, never a row of its own (rule 25).
+  if (continuation !== null) {
+    lines.push({ kind: 'notice', text: continuation.text, mark: 'redacted_thinking' });
+  }
+
   return {
     brief,
     model,
@@ -395,27 +420,27 @@ export function dispatchFrames(messages: Iterable<unknown>, dispatchId: string):
     outputFile,
     // Each call becomes the session's own tool leaf, built by the same
     // builder the conversation fold uses.
-    lines: lines.map((line) =>
-      line.kind === 'call'
-        ? {
-            kind: 'call',
-            leaf: leafOf(
-              line.id,
-              line.name,
-              line.input,
-              line.result,
-              line.record,
-              tasks.get(line.id),
-              // A refusal is the only settling frame such a call gets, so it
-              // settles here, and rides the row as the chip and reason the
-              // session's own fold gives the same frame.
-              refused.has(line.id),
-              null,
-              refused.get(line.id) ?? null,
-            ),
-          }
-        : line,
-    ),
+    lines: lines.map((line) => {
+      if (line.kind !== 'call') return line;
+      const leaf = leafOf(
+        line.id,
+        line.name,
+        line.input,
+        line.result,
+        line.record,
+        tasks.get(line.id),
+        // A refusal is the only settling frame such a call gets, so it
+        // settles here, and rides the row as the chip and reason the
+        // session's own fold gives the same frame.
+        refused.has(line.id),
+        null,
+        refused.get(line.id) ?? null,
+      );
+      // The provider state the assistant message before this call carried,
+      // anchored to the row the instance made.
+      if (line.continuation !== undefined) leaf.continuation = line.continuation;
+      return { kind: 'call', leaf };
+    }),
     beats,
   };
 }

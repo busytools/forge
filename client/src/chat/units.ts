@@ -48,6 +48,7 @@ import {
   leafOf,
   omittedRecord,
   type Block,
+  type Continuation,
   type Denial,
   type TaskFact,
   type ToolLeaf,
@@ -750,8 +751,27 @@ function marker(mark: string, text: string, raw: unknown, fields: NoticeField[] 
     severity: 'info',
     text,
     mark,
-    raw: JSON.stringify(raw) ?? '',
+    // A caller that already holds the serialised payload passes the string;
+    // anything else is serialised here, once.
+    raw: typeof raw === 'string' ? raw : (JSON.stringify(raw) ?? ''),
     ...(fields.length === 0 ? {} : { fields }),
+  };
+}
+
+/**
+ * A `redacted_thinking` block as the provider state a call's row carries.
+ *
+ * OpenRouter rides its deferred-tools state in the block's `data` behind its
+ * own prefix; any other payload of the type is the API's encrypted reasoning.
+ * Both anchor to the call the same way, so only the words differ.
+ */
+export function continuationOf(block: Block): Continuation {
+  const data = typeof block.data === 'string' ? block.data : '';
+  return {
+    text: data.startsWith('openrouter-deferred-tools.')
+      ? 'OpenRouter deferred-tools continuation state'
+      : 'redacted thinking',
+    raw: JSON.stringify(block) ?? '',
   };
 }
 
@@ -2288,6 +2308,15 @@ export function fold(
    * the row the list holds rather than a copy.
    */
   const skillCalls: Array<{ want: string; leaf: ToolLeaf }> = [];
+  /**
+   * The provider continuation block waiting for the tool call it continues.
+   *
+   * The block arrives as its own assistant message right before the call, so
+   * the fold holds it until that call's row is built and anchors it there. One
+   * that never finds a call in its turn draws a single minimal line instead,
+   * at the boundary that closes the turn (rule 25).
+   */
+  let continuation: { text: string; raw: string; key: string } | null = null;
   for (const [at, frame] of frames.entries()) {
     // A dispatched agent's frames are not the conversation, and its verdict is
     // not the session's: a sub-agent's failed result says nothing about the
@@ -2796,6 +2825,24 @@ export function fold(
     // Any unit between a command's name and its print closes the handle: the
     // print belongs to the command it follows, not to an older row.
     localCommandAt = null;
+  };
+
+  /**
+   * Draw a continuation block that never found the call it continues.
+   *
+   * The block anchors to the first `tool_use` after it in its turn; one with
+   * none draws a single minimal line where it arrived rather than a row of its
+   * own or a drop, and the payload stays behind the open (rule 25).
+   */
+  const drawOrphanContinuation = (): void => {
+    if (continuation === null) return;
+    const held = continuation;
+    continuation = null;
+    push({
+      kind: 'notice',
+      key: held.key,
+      notice: marker('redacted_thinking', held.text, held.raw),
+    });
   };
 
   /**
@@ -3449,6 +3496,9 @@ export function fold(
 
     if (frame.type === 'result') {
       sawResult = true;
+      // A block still waiting here never found its call, and the turn is
+      // closing: it draws its one line inside this turn before the report.
+      drawOrphanContinuation();
       flushWork();
       // The turn ended, so a command print after it is not the same command.
       // The report below is spliced rather than pushed, and a push is what
@@ -3477,6 +3527,8 @@ export function fold(
     }
 
     if (frame.type === 'error') {
+      // No result frame follows a fatal error, so the turn closes here too.
+      drawOrphanContinuation();
       // The string is all the turn leaves: no result frame follows, so there
       // is no report row to hang it on. The view this client replaced surfaced
       // the same string on the same frame, for the same reason.
@@ -3733,6 +3785,9 @@ export function fold(
           }
         }
         if (frame.type === 'user') {
+          // A reader's own prompt opens a new turn, so a continuation block
+          // still waiting belongs to the turn that just closed.
+          drawOrphanContinuation();
           // The attachments ride the frame's first turn of words: a second
           // text block in the same frame is the same reader saying more, not
           // the same file sent twice.
@@ -3764,27 +3819,16 @@ export function fold(
       }
 
       if (block.type === 'redacted_thinking') {
-        // Encrypted reasoning the provider will not show, and - for
-        // OpenRouter - the carrier of its deferred-tools continuation state,
-        // which rides the `data` payload behind that provider's prefix. It is
-        // not reader content and not a gap: the row names what the block is,
-        // collapsed, and keeps the payload behind the open (rule 25) rather
-        // than drawing the generic unhandled line the type used to reach.
-        const data = typeof block.data === 'string' ? block.data : '';
-        const openrouter = data.startsWith('openrouter-deferred-tools.');
-        push({
-          kind: 'notice',
+        // Provider continuation state, carried in its own assistant message
+        // right before the tool call it continues (OpenRouter's deferred-tools
+        // envelope). The fold holds it and anchors it to that call's row; a
+        // block that never finds one draws a single line in its turn instead
+        // (rule 25).
+        if (continuation !== null) drawOrphanContinuation();
+        continuation = {
+          ...continuationOf(block),
           key: keyOf(at, frame, blockAt),
-          notice: marker(
-            'redacted_thinking',
-            openrouter ? 'OpenRouter deferred-tools continuation state' : 'redacted thinking',
-            block,
-            facts(
-              fact('kind', openrouter ? 'deferred-tools continuation' : 'encrypted reasoning'),
-              fact('data', data === '' ? null : `${data.length} chars`),
-            ),
-          ),
-        });
+        };
         continue;
       }
 
@@ -3975,6 +4019,13 @@ export function fold(
           page.settled.get(id) ?? null,
           refusals.get(id) ?? null,
         );
+        // The continuation block that arrived right before this call anchors
+        // here, where its state belongs: the row wears it as a chip and keeps
+        // the block itself behind its raw control.
+        if (continuation !== null && frame.type === 'assistant') {
+          leaf.continuation = { text: continuation.text, raw: continuation.raw };
+          continuation = null;
+        }
         // Recorded before the row is pushed: whatever settles a call later,
         // this fold drew a row for it, and a refusal it names belongs here.
         if (id !== '') callRows.add(id);
@@ -4029,6 +4080,11 @@ export function fold(
   }
 
   flushWork();
+  // **A settled read closes a turn that never closed.** A transcript whose
+  // turn has no result (a crash) still draws a continuation block that found
+  // no call; the live walk waits for the turn's own boundary instead, so a
+  // block arriving one frame before its call is not drawn twice.
+  if (!live) drawOrphanContinuation();
   // **A turn with nothing else keeps its endings' markers.** The suppression
   // above is the dispatch-row rule; a page that later gains the dispatch can
   // take away the only line a held turn had, and a turn drawing nothing is

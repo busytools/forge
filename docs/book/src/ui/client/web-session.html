@@ -1028,6 +1028,18 @@
   details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border: 1px solid var(--line);
     border-radius: var(--r); background: var(--s1); font-family: var(--mono); font-size: 11.5px;
     color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A call's provider continuation state (a redacted_thinking block): the
+     chip rides the row and the block itself sits behind one raw control in
+     the body, rather than drawing a row of its own. */
+  .provline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .provline details.raw > summary { list-style: none; cursor: pointer; display: flex;
+    align-items: center; gap: 5px; color: var(--dim); }
+  .provline details.raw > summary::-webkit-details-marker { display: none; }
+  .provline details.raw[open] > summary .arw { color: var(--accent); }
+  .provline details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border: 1px solid var(--line);
+    border-radius: var(--r); background: var(--s1); font-family: var(--mono); font-size: 11.5px;
+    color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 
   /* The compaction point: the settled form of a compaction. A hint you open
      rather than a block that is already open. The in-flight form lives in the
@@ -2954,17 +2966,17 @@ Contains simple_expansion</div>
           <!-- A redacted_thinking block: the provider returns encrypted
                reasoning in one, and OpenRouter carries its deferred-tools
                continuation state inside the block's `data` under the
-               `openrouter-deferred-tools.` prefix. It draws as a collapsed
-               marker naming the provider rather than the generic provisional
-               row; the payload stays behind the open and the raw control. -->
-          <details class="leaf nrow">
-            <summary><span class="lead"><svg class="ic gl"><use href="#i-info"/></svg><span class="tn">OpenRouter deferred-tools continuation state</span></span><span class="chip">redacted_thinking</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body">
-              <div class="nbody">
-                <div class="nfact"><span class="k">kind</span><span class="v">deferred-tools continuation</span></div>
-                <div class="nfact"><span class="k">data</span><span class="v">9436 chars</span></div>
+               `openrouter-deferred-tools.` prefix. The block arrives right
+               before the tool call it continues, so it draws as a `provider
+               state` chip on that call's row - never a row of its own - and
+               the block itself stays behind the raw control. -->
+          <details class="leaf">
+            <summary><svg class="ic gl ok"><use href="#i-square-terminal"/></svg><span class="tn">Run the tool loop probe</span><span class="fam-chip">provider state</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body prov">
+              <div class="provline">
+                <span class="tn">OpenRouter deferred-tools continuation state</span>
                 <details class="raw">
-                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw frame</summary>
+                  <summary><svg class="ic arw"><use href="#i-chev"/></svg>raw block</summary>
                 </details>
               </div>
             </div>

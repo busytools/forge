@@ -249,15 +249,17 @@ read as one system.
   never asked for.
 - **A settled failure with nothing to open onto** says so in words rather
   than drawing an empty body.
-- **A `redacted_thinking` block is a marker, not a gap.** The provider returns
-  encrypted reasoning in one, and OpenRouter rides its deferred-tools
-  continuation state inside such a block - its `data` starts
-  `openrouter-deferred-tools.`, which is how the page tells the two apart. It
-  draws as a collapsed notice naming what it is (`OpenRouter deferred-tools
-  continuation state`, or `redacted thinking` for a block without that
-  prefix), with the kind and the payload's size under the open, and the block
-  itself behind the raw control. A sub-agent's block draws the same marker
-  line inside its dispatch expansion.
+- **A `redacted_thinking` block is anchored to the call it continues.** The
+  provider returns encrypted reasoning in one, and OpenRouter rides its
+  deferred-tools continuation state inside such a block - its `data` starts
+  `openrouter-deferred-tools.`, which is how the page tells the two apart. The
+  block arrives as its own assistant message right before the `tool_use` it
+  continues, so it draws as a `provider state` chip on that call's row: the
+  row's open names it (`OpenRouter deferred-tools continuation state`, or
+  `redacted thinking` for a block without that prefix) and keeps the block
+  itself behind a raw control. It is never a row of its own. A block with no
+  following call in its turn draws one minimal line in that turn instead. A
+  sub-agent's block anchors the same way inside its dispatch expansion.
 - **A frame the page has no face for yet draws as itself, marked
   provisional.** An unknown top-level frame and an unknown content block, and
   the CLI's own system lines for an API error, an informational line and a

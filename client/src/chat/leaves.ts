@@ -192,6 +192,25 @@ export interface ToolLeaf {
    * the call repeating what the call already says (#2764).
    */
   denied?: Denial;
+  /**
+   * The provider continuation state an assistant message carried immediately
+   * before this call, absent for every call nothing preceded.
+   *
+   * OpenRouter rides its deferred-tools state in a `redacted_thinking` block,
+   * which arrives as its own assistant message right before the `tool_use` it
+   * continues. The fold anchors the block here so it draws as a chip on the
+   * call it belongs to instead of a row of its own, with the block itself
+   * behind the row's raw control (rule 25).
+   */
+  continuation?: Continuation;
+}
+
+/** A provider continuation block, anchored to the call it continues. */
+export interface Continuation {
+  /** What the block is, as the row's body says it. */
+  text: string;
+  /** The block exactly as it arrived, for the raw control. */
+  raw: string;
 }
 
 /** The permission refusal a call's own row carries. */

@@ -231,10 +231,10 @@ describe('a dispatch read into its timeline', () => {
     expect(first?.kind === 'thought' && first.text).toBe('Two files, then the diff.');
   });
 
-  it('draws the instance own redacted_thinking blocks rather than dropping them', () => {
-    // The session draws this block as a provider marker; a subagent's frames
-    // only reach this timeline, so an arm missing here would draw the block
-    // nowhere (rule 25).
+  it('anchors the instance own redacted_thinking to the call it continues', () => {
+    // The provider state arrives in its own assistant message right before
+    // the call it continues; the expansion anchors it to that call's row the
+    // way the session's fold does, rather than drawing a line of its own.
     const frames = dispatchFrames(
       [
         dispatch(),
@@ -251,6 +251,29 @@ describe('a dispatch read into its timeline', () => {
             ],
           },
         },
+        call('c1', 'Bash', { command: 'echo hi' }),
+        answer('c1', 'hi'),
+      ],
+      'tu-task',
+    );
+
+    expect(frames.lines, 'the call is the only line the block adds nothing to').toHaveLength(1);
+    const first = frames.lines[0];
+    expect(first?.kind).toBe('call');
+    expect(
+      first?.kind === 'call' && first.leaf.continuation?.text,
+      'the call names the provider state it continues',
+    ).toBe('OpenRouter deferred-tools continuation state');
+    expect(
+      first?.kind === 'call' && first.leaf.continuation?.raw,
+      'and the block itself stays reachable',
+    ).toContain('openrouter-deferred-tools.');
+  });
+
+  it('draws a block with no following call as one line in the expansion', () => {
+    const frames = dispatchFrames(
+      [
+        dispatch(),
         {
           type: 'assistant',
           parent_tool_use_id: 'tu-task',
@@ -263,18 +286,11 @@ describe('a dispatch read into its timeline', () => {
       'tu-task',
     );
 
-    expect(frames.lines, 'one line per block').toHaveLength(2);
-    const [envelope, plain] = frames.lines;
-    expect(envelope?.kind, 'a marker line of its own').toBe('notice');
-    expect(envelope?.kind === 'notice' && envelope.text).toBe(
-      'OpenRouter deferred-tools continuation state',
-    );
-    expect(envelope?.kind === 'notice' && envelope.mark, 'the wire type is the chip').toBe(
-      'redacted_thinking',
-    );
-    expect(plain?.kind === 'notice' && plain.text, 'a block without the envelope').toBe(
-      'redacted thinking',
-    );
+    expect(frames.lines, 'one minimal line, never a drop').toHaveLength(1);
+    const first = frames.lines[0];
+    expect(first?.kind).toBe('notice');
+    expect(first?.kind === 'notice' && first.text).toBe('redacted thinking');
+    expect(first?.kind === 'notice' && first.mark).toBe('redacted_thinking');
   });
 
   it("draws the instance's own hook batch where its steps are, batch whole", () => {
