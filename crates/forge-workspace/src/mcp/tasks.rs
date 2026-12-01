@@ -839,6 +839,24 @@ fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
         {
             object.insert("question".to_owned(), serde_json::json!(question));
         }
+        // **A wait's deadline travels flat and resolved.** The write side
+        // takes a duration (`due`) plus a named default, and the stored wait
+        // keeps the resolved instant; the read hands that instant back as
+        // `due_at`, the same RFC 3339 shape `created_at` and `verified_at`
+        // carry, with the default beside it and `ran_at` when a default's
+        // run is recorded - `escalate` records it and stays waiting, an
+        // `expire` cancels the row and records `expired_at` instead. Absent
+        // together when no deadline was recorded, the same rule every
+        // optional field here follows.
+        if let Some(deadline) = wait.due
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("due_at".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
+            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
+            if let Some(ran_at) = deadline.ran_at {
+                object.insert("ran_at".to_owned(), serde_json::json!(fmt_rfc3339(ran_at)));
+            }
+        }
         map.insert("waiting".to_owned(), waiting);
     }
     if let Some((done, total)) = row.rollup {
@@ -886,6 +904,16 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
         {
             object.insert("question".to_owned(), serde_json::json!(question));
         }
+        // The deadline rides flat with the wait; see `board_row_to_json`.
+        if let Some(deadline) = wait.due
+            && let Some(object) = waiting.as_object_mut()
+        {
+            object.insert("due_at".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
+            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
+            if let Some(ran_at) = deadline.ran_at {
+                object.insert("ran_at".to_owned(), serde_json::json!(fmt_rfc3339(ran_at)));
+            }
+        }
         map.insert("waiting".to_owned(), waiting);
     }
     if let Some(evidence) = &task.evidence {
@@ -922,7 +950,9 @@ impl Tool for List {
          many this answer carries), `total` (how many the filters match), `truncated` (true \
          when `returned` is smaller), and `narrow`, the doors that cut it down. The default \
          limit is 20 and the most a caller may ask for is 100, so an answer always fits. \
-         Each row is compact: id, subject, status, kind, owner, the wait it is on, the five \
+         Each row is compact: id, subject, status, kind, owner, the wait it is on (when a \
+         deadline is recorded: `due_at`, its named `default` and `ran_at` when a default's \
+         run is recorded), the five \
          marks (ready, in_review, overdue, stale, to_close), its estimate or cadence, and \
          whether its evidence is `verified`, `failed` or `unchecked`. The default read \
          carries pending, in_progress, waiting and failed rows - a completed or canceled row \
@@ -1075,7 +1105,9 @@ impl Tool for Get {
 
     fn description(&self) -> &'static str {
         "Read ONE task of YOUR project whole: its identity and state, the `detail` brief, the \
-         links, the parent and its subject, the wait it is on with its words, its evidence and \
+         links, the parent and its subject, the wait it is on with its words and, when a \
+         deadline is recorded, its `due_at`, named `default` and `ran_at` when a default's run \
+         is recorded, its evidence and \
          the gate's check of it, what the board derives (the marks, the worked time, the touch \
          age, the rollup) and its history - the newest transitions, with `history_total` \
          saying how many there are when the tail is capped. A row that has left the live board \
@@ -1823,11 +1855,15 @@ impl Tool for Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::tasks::facade::{MockTasksFacade, RemovedTaskTree};
+    use crate::mcp::tasks::facade::{
+        AskDraft, MockTasksFacade, ProdTasksFacade, RemovedTaskTree, TaskDraft,
+    };
     use crate::mcp::test_support::{block_text, text_of};
     use forge_primitives::tasks::{
-        Attestation, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Verify, Waiting,
+        AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Verify,
+        Waiting,
     };
+    use std::time::Duration;
 
     fn lead_slot() -> SessionSlot {
         SessionSlot::lead("TestOrg", "myproj")
@@ -3036,6 +3072,11 @@ mod tests {
     /// A row carrying every field the compact projection promises, so
     /// each one can be asserted by value rather than by the projection's
     /// own output.
+    ///
+    /// **Its wait's `due_at` is the deadline's own timestamp, and the
+    /// compact row keeps it.** A deadline is live state a reader acts on, so
+    /// it rides with the wait; the row's own `created_at` and `updated_at`
+    /// stay the detail verb's.
     fn populated_row() -> crate::board::BoardRow {
         let mut row = board_row(Task {
             active_form: Some("Merging".to_owned()),
@@ -3062,7 +3103,11 @@ mod tests {
                 replan: false,
                 question: None,
                 since: None,
-                due: None,
+                due: Some(Deadline {
+                    at: SystemTime::UNIX_EPOCH,
+                    default: DefaultIfIgnored::Escalate,
+                    ran_at: None,
+                }),
                 acknowledged_at: None,
                 snoozed: None,
                 expired_at: None,
@@ -3269,6 +3314,10 @@ mod tests {
                     "on": "t-9",
                     "verification": false,
                     "parked": true,
+                    // The one timestamp the compact row keeps: a deadline is
+                    // live state a reader acts on (`populated_row`'s doc).
+                    "due_at": "1970-01-01T00:00:00Z",
+                    "default": "escalate",
                 }),
             ),
         ] {
@@ -3401,6 +3450,255 @@ mod tests {
             serde_json::Value::Null,
             "a blank stored quote reads as no quote",
         );
+    }
+
+    /// A wait carrying everything the write side can set, so a read that
+    /// drops one fails on that field rather than on a fixture.
+    fn dependency_wait() -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            question: None,
+            on: Some(TaskId::from("t-9")),
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        }
+    }
+
+    /// The wait a deadline's default actually runs on: an ask on the person.
+    /// A dependency wait has no answer to withhold, so the drive never
+    /// escalates it.
+    fn user_wait() -> Waiting {
+        Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            question: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            since: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+        }
+    }
+
+    fn row_waiting_on(wait: Waiting) -> crate::board::BoardRow {
+        board_row(Task { status: TaskStatus::Waiting, waiting_on: Some(wait), ..sample_task() })
+    }
+
+    /// **A wait's deadline travels flat with the wait.** The write side
+    /// takes a duration plus a named default; the read hands back the
+    /// resolved instant as `due_at`, the same RFC 3339 shape `created_at`
+    /// carries, with the default beside it - and `ran_at` once a default's
+    /// run is recorded, because `escalate` leaves the wait live past its due
+    /// and without it a consumer cannot tell "will escalate" from "already
+    /// escalated".
+    #[tokio::test]
+    async fn a_wait_carries_its_due_at_and_named_default() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().push(row_waiting_on(Waiting {
+            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            ..dependency_wait()
+        }));
+
+        // Both reads carry it: the whole-row verb and the compact board row.
+        let out = Get { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(
+            whole["waiting"]["due_at"], "2023-11-14T22:13:20Z",
+            "the deadline's instant is on the wait: {whole}",
+        );
+        assert_eq!(
+            whole["waiting"]["default"], "escalate",
+            "and the named default recorded for it: {whole}",
+        );
+        assert!(
+            whole["waiting"].get("ran_at").is_none(),
+            "a default that has not run reads as no `ran_at`: {whole}",
+        );
+
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        let listed = listed_json(&out);
+        assert_eq!(
+            listed[0]["waiting"]["due_at"], "2023-11-14T22:13:20Z",
+            "the compact board row carries it too: {listed}",
+        );
+        assert_eq!(listed[0]["waiting"]["default"], "escalate", "with its default: {listed}");
+    }
+
+    /// **A deadline that has run says so.** `escalate` keeps the wait live
+    /// past its due; the read carries `ran_at` so a consumer can tell the
+    /// default already fired from one still ahead. Both reads carry all
+    /// three deadline fields, so a restructure cannot swap one for another.
+    #[tokio::test]
+    async fn a_wait_whose_default_ran_carries_ran_at() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let ran = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_007_200);
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().push(row_waiting_on(Waiting {
+            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: Some(ran) }),
+            ..user_wait()
+        }));
+
+        let out = Get { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(
+            whole["waiting"]["due_at"], "2023-11-14T22:13:20Z",
+            "the deadline is on the whole row: {whole}",
+        );
+        assert_eq!(whole["waiting"]["default"], "escalate", "and the default beside it: {whole}");
+        assert_eq!(
+            whole["waiting"]["ran_at"], "2023-11-15T00:13:20Z",
+            "the default's own run is on the wait: {whole}",
+        );
+
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        let listed = listed_json(&out);
+        assert_eq!(
+            listed[0]["waiting"]["due_at"], "2023-11-14T22:13:20Z",
+            "the compact row carries the deadline: {listed}",
+        );
+        assert_eq!(
+            listed[0]["waiting"]["default"], "escalate",
+            "and the default beside it: {listed}",
+        );
+        assert_eq!(
+            listed[0]["waiting"]["ran_at"], "2023-11-15T00:13:20Z",
+            "and the recorded run: {listed}",
+        );
+    }
+
+    /// **What the write side takes, the read side gives back.** A deadline
+    /// written through the real facade - a duration and a named default -
+    /// reads back as `due_at` at about now plus that duration, with the
+    /// default beside it. The two shapes cannot drift without this failing.
+    #[tokio::test]
+    async fn a_wait_written_through_the_facade_reads_its_due_at_and_default() {
+        let (ws, _rx) = crate::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/w-9038e3a9");
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let lead = lead_slot();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    subject: "a row with a deadline".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: None,
+                    owner: Some("lead".to_owned()),
+                    parent: None,
+                    estimate: None,
+                    kind: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                },
+            )
+            .expect("the row is created");
+        let before = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("the clock is past the epoch")
+            .as_secs()
+            .cast_signed();
+        facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(AskDraft {
+                    kind: AskKind::Clarification,
+                    question: "which vault?".to_owned(),
+                    options: Vec::new(),
+                    class: None,
+                    due: Some("2h".to_owned()),
+                    default: Some(DefaultIfIgnored::Escalate),
+                }),
+                row.version,
+            )
+            .expect("the wait lands");
+        let after = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("the clock is past the epoch")
+            .as_secs()
+            .cast_signed();
+
+        let out = Get { facade, slot: lead }
+            .call(input(serde_json::json!({ "id": row.id.as_str() })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(whole["waiting"]["default"], "escalate", "the default reads back: {whole}");
+        assert!(whole["waiting"].get("ran_at").is_none(), "it has not run: {whole}");
+        let due_at = whole["waiting"]["due_at"].as_str().expect("due_at is a time");
+        let due =
+            time::OffsetDateTime::parse(due_at, &time::format_description::well_known::Rfc3339)
+                .expect("due_at is RFC 3339");
+        let at = due.unix_timestamp();
+        assert!(
+            (before + 7_200..=after + 7_200).contains(&at),
+            "due_at is now plus the stated two hours ({due_at}, between {} and {})",
+            before + 7_200,
+            after + 7_200,
+        );
+    }
+
+    /// **A wait with no deadline carries none of the fields.**
+    /// `due_at` and `default` are absent together - the store cannot hold a
+    /// deadline without one, there is no approve default - with `ran_at`
+    /// separate, present only once a default's run is recorded.
+    #[tokio::test]
+    async fn a_wait_without_a_deadline_carries_no_default() {
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().push(row_waiting_on(dependency_wait()));
+
+        let out = Get { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1" })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        // **The wait itself first**, so a dropped waiting object cannot make
+        // the absence checks below pass vacuously.
+        assert_eq!(whole["waiting"]["kind"], "dependency", "the wait is on the row: {whole}");
+        assert!(whole["waiting"].get("due_at").is_none(), "no deadline, no due_at: {whole}");
+        assert!(whole["waiting"].get("default").is_none(), "and no default: {whole}");
+        assert!(whole["waiting"].get("ran_at").is_none(), "and nothing ran: {whole}");
+
+        let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
+        let listed = listed_json(&out);
+        assert_eq!(
+            listed[0]["waiting"]["kind"], "dependency",
+            "the compact wait is there: {listed}"
+        );
+        assert!(listed[0]["waiting"].get("due_at").is_none(), "the compact row too: {listed}");
+        assert!(listed[0]["waiting"].get("default").is_none(), "and no default: {listed}");
+        assert!(listed[0]["waiting"].get("ran_at").is_none(), "and nothing ran: {listed}");
     }
 
     /// The answer verb threads the user's choice and note to the core and
