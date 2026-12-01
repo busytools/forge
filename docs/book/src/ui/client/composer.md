@@ -140,7 +140,8 @@ field, or the device gesture where the card leads with it - so the retry happens
 person is. The retry opens the session, and an operation card that re-locked under the wait
 comes back naming the lock and runs the operation already approved without asking again. A
 failed write draws no such card: the card is spent, and the conversation's tool row carries
-the refusal with the words that say the operation did not run.
+the refusal with the words that say what ran - nothing, when nothing was sent, or that a
+success reply could not be read and a retry must check first.
 
 ## The five lists
 
