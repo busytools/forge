@@ -33,7 +33,7 @@ Nothing comes from memory. Read:
 
 ## Gates
 
-- `just agent-evals --static` (also in `just check` and CI's `agent definitions` job) checks frontmatter, tool scopes, the description budget and the asset/table set. The install-bytes gate is the Rust test in `crates/forge-workspace/src/agents.rs`; the catalogue and dispatch gates are live-only, through `just agent-evals`. All of them pass before an agent change lands.
+- `just agent-evals --static` (also in `just check` and CI's `agent definitions` job) checks frontmatter, tool scopes, the description budget, the asset/table set, the no-plugin-names rule and the frontmatter self-test. The install-bytes gate is the Rust test in `crates/forge-workspace/src/agents.rs`; the catalogue and dispatch gates are live-only, through `just agent-evals`. All of them pass before an agent change lands.
 - The benchmark (`just agent-evals`) runs on the changed agents before a release that changes agents and in this monthly loop; the blind sample runs quarterly. Every real miss from actual use becomes a benchmark case.
 
 ## Autonomy

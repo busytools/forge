@@ -16,9 +16,9 @@ just check
 just check-feature-configs
 ```
 
-`cargo fmt --check`, the Unicode punctuation gate, the shipped agent
-definitions' static gate (`agent-evals-static`), the scripts' own tests,
-the shell crate's rustfmt
+`cargo fmt --check`, the Unicode punctuation gate, the scripts' own tests,
+the shipped agent definitions' static gate (`agent-evals-static`), the
+shell crate's rustfmt
 check (`client-tauri-fmt`), the client's
 Prettier check, ESLint, `svelte-check` and
 `tsc --noEmit` and then its vitest run, the shell crate's clippy and tests

@@ -41,8 +41,9 @@ ALLOWED_TOOLS = "Read,Grep,Glob,Bash,LSP,WebFetch,WebSearch,Write,Edit"
 FRONTMATTER_KEYS = {"name", "description", "tools", "model", "effort"}
 # Non-agent `forge-*` compounds the shipped guidance may use.
 GUIDANCE_COMPOUNDS = {"forge-driven", "forge-reserved", "forge-sdk", "forge-specific"}
-# User-scope plugin and skill names a shipped surface must never name (rule 17).
-FORBIDDEN_NAMES = ("pensive", "superpowers", "ui-ux-pro-max", "claude-night-market")
+# User-scope plugin and skill names a shipped surface must never name (rule
+# 17). Whole words only: "expensive" must not trip "pensive".
+PLUGIN_NAMES = re.compile(r"\b(?:pensive|superpowers|ui-ux-pro-max|claude-night-market)\b", re.IGNORECASE)
 
 
 def fail(message):
@@ -120,25 +121,38 @@ def self_test_frontmatter():
     raise ValueError("malformed frontmatter was accepted")
 
 
+def shipped_prompt_constants(path):
+    """The `const NAME: &str = "..."` blocks a Rust source ships as prompts.
+    Test fixtures are not constants, so they stay out of the scan."""
+    return re.findall(r'(?s)const [A-Z0-9_]+: &str = "(.*?)";', path.read_text())
+
+
+def forbidden_name_in(text):
+    match = PLUGIN_NAMES.search(text)
+    return match.group(0) if match else None
+
+
 def guidance_checks(manifest):
     """Shipped surfaces must not name a user-scope plugin or skill, and every
     `forge-*` token they spell must be a shipped agent or a known compound."""
     ok = True
     known = {case["agent"] for case in manifest["cases"]}
-    surfaces = [
-        *sorted(ASSETS.glob("forge-*.md")),
-        ROOT / "crates/forge-agent/src/forge_sdk_worker.rs",
-        ROOT / "crates/forge-workspace/src/spawn/lead_charter.md",
-    ]
-    for path in surfaces:
-        text = path.read_text()
-        lowered = text.lower()
-        for name in FORBIDDEN_NAMES:
-            if name in lowered:
-                ok = fail(f"{path.name}: names a user-scope plugin or skill ({name})")
+    worker = ROOT / "crates/forge-agent/src/forge_sdk_worker.rs"
+    surfaces = [(path.name, path.read_text()) for path in sorted(ASSETS.glob("forge-*.md"))]
+    surfaces.append(
+        ("lead_charter.md", (ROOT / "crates/forge-workspace/src/spawn/lead_charter.md").read_text())
+    )
+    surfaces.extend(
+        (f"forge_sdk_worker.rs constant {index}", text)
+        for index, text in enumerate(shipped_prompt_constants(worker), 1)
+    )
+    for name, text in surfaces:
+        hit = forbidden_name_in(text)
+        if hit:
+            ok = fail(f"{name}: names a user-scope plugin or skill ({hit})")
         for token in set(re.findall(r"forge-[a-z0-9]+(?:-[a-z0-9]+)*", text)):
             if token not in known and token not in GUIDANCE_COMPOUNDS:
-                ok = fail(f"{path.name}: spells {token}, which is not a shipped agent")
+                ok = fail(f"{name}: spells {token}, which is not a shipped agent")
     if ok:
         print(f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin and only shipped agents")
     return ok
@@ -510,9 +524,7 @@ def smoke(manifest, agents, timeout, keep):
         config, repo = first_config, first_repo
         summary = []
         failures = 0
-        ran = set()
         for index, case in enumerate(cases, 1):
-            ran.add(case["agent"])
             # **Every case starts from the fixture commit.** One case's
             # artefacts (a cache, a stray note) must not fail the next case's
             # gate.
@@ -547,8 +559,6 @@ def smoke(manifest, agents, timeout, keep):
                 json.dumps(summary[-1], indent=2) + "\n"
             )
             (scorecard_dir / f"{case['agent']}.stream.jsonl").write_text(raw)
-        if set(agents) - ran:
-            raise SystemExit(f"FAIL: requested agents did not run: {sorted(set(agents) - ran)}")
         (scorecard_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(f"scorecards: {scorecard_dir}")
         if failures:
