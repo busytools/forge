@@ -1917,7 +1917,9 @@ port = 49201
     fn the_boot_starts_the_stall_watchdog() {
         let source = include_str!("boot.rs");
         // Production only: the needles also occur as string literals below.
-        let production = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or(source);
+        let (production, _tests) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("boot.rs still carries its tests module marker at the top of the file");
         let gate = production
             .find("run_startup_gate(&workspace.server_config())?")
             .expect("boot.rs no longer runs the startup gate");
