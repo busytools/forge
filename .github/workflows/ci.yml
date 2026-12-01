@@ -642,6 +642,7 @@ jobs:
               "fmt": ("rust", "client_tauri"),
               "unicode-punct": (),
               "ui-word-count": (),
+              "agent-checks": (),
               "script-tests": ("scripts",),
               "clippy": ("rust",),
               "clippy-macos": ("rust",),
