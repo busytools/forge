@@ -1296,10 +1296,13 @@ work lands in batches, and the flow is fixed:
   and pushes and installs on the verifier's clean candidate verdict (Ved's
   standing authorization).
 
-**The completion bar.** Porting is done only when an independent convergence
-round finds ZERO issues and an independent verification finds ZERO issues.
-Until both are zero, no session may state that no porting work remains.
-Ved, 2026-12-01: *"convergence should give zero issues, verification should
+**The completion bar.** The convergence keeps expanding until the instrument
+net has fully captured everything; its completion is coverage, not a schedule.
+Porting is done only when an independent convergence round finds ZERO issues
+and an independent verification finds ZERO issues. Until both are zero, no
+session may state that no porting work remains. Ved, 2026-12-01: *"the
+convergence should keep expanding until it has fully captured everything"*
+and *"convergence should give zero issues, verification should
 give zero issues, and that's when we can guarantee you say there is no other
 porting work to do. All the things have been ported."* And on the flow:
 *"all the port changes in one batch, verify them in an individual worker,
