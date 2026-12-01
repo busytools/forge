@@ -984,7 +984,7 @@ enum Refill<'a> {
     Folder { id: &'a str },
 }
 
-/// Wrap a failure that provably sent nothing, so its copy says nothing ran.
+/// Wrap a failure that applied nothing, so its copy says nothing ran.
 fn did_not_run(error: VaultToolError) -> VaultToolError {
     match error {
         // Already says it, and a second prefix would read as two failures.
@@ -995,12 +995,18 @@ fn did_not_run(error: VaultToolError) -> VaultToolError {
 
 /// Classify a write's failure by what it can prove. **A reply the client
 /// could not read came after a success status**, so the write may have
-/// landed and a blind retry could duplicate it; only a failure that sent
+/// landed and a blind retry could duplicate it; only a failure that applied
 /// nothing says so.
 fn write_outcome(error: VaultToolError) -> VaultToolError {
     match error {
         VaultToolError::DidNotRun(_) | VaultToolError::MayHaveLanded(_) => error,
-        VaultToolError::Vault(VaultError::InvalidResponse(_) | VaultError::UnreadableReply(_)) => {
+        // The class's own sentence already names the unreadable reply;
+        // carrying it whole under the may-have-landed prefix would render
+        // the phrase twice. Only the reason is new here.
+        VaultToolError::Vault(VaultError::UnreadableReply(error)) => VaultToolError::MayHaveLanded(
+            Box::new(VaultToolError::Message(crate::vault::http_class(&error).to_owned())),
+        ),
+        VaultToolError::Vault(VaultError::InvalidResponse(_)) => {
             VaultToolError::MayHaveLanded(Box::new(error))
         }
         other => did_not_run(other),
@@ -1876,10 +1882,11 @@ impl VaultFacade for ProdVaultFacade {
         Self::guard_reload(&approved, &session)?;
         self.ensure_keys_current(&approved, Some(item_id)).await.map_err(did_not_run)?;
         // **The item as it stands after the gate**, never the copy read
-        // before the card parked.
+        // before the card parked. This read sends nothing, so its failure is
+        // the read's own - never the write's did-not-run or may-have-landed.
         let cipher = match approved.session.get_cipher(item_id).await {
             Ok(cipher) => cipher,
-            Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
+            Err(error) => return approved.fail(VaultToolError::Vault(error)),
         };
         // **Nothing has been sent yet.** The encryption runs locally and the
         // cap is checked before the server sees a byte, so a failure here is
@@ -4132,6 +4139,28 @@ mod tests {
             VaultToolError::DidNotRun(inner) => *inner,
             other => panic!("a write failure says nothing ran: {other:?}"),
         }
+    }
+
+    /// Serve raw HTTP responses in order, for a reply a scripted JSON step
+    /// cannot produce - a success status whose body is cut short.
+    async fn serve_raw_steps(steps: Vec<(&'static str, Vec<u8>)>) -> std::net::SocketAddr {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for (path, bytes) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                assert_eq!(
+                    request.split_whitespace().nth(1),
+                    Some(path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                let _ = socket.write_all(&bytes).await;
+            }
+        });
+        address
     }
 
     /// Serve one response per expected `(path, body)` in order, asserting the
@@ -7257,11 +7286,15 @@ mod tests {
         assert_eq!(result["deleted"], true);
     }
 
-    /// A release the account refuses leaves the session locked, so the card
-    /// can offer the password rather than pretending the gesture worked.
+    /// **A release whose token reply cannot be read stays spent.** The reply
+    /// is malformed rather than refused, which a retype cannot fix: the
+    /// session stays locked, the card is spent, and no failure card follows.
     #[tokio::test]
     async fn a_refused_release_leaves_the_session_locked() {
-        // A token answer with no access token: the redemption is refused.
+        use forge_primitives::AskSource;
+
+        // A token answer with no access token is unreadable, not refused:
+        // the reply cannot even be parsed into a token.
         let address = serve_vault(vec![("/identity/connect/token", "{}".to_owned())]).await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, mut rx) = test_host(dir.path());
@@ -7296,6 +7329,11 @@ mod tests {
 
         assert!(call.await.expect("the call finishes").is_err(), "the call is refused");
         assert!(session.is_locked(), "a refused release leaves the session locked");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "a malformed reply is not a refusal a retype fixes, so no card follows",
+        );
         // **The refused release is audited with its class**, not just an
         // "error": the line says what kind of failure the account answered.
         let audit = audit_text(&dir);
@@ -7950,6 +7988,11 @@ mod tests {
         approve(&workspace, &caller, operation.id);
         let result = call.await.expect("the call finishes").expect("the search runs");
         assert_eq!(result["items"], serde_json::json!([]));
+        let audit = audit_text(&dir);
+        assert!(
+            audit.contains("\"reason\":\"release_refused\""),
+            "the refused release is audited with its own class: {audit}"
+        );
     }
 
     /// **A sync refusal is not a password question.** The login succeeded and
@@ -8051,6 +8094,54 @@ mod tests {
             vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
             "no card follows",
         );
+    }
+
+    /// **A real unreadable reply renders its class phrase once.** The
+    /// may-have-landed wrapper owns the sentence; the inner reason is the
+    /// only thing that follows it, and the raw `Vault` prefix is gone.
+    #[tokio::test]
+    async fn an_unreadable_reply_row_carries_its_reason_once() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let sync_response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sync}",
+            sync.len()
+        )
+        .into_bytes();
+        // A 2xx whose declared length outruns its body: the read fails after
+        // the status said success.
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":".to_vec();
+        let address =
+            serve_raw_steps(vec![("/api/sync", sync_response), ("/api/ciphers", truncated)]).await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, make_symmetric_key(), sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .create(&asked, &CreateInput { name: "bank".to_owned(), ..Default::default() })
+                    .await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the reply is unreadable");
+        let copy = error.to_string();
+        assert!(
+            copy.starts_with(
+                "the server answered but the reply could not be read; check before retrying: "
+            ),
+            "{copy}"
+        );
+        assert_eq!(
+            copy.matches("the server answered but the reply could not be read").count(),
+            1,
+            "the class phrase renders once: {copy}"
+        );
+        assert!(!copy.contains("vault request failed"), "{copy}");
     }
 
     /// The attachment put's happy path: the slot, the upload and the size

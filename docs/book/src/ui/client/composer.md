@@ -133,15 +133,15 @@ and only the seat's pending read dropping the ask takes it away, so a press whos
 crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
 on the card and the verbs answer again.
 
-**A refused unlock re-parks the call as a failure card.** A wrong master password, or a
-session that locked while the card waited, settles the spent card and parks the call again
-under a fresh id: its line names the failure and asks for the unlock again - the password
-field, or the device gesture where the card leads with it - so the retry happens where the
-person is. The retry opens the session, and an operation card that re-locked under the wait
-comes back naming the lock and runs the operation already approved without asking again. A
-failed write draws no such card: the card is spent, and the conversation's tool row carries
-the refusal with the words that say what ran - nothing, when nothing was sent, or that a
-success reply could not be read and a retry must check first.
+**A refused unlock re-parks the call as a failure card.** A wrong master password, a refused
+device unlock, or a session that locked while the card waited, settles the spent card and
+parks the call again under a fresh id: its line names the failure and asks for the unlock
+again - the password field, or the device gesture where the card leads with it - so the retry
+happens where the person is. The retry opens the session, and an operation card that re-locked
+under the wait comes back naming the lock and runs the operation already approved without
+asking again. A failed write draws no such card: the card is spent, and the conversation's
+tool row carries the refusal with the words that say what ran - nothing, when nothing of the
+write was applied, or that a success reply could not be read and a retry must check first.
 
 ## The five lists
 
