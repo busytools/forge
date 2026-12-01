@@ -170,6 +170,11 @@ pub enum VaultError {
     AttachmentTooLarge { size: u64, cap: u64 },
     #[error("vault is locked")]
     Locked,
+    /// The identity login refused the credentials: a wrong master password,
+    /// or a 2FA code the server would not take. Its own class so a held
+    /// card can tell a retypeable refusal from every other unlock failure.
+    #[error("the vault refused the login: the master password or 2FA code was not accepted")]
+    LoginRefused,
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden: {0}")]

@@ -590,6 +590,13 @@ impl ProdVaultFacade {
                 // failure card asks for the material again under a fresh id,
                 // and the blocked handler stays parked, so the retry can run
                 // what this card approved once the door opens.
+                //
+                // The failure sentence belongs to the card that carried it.
+                // `unlock_again` writes it onto the draft it re-parks; the
+                // call's own summary comes back here, because the card that
+                // follows is the operation's - drawn without a password
+                // field, so "type it again to retry" on it would be a lie.
+                let summary = draft.summary.clone();
                 self.unlock_again(
                     &session,
                     caller,
@@ -599,6 +606,7 @@ impl ProdVaultFacade {
                     sentence,
                 )
                 .await?;
+                draft.summary = summary;
             }
         }
         // One unlock serves every card parked behind this one: each is an
@@ -720,7 +728,7 @@ impl ProdVaultFacade {
                 draft.item_name.as_deref(),
                 field_label.as_deref(),
                 "approve",
-                "failed: the session locked before the operation was approved",
+                "failed: the session locked after the operation was approved; the door was lost",
             );
         }
         guard.armed = false;
@@ -994,21 +1002,23 @@ fn audit_outcome(error: &VaultToolError) -> String {
 const PASSWORD_REFUSED: &str = "the master password was refused; type it again to retry";
 
 /// The failure card a session that locked under a waiting card re-parks.
-const LOCKED_UNDER_CARD: &str =
-    "the vault locked while the card waited; enter the master password to retry";
+/// Door-agnostic on purpose: an enrolled device's card leads with the
+/// gesture, with the password field one link beneath it.
+const LOCKED_UNDER_CARD: &str = "the vault locked while the card waited; unlock it again to retry";
 
 /// The sentence a refused unlock retries under, or `None` when the failure
 /// is not one a retype fixes (a transport failure, keys the account rotated):
 /// those leave the tool row as the whole record, and the agent owns the retry.
 fn refusal_sentence(error: &VaultError) -> Option<&'static str> {
     match error {
-        // The password door's refusal: a wrong master password, or a code
-        // the server would not take. Both are retyped on the same card.
-        VaultError::Api { status: 400 | 401, .. } | VaultError::Unauthorized => {
-            Some(PASSWORD_REFUSED)
-        }
+        // The identity login's own refusal: a wrong master password, or a
+        // 2FA code the server would not take. A retype is the fix.
+        VaultError::LoginRefused => Some(PASSWORD_REFUSED),
         // A lock overtook the unlock's own network work.
         VaultError::Locked => Some(LOCKED_UNDER_CARD),
+        // Everything else - a prelogin, sync or key failure, a transport
+        // error - is not a refusal a retype fixes, and re-asking would only
+        // loop. The tool row carries it and the agent owns the retry.
         _ => None,
     }
 }
@@ -1346,21 +1356,28 @@ impl VaultFacade for ProdVaultFacade {
             Ok(created) => created,
             Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
         };
+        // **From here the item exists.** `create_cipher` answered 2xx, so a
+        // failure below reports what landed; "the operation did not run"
+        // would be false, and a retry would create a second item.
         let Some(id) = created.get("id").and_then(Value::as_str) else {
-            return approved.write_failed(VaultToolError::Message(
-                "the vault did not return the new item's id".to_owned(),
+            return approved.fail(VaultToolError::Message(
+                "the vault created the item but returned no id".to_owned(),
             ));
         };
         // A missing name field falls back to what the caller asked for. A
-        // decrypt failure means the item already exists, so the one audit
-        // line is the one that names the id it landed under.
+        // decrypt failure on a created item is the stale-key class the rest
+        // of the cell handles; its copy names the item that landed.
         let name = match created.get("name").and_then(Value::as_str) {
             Some(enc) => match approved.keys.decrypt_item_str(&created, enc) {
                 Ok(name) => name,
                 Err(error) => {
                     let mut approved = approved;
                     approved.item_id = Some(id.to_owned());
-                    return approved.write_failed(VaultToolError::Vault(error));
+                    return approved.fail(VaultToolError::Vault(VaultError::Crypto(
+                        anyhow::anyhow!(
+                            "the item '{id}' was created but its name could not be read: {error}"
+                        ),
+                    )));
                 }
             },
             None => input.name.clone(),
@@ -1837,38 +1854,70 @@ impl VaultFacade for ProdVaultFacade {
             Ok(cipher) => cipher,
             Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
         };
+        // **Nothing has been sent yet.** The encryption runs locally and the
+        // cap is checked before the server sees a byte, so a failure here is
+        // the one that can truthfully say the operation did not run.
+        let (wrapped, encrypted_name, blob) =
+            match approved.keys.prepare_attachment(&cipher, &file_name, &data) {
+                Ok(prepared) => prepared,
+                Err(error) => return approved.write_done(Err(VaultToolError::Vault(error))),
+            };
+        if blob.len() as u64 > MAX_ATTACHMENT_BYTES {
+            return approved.write_failed(VaultToolError::Message(format!(
+                "the encrypted attachment is {} bytes, over the {} byte cap",
+                blob.len(),
+                MAX_ATTACHMENT_BYTES
+            )));
+        }
+        let slot_body = json!({
+            "key": wrapped,
+            "fileName": encrypted_name,
+            "fileSize": blob.len() as u64,
+            "adminRequest": false,
+        });
+        let slot = match approved.session.create_attachment_slot(item_id, &slot_body).await {
+            Ok(slot) => slot,
+            Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
+        };
+        // **From here the slot exists.** A failure below names what landed;
+        // a retry of the whole call would create a second slot, so the copy
+        // must not claim nothing ran.
+        let Some(attachment_id) = slot.get("attachmentId").and_then(Value::as_str) else {
+            return approved.fail(VaultToolError::Message(
+                "the vault created the attachment slot but returned no attachment id".to_owned(),
+            ));
+        };
+        let blob_len = blob.len();
         let result = async {
-            let (wrapped, encrypted_name, blob) =
-                approved.keys.prepare_attachment(&cipher, &file_name, &data)?;
-            if blob.len() as u64 > MAX_ATTACHMENT_BYTES {
+            if let Err(error) =
+                approved.session.upload_attachment(item_id, attachment_id, &blob).await
+            {
                 return Err(VaultToolError::Message(format!(
-                    "the encrypted attachment is {} bytes, over the {} byte cap",
-                    blob.len(),
-                    MAX_ATTACHMENT_BYTES
+                    "the slot was created but the upload did not complete: {error}"
                 )));
             }
-            let slot_body = json!({
-                "key": wrapped,
-                "fileName": encrypted_name,
-                "fileSize": blob.len() as u64,
-                "adminRequest": false,
-            });
-            let slot = approved.session.create_attachment_slot(item_id, &slot_body).await?;
-            let attachment_id =
-                slot.get("attachmentId").and_then(Value::as_str).ok_or_else(|| {
-                    VaultToolError::Message(
-                        "the vault did not return the new attachment id".to_owned(),
-                    )
-                })?;
-            let blob_len = blob.len();
-            approved.session.upload_attachment(item_id, attachment_id, &blob).await?;
-            let meta = approved.session.get_attachment_meta(item_id, attachment_id).await?;
-            check_stored_size(meta.size, blob_len)?;
+            let meta = match approved.session.get_attachment_meta(item_id, attachment_id).await {
+                Ok(meta) => meta,
+                Err(error) => {
+                    return Err(VaultToolError::Message(format!(
+                        "the attachment was uploaded but its stored size could not be read: {error}"
+                    )));
+                }
+            };
+            if let Err(error) = check_stored_size(meta.size, blob_len) {
+                return Err(VaultToolError::Message(format!(
+                    "the attachment was uploaded but {error}"
+                )));
+            }
             // The replace's old attachment is deleted only after the new one
             // is stored and its size checked; a failed upload leaves the old
             // there.
-            if let Some(old) = replace_attachment_id {
-                approved.session.delete_attachment(item_id, old).await?;
+            if let Some(old) = replace_attachment_id
+                && let Err(error) = approved.session.delete_attachment(item_id, old).await
+            {
+                return Err(VaultToolError::Message(format!(
+                    "the new attachment was stored but the old one was not removed: {error}"
+                )));
             }
             Ok(json!({
                 "id": attachment_id,
@@ -1879,7 +1928,7 @@ impl VaultFacade for ProdVaultFacade {
             }))
         }
         .await;
-        approved.write_done(result)
+        approved.done(result)
     }
 
     async fn folder_list(&self, caller: &SessionSlot) -> Result<Value, VaultToolError> {
@@ -1916,16 +1965,22 @@ impl VaultFacade for ProdVaultFacade {
         let approved =
             self.gate(caller, draft.clone(), VaultTool::FolderCreate, None, Refill::None).await?;
         self.ensure_keys_current(&approved, None).await.map_err(nothing_ran)?;
-        let result = async {
-            let encrypted = approved.keys.encrypt_user_str(name)?;
-            let created = approved.session.create_folder(&encrypted).await?;
-            let id = created.get("id").and_then(Value::as_str).ok_or_else(|| {
-                VaultToolError::Message("the vault did not return the new folder's id".to_owned())
-            })?;
-            Ok(json!({ "id": id, "name": name }))
-        }
-        .await;
-        approved.write_done(result)
+        let encrypted = match approved.keys.encrypt_user_str(name) {
+            Ok(encrypted) => encrypted,
+            Err(error) => return approved.write_done(Err(VaultToolError::Crypto(error))),
+        };
+        let created = match approved.session.create_folder(&encrypted).await {
+            Ok(created) => created,
+            Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
+        };
+        // **From here the folder exists.** A 2xx with no id is a created
+        // folder the call cannot name, not a call that ran nothing.
+        let Some(id) = created.get("id").and_then(Value::as_str) else {
+            return approved.fail(VaultToolError::Message(
+                "the vault created the folder but returned no id".to_owned(),
+            ));
+        };
+        approved.done(Ok(json!({ "id": id, "name": name })))
     }
 
     async fn folder_update(
@@ -7338,8 +7393,11 @@ mod tests {
                 break draft;
             }
         };
-        assert_eq!(failure.summary, LOCKED_UNDER_CARD, "the card names the lock that broke it");
-        assert!(failure.needs_unlock, "the retry asks for the master password");
+        assert_eq!(
+            failure.summary, "the vault locked while the card waited; unlock it again to retry",
+            "the card names the lock that broke it",
+        );
+        assert!(failure.needs_unlock, "the retry asks for the unlock again");
         assert!(!call.is_finished(), "the call waits behind its failure card");
 
         // The retry opens the door, and the operation the person already
@@ -7358,7 +7416,9 @@ mod tests {
         assert_eq!(result["name"], "bank", "the operation the card approved ran: {result}");
         let audit = audit_text(&dir);
         assert!(
-            audit.contains("failed: the session locked before the operation was approved"),
+            audit.contains(
+                "failed: the session locked after the operation was approved; the door was lost"
+            ),
             "{audit}"
         );
     }
@@ -7432,6 +7492,7 @@ mod tests {
         };
         let first = parked_draft(&mut rx).await;
         assert!(first.needs_unlock, "the locked card asks for the unlock");
+        assert_eq!(first.summary, "search for 'bank'", "the call's own card names the call");
         workspace.asks.resolve(
             first.id,
             &caller,
@@ -7454,7 +7515,10 @@ mod tests {
                 break draft;
             }
         };
-        assert_eq!(failure.summary, PASSWORD_REFUSED, "the card names the refusal");
+        assert_eq!(
+            failure.summary, "the master password was refused; type it again to retry",
+            "the failure card names the refusal",
+        );
         assert!(failure.needs_unlock, "the retry asks for the master password again");
         assert!(!workspace.asks.is_waiting(first.id, &caller), "the spent id is gone");
         assert_eq!(
@@ -7487,9 +7551,261 @@ mod tests {
             }
         };
         assert!(!call.is_finished(), "the unlock gesture never approves the operation");
+        // **The failure sentence stays on the card that carried it.** The
+        // operation's card is drawn without a password field, so wearing
+        // "type it again to retry" would ask for something it cannot take.
+        assert_eq!(
+            operation.summary, "search for 'bank'",
+            "the operation card names the operation, never the failure",
+        );
         approve(&workspace, &caller, operation.id);
         let result = call.await.expect("the call finishes").expect("the search runs");
         assert_eq!(result["items"], serde_json::json!([]), "the approved search ran: {result}");
+    }
+
+    /// **A failure a retype cannot fix is not a password question.** A 500
+    /// at the token step is not a refusal of the password, so the card is
+    /// spent, no failure card is drawn, and the tool row carries the real
+    /// error - the raw class, never a "nothing ran" claim about an unlock.
+    #[tokio::test]
+    async fn an_unlock_failure_a_retype_cannot_fix_draws_no_card() {
+        use forge_primitives::AskSource;
+
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let address = serve_steps(vec![
+            Step { path: "/identity/accounts/prelogin", reply: Reply::Json(prelogin), pause: None },
+            Step {
+                path: "/identity/connect/token",
+                reply: Reply::Status { code: 500, body: "{}".to_owned() },
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.search(&asked, "bank", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let error = call.await.expect("the call finishes").expect_err("the unlock failed");
+        let copy = error.to_string();
+        assert!(copy.contains("API error 500"), "{copy}");
+        assert!(!copy.starts_with("the operation did not run"), "{copy}");
+        assert!(!workspace.asks.is_waiting(first.id, &caller), "the card is spent");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "a failure a retype cannot fix draws no card",
+        );
+    }
+
+    /// **The retry card's own failure returns when a retype cannot fix it.**
+    /// The loop inside `unlock_again` must not re-park for a 500 any more
+    /// than the first card did: the card is spent and the raw error stands.
+    #[tokio::test]
+    async fn an_unlock_failure_a_retype_cannot_fix_on_the_retry_returns_its_error() {
+        use forge_primitives::AskSource;
+
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let address = serve_steps(vec![
+            Step {
+                path: "/identity/accounts/prelogin",
+                reply: Reply::Json(prelogin.clone()),
+                pause: None,
+            },
+            Step {
+                path: "/identity/connect/token",
+                reply: Reply::Status { code: 400, body: refused },
+                pause: None,
+            },
+            Step { path: "/identity/accounts/prelogin", reply: Reply::Json(prelogin), pause: None },
+            Step {
+                path: "/identity/connect/token",
+                reply: Reply::Status { code: 500, body: "{}".to_owned() },
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "hi@vedhavyas.dev".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::lead("Default", "forge");
+
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.search(&asked, "bank", None).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let failure = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the failure card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        workspace.asks.resolve(
+            failure.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let error = call.await.expect("the call finishes").expect_err("the retry failed");
+        let copy = error.to_string();
+        assert!(copy.contains("API error 500"), "{copy}");
+        assert!(!workspace.asks.is_waiting(failure.id, &caller), "the retry card is spent");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "the retry's own unfixable failure draws no further card",
+        );
+    }
+
+    /// **A created item whose answer carries no id says it was created.** A
+    /// 2xx without an id means the item exists; the tool row must not claim
+    /// nothing ran, or the agent's retry creates a duplicate.
+    #[tokio::test]
+    async fn a_create_whose_answer_carries_no_id_says_the_item_was_created() {
+        use crate::vault::crypto::{make_symmetric_key, sha256_hex};
+        use forge_primitives::AskSource;
+
+        let address = serve_steps(synced_steps(vec![Step {
+            path: "/api/ciphers",
+            reply: Reply::Json("{}".to_owned()),
+            pause: None,
+        }]))
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, make_symmetric_key(), sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .create(&asked, &CreateInput { name: "bank".to_owned(), ..Default::default() })
+                    .await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("no id came back");
+        let copy = error.to_string();
+        assert!(!copy.starts_with("the operation did not run"), "{copy}");
+        assert!(copy.contains("the vault created the item but returned no id"), "{copy}");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "no card follows",
+        );
+    }
+
+    /// **A failed upload says the slot was created.** The server holds the
+    /// slot once it answered with the attachment id, so the copy must not
+    /// claim nothing ran; a retry would create a second slot.
+    #[tokio::test]
+    async fn an_upload_failing_after_its_slot_says_the_slot_was_created() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use forge_primitives::AskSource;
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+            "attachments": [],
+        })
+        .to_string();
+        let sync =
+            serde_json::json!({ "profile": { "key": "unlocked-key", "id": "user-1" } }).to_string();
+        let address = serve_steps(vec![
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher.clone()), pause: None },
+            Step { path: "/api/sync", reply: Reply::Json(sync), pause: None },
+            Step { path: "/api/ciphers/item-1", reply: Reply::Json(cipher), pause: None },
+            Step {
+                path: "/api/ciphers/item-1/attachment/v2",
+                reply: Reply::Json(r#"{"attachmentId":"att-1"}"#.to_owned()),
+                pause: None,
+            },
+            Step {
+                path: "/api/ciphers/item-1/attachment/att-1",
+                reply: Reply::Status {
+                    code: 500,
+                    body: r#"{"message":"the upload broke"}"#.to_owned(),
+                },
+                pause: None,
+            },
+        ])
+        .await;
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade.attachment_put(&asked, "item-1", "upload.txt", None, None).await
+            })
+        };
+        let draft = parked_draft(&mut rx).await;
+        approve(&workspace, &caller, draft.id);
+        let error = call.await.expect("the call finishes").expect_err("the upload failed");
+        let copy = error.to_string();
+        assert!(!copy.starts_with("the operation did not run"), "{copy}");
+        assert!(copy.contains("the slot was created but the upload did not complete"), "{copy}");
+        assert_eq!(
+            workspace.asks.held(&caller),
+            vec![(forge_primitives::PendingInteractionKind::Vault, 0)],
+            "no card follows a failed write",
+        );
     }
 
     /// **A failed write draws no card, and its tool row says nothing ran.**
@@ -8921,8 +9237,15 @@ mod tests {
         };
         let draft = parked_draft(&mut rx).await;
         approve(&workspace, &caller, draft.id);
-        let error = write_failure(call.await.expect("the call finishes"));
-
+        // **The item exists, so the copy says so.** The 2xx landed before the
+        // name could not be read; the error is not the nothing-ran class.
+        let error = call.await.expect("the call finishes").expect_err("the name is unreadable");
+        let copy = error.to_string();
+        assert!(!copy.starts_with("the operation did not run"), "{copy}");
+        assert!(
+            copy.contains("the item 'new-item' was created but its name could not be read"),
+            "{copy}"
+        );
         assert!(matches!(error, VaultToolError::Vault(VaultError::Crypto(_))), "{error:?}");
         assert!(session.is_locked(), "the crypto failure drops the keys");
         let audit = audit_text(&dir);
