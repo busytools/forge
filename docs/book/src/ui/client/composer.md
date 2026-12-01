@@ -131,6 +131,14 @@ and only the seat's pending read dropping the ask takes it away, so a press whos
 crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
 on the card and the verbs answer again.
 
+**A refused unlock re-parks the call as a failure card.** A wrong master password, or a
+session that locked while the card waited, settles the spent card and parks the call again
+under a fresh id: its line names the failure and its password field is back, so the retype
+happens where the person is. The retry opens the session, and an operation that was already
+approved runs without asking again. A failed write draws no such card: the card is spent, and
+the conversation's tool row carries the refusal with the words that say the operation did not
+run.
+
 ## The five lists
 
 Five triggers, one popover shape, each row carrying the real icon for its kind rather than a
