@@ -1221,6 +1221,16 @@
         // taken, so the card comes back live with the sentence and can be
         // answered again. With the ask already gone there is no card to
         // raise, and the reason is drawn where it stood.
+        //
+        // **The tag names the operation, not the ask, and today that is
+        // enough.** The only refusal the core sends under this name is
+        // `NoVaultAskWaiting` - an answer for a call this seat no longer
+        // holds - and a composer sends at most one vault answer for the
+        // card it draws, so the sentence necessarily belongs to that card.
+        // The pre-dispatch guard's refusal is a generic `dispatch` and lands
+        // on the box that sent it. A second reason tagged here would need
+        // the frame to carry an id before this arm could tell two cards
+        // apart.
         if (box.answered !== null) {
           box.refusal = message.why;
           return;
