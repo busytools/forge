@@ -36,6 +36,23 @@ pub enum ContentBlock {
         extras: Extras,
     },
 
+    /// Encrypted reasoning the API returns in place of a thinking block it
+    /// will not show (`redacted_thinking`). The payload is opaque by design
+    /// and is replayed back to the provider verbatim, so it crosses as a
+    /// string and never as text a reader is meant to understand.
+    ///
+    /// OpenRouter also carries its deferred-tools continuation state here,
+    /// with [`data`](Self::RedactedThinking::data) prefixed
+    /// `openrouter-deferred-tools.` - the CLI keeps that block verbatim too,
+    /// so a decode that dropped or rewrote it would lose the state the
+    /// provider needs in its next request.
+    RedactedThinking {
+        /// The opaque payload, exactly as the wire carried it.
+        data: String,
+        /// Fields of the block's own object that forge does not model.
+        extras: Extras,
+    },
+
     /// The model wants to invoke a tool.
     ToolUse {
         /// Opaque id Anthropic assigns to this tool invocation.
@@ -197,6 +214,13 @@ impl Serialize for ContentBlock {
                 }),
                 extras,
             ),
+            ContentBlock::RedactedThinking { data, extras } => with_extras(
+                serde_json::json!({
+                    "type": "redacted_thinking",
+                    "data": data,
+                }),
+                extras,
+            ),
             ContentBlock::ToolUse { id, name, input, extras } => with_extras(
                 serde_json::json!({
                     "type": "tool_use",
@@ -315,6 +339,10 @@ impl<'de> Deserialize<'de> for ContentBlock {
                     .unwrap_or_default()
                     .to_string(),
                 extras: extras_of(&raw, &["type", "thinking", "signature"]),
+            }),
+            "redacted_thinking" => Ok(ContentBlock::RedactedThinking {
+                data: raw.get("data").and_then(Value::as_str).unwrap_or_default().to_string(),
+                extras: extras_of(&raw, &["type", "data"]),
             }),
             "tool_use" => Ok(ContentBlock::ToolUse {
                 id: raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -442,6 +470,26 @@ mod tests_content_roundtrip {
         .expect("parse");
         let re = serde_json::to_value(&block).expect("serialize");
         assert_eq!(re, json!({"type": "text", "text": "hi"}));
+    }
+
+    /// OpenRouter's deferred-tools continuation state rides the API's
+    /// `redacted_thinking` block, and the CLI keeps it verbatim - so the
+    /// decode must return it byte for byte, extras included, or a replay
+    /// could not hand the provider the state it expects back.
+    #[test]
+    fn redacted_thinking_block_roundtrip() {
+        let raw = json!({
+            "type": "redacted_thinking",
+            "data": "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=",
+            "opaque": true,
+        });
+        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
+        let ContentBlock::RedactedThinking { data, .. } = &block else {
+            panic!("expected the RedactedThinking variant");
+        };
+        assert_eq!(data, "openrouter-deferred-tools.eyJkZWZlcnJlZF9kZWx0YSI6ImQxLi4uIn0=");
+        let re = serde_json::to_value(&block).expect("serialize");
+        assert_eq!(raw, re, "the block crosses whole");
     }
 
     #[test]
