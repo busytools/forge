@@ -3309,33 +3309,46 @@ mod session_update_variants {
 
     /// **The shell's copy of the fold answers to the enum too.** A returning
     /// page is handed `client/src-tauri/src/records.rs`'s record, and the
-    /// shell folds a frame by the wire name it crosses under. A variant the
-    /// page folds into that record and the shell has no line for is dropped
+    /// shell answers a frame by the wire name it crosses under. A variant the
+    /// page folds into that record and the shell has no arm for is dropped
     /// from the catch-up with nothing to say so - the six terminal, document
     /// and mcp variants on #3152 are the instance. So every variant is
-    /// either folded by `seat_update`, answered by a fresh read (`REPLACES`),
-    /// or named in `UNFOLDED` below with the reason it stays out.
+    /// either matched by a `seat_update` arm, answered by a fresh read
+    /// (`REPLACES`), or named in `UNFOLDED` below with the reason it stays
+    /// out.
     ///
-    /// **The fold and `REPLACES` are parsed from `records.rs`, not typed
+    /// **The arms and `REPLACES` are parsed from `records.rs`, not typed
     /// here**: a hand-typed copy of them would be a list no edit to the
     /// shell moves. The exclusion list is typed because it is a review, and
-    /// what bounds it is the enum - a name in it the enum does not declare is
-    /// a stale exclusion, and a variant in neither set is a drop waiting to
-    /// happen.
+    /// what bounds it is the enum plus the page's own tables - a name in it
+    /// the enum does not declare is a stale exclusion, a variant in neither
+    /// set is a drop waiting to happen, and a group that no longer matches
+    /// its table (handled, take or ignored) is a reason that has gone stale.
     #[test]
     fn every_session_update_variant_is_folded_or_excluded_for_the_shell() {
         use std::collections::{BTreeMap, BTreeSet};
 
         let source = include_str!("protocol.rs");
         let shell = include_str!("../../../client/src-tauri/src/records.rs");
+        let client = include_str!("../../../client/src/session/apply.ts");
         let declared = wire_names(source);
 
-        // **The denominator, and it is the enum's own.** A parse that stops
-        // matching never reaches its closing brace, and an empty result reads
-        // exactly like a clean one; the count is what says the parse saw the
-        // whole enum rather than the head of it. A variant legitimately added
-        // or removed moves this number together with the classification
-        // below.
+        // The derivation implements ONE `rename_all` rule, so it is only as
+        // good as the enum declaring that rule: changing the attribute moves
+        // every name at once, and nothing else here would notice.
+        assert_eq!(
+            rename_all(source).as_deref(),
+            Some("snake_case"),
+            "this control derives wire names with serde's snake_case rule and the enum no longer \
+             declares it: extend the derivation before trusting anything below",
+        );
+
+        // **The count is the denominator.** `closed` says the parse reached
+        // the enum's end; the count says it read every variant on the way,
+        // which a line shape it does not recognise would otherwise hide - a
+        // dropped variant reads exactly like a classified one. A variant
+        // legitimately added or removed moves this number together with the
+        // classification below.
         assert!(
             declared.closed,
             "the parse never reached the end of `SessionUpdate`, so it is the parse that moved \
@@ -3404,22 +3417,78 @@ mod session_update_variants {
             "the shell classifies {stale:?}, which `SessionUpdate` does not declare: a name \
              for a frame the wire never sends is one nobody can tell from a live one",
         );
+
+        // **Each exclusion group is bound to the page's own table.** The
+        // reasons below cite the page, and this is what keeps the citations
+        // true: a name that moves from `IGNORED` to `HANDLERS` because the
+        // page starts folding it into the record reds here, where the enum
+        // alone cannot see it. The handled group is a subset because it is
+        // the page-handled names the shell has no arm for yet; the take and
+        // ignored groups are the page's own sets, whole.
+        let page_handlers = table_names(client, "HANDLERS");
+        let page_takes = table_names(client, "TAKE_HANDLERS");
+        let page_ignored = array_entries(client, "IGNORED");
+        let handlers: BTreeSet<&str> = page_handlers.iter().map(String::as_str).collect();
+        let takes: BTreeSet<&str> = page_takes.iter().map(String::as_str).collect();
+        let ignored: BTreeSet<&str> = page_ignored.iter().map(String::as_str).collect();
+        for (side, names, _) in UNFOLDED {
+            let page = match side {
+                PageSide::Handled => &handlers,
+                PageSide::Take => &takes,
+                PageSide::Ignored => &ignored,
+            };
+            if matches!(side, PageSide::Handled) {
+                let missing: Vec<&str> =
+                    names.iter().copied().filter(|name| !page.contains(*name)).collect();
+                assert!(
+                    missing.is_empty(),
+                    "`UNFOLDED` calls {missing:?} page-handled, and `apply.ts`'s `HANDLERS` no \
+                     longer names them: the group's reason is stale, so either the page moved \
+                     them or the shell is owed an arm",
+                );
+            } else {
+                let in_group: BTreeSet<&str> = names.iter().copied().collect();
+                assert_eq!(
+                    in_group, *page,
+                    "the `UNFOLDED` {side:?} group and `apply.ts`'s own table are not the same \
+                     set: a name the page moved must move here too, or the shell's catch-up \
+                     and the page's fold have parted ways",
+                );
+            }
+        }
     }
 
-    /// The variants `records.rs`'s `seat_update` does not fold, grouped by
-    /// why they stay out.
+    /// What the page's own fold does with one exclusion group, which is the
+    /// table that group is checked against.
+    #[derive(Debug)]
+    enum PageSide {
+        /// The page folds these into the record; the shell has no arm for
+        /// them yet, which is the gap #3152 closes.
+        Handled,
+        /// The page's take handlers, which ride the connection rather than
+        /// the seat.
+        Take,
+        /// The page's own fold ignores these frames.
+        Ignored,
+    }
+
+    /// The variants `records.rs`'s `seat_update` has no arm for, grouped by
+    /// why they stay out and by which page table the reason answers to.
     ///
-    /// **A reviewed list, bound to the enum and not to `apply.ts`.** The page
-    /// keeps its own census of these names, and reading that copy here would
-    /// bind one duplicate to another; the enum is what both sides answer to.
-    /// Each group is one decision, and the reasons cite the page's own fold
-    /// where that is what settles it.
+    /// **A reviewed list, bound to the enum and to the page's own tables.**
+    /// The page keeps its own census of these names, and reading its copy as
+    /// the whole authority would bind one duplicate to another; what this
+    /// list answers to is the enum plus the page's classification, and each
+    /// group is checked against the table its reason names. Each group is
+    /// one decision, and the reasons cite the page's own fold where that is
+    /// what settles it.
     ///
     /// The first group is temporary. It is the six variants the shell gains
     /// arms for on #3152; that PR is open, and when it lands this group is
     /// deleted and nothing else in the list moves.
-    const UNFOLDED: &[(&[&str], &str)] = &[
+    const UNFOLDED: &[(PageSide, &[&str], &str)] = &[
         (
+            PageSide::Handled,
             &[
                 "document_hand_off_pending",
                 "document_hand_off_resolved",
@@ -3432,6 +3501,7 @@ mod session_update_variants {
              group goes when that lands",
         ),
         (
+            PageSide::Take,
             &[
                 "dictate_started",
                 "dictate_level",
@@ -3443,6 +3513,7 @@ mod session_update_variants {
              the seat's record has no place for one",
         ),
         (
+            PageSide::Ignored,
             &[
                 "accounts_changed",
                 "biometric_enrolments_changed",
@@ -3597,85 +3668,40 @@ mod session_update_variants {
     /// FIELD names would answer a variant check with names the enum never
     /// declares.
     fn classified_names(client: &str) -> Vec<String> {
+        let mut names = table_names(client, "HANDLERS");
+        names.extend(table_names(client, "TAKE_HANDLERS"));
+        names.extend(array_entries(client, "REPLACES"));
+        names.extend(array_entries(client, "IGNORED"));
+        names
+    }
+
+    /// The keys of one handler table (`HANDLERS` or `TAKE_HANDLERS`).
+    ///
+    /// **The INDENT is the anchor.** An entry sits at exactly two spaces, and
+    /// an object literal inside a handler's body is deeper; what follows the
+    /// colon is not read, so a key written against a bare function name -
+    /// `turn_error: settled,` - counts the same as an inline arrow. The table
+    /// ends at its closing brace, which is what keeps ordinary code below it
+    /// from answering as entries.
+    fn table_names(client: &str, export: &str) -> Vec<String> {
+        let heading = format!("export const {export}");
         let mut names = Vec::new();
-        let mut table = "";
-        // Whether a list's `[` has been seen and its `]` has not.
-        let mut open = false;
+        let mut inside = false;
         for line in client.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("export const HANDLERS")
-                || trimmed.starts_with("export const TAKE_HANDLERS")
-            {
-                table = "handlers";
-                open = false;
+            if !inside {
+                if line.starts_with(&heading) {
+                    inside = true;
+                }
                 continue;
             }
-            if trimmed.starts_with("export const REPLACES")
-                || trimmed.starts_with("export const IGNORED")
-            {
-                table = "list";
-                open = false;
-            } else if trimmed.starts_with("export const") {
-                table = "";
-                open = false;
-                continue;
-            }
-            // **A table ends at its closing brace.** What follows a handler
-            // table is ordinary code, and a function's parameter list written
-            // one field per line sits at the same two spaces a key does.
             if line.starts_with("};") {
-                table = "";
-                open = false;
-                continue;
+                break;
             }
-            match table {
-                // A key of the handler table. The INDENT is the anchor: entries
-                // sit at exactly two spaces, and an object literal inside a
-                // handler's body is deeper. What follows the colon is not read,
-                // so a key written against a bare function name - `turn_error:
-                // settled,` - counts the same as an inline arrow.
-                "handlers" => {
-                    if let Some(rest) =
-                        line.strip_prefix("  ").filter(|rest| !rest.starts_with(' '))
-                        && let Some(key) = rest.split_once(':').map(|(key, _)| key)
-                        && is_wire_name(key)
-                    {
-                        names.push(key.to_owned());
-                    }
-                }
-                // `['spawning', 'connected']`, one line or many. **Only an
-                // array is read, and only its entries**: the span between two
-                // exports also carries prose, and a comment quoting a name must
-                // not answer for a line that classifies it.
-                "list" => {
-                    if !open {
-                        // The LAST bracket on the line: the declaration's own
-                        // type carries a `[]` before the array opens.
-                        let Some((_, after)) = trimmed.rsplit_once('[') else {
-                            continue;
-                        };
-                        if let Some((entries, _)) = after.split_once(']') {
-                            names.extend(quoted_names(entries).map(str::to_owned));
-                            // Opened and closed on one line: the export carried
-                            // its whole list, and what follows is not it.
-                            table = "";
-                        } else {
-                            open = true;
-                            names.extend(quoted_names(after).map(str::to_owned));
-                        }
-                    } else if trimmed.starts_with(']') {
-                        open = false;
-                        // **The array is the whole of what its export
-                        // classifies.** The mode used to end at the next
-                        // `export const`, which made the LAST list in the file
-                        // read every `[` below it - a client helper's own
-                        // literals answering as variants.
-                        table = "";
-                    } else if trimmed.starts_with('\'') {
-                        names.extend(quoted_names(trimmed).map(str::to_owned));
-                    }
-                }
-                _ => {}
+            if let Some(rest) = line.strip_prefix("  ").filter(|rest| !rest.starts_with(' '))
+                && let Some(key) = rest.split_once(':').map(|(key, _)| key)
+                && is_wire_name(key)
+            {
+                names.push(key.to_owned());
             }
         }
         names
@@ -3778,7 +3804,11 @@ mod session_update_variants {
 
     /// The exclusion list as one flat list, in group order.
     fn unfolded_names() -> Vec<String> {
-        UNFOLDED.iter().flat_map(|(names, _)| names.iter()).map(|name| (*name).to_owned()).collect()
+        UNFOLDED
+            .iter()
+            .flat_map(|(_, names, _)| names.iter())
+            .map(|name| (*name).to_owned())
+            .collect()
     }
 
     /// The names double-quoted in a run of Rust source: the odd segments of a
