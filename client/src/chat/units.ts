@@ -2157,7 +2157,7 @@ function statedByCall(
  * finished, red only for one that failed or was killed, and no tone for a word
  * this page does not know, because an unknown word is not a failure.
  */
-function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
+export function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
   if (summary === null || summary.trim() === '') return null;
   const said = wire !== null && !summary.includes(wire) ? `${summary} \u{b7} ${wire}` : summary;
   const tone =
