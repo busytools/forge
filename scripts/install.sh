@@ -21,7 +21,10 @@
 #   FORGE_INSTALL_BROWSER       0 skips the macOS browser stage (default: 1)
 #   FORGE_SIGN_IDENTITY         the codesigning identity (default: the first
 #                               Developer ID Application identity the machine
-#                               holds; with none, the binary stays ad-hoc)
+#                               holds; with none, the server binary stays ad-hoc)
+#   FORGE_BROWSER_ADHOC=1       stage the browser host ad-hoc; without it the
+#                               browser stage refuses to ship an ad-hoc host
+#                               when no identity is available
 
 set -euo pipefail
 
@@ -226,6 +229,9 @@ log_success "  forge @ $CURRENT_SHA (branch: $CURRENT_BRANCH, build: $BUILD_LABE
 # built here and handed to the script that owns the bundle's layout.
 # FORGE_INSTALL_BROWSER=0 skips it: the bundle and its driver cost a release
 # build and a 140 MB download, which a server-only install does not need.
+# **The stage fails when no identity is available**, so an ad-hoc host whose
+# TCC grant dies on the next update is never installed; FORGE_BROWSER_ADHOC=1
+# opts a local development host into the ad-hoc path.
 if [ "$(uname -s)" = "Darwin" ] && [ "${FORGE_INSTALL_BROWSER:-1}" != "0" ]; then
     log_info "Building and staging the browser host bundle"
     (

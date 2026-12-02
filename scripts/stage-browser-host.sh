@@ -18,6 +18,12 @@
 #   CARGO_TARGET_DIR        the cargo target dir to discover CEF under
 #   FORGE_BROWSER_HOST_DIR  where the bundle is installed
 #                           (default: ~/Library/Application Support/forge/browser-host)
+#   FORGE_SIGN_IDENTITY     the codesigning identity (default: APPLE_SIGNING_IDENTITY,
+#                           then the first Developer ID Application identity the
+#                           machine holds)
+#   FORGE_BROWSER_ADHOC=1   sign the host ad-hoc even when an identity is
+#                           available (local development only: macOS re-prompts
+#                           for TCC access on every rebuild)
 set -euo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -96,22 +102,104 @@ for SUFFIX in "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Aler
     write_plist "$NAME" "$HELPER"
 done
 
-# Nested code first, then the bundle that seals it. Ad-hoc, like the client's
-# own bundle: this host is built on the machine it runs on.
+# **A real Developer ID is what keeps a TCC grant across an update.** macOS
+# keys a privacy grant to the code requirement, and an ad-hoc bundle's
+# requirement is its CDHash: every rebuilt or reinstalled host is a different
+# app to tccd, so Full Disk Access has to be granted again. The identity is
+# resolved the way the client's release is - FORGE_SIGN_IDENTITY, then
+# APPLE_SIGNING_IDENTITY, then the first Developer ID Application identity the
+# machine holds. With none, the install fails rather than shipping an ad-hoc
+# host; FORGE_BROWSER_ADHOC=1 is the explicit local-development escape, and it
+# wins even when an identity is present so tests and scratch hosts do not spend
+# a timestamp round-trip each.
+ADHOC=0
+IDENTITY=""
+if [ "${FORGE_BROWSER_ADHOC:-0}" = "1" ]; then
+    ADHOC=1
+    echo "[WARN] FORGE_BROWSER_ADHOC=1: the browser host stays ad-hoc signed;" \
+        "macOS treats every rebuild as a new app and re-prompts for TCC access" >&2
+else
+    IDENTITY="${FORGE_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-}}"
+    if [ -z "$IDENTITY" ]; then
+        # `|| true`: a locked or unavailable keychain makes this exit non-zero,
+        # and an optional probe must not take the script down under `set -e`.
+        IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
+            | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1 || true)
+    fi
+    if [ -z "$IDENTITY" ]; then
+        echo "[ERROR] no Developer ID identity to sign the browser host" >&2
+        echo "        set FORGE_SIGN_IDENTITY (or APPLE_SIGNING_IDENTITY) to a" \
+            "'Developer ID Application' identity, or set FORGE_BROWSER_ADHOC=1" \
+            "for a local ad-hoc host" >&2
+        exit 3
+    fi
+fi
+if [ "$ADHOC" = 0 ] && [ ! -f "$ROOT/scripts/browser-host-entitlements.plist" ]; then
+    echo "[ERROR] the browser host entitlements are missing:" \
+        "$ROOT/scripts/browser-host-entitlements.plist" >&2
+    exit 3
+fi
+
+ENTITLEMENTS="$ROOT/scripts/browser-host-entitlements.plist"
+
 sign() {
-    codesign --force --deep --sign - "$1" >/dev/null 2>&1 || {
-        echo "[ERROR] $2 could not be signed" >&2
+    local target="$1" with_entitlements="${2:-0}"
+    if [ "$ADHOC" = 1 ]; then
+        codesign --force --sign - "$target" >/dev/null 2>&1
+        return
+    fi
+    if [ "$with_entitlements" = 1 ]; then
+        # A timestamp needs the network. A machine that cannot reach the TSA
+        # still gets a usable signature, and the read-back below is what gates
+        # the install.
+        codesign --force --options runtime --timestamp \
+            --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$target" >/dev/null 2>&1 \
+            || codesign --force --options runtime --timestamp=none \
+                --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$target" >/dev/null 2>&1
+    else
+        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$target" >/dev/null 2>&1 \
+            || codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$target" >/dev/null 2>&1
+    fi
+}
+
+# Nested code first, then the bundle that seals it. The framework's own
+# libraries are signed before the framework: hardened runtime checks library
+# validation at load, so an ad-hoc library beside a Developer ID binary stops
+# the host from starting.
+FRAMEWORK="$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
+for library in "$FRAMEWORK"/Libraries/*.dylib; do
+    [ -e "$library" ] || continue
+    sign "$library" || {
+        echo "[ERROR] $library could not be signed" >&2
         exit 3
     }
-}
-sign "$APP/Contents/Frameworks/Chromium Embedded Framework.framework" "the CEF framework"
-for SUFFIX in "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)" "Helper"; do
-    sign "$APP/Contents/Frameworks/$MAIN $SUFFIX.app" "the helper app for '$SUFFIX'"
 done
-sign "$APP" "the browser host bundle"
+sign "$FRAMEWORK" || {
+    echo "[ERROR] the CEF framework could not be signed" >&2
+    exit 3
+}
+for SUFFIX in "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)" "Helper"; do
+    # The helpers re-enter this same executable, so each carries the JIT
+    # entitlements its renderer needs under the hardened runtime.
+    sign "$APP/Contents/Frameworks/$MAIN $SUFFIX.app" 1 || {
+        echo "[ERROR] the helper app for '$SUFFIX' could not be signed" >&2
+        exit 3
+    }
+done
+sign "$APP" 1 || {
+    echo "[ERROR] the browser host bundle could not be signed" >&2
+    exit 3
+}
 if ! codesign --verify --deep --strict "$APP" >/dev/null 2>&1; then
     echo "[ERROR] the staged browser host bundle does not verify" >&2
     exit 3
+fi
+if [ "$ADHOC" = 0 ]; then
+    if ! team="$("$ROOT/scripts/browser_host_signature.sh" "$APP")"; then
+        echo "[ERROR] the browser host is still ad-hoc after signing with $IDENTITY" >&2
+        exit 3
+    fi
+    echo "[OK] browser host signed with $IDENTITY (TeamIdentifier $team)"
 fi
 
 # **Keyed by version, so an install never replaces the bundle a live server

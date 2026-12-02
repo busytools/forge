@@ -50,6 +50,7 @@ script-tests:
     python3 scripts/test_browser_host_focus.py
     python3 scripts/test_check_client_entitlements.py
     python3 scripts/test_check_updater_signature.py
+    python3 scripts/test_browser_host_signature.py
     python3 scripts/test_notarize_client.py
 
 # The shipped agent portfolio's eval harness. With no argument it runs the

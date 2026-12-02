@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements for the browser host under the hardened runtime.
+
+     V8 compiles JavaScript into executable memory. The hardened runtime
+     blocks both JIT and unsigned executable memory unless they are declared,
+     and a host signed without them starts but its renderers die with
+     "V8 process OOM (Failed to reserve virtual memory for CodeRange)". -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>
