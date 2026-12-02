@@ -4536,10 +4536,77 @@ mod patches {
         new["projects"][0]["attention"]["delta"]["moved"] = serde_json::json!(2);
         let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
         let projects = patch["projects"].as_array().expect("the entry list");
-        let attention = &projects[0]["board"]["attention"];
-        assert!(
-            attention.is_object(),
-            "a moved count carries the block, checked_at and all: {patch}",
+        assert_eq!(
+            projects[0]["board"]["attention"], new["projects"][0]["attention"],
+            "a moved count carries the block whole, checked_at and all",
+        );
+    }
+
+    /// **The masked fields are the row's clock, and nothing else.** The row
+    /// below is a full literal on purpose: a field added to `BoardRow` is a
+    /// compile error here, and a field the fixture advances has to be masked
+    /// (or declared not a clock) rather than compared or silently dropped.
+    #[test]
+    fn the_board_rows_clock_is_exactly_the_masked_fields() {
+        fn row(advanced: u64) -> forge_workspace::board::BoardRow {
+            // The task itself was not touched between the two encodes: only
+            // what the encode derives from the instant moves.
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            forge_workspace::board::BoardRow {
+                task: forge_primitives::tasks::Task {
+                    id: "t1".into(),
+                    project_name: "proj".to_owned(),
+                    subject: "a row".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: forge_primitives::tasks::TaskStatus::InProgress,
+                    kind: forge_primitives::tasks::TaskKind::Finite,
+                    owner: None,
+                    parent: Some("epic".into()),
+                    waiting_on: None,
+                    request: None,
+                    estimate: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    attested: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                    version: 0,
+                    archived_at: None,
+                    created_at: at,
+                    updated_at: at,
+                },
+                worked_secs: advanced,
+                updated_secs_ago: advanced,
+                owner_live: true,
+                wait_secs: Some(advanced),
+                marks: forge_workspace::board::Marks::default(),
+                rollup: Some((1, 1)),
+                parent_subject: Some("epic".to_owned()),
+                history: Vec::new(),
+                history_total: 0,
+            }
+        }
+        let before = super::window_row(&row(100));
+        let after = super::window_row(&row(110));
+        assert!(board_row_equal(&before, &after), "a clock-only movement is a change: {before}");
+        let mut moved: Vec<&str> = before
+            .as_object()
+            .expect("a row is an object")
+            .keys()
+            .chain(after.as_object().expect("and so is the next").keys())
+            .filter(|key| before.get(*key) != after.get(*key))
+            .map(String::as_str)
+            .collect();
+        moved.sort_unstable();
+        moved.dedup();
+        let mut masked = BOARD_CLOCK_FIELDS.to_vec();
+        masked.sort_unstable();
+        assert_eq!(
+            moved, masked,
+            "a field derived at the instant is the mask's to name, not the diff's to compare",
         );
     }
 
