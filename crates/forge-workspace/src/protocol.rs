@@ -3349,7 +3349,7 @@ mod session_update_variants {
     /// what bounds it is the enum plus the page's own tables - a name in it
     /// the enum does not declare is a stale exclusion, a variant in neither
     /// set is a drop waiting to happen, and a group that no longer matches
-    /// its table (handled, take or ignored) is a reason that has gone stale.
+    /// its table (take or ignored) is a reason that has gone stale.
     #[test]
     fn every_session_update_variant_is_folded_or_excluded_for_the_shell() {
         use std::collections::{BTreeMap, BTreeSet};
