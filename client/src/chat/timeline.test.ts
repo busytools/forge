@@ -531,6 +531,52 @@ describe('a dispatch read into its timeline', () => {
     expect(first?.kind === 'call' && first.leaf.status, 'a stopped task is a kill').toBe('killed');
   });
 
+  it('names the status on a stopped child call rather than repeating its title', () => {
+    // The pinned 2.1.280 baseline's stop shape (`stop_task.jsonl`): a
+    // backgrounded child's `task_started.description` and its
+    // `task_notification.summary` are the same string, so a note drawn
+    // verbatim repeats the row's own title and says nothing new. The session
+    // fold's status line is the answer: the title, then the word the ending
+    // carries - the shape the session page's drawing already shows.
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        call('c1', 'Bash', {
+          command: 'for i in $(seq 1 10000); do echo $i; sleep 1; done',
+          description: 'Run slow counting loop',
+          run_in_background: true,
+        }),
+        answer('c1', 'Command running in background with ID: bg1.'),
+        {
+          type: 'system',
+          subtype: 'task_started',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          description: 'Run slow counting loop',
+          is_backgrounded: true,
+        },
+        {
+          type: 'system',
+          subtype: 'task_notification',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          status: 'stopped',
+          summary: 'Run slow counting loop',
+        },
+      ],
+      'tu-task',
+    );
+
+    const first = frames.lines[0];
+    expect(first?.kind === 'call' && first.leaf.title).toBe('Run slow counting loop');
+    const note = first?.kind === 'call' ? first.leaf.note : null;
+    expect(note?.tone, 'a stopped task reads as the kill it is').toBe('fail');
+    expect(note?.text, 'the status word rides beside the title').toBe(
+      'Run slow counting loop \u{b7} stopped',
+    );
+    expect(note?.text, 'and the note is not the title again').not.toBe('Run slow counting loop');
+  });
+
   it('hands an edit its own record, so its hunks draw as the session draws them', () => {
     const frames = dispatchFrames(
       [
