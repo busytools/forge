@@ -26,6 +26,12 @@ use crate::workspace::Workspace;
 /// reword moves them together instead of drifting apart.
 pub(crate) const LEAD_WAIT_TIMER_REFUSAL: &str =
     "a lead wait carries no `ask`, `due` or `default`: it is the lead's to answer, not a timer's";
+/// A dependency wait is ended by the row it names, never by a deadline.
+pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
+    "a dependency wait carries no `due` or `default`: the row it names ends it, not a timer";
+/// A resource wait is ended by what it waits on, never by a deadline.
+pub(crate) const RESOURCE_WAIT_TIMER_REFUSAL: &str =
+    "a resource wait carries no `due` or `default`: what it waits on ends it, not a timer";
 
 /// Why a `tasks__*` call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -892,18 +898,10 @@ impl TasksFacade for ProdTasksFacade {
                     return Err(TasksError::Refused(LEAD_WAIT_TIMER_REFUSAL.to_owned()));
                 }
                 Some(WaitingKind::Dependency) => {
-                    return Err(TasksError::Refused(
-                        "a dependency wait carries no `due` or `default`: the row it names \
-                         ends it, not a timer"
-                            .to_owned(),
-                    ));
+                    return Err(TasksError::Refused(DEPENDENCY_WAIT_TIMER_REFUSAL.to_owned()));
                 }
                 Some(WaitingKind::Resource) => {
-                    return Err(TasksError::Refused(
-                        "a resource wait carries no `due` or `default`: what it waits on \
-                         ends it, not a timer"
-                            .to_owned(),
-                    ));
+                    return Err(TasksError::Refused(RESOURCE_WAIT_TIMER_REFUSAL.to_owned()));
                 }
                 None => {
                     return Err(TasksError::Refused(
@@ -2320,6 +2318,94 @@ mod prod_facade_tests {
         let wait = waited.waiting_on.as_ref().expect("the wait");
         assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
         assert_eq!(wait.question.as_deref(), Some("ship it?"), "and the ask rides as data");
+    }
+
+    /// **A wait on the person takes the timer pair whole.** The deadline
+    /// lands on the stored wait, and the pair rule is unchanged: either
+    /// half alone is refused and moves nothing.
+    #[test]
+    fn a_user_wait_takes_the_timer_pair_and_refuses_half_of_it() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row =
+            facade.create_task(&lead, draft("the lead's ask", Some("lead"), None)).expect("create");
+        let stored = |id: &TaskId| {
+            ws.tasks_for_project("myproj")
+                .into_iter()
+                .find(|task| task.id == *id)
+                .expect("the row is stored")
+        };
+        let ask = |due: Option<&str>, default: Option<DefaultIfIgnored>| AskDraft {
+            due: due.map(str::to_owned),
+            default,
+            ..decision_ask("Which way?", &["this", "that"])
+        };
+
+        let before = stored(&row.id);
+        let refused = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(ask(Some("2h"), None)),
+                before.version,
+            )
+            .expect_err("a deadline names its default");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a deadline names its default-if-ignored: escalate, expire or reask".to_owned()
+            ),
+            "the pair rule is unchanged",
+        );
+        assert_eq!(stored(&row.id), before, "and the malformed pair moved nothing");
+
+        let refused = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(ask(None, Some(DefaultIfIgnored::Reask))),
+                before.version,
+            )
+            .expect_err("a default names the deadline it runs at");
+        assert_eq!(
+            refused,
+            TasksError::Refused("a default-if-ignored needs the `due` it runs at".to_owned()),
+            "and the other half of the pair too",
+        );
+        assert_eq!(stored(&row.id), before, "and the other half moved nothing");
+
+        let started = SystemTime::now();
+        let waited = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(ask(Some("2h"), Some(DefaultIfIgnored::Reask))),
+                before.version,
+            )
+            .expect("a wait on the person takes the pair");
+        let elapsed_at = SystemTime::now();
+        let wait = waited.waiting_on.as_ref().expect("the wait");
+        assert_eq!(wait.kind, Some(WaitingKind::User), "it is still a wait on the person");
+        let due = wait.due.as_ref().expect("the deadline lands");
+        assert_eq!(due.default, DefaultIfIgnored::Reask, "with the stated default");
+        assert!(due.ran_at.is_none(), "and no default has run yet");
+        let two_hours = std::time::Duration::from_secs(7_200);
+        assert!(
+            due.at >= started + two_hours && due.at <= elapsed_at + two_hours,
+            "the stated two hours is the deadline's own time: {:?}",
+            due.at,
+        );
     }
 
     /// **A deadline rides only an unparked wait on the person.** The drive

@@ -27,7 +27,8 @@ use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
 
 use crate::SessionSlot;
 use crate::mcp::tasks::facade::{
-    AskDraft, LEAD_WAIT_TIMER_REFUSAL, TaskDraft, TaskPatch, TasksError, TasksFacade,
+    AskDraft, DEPENDENCY_WAIT_TIMER_REFUSAL, LEAD_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
+    TaskDraft, TaskPatch, TasksError, TasksFacade,
 };
 
 pub(crate) mod facade;
@@ -1356,9 +1357,10 @@ impl Tool for Wait {
          `detail` is the why (not with `kind: lead`, whose `question` is the whole ask). A \
          teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. A `due` \
-         duration with a `default` - escalate, expire or reask - gives the ask a deadline whose \
-         NAMED default runs when it passes; the two arrive together, and there is no approve \
-         default. Acknowledge and snooze are the person's own acts on the board, never tools. \
+         duration with a `default` - escalate, expire or reask - gives an ask on the person a \
+         deadline whose NAMED default runs when it passes; the two arrive together, there is no \
+         approve default, and every other wait refuses the pair. Acknowledge and snooze are the \
+         person's own acts on the board, never tools. \
          A user wait is the at-convenience channel: a lead who can continue but wants the \
          person's answer puts the ask on a board row rather than in prose, because prose is not \
          a surface. **Urgency picks the channel**: an ask needed now goes to the person \
@@ -1444,13 +1446,16 @@ impl Tool for Wait {
                 },
                 "due": {
                     "type": "string",
-                    "description": "How long until the deadline default runs (\"30m\", \"2h\", \
-                                    \"1d\"). It arrives with `default` or not at all.",
+                    "description": "A deadline for a wait on the person (\"30m\", \"2h\", \
+                                    \"1d\"), because the drive runs a deadline default only for \
+                                    one: a dependency, resource or lead wait refuses it. It \
+                                    arrives with `default` or not at all.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
-                    "description": "The NAMED default that runs when `due` passes: escalate \
+                    "description": "The NAMED default that runs when `due` passes on a wait on \
+                                    the person: escalate \
                                     tells the lead the ask went unanswered; expire ends the \
                                     row canceled with the reason and keeps the record; reask \
                                     re-notifies the lead and re-arms the deadline. There is \
@@ -1484,6 +1489,20 @@ impl Tool for Wait {
             && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
         {
             return tool_error(LEAD_WAIT_TIMER_REFUSAL.to_owned());
+        }
+        // **The drive times only a wait on the person.** A timer on a
+        // dependency or resource wait would be a deadline nothing
+        // consults, so it is refused by name rather than dropped behind
+        // a success.
+        let timer_refusal = match args.kind {
+            WaitingKind::Dependency => Some(DEPENDENCY_WAIT_TIMER_REFUSAL),
+            WaitingKind::Resource => Some(RESOURCE_WAIT_TIMER_REFUSAL),
+            WaitingKind::User | WaitingKind::Lead => None,
+        };
+        if let Some(refusal) = timer_refusal
+            && (args.due.is_some() || args.default.is_some())
+        {
+            return tool_error(refusal.to_owned());
         }
         // **A lead wait's question is the whole ask.** The ask-shaped and
         // prose fields it never carries are refused rather than silently
@@ -4235,10 +4254,10 @@ mod tests {
             .call(input(payload.clone()))
             .await;
             assert!(out.is_error, "a lead wait carries no timer ({extra})");
-            assert!(
-                text_of(&out).contains("not a timer's"),
-                "the refusal names the rule it holds ({extra}): {}",
+            assert_eq!(
                 text_of(&out),
+                LEAD_WAIT_TIMER_REFUSAL,
+                "the refusal is the one sentence both write doors state ({extra})",
             );
             assert!(
                 facade.waited.lock().is_empty(),
@@ -4315,5 +4334,110 @@ mod tests {
                 "the refusal never reaches the facade ({kind})",
             );
         }
+    }
+
+    /// **The drive times only a wait on the person.** A dependency or
+    /// resource wait carrying a timer is refused by name before anything
+    /// reaches the facade, so no wait is created carrying a deadline
+    /// nothing would consult - either half of the pair alone is enough
+    /// to trip the rule.
+    #[tokio::test]
+    async fn a_dependency_or_resource_wait_refuses_the_timer_fields() {
+        for (kind, extra, refusal) in [
+            ("dependency", serde_json::json!({"on": "t-2"}), DEPENDENCY_WAIT_TIMER_REFUSAL),
+            ("resource", serde_json::json!({}), RESOURCE_WAIT_TIMER_REFUSAL),
+        ] {
+            for timer in [
+                serde_json::json!({"due": "6d"}),
+                serde_json::json!({"default": "escalate"}),
+                serde_json::json!({"due": "6d", "default": "escalate"}),
+            ] {
+                let facade = Arc::new(MockTasksFacade::default());
+                let mut payload = serde_json::json!({
+                    "id": "t-1",
+                    "kind": kind,
+                    "version": 0,
+                });
+                for (key, value) in extra.as_object().expect("the kind's own fields") {
+                    payload[key.as_str()] = value.clone();
+                }
+                for (key, value) in timer.as_object().expect("a timer field") {
+                    payload[key.as_str()] = value.clone();
+                }
+                let out =
+                    Wait { facade: facade.clone(), slot: lead_slot() }.call(input(payload)).await;
+                assert!(out.is_error, "a {kind} wait carries no timer ({timer})");
+                assert_eq!(
+                    text_of(&out),
+                    refusal,
+                    "the refusal names what ends the wait, not a timer ({kind}, {timer})",
+                );
+                assert!(
+                    facade.waited.lock().is_empty(),
+                    "the refusal creates no wait at all, let alone one with a deadline \
+                     ({kind}, {timer})",
+                );
+            }
+        }
+    }
+
+    /// **A wait on the person takes both timer fields.** They ride its
+    /// ask, so the pair reaches the facade intact rather than being
+    /// refused with the kinds the drive never times.
+    #[tokio::test]
+    async fn a_user_wait_threads_the_timer_pair() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out = Wait { facade: facade.clone(), slot: lead_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "user",
+                "ask": "decision",
+                "question": "Which way?",
+                "options": ["this", "that"],
+                "due": "2h",
+                "default": "reask",
+                "version": 0,
+            })))
+            .await;
+        assert!(!out.is_error, "a wait on the person takes the timer pair: {out:?}");
+        let calls = facade.waited.lock();
+        let ask = calls[0].5.as_ref().expect("the ask rides the wait");
+        assert_eq!(ask.due.as_deref(), Some("2h"), "the deadline reaches the facade");
+        assert_eq!(
+            ask.default,
+            Some(forge_primitives::tasks::DefaultIfIgnored::Reask),
+            "with its named default",
+        );
+    }
+
+    /// The wait verb's deadline fields say what a deadline rides: the
+    /// drive runs a default only for a wait on the person, so the
+    /// properties refuse the other kinds by name rather than promising a
+    /// firing that never comes.
+    #[test]
+    fn the_wait_deadline_fields_say_what_a_deadline_rides() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let due = wait.input_schema()["properties"]["due"]["description"]
+            .as_str()
+            .expect("the due property carries a description")
+            .to_owned();
+        assert!(
+            due.contains("a wait on the person")
+                && due.contains("a dependency, resource or lead wait refuses it"),
+            "the due property says what a deadline rides: {due}",
+        );
+        let default = wait.input_schema()["properties"]["default"]["description"]
+            .as_str()
+            .expect("the default property carries a description")
+            .to_owned();
+        assert!(
+            default.contains("runs when `due` passes on a wait on the person"),
+            "the default property names where it runs: {default}",
+        );
+        assert!(
+            wait.description().contains("every other wait refuses the pair"),
+            "the description separates the kinds the drive times: {}",
+            wait.description(),
+        );
     }
 }
