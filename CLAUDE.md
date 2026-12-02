@@ -968,9 +968,9 @@ inspected.
     time kept what it derived. Kept as a number so citations do not
     renumber.
 25. **No message the CLI sends may be dropped, on the server or on the
-    client.** The maintainer, 2026-09-30: *"all the updates that we are getting,
-    not only for the server and the client, for both, is that we do not
-    want to drop any message updates coming from CLI. Every CLI, every
+    client.** The maintainer, 2026-09-30: *"all the updates that we are
+    getting, not only for the server and the client, for both, is that we do
+    not want to drop any message updates coming from CLI. Every CLI, every
     message... No message should be dropped on the server side and also
     on the client side as well when it is rendering. If we are dropping
     it, rather, show them. When I notice that, I will ask you what it
@@ -1011,8 +1011,8 @@ inspected.
 
     Audience: everything that draws.
 26. **One feature, one issue, one fix, one shot: a work cut lands
-    whole.** The maintainer, 2026-10-11: *"one feature, one issue, one fix, one
-    shot. I do not want intermediate steps... they should start up a
+    whole.** The maintainer, 2026-10-11: *"one feature, one issue, one fix,
+    one shot. I do not want intermediate steps... they should start up a
     dev stack for that same reason, because I want end to end."*
 
     **A work cut - one feature, one issue, one fix - lands whole: one
