@@ -3410,6 +3410,10 @@ describe('one turn folded into the units a view draws', () => {
       noticesOf(fold([launch, carried])),
       'and the queued carrier answers the same way',
     ).toEqual([]);
+    expect(
+      noticesOf(fold([launch, ending('toolu_fail1', summary, 'completed')])),
+      'the same words under a completed ending draw no line either',
+    ).toEqual([]);
 
     // The control: the failure's reason is words the row does not say.
     const reason = `Background command "${summary}" failed with exit code 1`;
