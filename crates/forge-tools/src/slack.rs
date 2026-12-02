@@ -2448,7 +2448,7 @@ pub(crate) async fn sweep_mentions(
                 // the next tick retry the whole window.
                 return Ok(SweepOutcome { delivered, ..Default::default() });
             }
-            // The user's ask: a mention pulls the agent into the conversation, so
+            // The maintainer's ask: a mention pulls the agent into the conversation, so
             // the reply back and forth does not need another subscription.
             host.auto_subscribe(workspace, &message);
             // A mention inside a thread anchors that thread the same way,
