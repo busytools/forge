@@ -14,8 +14,8 @@
    * same with the reviewer's turn appended, a resolve a
    * `set_review_thread_status`, and `finish review` a `submit_review` that
    * seals the sitting into one round and nudges the seat with `Review #N
-   * ready`. After every write the record is re-read, because the reviews
-   * ride the record and nothing pushes a review change.
+   * ready`. Every write announces `reviews_changed`, so the record's review
+   * fields arrive as a patch and the page never re-reads for its own write.
    *
    * **Every box dictates** (Ved, 2026-10-17: dictation in a text box is a
    * hard rule): the comment, the reply and the finish summary wear the mic
@@ -694,8 +694,9 @@
       return { went: false, body: null };
     } finally {
       busy = false;
-      // The reviews ride the record: a re-read is what carries a change.
-      connection.refresh({ session: slot });
+      // **No re-read.** The store write announces `reviews_changed`, so the
+      // seat's review fields arrive as a patch and this page draws its own
+      // write from that delta.
     }
   }
 

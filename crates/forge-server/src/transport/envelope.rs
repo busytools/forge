@@ -119,8 +119,15 @@ impl Subject {
             // snapshot cannot carry (rule 25). `TasksChanged` stays: the
             // fleet's counts are derived from the same tasks, so the home's
             // answer does carry its effect.
+            //
+            // **A review store write is slot-less and still not the home's.**
+            // No field of the home carries a review row; only a seat's record
+            // does, and the transport patches the seats the scope names.
             Self::Home => {
-                (fleet_news(update).any() || update.slot().is_none()) && !board_detail(update)
+                (fleet_news(update).any()
+                    || (update.slot().is_none()
+                        && !matches!(update, SessionUpdate::ReviewsChanged { .. })))
+                    && !board_detail(update)
             }
             // The board snapshot carries every project's rows, crons and
             // connector sets, so the variants that move them - plus the seat
