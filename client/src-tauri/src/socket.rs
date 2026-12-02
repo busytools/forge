@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -99,6 +99,12 @@ const ATTACH_BOUND: Duration = Duration::from_secs(30);
 /// before the bound. Shared so a caller can tell it from a connection that is
 /// down, which is not the same problem.
 pub(crate) const NO_REPLY: &str = "the server did not answer the command";
+
+/// The refusal for a frame the writer could not put on the wire: the socket
+/// was open, the write did not land, and the connection is leaving so the
+/// frame cannot land later. Shared between the writer's callers and a
+/// dispatch whose crossing outlived its bound.
+const FRAME_DID_NOT_GO: &str = "the socket is open but the frame did not go";
 
 /// The largest frame this side will read. A seat's whole conversation
 /// snapshot crosses as ONE frame and the window it carries is frame-capped
@@ -649,6 +655,15 @@ pub struct Socket {
     tx: mpsc::UnboundedSender<Outbound>,
     next_reply: Arc<AtomicU64>,
     reply_bound: Duration,
+    /// How long one write may take before the link is called dead. The
+    /// shipping figure is [`WRITE_BOUND`]; tests inject a short one.
+    write_bound: Duration,
+    /// Set by the first write that cannot land, and by a dispatch whose
+    /// crossing outlives the write bound. The connection loop reads it
+    /// before every frame and leaves: **a frame still buffered in the sink
+    /// must die with the socket**, or a retry the page was told about could
+    /// flush the original and deliver the prompt twice.
+    poisoned: Arc<AtomicBool>,
 }
 
 impl Socket {
@@ -688,10 +703,31 @@ impl Socket {
         terminal: TerminalSink,
         reply_bound: Duration,
     ) -> Self {
+        Self::open_with_bounds(url, events, frames, audio, terminal, reply_bound, WRITE_BOUND)
+    }
+
+    /// Both bounds stated, which is what a test needs: a write bound of
+    /// minutes would park the suite behind a stalled peer.
+    fn open_with_bounds(
+        url: String,
+        events: mpsc::UnboundedSender<SocketEvent>,
+        frames: FrameSink,
+        audio: AudioSink,
+        terminal: TerminalSink,
+        reply_bound: Duration,
+        write_bound: Duration,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let next_reply = Arc::new(AtomicU64::new(1));
-        let socket = Self { tx: tx.clone(), next_reply: Arc::clone(&next_reply), reply_bound };
-        tokio::spawn(run(url, events, rx, frames, audio, terminal));
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Self {
+            tx: tx.clone(),
+            next_reply: Arc::clone(&next_reply),
+            reply_bound,
+            write_bound,
+            poisoned: Arc::clone(&poisoned),
+        };
+        tokio::spawn(run(url, events, rx, frames, audio, terminal, poisoned, write_bound));
         socket
     }
 
@@ -813,15 +849,31 @@ impl Socket {
             let _ = self.tx.send(Outbound::ForgetReply { id });
             return Err(NO_REPLY.to_owned());
         }
-        // **The crossing is the write's own answer.** The writer bounds every
-        // write (`WRITE_BOUND`, the server's figure), so a frame that failed
-        // or never landed there answers `did not go` - the page's press is
-        // refused by name rather than parked for as long as the page lives.
+        // **The crossing is the write's own answer, and it is bounded like
+        // the write.** The writer bounds every frame (the server's
+        // `WRITE_BOUND` figure) and leaves the connection on a failure; a
+        // frame that never landed answers `did not go` rather than parking
+        // the page's press for as long as the page lives. The caller's wait
+        // carries a second over the write's own, so a write that lands inside
+        // its bound always answers here first.
         self.tx
             .send(Outbound::Dispatch { command, reply: None, sent, replied: None })
             .map_err(|_| "the socket is closed".to_owned())?;
-        sent_rx.await.map_err(|_| "the socket is closed".to_owned())??;
-        Ok(None)
+        let crossing_bound = self.write_bound.saturating_add(Duration::from_secs(1));
+        match tokio::time::timeout(crossing_bound, sent_rx).await {
+            Ok(Ok(Ok(()))) => Ok(None),
+            Ok(Ok(Err(why))) => Err(why),
+            Ok(Err(_)) => Err("the socket is closed".to_owned()),
+            Err(_) => {
+                // **A queue behind a stalled writer is not this caller's to
+                // wait out.** The frame is still in the outbound queue, so
+                // the connection is poisoned before the promise is refused:
+                // the loop drops that queue, and a retry is the only copy
+                // that can reach the peer.
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(FRAME_DID_NOT_GO.to_owned())
+            }
+        }
     }
 
     /// One dictation frame: a take's audio, best-effort.
@@ -1164,11 +1216,17 @@ pub type TerminalSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// the run loop is awaited inside the same task that reads frames, runs the
 /// liveness beat, and answers the page's dispatches - so a peer that stops
 /// reading would leave the page painting a dead link, every send on
-/// `sending`, and nothing reconnecting. A bound turns that into the existing
-/// drop path: the write fails, the sites that treat a failed write as a dead
-/// connection leave it, and the retry redials.
+/// `sending`, and nothing reconnecting. A failure poisons the connection and
+/// the loop leaves at its next frame, so the drop path redials; the bound is
+/// the server's own `WRITE_BOUND` figure.
 struct BoundedWriter<S> {
     sink: S,
+    /// Shared with the connection loop and every handle: the first write
+    /// that cannot land closes the link for good, instead of a poisoned
+    /// socket answering "on its way" while nothing moves.
+    poisoned: Arc<AtomicBool>,
+    /// How long one frame may take before the link is called dead.
+    bound: Duration,
 }
 
 /// Why a write did not land, in the words its callers report.
@@ -1178,15 +1236,16 @@ enum WriteFailed {
     Failed(tokio_tungstenite::tungstenite::Error),
     /// The peer stopped reading, so the frame never left this half.
     Stalled,
+    /// An earlier write failed; the connection is on its way out.
+    Closed,
 }
 
 impl std::fmt::Display for WriteFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Failed(why) => write!(f, "{why}"),
-            Self::Stalled => {
-                write!(f, "no write completed in {}s", WRITE_BOUND.as_secs())
-            }
+            Self::Stalled => f.write_str("the write did not complete"),
+            Self::Closed => f.write_str("the connection is closing"),
         }
     }
 }
@@ -1195,28 +1254,75 @@ impl<S> BoundedWriter<S>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    fn new(sink: S) -> Self {
-        Self { sink }
+    fn new(sink: S, poisoned: Arc<AtomicBool>, bound: Duration) -> Self {
+        Self { sink, poisoned, bound }
     }
 
-    /// One frame, fed and flushed within [`WRITE_BOUND`].
+    /// One frame, fed and flushed within the writer's bound.
+    ///
+    /// **A failure closes the link.** tokio-tungstenite buffers a frame in
+    /// `start_send` before the flush can fail, so a socket told "did not go"
+    /// that kept running could still flush it - a retry would then deliver
+    /// the same prompt twice. Marking the connection poisoned is what makes
+    /// the refusal true: the loop drops the rest of its outbound queue and
+    /// the redial carries the retry.
     async fn send(&mut self, frame: Message) -> Result<(), WriteFailed> {
-        match tokio::time::timeout(WRITE_BOUND, self.sink.send(frame)).await {
+        if self.poisoned.load(Ordering::Relaxed) {
+            return Err(WriteFailed::Closed);
+        }
+        match tokio::time::timeout(self.bound, self.sink.send(frame)).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(why)) => Err(WriteFailed::Failed(why)),
+            Ok(Err(why)) => {
+                write_failed_line(&why.to_string());
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(WriteFailed::Failed(why))
+            }
             Err(_) => {
-                // **Info, not debug**: this module is not one of the default
-                // directives' named targets, so a debug line here never
-                // reaches `forge.log` - and a link that stopped taking writes
-                // is the one fact the page cannot show.
-                tauri_plugin_log::log::info!(
-                    "socket_write_stalled: no write completed in {}s",
-                    WRITE_BOUND.as_secs(),
-                );
+                write_stalled_line(self.bound);
+                self.poisoned.store(true, Ordering::Relaxed);
                 Err(WriteFailed::Stalled)
             }
         }
     }
+}
+
+/// **Info, not debug**: this module is not one of the default directives'
+/// named targets, so a debug line here never reaches `forge.log` - and a link
+/// that stopped taking writes is the one fact the page cannot show. The
+/// event-name form is the client log's own (see `mic`).
+fn write_stalled_line(bound: Duration) {
+    tauri_plugin_log::log::info!(
+        "no socket write completed in {}ms (event_name client_socket_write_stalled)",
+        bound.as_millis(),
+    );
+}
+
+/// A write the socket itself refused, said where the shipping log keeps it.
+fn write_failed_line(why: &str) {
+    tauri_plugin_log::log::info!(
+        "a socket write failed (event_name client_socket_write_failed, {why})"
+    );
+}
+
+/// A probe no byte answered: the link this half is about to leave.
+///
+/// **Info, not debug**, for the same reason the write lines are: a link
+/// called dead is forge's own problem, and the shipping filter keeps only
+/// Info for this module - the line a reader needs to see a drop as it
+/// happens rather than from the page's silence.
+fn liveness_dead_line(waited: Duration) {
+    tauri_plugin_log::log::info!(
+        "no byte answered a probe in {}ms (event_name client_socket_liveness_dead)",
+        waited.as_millis(),
+    );
+}
+
+/// What a connection leaves behind when it ends: the subscribes it was
+/// waiting on are nobody's answer, and a seat is the page's own to re-open
+/// on its next click.
+fn dropped(held: &mut Vec<Held>, awaiting: &mut Vec<String>) {
+    awaiting.clear();
+    held.retain(|h| h.what.is_string());
 }
 
 /// The owning task: connect, read, retry - for the life of the handle.
@@ -1227,6 +1333,8 @@ async fn run(
     frames: FrameSink,
     audio: AudioSink,
     terminal: TerminalSink,
+    poisoned: Arc<AtomicBool>,
+    write_bound: Duration,
 ) {
     // Declared once, on the address: every dial and every retry after it
     // carries the capability this half can read back.
@@ -1299,8 +1407,10 @@ async fn run(
         say(&events, SocketEvent::Status(Status::Open));
         wait = RETRY_MS;
         let (writer, mut reader) = ws.split();
+        // A fresh link is not the one the last failure was about.
+        poisoned.store(false, Ordering::Relaxed);
         // Every frame this connection sends is bounded; see `BoundedWriter`.
-        let mut writer = BoundedWriter::new(writer);
+        let mut writer = BoundedWriter::new(writer, Arc::clone(&poisoned), write_bound);
         // **How many subscriptions the server holds for each subject on this
         // connection**, so an unsubscribe for a subject the new socket never
         // heard of is not sent and one the server holds twice is given back
@@ -1316,14 +1426,17 @@ async fn run(
         // the seats the old connection carried out of this list, so a visited
         // seat is never re-asked by a resume; what is left is a seat the page
         // opened during the drop, whose first answer is still owed.
-        for h in &held {
+        'reask: for h in &held {
             for _ in 0..h.count {
                 *live.entry(h.key.clone()).or_default() += 1;
                 // Each frame's own wait, so the first one's send is not
                 // reported again as every later frame's (#2513).
                 let queued = tokio::time::Instant::now();
                 if writer.send(h.subscribe_frame()).await.is_err() {
-                    break;
+                    // **A re-ask that cannot be written leaves the link.**
+                    // The writer has poisoned it; the rest of the list is
+                    // the next dial's to ask, not this dead socket's.
+                    break 'reask;
                 }
                 // **One outstanding key per frame sent.** The server answers
                 // per subscription, and one splice per answer is what keeps
@@ -1339,6 +1452,11 @@ async fn run(
                     },
                 );
             }
+        }
+        if poisoned.load(Ordering::Relaxed) {
+            dropped(&mut held, &mut awaiting);
+            say(&events, SocketEvent::Status(Status::Connecting));
+            continue;
         }
         let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
         // Attaches waiting on their answer, kept apart from a dispatch's:
@@ -1362,6 +1480,13 @@ async fn run(
         // read, so it waits for one.
         let mut greeted = false;
         loop {
+            // **A write that could not land ends the connection.** Checked
+            // before the select, because a busy outbound queue wins every
+            // race below it: without this, a dictation take keeps feeding
+            // frames, the beat never gets a turn, and a dead link draws on.
+            if poisoned.load(Ordering::Relaxed) {
+                break;
+            }
             // The next moment the link owes something: the probe's deadline
             // when one is out, else the quiet that earns a probe.
             let due = probe.map_or(heard_at + LIVENESS_EVERY, |sent| sent + LIVENESS_DEAD);
@@ -1542,25 +1667,35 @@ async fn run(
                         }
                         Outbound::Unsubscribe { what } => {
                             let key = subject_key(&what);
-                            unhold(&mut held, &mut awaiting, &what);
                             // **Only what this connection is holding is
                             // given back, one entry per call**: a drop took
                             // the server's entries with it, so a seat
                             // released after a resume - before its click
                             // re-attached it - has nothing to stop, and a
                             // seat the server holds twice needs both.
+                            //
+                            // **The wire goes before the books.** A send
+                            // that fails leaves this connection, so a
+                            // count given back locally for a frame that
+                            // never went would be this half lying about a
+                            // subscription the server still holds.
+                            if live.get(&key).copied().unwrap_or(0) > 0
+                                && writer
+                                    .send(Message::Text(
+                                        json!({ "kind": "unsubscribe", "what": &what })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .is_err()
+                            {
+                                continue;
+                            }
+                            unhold(&mut held, &mut awaiting, &what);
                             match live.get_mut(&key) {
-                                Some(count) if *count > 1 => {
-                                    *count -= 1;
-                                    let _ = writer
-                                        .send(Message::Text(json!({ "kind": "unsubscribe", "what": what }).to_string().into()))
-                                        .await;
-                                }
+                                Some(count) if *count > 1 => *count -= 1,
                                 Some(_) => {
                                     live.remove(&key);
-                                    let _ = writer
-                                        .send(Message::Text(json!({ "kind": "unsubscribe", "what": what }).to_string().into()))
-                                        .await;
                                 }
                                 None => {}
                             }
@@ -1572,14 +1707,32 @@ async fn run(
                             // subscription and its work-watch hold standing.
                             // The awaiting key stays: the server answers in
                             // order, so its refusal is this ask's, not the
-                            // next store's.
+                            // next store's. **The wire goes first** (see
+                            // Unsubscribe).
                             let key = subject_key(&what);
-                            held.retain(|h| h.key != key);
-                            for _ in 0..live.remove(&key).unwrap_or(0) {
-                                let _ = writer
-                                    .send(Message::Text(json!({ "kind": "unsubscribe", "what": what.clone() }).to_string().into()))
-                                    .await;
+                            let on_wire = live.get(&key).copied().unwrap_or(0);
+                            let mut sent = 0;
+                            for _ in 0..on_wire {
+                                if writer
+                                    .send(Message::Text(
+                                        json!({ "kind": "unsubscribe", "what": &what })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                sent += 1;
                             }
+                            if sent < on_wire {
+                                // The link is leaving with the frames it
+                                // could not write; the books go with it.
+                                continue;
+                            }
+                            live.remove(&key);
+                            held.retain(|h| h.key != key);
                         }
                         Outbound::SettingsEdit { fingerprint, edits, id } => {
                             let _ = writer
@@ -1944,15 +2097,7 @@ async fn run(
                         continue;
                     }
                     if let Some(sent) = probe {
-                        // **Info, not debug**, for the same reason the write
-                        // stall is: a link this half calls dead is forge's own
-                        // problem, and the shipping filter keeps only Info for
-                        // this module - the line a reader needs to see a drop
-                        // as it happens rather than from the page's silence.
-                        tauri_plugin_log::log::info!(
-                            "socket_liveness_dead: no byte answered a probe in {}ms",
-                            sent.elapsed().as_millis(),
-                        );
+                        liveness_dead_line(sent.elapsed());
                         break;
                     }
                     // **A pre-liveness server is not asked.** Its refusal
@@ -1992,20 +2137,18 @@ async fn run(
         for (_, (_, tx)) in attaches.drain() {
             let _ = tx.send(Err(why.to_owned()));
         }
-        awaiting.clear();
         // **A seat is the page's own to re-open.** The seats this connection
         // carried leave the list with it, exactly as `socket.ts` clears them
         // on close: a visited seat is not re-asked by a resume, and only the
         // shown one re-attaches (the page's `relist`). What a subscribe or
         // relist ADDS while the socket is down stays, because its first ask
         // never went.
-        if !closing {
-            held.retain(|h| h.what.is_string());
-        }
         if closing {
+            awaiting.clear();
             say(&events, SocketEvent::Status(Status::Closed));
             return;
         }
+        dropped(&mut held, &mut awaiting);
         say(&events, SocketEvent::Status(Status::Connecting));
     }
 }
@@ -2186,6 +2329,10 @@ pub(crate) mod tests {
     /// load 66. A test's own wait covers this one plus slack, because the
     /// peer's deadline starts later.
     const FRAME_STARTED_WAIT: Duration = Duration::from_secs(5);
+
+    /// The write bound a test injects: short enough to wait out, long enough
+    /// that a frame on this machine finishes inside it.
+    const TEST_WRITE_BOUND: Duration = Duration::from_millis(200);
 
     /// **An unknown binary frame is said at a level the client keeps.** This
     /// module is not a target the default directives name, so the line at
@@ -2724,6 +2871,30 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || std::thread::sleep(Duration::from_millis(millis)))
             .await
             .expect("the wait runs");
+    }
+
+    /// [`connected`] with a short write bound injected, for the tests that
+    /// wait a stalled write out.
+    async fn connected_with_bound(
+        stub: &Stub,
+        write_bound: Duration,
+    ) -> (Socket, mpsc::UnboundedReceiver<SocketEvent>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let socket = Socket::open_with_bounds(
+            stub.url.clone(),
+            tx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            REPLY_BOUND,
+            write_bound,
+        );
+        loop {
+            if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {
+                break;
+            }
+        }
+        (socket, rx)
     }
 
     /// [`connected`] for a paused clock: see [`next_event_paused`].
@@ -3282,18 +3453,18 @@ pub(crate) mod tests {
         assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
     }
 
-    /// **A peer that stops reading cannot hold a write, or the link, for
-    /// ever.** The stalled stub reads nothing and never resets, so the write
-    /// stays open: before `WRITE_BOUND` this dispatch waited indefinitely,
-    /// and with it every read, probe and dispatch answer of the connection.
-    /// The bound answers it with the same refusal a failed write gives, which
-    /// is what lets the page's row say the send did not go instead of
-    /// `sending` for as long as the page lives (Ved's live report,
-    /// 2026-12-02).
-    #[tokio::test(start_paused = true)]
-    async fn a_write_the_peer_never_reads_is_refused_at_the_bound() {
-        let stub = stalled_stub().await;
-        let (socket, _rx) = connected_paused(&stub).await;
+    /// **A peer that stops reading cannot hold a write, the link, or the
+    /// next take's frames for ever.** The stalled stub reads nothing and
+    /// never resets, so the write stays open: unbounded, this dispatch waited
+    /// indefinitely, and with it every read, probe and dispatch answer of the
+    /// connection. The bound answers the caller with the refusal a failed
+    /// write gives, **and the poisoned writer leaves the connection**, so the
+    /// retry redials instead of a dead link drawing on behind a busy outbound
+    /// queue (Ved's live report, 2026-12-02).
+    #[tokio::test]
+    async fn a_write_the_peer_never_reads_leaves_the_link_at_the_bound() {
+        let mut stub = stalled_stub().await;
+        let (socket, mut rx) = connected_with_bound(&stub, TEST_WRITE_BOUND).await;
 
         let calling = tokio::spawn({
             let socket = socket.clone();
@@ -3306,20 +3477,66 @@ pub(crate) mod tests {
                     .await
             }
         });
-        // Real time for the task to take the frame and begin the write to a
-        // peer that will never read it.
-        settle(200).await;
-        assert!(!calling.is_finished(), "the frame fit the buffers: raise UNWRITABLE_FRAME_BYTES");
+        // The write is open at the peer before the bound can land, so the
+        // refusal below is the BOUND's and not a frame the buffers swallowed.
+        let began =
+            tokio::time::timeout(FRAME_STARTED_WAIT + Duration::from_secs(1), stub.primed.recv())
+                .await
+                .expect("the peer answers within its own bound plus slack")
+                .expect("the stub still feeding");
+        assert_eq!(
+            began,
+            WriteBegan::Yes,
+            "the peer's socket never queued the frame's first bytes"
+        );
 
-        tokio::time::advance(WRITE_BOUND).await;
-        settle(200).await;
-
-        assert!(calling.is_finished(), "the write bound did not answer the dispatch");
-        let why = calling
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
             .await
+            .expect("the refusal lands at the bound")
             .expect("the call task")
             .expect_err("a write the peer never read is refused");
         assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
+
+        // **And the link leaves.** The writer poisoned the connection, so the
+        // loop breaks before its next frame and the retry redials; a page's
+        // send behind this one is refused by name rather than queued for
+        // ever.
+        loop {
+            match next_event(&mut rx).await {
+                SocketEvent::Status(Status::Connecting) => break,
+                SocketEvent::Status(Status::Open) => panic!("the poisoned link stayed open"),
+                _ => {}
+            }
+        }
+        loop {
+            if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {
+                break;
+            }
+        }
+    }
+
+    /// **Both link-failure lines are said at a level the client keeps.**
+    ///
+    /// The shipped filter keeps Info for this module, so a record the capture
+    /// drops is a record `forge.log` never holds - which is how the 2026-12-02
+    /// stall went unseen. A drop to debug reds this test.
+    #[test]
+    fn a_dead_link_and_a_stalled_write_are_said_at_info() {
+        let _held = crate::log_capture::capture();
+        liveness_dead_line(Duration::from_millis(10_000));
+        write_stalled_line(Duration::from_millis(10));
+        write_failed_line("the connection was reset");
+        let lines = crate::log_capture::lines();
+        for expected in [
+            "client_socket_liveness_dead",
+            "client_socket_write_stalled",
+            "client_socket_write_failed",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(expected)),
+                "the {expected} line is not kept by the shipping filter: {lines:?}",
+            );
+        }
     }
 
     /// A reconnect re-asks every held subscription once, with the flags it
