@@ -63,6 +63,17 @@ const LIVENESS_DEAD: Duration = Duration::from_secs(10);
 /// returns.
 const DIAL_BOUND: Duration = Duration::from_secs(10);
 
+/// The bound one write is given.
+///
+/// **The same bound the server keeps for its own writes**
+/// (`WRITE_BOUND` in `crates/forge-server/src/transport.rs`): the server may
+/// spend that long on a single frame, so this half must not call a peer dead
+/// sooner. A write is awaited inside the one task that also reads frames,
+/// runs the liveness beat and answers the page's dispatches, so a peer that
+/// stops reading holds the whole link open with it - the page keeps painting
+/// and every send says `sending`, with nothing to reconnect.
+const WRITE_BOUND: Duration = Duration::from_secs(60);
+
 /// The protocol that added `ping` and `pong`.
 ///
 /// **An older server answers a probe with `client_message`**, and this half
@@ -802,10 +813,10 @@ impl Socket {
             let _ = self.tx.send(Outbound::ForgetReply { id });
             return Err(NO_REPLY.to_owned());
         }
-        // **Unbounded on purpose.** A bound can say no answer came; it cannot
-        // say the frame did not cross, and the crossing is this path's whole
-        // answer - so a wedged writer parks the page's promise rather than
-        // reporting a failure it cannot name.
+        // **The crossing is the write's own answer.** The writer bounds every
+        // write (`WRITE_BOUND`, the server's figure), so a frame that failed
+        // or never landed there answers `did not go` - the page's press is
+        // refused by name rather than parked for as long as the page lives.
         self.tx
             .send(Outbound::Dispatch { command, reply: None, sent, replied: None })
             .map_err(|_| "the socket is closed".to_owned())?;
@@ -1147,6 +1158,67 @@ pub type AudioSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// socket's kind tag.
 pub type TerminalSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
+/// The connection's write half, with every frame bounded.
+///
+/// **One write held open is the whole link, held with it.** Every write in
+/// the run loop is awaited inside the same task that reads frames, runs the
+/// liveness beat, and answers the page's dispatches - so a peer that stops
+/// reading would leave the page painting a dead link, every send on
+/// `sending`, and nothing reconnecting. A bound turns that into the existing
+/// drop path: the write fails, the sites that treat a failed write as a dead
+/// connection leave it, and the retry redials.
+struct BoundedWriter<S> {
+    sink: S,
+}
+
+/// Why a write did not land, in the words its callers report.
+#[derive(Debug)]
+enum WriteFailed {
+    /// The socket itself refused the frame.
+    Failed(tokio_tungstenite::tungstenite::Error),
+    /// The peer stopped reading, so the frame never left this half.
+    Stalled,
+}
+
+impl std::fmt::Display for WriteFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(why) => write!(f, "{why}"),
+            Self::Stalled => {
+                write!(f, "no write completed in {}s", WRITE_BOUND.as_secs())
+            }
+        }
+    }
+}
+
+impl<S> BoundedWriter<S>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    fn new(sink: S) -> Self {
+        Self { sink }
+    }
+
+    /// One frame, fed and flushed within [`WRITE_BOUND`].
+    async fn send(&mut self, frame: Message) -> Result<(), WriteFailed> {
+        match tokio::time::timeout(WRITE_BOUND, self.sink.send(frame)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => Err(WriteFailed::Failed(why)),
+            Err(_) => {
+                // **Info, not debug**: this module is not one of the default
+                // directives' named targets, so a debug line here never
+                // reaches `forge.log` - and a link that stopped taking writes
+                // is the one fact the page cannot show.
+                tauri_plugin_log::log::info!(
+                    "socket_write_stalled: no write completed in {}s",
+                    WRITE_BOUND.as_secs(),
+                );
+                Err(WriteFailed::Stalled)
+            }
+        }
+    }
+}
+
 /// The owning task: connect, read, retry - for the life of the handle.
 async fn run(
     url: String,
@@ -1226,7 +1298,9 @@ async fn run(
         };
         say(&events, SocketEvent::Status(Status::Open));
         wait = RETRY_MS;
-        let (mut writer, mut reader) = ws.split();
+        let (writer, mut reader) = ws.split();
+        // Every frame this connection sends is bounded; see `BoundedWriter`.
+        let mut writer = BoundedWriter::new(writer);
         // **How many subscriptions the server holds for each subject on this
         // connection**, so an unsubscribe for a subject the new socket never
         // heard of is not sent and one the server holds twice is given back
@@ -1870,7 +1944,12 @@ async fn run(
                         continue;
                     }
                     if let Some(sent) = probe {
-                        tauri_plugin_log::log::debug!(
+                        // **Info, not debug**, for the same reason the write
+                        // stall is: a link this half calls dead is forge's own
+                        // problem, and the shipping filter keeps only Info for
+                        // this module - the line a reader needs to see a drop
+                        // as it happens rather than from the page's silence.
+                        tauri_plugin_log::log::info!(
                             "socket_liveness_dead: no byte answered a probe in {}ms",
                             sent.elapsed().as_millis(),
                         );
@@ -1887,11 +1966,10 @@ async fn run(
                     // answered**: a probe queued behind a busy write owes
                     // nothing until it reaches the peer.
                     //
-                    // **The send itself is unbounded**, like every write on
-                    // this half: a peer that stopped reading can hold it
-                    // open, and the beat is then as stuck as the link.
-                    // Binding it is the server's `write_within` shape and its
-                    // own change.
+                    // **The send is bounded like every write on this half**
+                    // (`BoundedWriter`, the server's `WRITE_BOUND` figure): a
+                    // peer that stopped reading fails the write rather than
+                    // holding the beat open with it.
                     if writer.send(ping_frame()).await.is_err() {
                         break;
                     }
@@ -3201,6 +3279,46 @@ pub(crate) mod tests {
             .expect("the refusal lands fast")
             .expect("the call task")
             .expect_err("a command the writer could not send is refused");
+        assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
+    }
+
+    /// **A peer that stops reading cannot hold a write, or the link, for
+    /// ever.** The stalled stub reads nothing and never resets, so the write
+    /// stays open: before `WRITE_BOUND` this dispatch waited indefinitely,
+    /// and with it every read, probe and dispatch answer of the connection.
+    /// The bound answers it with the same refusal a failed write gives, which
+    /// is what lets the page's row say the send did not go instead of
+    /// `sending` for as long as the page lives (Ved's live report,
+    /// 2026-12-02).
+    #[tokio::test(start_paused = true)]
+    async fn a_write_the_peer_never_reads_is_refused_at_the_bound() {
+        let stub = stalled_stub().await;
+        let (socket, _rx) = connected_paused(&stub).await;
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move {
+                socket
+                    .dispatch(
+                        json!({ "cancel": { "blob": "x".repeat(UNWRITABLE_FRAME_BYTES) } }),
+                        false,
+                    )
+                    .await
+            }
+        });
+        // Real time for the task to take the frame and begin the write to a
+        // peer that will never read it.
+        settle(200).await;
+        assert!(!calling.is_finished(), "the frame fit the buffers: raise UNWRITABLE_FRAME_BYTES");
+
+        tokio::time::advance(WRITE_BOUND).await;
+        settle(200).await;
+
+        assert!(calling.is_finished(), "the write bound did not answer the dispatch");
+        let why = calling
+            .await
+            .expect("the call task")
+            .expect_err("a write the peer never read is refused");
         assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
     }
 
