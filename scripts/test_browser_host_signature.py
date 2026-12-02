@@ -7,6 +7,13 @@ Run: python3 scripts/test_browser_host_signature.py
 The script shells out to codesign for the bundle's team; the tests stand a
 fake codesign in ``CODESIGN`` and feed it the output a real signed or ad-hoc
 bundle produces, so neither a macOS host nor a Developer ID is needed.
+
+**The fixtures mirror `codesign -dv --verbose=4` output measured on macOS
+2026-12-02** - an ad-hoc bundle prints `Signature=adhoc` and
+`TeamIdentifier=not set`, a Developer ID bundle prints the Authority chain
+and `TeamIdentifier=<TEAM>`. This test runs on Linux too, so a change to that
+output format would not be seen here; the stage's read-back against the real
+bundle is the production guard, and this pins the shapes it relies on.
 """
 
 import os
@@ -84,6 +91,9 @@ class BrowserHostSignatureTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0, "an ad-hoc bundle passed")
         self.assertIn("[ERROR]", result.stderr)
+        # The distinct phrase, not the word TeamIdentifier the missing-line
+        # case also prints: the two branches must not collapse.
+        self.assertIn("not set", result.stderr)
         self.assertIn("ad-hoc", result.stderr)
 
     def test_a_signature_with_no_team_line_is_refused(self) -> None:
@@ -94,7 +104,7 @@ class BrowserHostSignatureTests(unittest.TestCase):
         result = self.run_check()
 
         self.assertNotEqual(result.returncode, 0, "a signature with no team line passed")
-        self.assertIn("TeamIdentifier", result.stderr)
+        self.assertIn("no TeamIdentifier line", result.stderr)
 
     def test_a_codesign_failure_is_refused(self) -> None:
         self.write_codesign("code object is not signed at all\n", exit_code=1)
