@@ -1307,7 +1307,7 @@ function skillNameOf(message: unknown): string | null {
     const skill = skillBody(held.text);
     if (skill !== null) return skill.name;
     // The carrier a tool-invoked skill uses: the skill's own markdown, named
-    // by its title heading (`# PR Review Loop`), with no plumbing line.
+    // by its title heading (`# Review Loop`), with no plumbing line.
     const titled = headingNameOf(held.text);
     if (titled !== null) return titled;
   }

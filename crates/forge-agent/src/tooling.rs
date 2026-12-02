@@ -1041,10 +1041,10 @@ mod tests {
         let with_args = create_tool_call(
             "tu_s1",
             "Skill",
-            &json!({"skill": "pr-review-loop", "args": "661"}),
+            &json!({"skill": "review-loop", "args": "661"}),
             None,
         );
-        assert_eq!(with_args.title, "Skill pr-review-loop 661");
+        assert_eq!(with_args.title, "Skill review-loop 661");
 
         let name_only = create_tool_call("tu_s2", "Skill", &json!({"skill": "code-review"}), None);
         assert_eq!(name_only.title, "Skill code-review");
