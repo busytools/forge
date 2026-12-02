@@ -3380,6 +3380,45 @@ describe('one turn folded into the units a view draws', () => {
     ).toEqual(['user']);
   });
 
+  it('draws no ending line for a failed ending its call row already says', () => {
+    // The read carriers keep the live arm's claim (#3088): a failed foreground
+    // call's summary is still the call's own description, so a reload holding
+    // the call row must not draw the title again. Both carriers of the
+    // envelope answer the same way.
+    const launch = said([
+      use('toolu_fail1', 'Bash', {
+        command: 'gh pr merge 3169',
+        description: 'Merge 3169 and verify content on main',
+      }),
+    ]);
+    const summary = 'Merge 3169 and verify content on main';
+    const carried = heard([
+      {
+        type: 'queued_command',
+        commandMode: 'task-notification',
+        prompt:
+          '<task-notification>\n<tool-use-id>toolu_fail1</tool-use-id>\n' +
+          `<status>failed</status>\n<summary>${summary}</summary>\n</task-notification>`,
+        source_uuid: 'source-1',
+      },
+    ]);
+    expect(
+      noticesOf(fold([launch, ending('toolu_fail1', summary, 'failed')])),
+      'the text carrier draws no line the call row already carries',
+    ).toEqual([]);
+    expect(
+      noticesOf(fold([launch, carried])),
+      'and the queued carrier answers the same way',
+    ).toEqual([]);
+
+    // The control: the failure's reason is words the row does not say.
+    const reason = `Background command "${summary}" failed with exit code 1`;
+    expect(
+      noticesOf(fold([launch, ending('toolu_fail1', reason, 'failed')])),
+      'the reason still draws',
+    ).toEqual([reason]);
+  });
+
   it('keeps the status a notice with no word for it does not state', () => {
     // The other arm of the same rule, and the only shape that reaches it: a
     // notice carrying a call id and no `<status>`. Every status-less notice on
