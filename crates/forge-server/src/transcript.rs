@@ -1537,9 +1537,9 @@ mod tests {
         // named only by its title heading.
         let titled = settled(&[
             prompt(),
-            call("pr-review-loop"),
+            call("review-loop"),
             user(vec![ContentBlock::Text {
-                text: "# PR Review Loop\n\nReview a change with parallel reviewers.".to_owned(),
+                text: "# Review Loop\n\nReview a change with parallel reviewers.".to_owned(),
                 extras: serde_json::Map::new(),
             }]),
         ]);
@@ -1789,8 +1789,8 @@ mod tests {
         let continued = "This session is being continued from a previous conversation";
         let messages = vec![
             text("hello"),
-            call("Skill", serde_json::json!({ "skill": "pr-review-loop" }), "toolu_1"),
-            text("Base directory for this skill: /x/pr-review-loop\n\n# T\n\nDo it."),
+            call("Skill", serde_json::json!({ "skill": "review-loop" }), "toolu_1"),
+            text("Base directory for this skill: /x/review-loop\n\n# T\n\nDo it."),
             text(continued),
             text("<task-notification><tool-use-id>tu1</tool-use-id></task-notification>"),
             text("[Cron]\n\ndo the thing"),
@@ -1806,9 +1806,9 @@ mod tests {
             // one a stale flag would swallow - a body the claim no longer
             // holds, an image note behind no call, a continuation behind no
             // boundary - so dropping any one of the three resets loses a head.
-            call("Skill", serde_json::json!({ "skill": "pr-review-loop" }), "toolu_3"),
+            call("Skill", serde_json::json!({ "skill": "review-loop" }), "toolu_3"),
             text("third prompt"),
-            text("Base directory for this skill: /x/pr-review-loop\n\n# T\n\nDo it."),
+            text("Base directory for this skill: /x/review-loop\n\n# T\n\nDo it."),
             call("Bash", serde_json::json!({ "command": "ls" }), "toolu_4"),
             text("fourth prompt"),
             text("[Image: original 2782x1034, displayed at 2000x743.]"),
@@ -1818,8 +1818,8 @@ mod tests {
             // The carriers and non-heads the two walks must agree about: a
             // titled skill body behind its own call, a body no call holds, a
             // result row, and a sub-agent's frame.
-            call("Skill", serde_json::json!({ "skill": "pr-review-loop" }), "toolu_5"),
-            text("# PR Review Loop\n\nReview a change with parallel reviewers."),
+            call("Skill", serde_json::json!({ "skill": "review-loop" }), "toolu_5"),
+            text("# Review Loop\n\nReview a change with parallel reviewers."),
             text("Base directory for this skill: /x/other\n\n# T\n\nDo it."),
             tool_result("tu1", false),
             dispatched(text("a sub-agent's row")),

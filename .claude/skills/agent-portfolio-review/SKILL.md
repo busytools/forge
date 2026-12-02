@@ -1,6 +1,6 @@
 ---
 name: agent-portfolio-review
-description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 24.
+description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 26.
 ---
 
 # Agent portfolio review
@@ -40,7 +40,7 @@ Nothing comes from memory. Read:
 
 Small, evidence-backed changes go through the normal branch, review and merge flow without asking: a checklist refinement, a prompt fix, a new finding class inside an approved family, retiring an idle agent that has a named cover.
 
-Wait for Ved on structural changes: adding or removing a whole family, changing the 24-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
+Wait for Ved on structural changes: adding or removing a whole family, changing the 26-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
 
 ## Output
 

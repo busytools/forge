@@ -1040,19 +1040,19 @@ describe('one turn folded into the units a view draws', () => {
 
   it("hangs a tool-invoked skill's titled body on its call as well", () => {
     // The other carrier: when the Skill tool loads one, the body IS the
-    // skill's markdown, opening on `# PR Review Loop` with no plumbing line -
+    // skill's markdown, opening on `# Review Loop` with no plumbing line -
     // named by that heading, which is a different spelling of the call's
-    // `pr-review-loop` and has to match it all the same.
-    const load = said([use('toolu_pr', 'Skill', { skill: 'pr-review-loop' })]);
+    // `review-loop` and has to match it all the same.
+    const load = said([use('toolu_pr', 'Skill', { skill: 'review-loop' })]);
     const body = heard([
-      text('# PR Review Loop\n\nReview a change with parallel specialist reviewers.'),
+      text('# Review Loop\n\nReview a change with parallel specialist reviewers.'),
     ]);
 
     const units = fold([load, body]);
     expect(kinds(units), 'nothing draws as the reader').toEqual(['leaves']);
     const [group] = units;
     const held = group?.kind === 'leaves' ? callsOf(group)[0]?.leaf : undefined;
-    expect(held?.skill, "the call's row opens onto the skill").toContain('# PR Review Loop');
+    expect(held?.skill, "the call's row opens onto the skill").toContain('# Review Loop');
   });
 
   it('draws an unclaimed skill body as its own row rather than as the reader own turn', () => {

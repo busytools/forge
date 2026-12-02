@@ -864,6 +864,9 @@ const SKILL: &str = include_str!("handoff/SKILL.md");
 const WIZARD_SKILL: &str = include_str!("wizard/SKILL.md");
 const WIZARD_TEMPLATE: &str = include_str!("wizard/template.sh");
 
+/// The review loop's procedure.
+const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
+
 /// One skill forge ships: its name, every file that lands in
 /// `<config_dir>/skills/<name>/`, and the files a previous version
 /// installed that the current asset no longer carries.
@@ -880,6 +883,7 @@ pub struct ShippedSkill {
 const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", SKILL)];
 const WIZARD_FILES: &[(&str, &str)] =
     &[("SKILL.md", WIZARD_SKILL), ("template.sh", WIZARD_TEMPLATE)];
+const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
 
 /// Every skill forge installs at boot.
 ///
@@ -889,6 +893,7 @@ const WIZARD_FILES: &[(&str, &str)] =
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "handoff", files: HANDOFF_FILES, retired: &[] },
     ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &[] },
+    ShippedSkill { name: "review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -3176,13 +3181,17 @@ fix the parser, then the client row.";
         shipped_skills().iter().find(|skill| skill.name == name).expect("a shipped skill")
     }
 
-    /// **Every shipped skill lands whole.** A fresh config dir gets both
-    /// skills with every file the asset carries, byte for byte.
+    /// **Every shipped skill lands whole.** A fresh config dir gets every
+    /// skill with every file the asset carries, byte for byte.
     #[test]
     fn every_shipped_skill_installs_all_its_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
-        assert_eq!(names, ["handoff", "wizard"], "the shipped set is both skills");
+        assert_eq!(
+            names,
+            ["handoff", "wizard", "review-loop"],
+            "the shipped set is handoff, wizard and the review loop"
+        );
 
         for skill in shipped_skills() {
             assert_eq!(
@@ -3532,9 +3541,12 @@ fix the parser, then the client row.";
     /// a path in one machine's home resolves to nothing there.
     #[test]
     fn the_shipped_skills_assume_no_local_environment() {
-        for (skill, text) in
-            [("handoff", SKILL), ("wizard", WIZARD_SKILL), ("wizard template", WIZARD_TEMPLATE)]
-        {
+        for (skill, text) in [
+            ("handoff", SKILL),
+            ("wizard", WIZARD_SKILL),
+            ("wizard template", WIZARD_TEMPLATE),
+            ("review-loop", REVIEW_LOOP_SKILL),
+        ] {
             for (token, why) in [
                 ("~/.claude", "a path in one machine's home"),
                 ("superpowers", "a plugin, absent on a fresh install"),
@@ -3546,6 +3558,207 @@ fix the parser, then the client row.";
             ] {
                 assert!(!text.contains(token), "{skill} names '{token}' ({why})");
             }
+        }
+    }
+
+    /// The `forge-*` compounds the eval runner's guidance check allows
+    /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
+    /// project rather than an agent type. The two shipped-surface guards must
+    /// agree, or a surface passes one and fails the other.
+    const GUIDANCE_COMPOUNDS: [&str; 4] =
+        ["forge-driven", "forge-reserved", "forge-sdk", "forge-specific"];
+
+    /// The commands forge ships, so a slash reference to one is not foreign.
+    const SHIPPED_COMMANDS: [&str; 3] = ["handoff", "wizard", "review-loop"];
+
+    /// The first path segments a shipped skill may name. Without these a
+    /// `/tmp` in prose reads as a slash command.
+    const PATH_ROOTS: [&str; 17] = [
+        "tmp", "var", "etc", "usr", "opt", "home", "private", "dev", "proc", "sys", "run", "mnt",
+        "srv", "bin", "sbin", "root", "nix",
+    ];
+
+    /// Ordinary words the study found in user-scope skill directories. They
+    /// are banned only where they read as a skill reference, so a skill may
+    /// still say "read the CI logs".
+    const ORDINARY_SKILL_WORDS: [&str; 3] = ["logs", "observability", "deep-dive"];
+
+    /// What a shipped surface may not name: an agent type the catalogue does
+    /// not ship, a user-scope plugin or skill (by name, by a `plugin:skill`
+    /// token or by a foreign `/command` token), or a personal detail from one
+    /// machine. The token shapes are checked generically so a name this list
+    /// has never heard of still fails.
+    fn shipped_surface_violations(text: &str) -> Vec<String> {
+        let mut violations = Vec::new();
+        let shipped: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        // A token keeps the characters a name, a plugin id or a path is
+        // spelled with, so `pensive:code-reviewer` arrives whole.
+        let tokens: Vec<&str> = text
+            .split(|c: char| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
+            })
+            .filter(|token| !token.is_empty())
+            .collect();
+        for token in &tokens {
+            if token.starts_with("forge-")
+                && token.len() > "forge-".len()
+                && !shipped.contains(token)
+                && !GUIDANCE_COMPOUNDS.contains(token)
+            {
+                violations.push(format!("names '{token}', which is not a shipped agent"));
+            }
+        }
+        // **A trailing colon ends a label or a namespace; the name before it
+        // is still the name.** Without the trim, `superpowers:` would pass a
+        // token-based check that the old contains-based one caught.
+        for (name, why) in [
+            ("pr-review-loop", "the retired user-scope command"),
+            ("superpowers", "a user-scope plugin"),
+            ("pensive", "a user-scope plugin"),
+            ("pr-review-toolkit", "a user-scope plugin"),
+            ("ui-ux-pro-max", "a user-scope plugin"),
+            ("claude-night-market", "a user-scope plugin"),
+            ("commit-commands", "a user-scope plugin"),
+            ("dev-stack", "a project skill"),
+            ("audit-claude", "a user-scope command"),
+            ("unslop", "a user-scope skill"),
+        ] {
+            if tokens.iter().any(|token| token.trim_end_matches(':') == name) {
+                violations.push(format!("names '{name}' ({why})"));
+            }
+        }
+        for word in ORDINARY_SKILL_WORDS {
+            for shape in [format!("skills/{word}"), format!("`{word}` skill")] {
+                if text.contains(&shape) {
+                    violations.push(format!("names the user-scope skill '{word}' ({shape})"));
+                }
+            }
+        }
+        let name_part = |part: &str| {
+            !part.is_empty()
+                && part.chars().any(|c| c.is_ascii_lowercase())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+        };
+        for token in &tokens {
+            if let Some((plugin, skill)) = token.split_once(':')
+                && name_part(plugin)
+                && name_part(skill)
+            {
+                violations.push(format!("names the plugin-shaped token '{token}'"));
+            }
+            if let Some(command) = token.strip_prefix('/')
+                && name_part(command)
+                && !SHIPPED_COMMANDS.contains(&command)
+                && !PATH_ROOTS.contains(&command)
+            {
+                violations.push(format!("names the command-shaped token '{token}'"));
+            }
+        }
+        for (pattern, why) in [
+            ("~/.claude", "a path in one machine's home"),
+            ("/Users/", "a path in one machine's home"),
+            ("Ved", "one person's name"),
+        ] {
+            if text.contains(pattern) {
+                violations.push(format!("names '{pattern}' ({why})"));
+            }
+        }
+        violations
+    }
+
+    /// **The review-loop skill ships to every install, so CI must catch a
+    /// roster or environment mistake there without a live dispatch.** Every
+    /// `forge-*` token is a shipped agent type, and no user-scope plugin,
+    /// command or personal detail appears. The synthetic control trips each
+    /// rule once before the clean answer is believed.
+    #[test]
+    fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
+        assert!(
+            REVIEW_LOOP_SKILL.starts_with("---\nname: review-loop\n"),
+            "the compiled-in asset is the review-loop skill, not an empty string",
+        );
+        let violations = shipped_surface_violations(REVIEW_LOOP_SKILL);
+        assert!(
+            violations.is_empty(),
+            "the review-loop skill breaks the shipped-surface rules: {violations:?}",
+        );
+
+        // The plugin and command names are deliberately absent from the
+        // named list: only the shape checks can catch them.
+        let bad = "Review with pr-review-loop and Ved at /Users/x; \
+                   other-market:some-reviewer and /some-command; forge-not-an-agent.";
+        let mut caught = shipped_surface_violations(bad);
+        caught.sort();
+        let mut expected = [
+            "names 'forge-not-an-agent', which is not a shipped agent",
+            "names 'pr-review-loop' (the retired user-scope command)",
+            "names the plugin-shaped token 'other-market:some-reviewer'",
+            "names the command-shaped token '/some-command'",
+            "names '/Users/' (a path in one machine's home)",
+            "names 'Ved' (one person's name)",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<String>>();
+        expected.sort();
+        assert_eq!(
+            caught, expected,
+            "the control trips each rule exactly once (agent, name, plugin shape, \
+             command shape, home path, personal name)",
+        );
+    }
+
+    /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
+    /// skill forge installs must pass it, so a path (`/tmp`), a shipped
+    /// command (`/handoff`) or the ordinary word `logs` in prose cannot be
+    /// what the check calls a violation.
+    #[test]
+    fn every_shipped_skill_passes_the_shipped_surface_rules() {
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                let violations = shipped_surface_violations(contents);
+                assert!(
+                    violations.is_empty(),
+                    "{}/{} breaks the shipped-surface rules: {violations:?}",
+                    skill.name,
+                    file,
+                );
+            }
+        }
+    }
+
+    /// A trailing colon ends a label or a namespace; the name before it is
+    /// still the name.
+    #[test]
+    fn a_user_scope_name_with_a_trailing_colon_is_caught() {
+        let caught = shipped_surface_violations("Load superpowers: then continue.");
+        assert!(
+            caught.iter().any(|violation| violation.contains("'superpowers'")),
+            "a trailing colon does not launder the name: {caught:?}",
+        );
+    }
+
+    /// **The narrowed matcher can be shown to fire, and the compound
+    /// allowance to hold.** A rule whose positive case no test can reach is a
+    /// rule a later edit deletes with every test still green.
+    #[test]
+    fn an_ordinary_word_skill_reference_is_caught_and_a_compound_is_not() {
+        for text in ["see skills/logs", "the `observability` skill"] {
+            let caught = shipped_surface_violations(text);
+            assert!(
+                !caught.is_empty(),
+                "a skill reference made of an ordinary word is still a reference: {text:?}",
+            );
+        }
+        for compound in ["forge-sdk", "forge-driven", "forge-reserved", "forge-specific"] {
+            let caught = shipped_surface_violations(compound);
+            assert!(
+                caught.is_empty(),
+                "an allowlisted forge compound is not a plugin: {compound:?} -> {caught:?}",
+            );
         }
     }
 

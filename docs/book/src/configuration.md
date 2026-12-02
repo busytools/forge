@@ -16,10 +16,11 @@ below says what waits for a restart.
 
 Two directories in the config directory belong to forge: the skills and
 the agent definitions it ships. The handoff skill lands at
-`<config_dir>/skills/handoff/SKILL.md`, and the wizard at
+`<config_dir>/skills/handoff/SKILL.md`, the wizard at
 `<config_dir>/skills/wizard/SKILL.md`, with the bash library its stages
-ride beside it at `template.sh`. The 24 agent definitions land as
-`<config_dir>/agents/forge-*.md`. Forge installs all of it at boot,
+ride beside it at `template.sh`, and the review loop at
+`<config_dir>/skills/review-loop/SKILL.md`. The 26 agent definitions land
+as `<config_dir>/agents/forge-*.md`. Forge installs all of it at boot,
 compares every file byte for byte, and rewrites only what differs, so an
 unchanged copy is left untouched. Only a temporary file the installer
 itself left behind, or a name the skill or agent retires, is ever

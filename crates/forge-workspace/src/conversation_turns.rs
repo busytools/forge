@@ -427,7 +427,7 @@ pub fn skill_body_name(text: &str) -> Option<&str> {
             .find(|part| part.chars().next().is_some_and(|c| !c.is_ascii_digit()));
     }
     // The carrier a tool-invoked skill uses: the skill's own markdown, opening
-    // on its title heading (`# PR Review Loop` for `pr-review-loop`) with no
+    // on its title heading (`# Review Loop` for `review-loop`) with no
     // plumbing line. The heading is the whole of what names it, so that is the
     // name - normalized by `names_skill`, the same match the client makes.
     let trimmed = lead.trim();
@@ -462,7 +462,7 @@ pub fn claims_skill_call(turn_skills: &mut Vec<String>, text: &str) -> bool {
 ///
 /// The spellings differ two ways: a plugin skill is `ui-ux-pro-max:ui-ux-pro-max`
 /// where the path ends `ui-ux-pro-max`, and a tool-invoked body's heading is
-/// `PR Review Loop` where the call says `pr-review-loop`. The client fold
+/// `Review Loop` where the call says `review-loop`. The client fold
 /// matches the same way (`namesSkill` in its `units.ts`); the two must agree,
 /// or the same frame lands in one view and not the other.
 pub fn names_skill(want: &str, name: &str) -> bool {
@@ -475,7 +475,7 @@ pub fn names_skill(want: &str, name: &str) -> bool {
     held == wanted || held.contains(&wanted) || wanted.contains(&held)
 }
 
-/// A skill name as its words, so `pr-review-loop` and `PR Review Loop` agree.
+/// A skill name as its words, so `review-loop` and `Review Loop` agree.
 pub fn normalized_skill(name: &str) -> String {
     name.to_lowercase()
         .chars()
