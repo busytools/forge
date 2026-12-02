@@ -133,6 +133,14 @@ tempfile = "3"
 [patch.crates-io]
 ort-sys = { path = "vendor/ort-sys" }
 
+# signal-hook 0.4.6's register_raw probes the self-pipe with a zero-length
+# send(MSG_DONTWAIT), which an AF_UNIX stream accepts, so it wakes with Send
+# and never sets O_NONBLOCK; macOS then lets a one-byte send to a full stream
+# block, parking the SIGCHLD handler inside the signal and freezing the
+# process thread by thread (2026-12-02). The copy sets O_NONBLOCK before the
+# probe. Its exit, once upstream ships the same fix, is #3176.
+signal-hook = { path = "vendor/signal-hook" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 dead_code = "deny"
