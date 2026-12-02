@@ -126,6 +126,18 @@ impl LoggingRuntime {
 /// `forge_workspace::handoff` carries one `debug` line per handoff naming
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
+///
+/// `forge_tools::vault` carries the held vault call's lifecycle records -
+/// parked, resolved, an answer for a call that is no longer waiting, and
+/// abandoned - each with the seat and the id. They are `debug` because they
+/// are forge's own bookkeeping rather than anyone's problem, and without the
+/// directive they land nowhere. In the 2026-12-01 incident the commands were
+/// in the log - `command_dispatched`, which the `forge_server` directive
+/// keeps, recorded all three answers - but the ask registry's own life left
+/// no record, so the stall could not be read from the ask's side. The common
+/// refusal - an answer for a call that never waited at all - is the
+/// workspace's pre-dispatch guard, which is unlogged and predates these
+/// records.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
@@ -148,6 +160,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::gotify=debug,\
     forge_agent::mcp=debug,\
     forge_workspace::subagent_cards=debug,\
+    forge_tools::vault=debug,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
     llama_cpp_2=error,\
@@ -670,6 +683,28 @@ mod tests {
         assert!(
             caught.contains("output_tail_line_unreadable"),
             "the demoted record must land under the default directives: {caught}",
+        );
+    }
+
+    /// **The vault ask lifecycle is `debug`, so the default directives are
+    /// the only thing that keeps it readable.** Driven through a real
+    /// registry's own park and resolve under this crate's target, not a
+    /// target written here: the 2026-12-01 incident is the case the records
+    /// exist for, and a directive that matched no record would pass a
+    /// string read while the log still said nothing.
+    #[test]
+    fn the_vault_ask_lifecycle_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(
+            forge_tools::vault::ask::testing::emit_a_parked_and_resolved_call,
+        );
+
+        assert!(
+            caught.contains("vault_ask_parked"),
+            "the parked record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("vault_ask_resolved"),
+            "the resolved record must land under the default directives: {caught}",
         );
     }
 

@@ -116,16 +116,32 @@ the device password` where the gate's fallback is the password - with `use the V
 password` one link beneath it; the gesture is the first phase like any other unlock, and Enter
 runs it. **A refused gesture never settles the call**: the card stands, says the platform's
 own reason under the button, and the password it offers is still one click away. **A lock
-frame turns an open card back into the unlock card**: where the device holds an enrolment it
-offers the gesture again with the Vaultwarden password one link beneath, and otherwise it asks
-for the password. The frame is the only announcement the idle lock makes: a quiet session with
-no read in between has no frame yet, so its first approve can still answer Locked, and the
-call returns on its next attempt as the unlock card. Without an enrolment, or where the
+frame turns an open pre-unlock card back into the unlock card**: where the device holds an
+enrolment it offers the gesture again with the Vaultwarden password one link beneath, and
+otherwise it asks for the password. The frame is the only announcement the idle lock makes: a
+quiet session with no read in between has no frame yet, so its first approve can still answer
+Locked, and an agent retry parks the call as the unlock card. An operation card the frame
+reaches draws the unlock fields too, but its approval comes back as the failure card below
+instead, because the operation's own approval already landed. Without an enrolment, or where the
 platform has no gate, the card is the password one: a masked master-password field and an
 optional 2FA code, with `Approve` unavailable until the password is entered, because the
 approval is what performs the unlock. Its verbs are `Approve`, `Send back with a note` and
 `Decline` - the gesture taking the Approve's place where it leads - and the send-back opens
-the same words field a held post's does.
+the same words field a held post's does. **The card stands until the core's own read takes
+it.** A press does not stand the vault card down: it stays, says the answer is on its way,
+and only the seat's pending read dropping the ask takes it away, so a press whose frame never
+crossed leaves the parked call on screen. A refusal, or a press that could not send, says why
+on the card and the verbs answer again.
+
+**A refused unlock re-parks the call as a failure card.** A wrong master password, a refused
+device unlock, or a session that locked while the card waited, settles the spent card and
+parks the call again under a fresh id: its line names the failure and asks for the unlock
+again - the password field, or the device gesture where the card leads with it - so the retry
+happens where the person is. The retry opens the session, and an operation card that re-locked
+under the wait comes back naming the lock and runs the operation already approved without
+asking again. A failed write draws no such card: the card is spent, and the conversation's
+tool row carries the refusal with the words that say what ran - nothing, when nothing of the
+write was applied, or that a success reply could not be read and a retry must check first.
 
 ## The five lists
 

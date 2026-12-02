@@ -1405,11 +1405,13 @@ mod tests {
         assert_eq!(seen[0].0, lead());
         assert!(seen[0].1.contains("went unanswered"), "{}", seen[0].1);
         drop(seen);
-        assert_eq!(
-            ws.tasks_for_project(PROJECT)[0].status,
-            TaskStatus::Waiting,
-            "escalate keeps the ask waiting",
-        );
+        let rows = ws.tasks_for_project(PROJECT);
+        assert_eq!(rows[0].status, TaskStatus::Waiting, "escalate keeps the ask waiting");
+        // **The delivered run is recorded on the wait**, which is what the
+        // read hands back as `ran_at`: the row stays waiting, so without the
+        // field a consumer could not tell a fired escalation from one ahead.
+        let due = rows[0].waiting_on.as_ref().and_then(|wait| wait.due).expect("a deadline");
+        assert_eq!(due.ran_at, Some(epoch(1_000)), "the escalation's run is recorded");
         assert_eq!(pass(&ws, &deliver, 1_060), 0, "and never repeats");
     }
 

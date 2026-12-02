@@ -285,6 +285,8 @@
     .dock .d-head .q { font-size: var(--fs-label); } }
   .dock .reason { color: var(--warn); font-size: var(--fs-base); }
   .dock .desc { color: var(--dim); font-size: var(--fs-base); }
+  /* Why the last press did not send, drawn for every vault card. */
+  .dock .desc.why { color: var(--bad); }
   /* A held write's value: monospace, bordered and scrollable, as the client
      draws it. */
   .dock .wv { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
@@ -342,6 +344,13 @@
     box-shadow: none; padding: 0; flex: 1 1 auto; min-width: 0; }
   .dock .keys { display: flex; gap: 14px; font-family: var(--mono);
     font-size: var(--fs-label); color: var(--dim); flex-wrap: wrap; }
+  /* An answer that has left the reader and has not been taken yet: the wait
+     rides the keys row in place of the hints. */
+  .dock .answering { display: inline-flex; align-items: center; gap: 7px;
+    color: var(--muted); }
+  .dock .answering .ring { width: 9px; height: 9px; display: inline-block;
+    border-radius: 50%; border: 1.5px solid rgba(244,118,0,.3);
+    border-top-color: var(--accent); animation: spin 900ms linear infinite; flex: none; }
   /* Every kind folds to one bar: the kind's mark, its subject, the count behind
      it, and a refusal line that stays on the folded bar. */
   .dock .qbar { display: flex; align-items: center; gap: 9px; padding: 12px 14px;
@@ -867,6 +876,163 @@ on the folded bar.</p>
       back under a fresh id, named with the item the unlock made readable, and this approval is
       the one that runs the read. One card carries the whole field list, and the destination is
       named before any plaintext is written.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held vault call, a refused unlock <span class="h">386px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__get</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q">the master password was refused; type it again to retry</div>
+          <div class="desc">item: bank</div>
+          <div class="desc mono">id: cipher-id</div>
+          <div class="desc">field: password, totp</div>
+          <div class="desc mono">writes to: /tmp/forge-vault-1</div>
+          <div class="unlock">
+            <span class="fld"><span class="ph">master password</span></span>
+            <span class="fld"><span class="ph">2FA code (optional)</span></span>
+          </div>
+          <div class="acts"><span class="btn p off">Approve</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the card gone with a
+      tool-row error. The spent card settles and the call re-parks under a fresh id whose line
+      names the failure - the master password was refused, the device unlock was refused, or
+      the vault locked while the card waited - with the unlock asked again, by the password
+      field or the device gesture where the card leads with it: the retry happens where the
+      person is. A session that locks under
+      an operation card comes back the same way, and its retry runs the operation already
+      approved. A failed write draws no such card; its card is spent and the tool row says what,
+      if anything, ran.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held vault call, the answer on its way <span class="h">386px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__get</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q">read password, totp for 'bank'</div>
+          <div class="desc">item: bank</div>
+          <div class="desc mono">id: cipher-id</div>
+          <div class="desc">field: password, totp</div>
+          <div class="desc mono">writes to: /tmp/forge-vault-1</div>
+          <div class="acts"><span class="btn p off">Approve</span>
+            <span class="btn off">Send back with a note</span>
+            <span class="btn d off">Decline</span></div>
+          <div class="keys"><span class="answering"><span class="ring"></span>sending &middot; it
+            holds until the core takes it</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A press does not stand the card down: it stays with
+      the answer on its way, every verb drawn unavailable, until the seat's pending read drops
+      the ask. A refusal, or a send that could not cross, draws its reason on this card and the
+      verbs answer again; a crossing that hears nothing for the bound says the answer may still
+      go through and offers only the timed-out verb again.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held vault call, the answer may still go through <span class="h">386px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__get</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q">read password, totp for 'bank'</div>
+          <div class="desc">item: bank</div>
+          <div class="desc mono">id: cipher-id</div>
+          <div class="desc">field: password, totp</div>
+          <div class="desc mono">writes to: /tmp/forge-vault-1</div>
+          <div class="desc why">this answer may still go through; send it again to confirm</div>
+          <div class="acts"><span class="btn p">Approve</span>
+            <span class="btn off">Send back with a note</span>
+            <span class="btn d off">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> between the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
+      releases the wait without confirming the answer. The timed-out verb stays live so it can be
+      sent again; the others stay unavailable, because the shell's writer is FIFO and a different
+      decision would queue behind the earlier answer. Escape is offered only when it re-sends a
+      timed-out decline.</p>
+    </div>
+    <div class="col">
+      <div class="lab">held vault call, the send-back on its way <span class="h">386px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+            <span class="q mono">vault &middot; vault__get</span>
+            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
+          <div class="d-q">read password, totp for 'bank'</div>
+          <div class="desc">item: bank</div>
+          <div class="desc mono">id: cipher-id</div>
+          <div class="desc">field: password, totp</div>
+          <div class="acts"><span class="btn p off">Approve</span>
+            <span class="btn off">Send back with a note</span>
+            <span class="btn d off">Decline</span></div>
+          <div class="sendback"><span class="fld">ask for the password, not the TOTP</span>
+            <span class="btn off">Send back</span></div>
+          <div class="keys"><span class="answering"><span class="ring"></span>Sending your note to
+            the agent. No operation runs in the vault.</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A send-back rides the same answer path: the note
+      stays in the field, every verb is drawn unavailable, and the line says nothing runs in the
+      vault while the call waits for the pending read or a refusal.</p>
+    </div>
+    <div class="col">
+      <div class="lab">a vault call abandoned under the reader <span class="h">200px</span></div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+          <span class="div"></span>
+        </div>
+        <div class="slot">
+          <div class="notice q">The vault call's asking session went away.</div>
+          <div class="line">
+            <span class="txt">why are we not using ryot for games as well ?<span class="caret"></span></span>
+            <span class="ctls"><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span>
+              <span class="send"><svg class="ic"><use href="#i-send"/></svg></span></span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">An abandoned ending is drawn where the card stood,
+      even for the reader who answered: the answer did not land and nothing ran, which is the one
+      ending that is not a repeat of the click. Every other ending of the reader's own answer is
+      suppressed with the sending line.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; enrolled device <span class="h">340px</span></div>

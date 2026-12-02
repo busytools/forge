@@ -7,17 +7,19 @@
 //! ring is sized from the same caps, because a ring exists to fill a copy that
 //! is behind.
 //!
-//! **A window is bounded by frames and by bytes.** The count alone let a giant
-//! seat's window weigh 319 MiB (measured 2026-10-17 on the seat #1637 was
-//! filed from, in the frames a read serves - [`CONVERSATION_CAP_BYTES`] names
-//! the basis, and why the file's own lines read as about half of it) - and it
-//! is not the window's own weight that bites: a page is
-//! cut from the window, so a ceiling ABOVE the newest twenty turns changes
-//! nothing a reader feels. [`CONVERSATION_CAP_BYTES`] carries where the byte
-//! ceiling's number comes from and what it deliberately changes on the seats
-//! that reach it: a page there is the window whole rather than the newest
-//! twenty turns, and the history above it is reached the way any window's is,
-//! a `more` below the floor answered from the transcript.
+//! **A window is bounded by frames and by bytes.** The byte ceiling charges
+//! each held frame as the memory it keeps - its wire bytes plus a fixed
+//! per-message overhead - rather than as the JSON it would serialise to. The
+//! count alone let a giant seat's window weigh 319 MiB (measured 2026-10-17
+//! on the seat #1637 was filed from, in the frames a read serves -
+//! [`CONVERSATION_CAP_BYTES`] names the basis, and why the file's own lines
+//! read as about half of it) - and it is not the window's own weight that
+//! bites: a page is cut from the window, so a ceiling ABOVE the newest twenty
+//! turns changes nothing a reader feels. [`CONVERSATION_CAP_BYTES`] carries
+//! where the byte ceiling's number comes from and what it deliberately changes
+//! on the seats that reach it: a page there is the window whole rather than
+//! the newest twenty turns, and the history above it is reached the way any
+//! window's is, a `more` below the floor answered from the transcript.
 //!
 //! **And both cuts land on a turn's first frame.** A window starting part-way
 //! through a turn serves its first turn with the head missing, so what the cap
@@ -63,8 +65,9 @@ const _: () = assert!(
 /// conversation.
 pub const CONVERSATION_SLACK: usize = 1_000;
 
-/// How many bytes one copy of a conversation keeps, as frames weigh on the
-/// wire.
+/// How many bytes one copy of a conversation keeps, as held frames are
+/// charged: the wire bytes a page would carry plus [`MESSAGE_OVERHEAD_BYTES`]
+/// per message.
 ///
 /// **Sized from the seats that made #1637, and it binds only them.** Across
 /// the seven largest transcripts on the author's machine (2026-10-17) every
@@ -79,13 +82,15 @@ pub const CONVERSATION_SLACK: usize = 1_000;
 /// transcript.
 ///
 /// **Every figure above weighs the frames a read serves, the shape a page
-/// carries.** A served frame runs within a percent of the transcript row it
-/// came from (measured over the newest four thousand), while roughly half of a
-/// giant transcript's LINES are rows no reader is served: control bookkeeping
-/// (`worktree-state`, `tag`, `last-prompt`, `mode`, `queue-operation` and the
-/// like - about 32,000 of 114,000 on the seat measured) and attachment rows
-/// that are not queued commands (`hook_success`, `total_tokens_reminder` and
-/// the like). A measurement taken from the file's newest lines therefore finds
+/// carries, and the ceiling charges that plus the fixed per-message overhead
+/// [`MESSAGE_OVERHEAD_BYTES`] documents.** A served frame runs within a percent
+/// of the transcript row it came from (measured over the newest four thousand),
+/// while roughly half of a giant transcript's LINES are rows no reader is
+/// served: control bookkeeping (`worktree-state`, `tag`, `last-prompt`, `mode`,
+/// `queue-operation` and the like - about 32,000 of 114,000 on the seat
+/// measured) and attachment rows that are not queued commands
+/// (`hook_success`, `total_tokens_reminder` and the like). A measurement taken
+/// from the file's newest lines therefore finds
 /// about half the frames and about half the bytes, which is the disagreement a
 /// re-measurement from disk runs into.
 pub const CONVERSATION_CAP_BYTES: usize = 64 << 20;
@@ -94,6 +99,21 @@ pub const CONVERSATION_CAP_BYTES: usize = 64 << 20;
 /// of the cap, as the count's slack is, and it is also the room a turn
 /// crossing the byte line is kept whole in.
 pub const CONVERSATION_SLACK_BYTES: usize = 16 << 20;
+
+/// What a held message costs beyond its wire bytes, as the window's byte
+/// ceiling and the transport's total budget charge it.
+///
+/// **Measured, because the wire is not what a copy costs.** A held message
+/// keeps the `Message` struct and its envelopes, its `Extras` and
+/// `tool_use_result` value trees, its entry in the window's size list, and
+/// the fold's rendered spans - none of which the serde_json length counts.
+/// Fitted on a scratch server against two resumed seats (2026-12-01): heap
+/// grew by 1.0 x the held wire bytes plus 1.05 KB per held message (17.0 MB of
+/// wire -> 21.06 MB of heap; 33.4 -> 37.3), and a seat of ~170 B messages
+/// cost 6.5-11x its wire. This constant is that fit taken with headroom, so
+/// a window of small messages is charged near what it retains rather than
+/// what it would serialise as.
+pub const MESSAGE_OVERHEAD_BYTES: usize = 1_536;
 
 /// The two ceilings one cut answers to, as a value.
 ///
@@ -104,7 +124,8 @@ struct Budget {
     /// Frames the window keeps, and how far past that a drop may run at.
     count: usize,
     count_slack: usize,
-    /// Wire bytes the window keeps, and how far past that a drop may run at.
+    /// Charged bytes the window keeps (wire plus [`MESSAGE_OVERHEAD_BYTES`]
+    /// per message), and how far past that a drop may run at.
     bytes: usize,
     byte_slack: usize,
 }
@@ -133,19 +154,20 @@ pub struct Shed {
     pub thinking: i64,
 }
 
-/// One conversation's newest window, and what each frame in it weighs.
+/// One conversation's newest window, and what each frame in it is charged.
 ///
-/// **The weights are taken once, where a frame enters.** A copy's byte ceiling
+/// **The charges are taken once, where a frame enters.** A copy's byte ceiling
 /// is only a ceiling if it is known per frame: measuring the window at each
 /// drop would serialize what the drop is about to throw away, and measuring
 /// the history at each read is the transcript's own cost. So a frame is
-/// measured as it is pushed, [`CONVERSATION_CAP_BYTES`] past which the drop
-/// runs before the push, and what a seed keeps is what its cut measured on the
+/// charged as it is pushed, [`CONVERSATION_CAP_BYTES`] past which the drop
+/// runs before the push, and what a seed keeps is what its cut charged on the
 /// way in.
 #[derive(Default)]
 pub struct Window {
     messages: Vec<Message>,
-    /// How each message weighs on the wire, one entry per message.
+    /// What each message is charged while held: its wire bytes plus
+    /// [`MESSAGE_OVERHEAD_BYTES`], one entry per message.
     sizes: Vec<usize>,
     /// The running total of `sizes`, so a push never walks the window.
     bytes: usize,
@@ -256,7 +278,7 @@ impl Window {
         Self::tail_of_with(history, WINDOW)
     }
 
-    /// A frame on the end, weighed once, dropping first when a ceiling is
+    /// A frame on the end, charged once, dropping first when a ceiling is
     /// already passed - the whole cut, drivable at a smaller ceiling.
     fn push_with(&mut self, message: Message, opened: bool, budget: Budget) -> Shed {
         let shed = if self.messages.len() >= budget.count + budget.count_slack
@@ -266,7 +288,7 @@ impl Window {
         } else {
             Shed::default()
         };
-        let size = wire_bytes(&message);
+        let size = held_bytes(&message);
         self.bytes = self.bytes.saturating_add(size);
         self.sizes.push(size);
         self.messages.push(message);
@@ -321,7 +343,7 @@ impl Window {
             if sizes_newest_first.len() >= budget.count + budget.count_slack {
                 break;
             }
-            let size = wire_bytes(message);
+            let size = held_bytes(message);
             bytes = bytes.saturating_add(size);
             sizes_newest_first.push(size);
             if bytes > budget.bytes + budget.byte_slack {
@@ -379,11 +401,21 @@ fn turn_counter(message: &Message) -> Option<i64> {
     (!dispatched).then_some(*estimated_tokens_delta)
 }
 
+/// What a held frame is charged: its wire bytes plus the fixed per-message
+/// overhead, which is what the window keeps and the budget counts.
+fn held_bytes(message: &Message) -> usize {
+    wire_bytes(message).saturating_add(MESSAGE_OVERHEAD_BYTES)
+}
+
 /// What a frame weighs on the wire: its JSON, which is what a page carries.
 ///
 /// A `Message` serializes by construction - every shape crossed to get here -
 /// so a short count is a frame that cannot cross either way, and it stays as
-/// the count it reached rather than failing the frame around it.
+/// the count it reached rather than failing the frame around it. **It cannot
+/// fail today**: `Counted` returns `Ok` from every write unconditionally, and
+/// no reachable `Serialize` impl returns `Err` - `Message` and `ContentBlock`
+/// hand-write theirs - so this is a recorded guard rather than a live path,
+/// and an arm that fired would undercount one frame, not wedge the copy.
 pub(crate) fn wire_bytes(message: &Message) -> usize {
     let mut sink = Counted(0);
     serde_json::to_writer(&mut sink, message).map_or(sink.0, |()| sink.0)
@@ -880,9 +912,9 @@ mod tests {
         );
     }
 
-    /// **A frame is weighed as the JSON a page carries it as**, which is what
-    /// the byte ceiling counts: the measured weight of anything else (a
-    /// `Value`, an estimate) would be a ceiling over a number nothing pays.
+    /// **A frame is weighed as the JSON a page carries it as**, which is the
+    /// base the held charge is built on: the measured weight of anything else
+    /// (a `Value`, an estimate) would be a ceiling over a number nothing pays.
     #[test]
     fn a_frame_is_weighed_as_the_json_it_crosses_as() {
         for message in [a_said("hello"), a_work_frame(1, 1), a_queued("queued")] {
@@ -892,6 +924,49 @@ mod tests {
                 "the weight is the frame's own JSON: {message:?}",
             );
         }
+    }
+
+    /// **A held message is charged its wire plus the fixed overhead.** The
+    /// window and the budget count the memory a copy keeps, and a small row's
+    /// structs, envelopes and rendered spans cost more than its JSON - the
+    /// part a wire-only count left out, which is why a seat of small messages
+    /// used to read at a fraction of its heap.
+    #[test]
+    fn a_small_message_is_charged_its_overhead_beyond_the_wire() {
+        let message = a_said("a small row");
+        let wire = wire_bytes(&message);
+        assert!(wire < MESSAGE_OVERHEAD_BYTES, "precondition: a row small against the charge");
+
+        let (window, _) = Window::tail_of(std::slice::from_ref(&message));
+        assert_eq!(
+            window.bytes(),
+            wire + MESSAGE_OVERHEAD_BYTES,
+            "the window charges the wire plus the fixed per-message overhead",
+        );
+
+        let opened = opens_a_turn(&message);
+        let mut pushed = Window::empty();
+        pushed.push(message, opened);
+        assert_eq!(pushed.bytes(), wire + MESSAGE_OVERHEAD_BYTES, "and so does an append");
+    }
+
+    /// **A heavy frame is charged almost exactly its wire.** The overhead is
+    /// fixed per message, so a seat of multi-kilobyte frames keeps the ~1.0x
+    /// relation the scratch measurement fitted; only small messages move far
+    /// from their wire.
+    #[test]
+    fn a_big_text_message_is_charged_close_to_its_wire() {
+        let message = a_said(&"x".repeat(16_000));
+        let wire = wire_bytes(&message);
+
+        let (window, _) = Window::tail_of(std::slice::from_ref(&message));
+
+        assert_eq!(window.bytes(), wire + MESSAGE_OVERHEAD_BYTES, "the same fixed charge");
+        assert!(
+            window.bytes() * 10 <= wire * 11,
+            "a 16 KB frame stays within a tenth of its wire: {} over {wire}",
+            window.bytes(),
+        );
     }
 
     /// The shipped ceilings are the budget the window actually consults - a
@@ -1006,21 +1081,26 @@ mod tests {
     /// frames that fit.** The ceiling is consulted on the running total, so it
     /// binds between drops rather than only when the count's own slack runs
     /// out - which on a giant seat is where the window's weight lives.
+    ///
+    /// **The bound is the slack plus one frame.** The drop runs before the
+    /// push, so the frame that finds the window at its edge rides past the
+    /// slack before the next push checks - the same shape the count alone has.
     #[test]
     fn a_push_past_the_byte_ceiling_drops_the_oldest() {
         let ceiling = Budget { count: 1_000, count_slack: 100, bytes: 2_000, byte_slack: 500 };
+        let frame = a_said(&"x".repeat(200));
+        let charge = held_bytes(&frame);
         let mut window = Window::empty();
         for _ in 0..40 {
-            let frame = a_said(&"x".repeat(200));
             let opened = opens_a_turn(&frame);
-            window.push_with(frame, opened, ceiling);
+            window.push_with(frame.clone(), opened, ceiling);
         }
 
-        let held: usize = window.messages().iter().map(wire_bytes).sum();
+        let held: usize = window.messages().iter().map(held_bytes).sum();
         assert_eq!(window.bytes, held, "the running total is the window's own weight");
         assert!(
-            window.bytes <= ceiling.bytes + ceiling.byte_slack,
-            "a push never leaves the window past the ceiling's slack: {} bytes",
+            window.bytes <= ceiling.bytes + ceiling.byte_slack + charge,
+            "a push rides at most one frame past the ceiling's slack: {} bytes",
             window.bytes,
         );
         assert!(window.len() < 40, "so frames have been shed");
@@ -1080,8 +1160,8 @@ mod tests {
         assert_eq!(window.sizes.len(), window.messages().len(), "one weight per message");
         assert_eq!(
             window.sizes.clone(),
-            window.messages().iter().map(wire_bytes).collect::<Vec<_>>(),
-            "each weight is that message's own",
+            window.messages().iter().map(held_bytes).collect::<Vec<_>>(),
+            "each weight is that message's own charge",
         );
         assert_eq!(window.bytes, window.sizes.iter().sum::<usize>(), "and the total is theirs");
         assert!(arrivals.is_empty() && arrivals.bytes == 0, "the donor is left empty");

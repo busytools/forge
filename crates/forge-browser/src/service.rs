@@ -1653,15 +1653,25 @@ impl BrowserService {
                 let target = tool_tab(&args)?;
                 let closed = {
                     let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-                    tabs.owned_target(seat, target).inspect(|&tab| {
-                        tabs.close(tab);
-                    })
+                    match tabs.owned_target(seat, target) {
+                        Ok(tab) => {
+                            let (title, url) = tabs.title_url(tab).unwrap_or_default();
+                            let (title, url) = (title.to_owned(), url.to_owned());
+                            tabs.close(tab);
+                            Ok((tab, title, url))
+                        }
+                        Err(why) => Err(why),
+                    }
                 };
-                let tab = match closed {
-                    Ok(tab) => tab,
+                let (tab, title, url) = match closed {
+                    Ok(closed) => closed,
                     Err(why) => return Err(Self::tabs_refusal(profile, seat, &why)),
                 };
                 self.orphan_tab(profile, tab).await;
+                // **The tab this call ended is the answer's first line**, the
+                // same shape `browser_close` carries: the remaining listing
+                // alone does not say what it took.
+                return Ok(Self::close_answer(profile, seat, tab, &title, &url));
             }
             other => return Err(format!("browser_tabs does not know the action '{other}'")),
         }
@@ -1702,18 +1712,25 @@ impl BrowserService {
         }
     }
 
-    /// `browser_close`: the calling session's current tab.
+    /// `browser_close`: the calling session's current tab. **The answer names
+    /// the tab this call ended before the tabs that remain**: the remaining
+    /// listing alone read as the closed tab whenever another session's row
+    /// was the only one left.
     async fn close_current_tab(
         &self,
         profile: &Arc<Profile>,
         seat: &SessionSlot,
     ) -> Result<Vec<BrowserPart>, String> {
-        let current =
-            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat).ok_or_else(
-                || format!("this session has no current tab on profile '{}'", profile.key),
-            )?;
-        self.close_owned_tab(profile, seat, current).await?;
-        Ok(vec![BrowserPart::Text { text: Self::render_tabs(profile, seat) }])
+        let (tab, title, url) = {
+            let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let tab = tabs.current(seat).ok_or_else(|| {
+                format!("this session has no current tab on profile '{}'", profile.key)
+            })?;
+            let (title, url) = tabs.title_url(tab).unwrap_or_default();
+            (tab, title.to_owned(), url.to_owned())
+        };
+        self.close_owned_tab(profile, seat, tab).await?;
+        Ok(Self::close_answer(profile, seat, tab, &title, &url))
     }
 
     async fn close_owned_tab(
@@ -2098,6 +2115,30 @@ impl BrowserService {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The line a tab close answers with, before the tabs that remain. **The
+    /// host's number names the event rather than an address to keep**: the
+    /// tab is gone, and its page id went with it.
+    fn closed_tab_line(profile: &Profile, tab: u16, title: &str, url: &str) -> String {
+        format!("closed tab {tab} on profile '{}': [{title}]({url})", profile.key)
+    }
+
+    /// What a tab close answers: **the tab it ended, then what is left**.
+    fn close_answer(
+        profile: &Profile,
+        seat: &SessionSlot,
+        tab: u16,
+        title: &str,
+        url: &str,
+    ) -> Vec<BrowserPart> {
+        vec![BrowserPart::Text {
+            text: format!(
+                "{}\nThe tabs open now:\n{}",
+                Self::closed_tab_line(profile, tab, title, url),
+                Self::render_tabs(profile, seat),
+            ),
+        }]
     }
 
     /// A refusal that names the tabs as they stand. **A stale address recovers
@@ -8628,6 +8669,53 @@ mod tests {
         );
     }
 
+    /// **A close's answer names the tab it closed before the tabs that
+    /// remain.** With another session's row the only one left, the bare
+    /// remaining listing read as that row having been closed, and two
+    /// projects carried the false belief until someone checked.
+    #[tokio::test]
+    async fn browser_close_answers_with_the_tab_it_closed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let worker = SessionSlot::worker("O", "p", "w");
+        let lead = SessionSlot::lead("O", "p");
+        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&lead).await.expect("a profile entry");
+        {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(1, worker.clone(), "T1", "Busymail login", "https://mail.example/login")
+                .expect("the worker's tab");
+            tabs.adopt(2, lead.clone(), "T9", "Google Ads", "https://ads.example/")
+                .expect("the lead's tab");
+        }
+
+        let answer = service.call(&worker, "browser_close", json!({})).await.expect("the close");
+        let text = answer
+            .iter()
+            .find_map(|part| match part {
+                forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
+                forge_primitives::browser::BrowserPart::Image { .. } => None,
+            })
+            .unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some(
+                "closed tab 1 on profile 'O/default': [Busymail login](https://mail.example/login)"
+            ),
+            "the answer opens with the tab it closed, not the one that remains: {text}",
+        );
+        assert_eq!(
+            lines.get(1).copied(),
+            Some("The tabs open now:"),
+            "the remaining listing follows the closed line: {text}",
+        );
+        assert!(
+            text.contains("- T9: [Google Ads](https://ads.example/) - O/p/lead"),
+            "the other session's row is still named, with its owner: {text}",
+        );
+    }
+
     /// **Each tab's arrows are its own.** A history published for tab 1 is
     /// not the state a viewer on tab 2 follows: one profile-wide watch showed
     /// the focused tab's history on every viewer's bar.
@@ -12459,6 +12547,44 @@ mod tests {
         assert!(text.contains("T1"), "and the other tab stays: {text}");
         let rows = service.tabs(&lead).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "one tab is left: {rows:?}");
+    }
+
+    /// **The tab close inside `browser_tabs` answers with the tab it ended
+    /// too**, not only with what is left of the profile.
+    #[tokio::test]
+    async fn a_page_id_close_answers_with_the_tab_it_closed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let lead = SessionSlot::lead("O", "p");
+        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&lead).await.expect("a profile entry");
+        {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(1, lead.clone(), "T1", "one", "http://a/").expect("the first tab");
+            tabs.adopt(2, lead.clone(), "T2", "two", "http://b/").expect("the second tab");
+        }
+
+        let answer = service
+            .call(&lead, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
+            .await
+            .expect("the page id closes its tab");
+        let text = answer
+            .iter()
+            .find_map(|part| match part {
+                forge_primitives::browser::BrowserPart::Text { text } => Some(text.as_str()),
+                forge_primitives::browser::BrowserPart::Image { .. } => None,
+            })
+            .unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some("closed tab 1 on profile 'O/default': [one](http://a/)"),
+            "the answer opens with the tab it closed: {text}",
+        );
+        assert!(
+            text.contains("- T2: (current) [two](http://b/) - you"),
+            "the listing that remains follows it: {text}",
+        );
     }
 
     /// **The field an upgrade retired is named rather than read as missing.**

@@ -304,9 +304,21 @@ impl VaultSession {
         if let Some(code) = &mut two_factor {
             code.token.zeroize();
         }
+        // **Only the login's own refusal is retypeable.** The identity door
+        // answers 400 or 401 for a wrong password or a 2FA code it will not
+        // take (`401` reaches here as `Unauthorized`), and that alone comes
+        // back as `LoginRefused`, so a held card can ask again. A refusal
+        // from the prelogin, the sync or the key unwrap is a different
+        // failure and keeps its own class.
+        //
         // Every failure below drops the token through its `Drop`, which wipes
         // the access and refresh tokens and the wrapped keys.
-        let mut token: TokenResponse = login?;
+        let mut token: TokenResponse = login.map_err(|error| match error {
+            VaultError::Api { status: 400, .. } | VaultError::Unauthorized => {
+                VaultError::LoginRefused
+            }
+            other => other,
+        })?;
         let sync = self.client.sync(&token.access_token).await?;
         let unlocked =
             crypto::unlock(&token, &master_key, &sync.profile).map_err(VaultError::Crypto)?;
@@ -393,7 +405,16 @@ impl VaultSession {
 
         // The token is spent once and the endpoint rotates it; the response's
         // next refresh token is what this session keeps for its own refreshes.
-        let mut token: TokenResponse = self.client.refresh(refresh_token).await?;
+        // **A refused release is a retypeable door, not a dead end**: a spent
+        // enrolment token is what a password retry fixes, so its refusal gets
+        // its own class instead of the raw OAuth error.
+        let mut token: TokenResponse =
+            self.client.refresh(refresh_token).await.map_err(|error| match error {
+                VaultError::Api { status: 400, .. } | VaultError::Unauthorized => {
+                    VaultError::ReleaseRefused
+                }
+                other => other,
+            })?;
         let sync = self.client.sync(&token.access_token).await?;
         let unlocked = crypto::unlock_with_user_key(&token, user_key, &sync.profile)
             .map_err(VaultError::Crypto)?;
@@ -977,6 +998,8 @@ pub(crate) fn reason_class(error: &VaultError) -> &'static str {
         VaultError::InvalidUrl(_) => "invalid_url",
         VaultError::AttachmentTooLarge { .. } => "attachment_too_large",
         VaultError::Locked => "locked",
+        VaultError::LoginRefused => "login_refused",
+        VaultError::ReleaseRefused => "release_refused",
         VaultError::Unauthorized => "unauthorized",
         VaultError::Forbidden(_) => "forbidden",
         VaultError::NotFound(_) => "not_found",
@@ -984,6 +1007,7 @@ pub(crate) fn reason_class(error: &VaultError) -> &'static str {
         VaultError::Api { .. } => "api",
         VaultError::Crypto(_) => "crypto",
         VaultError::InvalidResponse(_) => "invalid_response",
+        VaultError::UnreadableReply(_) => "unreadable_reply",
     }
 }
 
@@ -1570,7 +1594,7 @@ mod tests {
         let line = events.iter().find(|line| line["event"] == "unlock").expect("an unlock line");
         assert_eq!(line["door"], "password");
         assert_eq!(line["outcome"], "failed");
-        assert_eq!(line["reason"], "unauthorized", "the class, never the message");
+        assert_eq!(line["reason"], "login_refused", "the class, never the message");
         assert!(!line.to_string().contains("wrong password"), "no password in the audit");
     }
 

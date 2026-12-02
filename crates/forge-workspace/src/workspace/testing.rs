@@ -542,6 +542,7 @@ impl Workspace {
             healing: std::sync::OnceLock::new(),
             held_work_seats: crate::work::HeldSeats::default(),
             domain_handles: Mutex::new(HashMap::new()),
+            progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
             supervisor: Arc::new(forge_supervise::Supervisor::new()),

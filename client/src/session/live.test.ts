@@ -2965,6 +2965,94 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **The tree half arrives as a patch too.** It is one of the four slices no
+   * frame carries, and the server re-reads and patches it - the fold must
+   * take the field rather than wait for a whole read.
+   */
+  it('draws the tree reviews a patch carries, and asks no read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD));
+    const asked = page.reads();
+
+    page.land(
+      patchOf(LEAD, {
+        tree_reviews: {
+          threads: { outcome: 'read', value: [] },
+          reviews: { outcome: 'read', value: [] },
+        },
+      }),
+    );
+    paint();
+
+    expect(page.reads(), 'a tree review patch asked for a read').toBe(asked);
+    expect(
+      page.read().wire?.tree_reviews.threads.outcome,
+      'the patch did not land on the record',
+    ).toBe('read');
+    page.stop();
+  });
+
+  /**
+   * **A diff arrives as a patch, base and all.** The base is the checked
+   * state a review page drew, and the server carries it into the patch rather
+   * than restating an unchecked one.
+   */
+  it('draws the diff a patch carries, and asks no read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD));
+    const asked = page.reads();
+
+    page.land(
+      patchOf(LEAD, {
+        diff: {
+          worktree: 'clean',
+          branch_ahead: { populated: [] },
+          base: 'local',
+          base_error: null,
+          truncated: false,
+        },
+      }),
+    );
+    paint();
+
+    expect(page.reads(), 'a diff patch asked for a read').toBe(asked);
+    expect(page.read().wire?.diff.branchAhead.state, 'the patch did not land on the record').toBe(
+      'populated',
+    );
+    expect(page.read().wire?.diff.base, 'the patch lost the checked base').toEqual({
+      state: 'local',
+    });
+    page.stop();
+  });
+
+  /**
+   * **A `/resume` list arrives as a patch.** The picker draws it off the
+   * record, so the fold must take the rows the server sends rather than
+   * spending a whole read for them.
+   */
+  it('draws the resume list a patch carries, and asks no read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD));
+    const asked = page.reads();
+
+    page.land(
+      patchOf(LEAD, {
+        resume_sessions: [{ session_id: 'another', summary: 'the other session' }],
+      }),
+    );
+    paint();
+
+    expect(page.reads(), 'a resume patch asked for a read').toBe(asked);
+    expect(page.read().wire?.resume_sessions, 'the patch did not land on the record').toEqual([
+      { session_id: 'another', summary: 'the other session' },
+    ]);
+    page.stop();
+  });
+
+  /**
    * **The notice's own number is counted like any other frame's.** It is a
    * frame in the seat's stream, so a branch that returned there would leave
    * the number unminted, and the frame behind it - the successor of a number
@@ -3900,12 +3988,13 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
-   * **An outrun answer still hands over the slices a frame cannot carry.**
-   * `diff`, `reviews`, `tree_reviews` and `resume_sessions` have no update
-   * handler: a whole read is the only way they move. A drop that took nothing
-   * would lose a review page's base and a review notice's strip while the
-   * seat streamed, so the answer's four slices are taken and the record the
-   * frames carried stays.
+   * **An outrun answer still hands over the slices no frame carries.** The
+   * server patches `diff`, `reviews`, `tree_reviews` and `resume_sessions`
+   * as their movers land, but an ANSWER does not arrive as a delta - it is a
+   * whole record, older than the frames it arrives beside. A drop that took
+   * nothing would lose a review page's base and a review notice's strip
+   * while the seat streamed, so the answer's four slices are taken and the
+   * record the frames carried stays.
    */
   it('keeps the read-only slices of an answer the frames outran', () => {
     const connection = drivable();

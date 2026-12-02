@@ -186,6 +186,19 @@
           : 'the vault locked again; unlock it to enrol';
       return;
     }
+    if (result.outcome === 'unchanged') {
+      // **The gate refused without touching the record or the marker.** An
+      // enrolled client keeps its own state - including the "server has no
+      // row" line - and carries the gate's sentence as a note beside the row;
+      // a client that was not enrolled draws the reason and the press. A
+      // dialog already open over the press keeps the reason in it.
+      device =
+        previous.outcome === 'enrolled'
+          ? { ...previous, note: result.reason }
+          : { outcome: 'failed', reason: result.reason };
+      if (dialog !== null) dialogReason = result.reason;
+      return;
+    }
     device =
       result.outcome === 'unavailable'
         ? { outcome: 'unavailable', reason: result.reason }

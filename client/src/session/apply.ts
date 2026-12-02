@@ -5,8 +5,9 @@
  * view this client replaced always did - so a page follows a busy seat without
  * asking for the whole session again on every frame. A read is for a cold
  * load, a reconnect and a seat swap: every slice a frame can carry has one.
- * `diff`, `reviews`, `tree_reviews` and `resume_sessions` are the four it
- * cannot, and a whole read is the only thing that moves them.
+ * `diff`, `reviews`, `tree_reviews` and `resume_sessions` are the four no
+ * frame carries, and the server re-reads and patches them itself; a whole
+ * read is what a cold load, a reconnect and a swap take.
  *
  * **The record's shape is `crates/forge-server/src/transport/wire.rs`', and the
  * payload's is `crates/forge-workspace/src/protocol.rs`'s `SessionUpdate`. The
@@ -493,6 +494,9 @@ export const IGNORED: readonly string[] = [
   // belongs to `session/close.ts`, fed off the same stream.
   'releasing',
   'review_activity_notice',
+  // A review store write, which no record field carries: the rows ride the
+  // seat patch the frame causes, so this variant itself draws nothing.
+  'reviews_changed',
   'service_status',
   'set_mode_failed',
   'set_model_failed',

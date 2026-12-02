@@ -8,9 +8,10 @@
  * answering every update with a read is a full encode on the server - the
  * transcript re-folded into turns, the process tree walked, the working tree
  * scanned - so the page ran further behind the busier the seat was. A read is
- * for a cold load, a reconnect and a seat swap. Four slices have no frame -
- * `diff`, `reviews`, `tree_reviews` and `resume_sessions` - and a whole read
- * is the only thing that moves them.
+ * for a cold load, a reconnect and a seat swap. Four slices have no frame of
+ * their own - `diff`, `reviews`, `tree_reviews` and `resume_sessions` - and
+ * they do not need one: the server watches what moves them and answers with a
+ * seat patch, which this fold applies exactly as it applies a read.
  *
  * The subject is the SEAT, and the connection routes an update to it by the
  * slot the update carries, so a store's contents are this seat's and nothing
@@ -873,11 +874,14 @@ function createSeat(
    * Take an outrun answer's read-only slices, keeping the record the frames
    * carry.
    *
-   * **Four slices have no frame**: `diff`, `reviews`, `tree_reviews` and
-   * `resume_sessions` move only by a whole read. An answer the frames outran
-   * is stale for everything they carry, but it is the only carrier these have
-   * - dropping it takes a review page's base and a review notice's strip with
-   * it - so the drop keeps the frames' record and takes the four (#2563).
+   * **Four slices have no frame of their own**: `diff`, `reviews`,
+   * `tree_reviews` and `resume_sessions` move by the server's seat patch like
+   * everything else, but an ANSWER does not carry them as a delta - it is a
+   * whole record, older than the frames it arrives beside. An answer the
+   * frames outran is stale for what they carry, while its four are the
+   * server's own read of those stores; dropping it whole takes a review
+   * page's base and a review notice's strip with it, so the drop keeps the
+   * frames' record and takes the four (#2563).
    */
   function absorbReadOnly(): void {
     const data = seat.held?.snapshot();

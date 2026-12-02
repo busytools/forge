@@ -53,6 +53,7 @@
 
 mod account_cache;
 mod account_loader;
+mod agents;
 mod ask_sources;
 pub mod bench;
 mod biometric;
@@ -82,6 +83,7 @@ pub(crate) mod mcp;
 pub mod output_tail;
 mod parked;
 mod plugins;
+pub mod progress;
 pub mod prompt;
 pub mod protocol;
 mod provider_probe;
@@ -109,20 +111,21 @@ pub mod voice;
 pub mod work;
 mod workspace;
 
+pub use agents::{ShippedAgent, agent_path, agents_dir, install_agents, shipped_agents};
 pub use dictate::{
     DictateAxes, DictateBind, DictateFailure, DictateMode, DictateModel, DictateModelState,
     DictateOverrideUpdate, DictateOverrides, DictateRole, DictateSettings, DictateSnapshot,
 };
+pub use domain_session::{ContextUsage, DomainSession, McpServers, TurnLiveness, liveness_of};
+pub use error::WorkspaceError;
 pub use forge_gateway::{LoadingState, Unusable, UsageFetchStatus};
 // The normalizer's prompt axes reach a view only through this
 // re-export: no view depends on a forge-dictate crate of its own.
-pub use domain_session::{ContextUsage, DomainSession, McpServers, TurnLiveness, liveness_of};
-pub use error::WorkspaceError;
 pub use forge_dictate::normalize::{Context, Structure, Styling};
 #[cfg(any(test, feature = "testing"))]
 pub use handoff::log_brief_built_for_test;
 pub use handoff::{
-    ShippedSkill, SkillInstall, install_skill, shipped_skills, skill_dir, skill_path,
+    InstallOutcome, ShippedSkill, install_skill, shipped_skills, skill_dir, skill_path,
 };
 pub use protocol::{
     Command, DictateOutcome, DispatchError, FileDecl, LifecycleSource, NoticeSeverity,

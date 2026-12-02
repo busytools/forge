@@ -52,6 +52,26 @@ script-tests:
     python3 scripts/test_check_updater_signature.py
     python3 scripts/test_notarize_client.py
 
+# The shipped agent portfolio's eval harness. With no argument it runs the
+# static checks and then the live smoke: two fresh scratch config dirs
+# installed from the assets, the init catalogue read from each and compared,
+# then every case in evals/agents/manifest.json dispatched through the Agent
+# tool in the real CLI, with the contract and the read-only canary checked
+# and one scorecard per agent under evals/agents/scorecards/.
+#
+# `--static` stops after the asset checks (frontmatter, tool scopes, the
+# description budget, table-versus-directory drift); that is the half CI runs,
+# because the live half needs the claude CLI and an account under it.
+agent-evals *args:
+    python3 evals/agents/run.py {{args}}
+
+# The shipped agent definitions' static gate: frontmatter, tool scopes, the
+# description budget, table-versus-directory set, the no-plugin-names rule and
+# the frontmatter self-test. CI's `agent definitions` job runs the same script,
+# so `just check` and CI stay the same step set.
+agent-evals-static:
+    python3 evals/agents/run.py --static
+
 # Rewrite files to match rustfmt. The shell is a workspace root of its own,
 # so it takes its own invocation.
 fmt:
@@ -1190,8 +1210,8 @@ check-feature-configs:
 # The gate's steps, in the order a verdict reports them, and the four
 # independent groups `check` runs concurrently. Every step belongs to
 # exactly one group; `check` refuses to start if the two disagree.
-check_steps := "fmt-check unicode-punct-check ui-word-count script-tests client-tauri-fmt client-format client-lint client-typecheck client-test client-tauri-clippy client-tauri-test client-android-warnings clippy test-all doctest doc"
-check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests;rust|clippy test-all doctest doc;client|client-format client-lint client-typecheck client-test;shell|client-tauri-fmt client-tauri-clippy client-tauri-test client-android-warnings"
+check_steps := "fmt-check unicode-punct-check ui-word-count script-tests agent-evals-static client-tauri-fmt client-format client-lint client-typecheck client-test client-tauri-clippy client-tauri-test client-android-warnings clippy test-all doctest doc"
+check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests agent-evals-static;rust|clippy test-all doctest doc;client|client-format client-lint client-typecheck client-test;shell|client-tauri-fmt client-tauri-clippy client-tauri-test client-android-warnings"
 
 # Full pre-commit / pre-PR verification loop, in four independent groups run
 # concurrently: the fast checks, the Rust workspace, the client web steps

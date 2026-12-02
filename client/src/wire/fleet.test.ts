@@ -237,6 +237,9 @@ const NOT_NEWS: readonly string[] = [
   'prompt_queued',
   'prompt_cancel_resolved',
   'review_activity_notice',
+  // A review store write, which no home row carries: the seat's own record
+  // draws the rows, and the server patches it.
+  'reviews_changed',
   'dictate_started',
   'dictate_level',
   'dictate_transcribing',
@@ -546,11 +549,11 @@ describe('the variant census', () => {
     ).toBe(true);
     expect(
       names.length,
-      'this count and the enum disagree, and `SessionUpdate` held 82 variants when it was last ' +
+      'this count and the enum disagree, and `SessionUpdate` held 83 variants when it was last ' +
         'set. Raise or lower it in the same edit that adds or removes one - the census below names ' +
         'the bucket an added variant belongs in - and if you moved no variant, the parse read a ' +
         'different set of names than the enum holds',
-    ).toBe(82);
+    ).toBe(83);
     expect(news.size, 'the `fleet_news` arms were not read out of live.rs at all').toBeGreaterThan(
       5,
     );
@@ -720,6 +723,7 @@ describe('the home variant census', () => {
       'plugins_rollback_succeeded',
       'plugins_update_run_finished',
       'plugins_update_run_progress',
+      'reviews_changed',
       'vault_rotated',
     ]);
   });

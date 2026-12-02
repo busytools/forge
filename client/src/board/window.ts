@@ -13,7 +13,7 @@
  * arithmetic and motion is not progress either.
  */
 
-import { artifactOf, waitOnUser } from './view';
+import { artifactOf, waitAgeSecs, waitAt, waitOnUser } from './view';
 import type { BoardWire, DeltaItemWire } from '../wire/board';
 import type { BoardRow, HomeWire, MissRow, Task } from '../wire/home';
 
@@ -43,7 +43,8 @@ export interface NeedCard {
   /** The artifact the ask points at, when it carries a followable one. */
   artifact: { label: string; href: string } | null;
   owner: string | null;
-  /** When the wait began, in epoch seconds - the card's age is read from it. */
+  /** When the wait began, in epoch seconds: it orders the cards, and backs
+   *  the degraded age fallback for a server older than `wait_secs`. */
   at: number;
   age: string;
   /**
@@ -196,11 +197,6 @@ function evidenceStateOf(task: Task): NeedCard['evidenceState'] {
   return 'unchecked';
 }
 
-/** The instant a row's wait began: the wait's own stamp, else the row's touch. */
-function waitAt(task: Task): number {
-  return task.waiting_on?.since?.secs_since_epoch ?? task.updated_at.secs_since_epoch;
-}
-
 /** The core's own end rule, mirrored: a failed or canceled child is terminal. */
 function terminal(status: Task['status']): boolean {
   return status === 'completed' || status === 'failed' || status === 'canceled';
@@ -272,8 +268,10 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
     artifact,
     owner: task.owner === null ? null : task.owner.label,
     at,
-    // The server's own wait age: the wait's start, never the row's last edit.
-    age: fmtSecs(row.wait_secs ?? Math.max(0, nowSecs - at)),
+    // The server's own wait age: the wait's start, never the row's last
+    // edit. Read through the same helper the strip and the chip use, so one
+    // ask carries one age across the page.
+    age: fmtSecs(waitAgeSecs(row, nowSecs)),
     approveBlocked,
     seat: task.owner === null ? null : { ...task.owner },
     acknowledged: wait?.acknowledged_at !== null && wait?.acknowledged_at !== undefined,

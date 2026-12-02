@@ -42,6 +42,30 @@ const NO_UNLOCK_HELD =
 const PICKER_DISMISSED =
   'the passkey prompt did not answer, so nothing was stored; press enrol again to retry, or use the password';
 
+/**
+ * What a follow-up assertion that never answered is told as, when the create
+ * reported the PRF enabled.
+ *
+ * **A rejection proves nothing.** The credential was created with `prf`
+ * reported enabled, so it is positive evidence a working passkey may exist;
+ * a dismissed or timed-out prompt cannot be read as "this passkey cannot
+ * unlock". The marker is left as it was and the press is asked for again.
+ */
+const CREATE_UNPROVEN =
+  'the passkey prompt did not answer, so the passkey could not be proven; it may have been saved - press enrol again to retry, or use the password';
+
+/**
+ * Chromium's refusal when the page lost focus as the ceremony opened, in the
+ * card's own words.
+ *
+ * **The browser's sentence names a rule the person cannot act on.** Its
+ * `NotAllowedError` reads "The operation is not allowed at this time because
+ * the page does not have focus"; the press can simply be repeated with the
+ * page focused, so the card says that instead.
+ */
+const FOCUS_REFUSAL =
+  'the page was not focused when the passkey prompt opened; click again with this page focused';
+
 /** What one purpose's local record holds. */
 interface WebRecord {
   /** The credential's raw id, base64. */
@@ -86,14 +110,15 @@ export async function availability(): Promise<Availability> {
         available: false,
         biometric: false,
         reason:
-          'this browser has no platform authenticator, so there is no gesture to offer; use the password',
+          'this browser has no platform authenticator that can seal a passkey; sealing needs the PRF extension, so use the password',
       };
     }
   } catch {
     return {
       available: false,
       biometric: false,
-      reason: 'the browser could not check for a platform authenticator; use the password',
+      reason:
+        'the browser could not check for a platform authenticator that can seal a passkey; sealing needs the PRF extension, so use the password',
     };
   }
   if ((await prfSupport(platform)) === 'unsupported') {
@@ -101,7 +126,7 @@ export async function availability(): Promise<Availability> {
       available: false,
       biometric: false,
       reason:
-        'this browser supports no passkey PRF, so a passkey cannot keep the unlock; use the password',
+        'this browser reports no passkey PRF, so no passkey provider here can seal the unlock; use the password',
     };
   }
   return { available: true, biometric: true };
@@ -137,6 +162,38 @@ async function prfSupport(platform: typeof globalThis.PublicKeyCredential): Prom
 }
 
 /**
+ * Chromium's focus refusal, recognised by the sentence it carries.
+ *
+ * **The message is the signal, not the error name.** A `NotAllowedError` is
+ * also what a dismissed prompt raises, so the name cannot tell the two apart;
+ * the message says the page lost focus, which is the one refusal that must
+ * not cost a record or mark a passkey as unusable.
+ */
+function isFocusSentence(why: unknown): boolean {
+  let message = '';
+  if (typeof why === 'string') {
+    message = why;
+  } else if (why !== null && typeof why === 'object') {
+    const held = (why as { message?: unknown }).message;
+    if (typeof held === 'string') message = held;
+  }
+  return /focus/i.test(message);
+}
+
+/**
+ * The refusal the shared lifecycle must treat as a no-op on the record.
+ *
+ * **Carried by name across the gate facade.** The lifecycle is platform-blind
+ * and only reads a gate error's message otherwise; the name is how it knows
+ * this refusal cost nothing and the record must not be dropped.
+ */
+function focusRefusal(): Error {
+  const refused = new Error(FOCUS_REFUSAL);
+  refused.name = 'FocusRefused';
+  return refused;
+}
+
+/**
  * Seal `key` under a passkey's PRF output, reusing this purpose's passkey when
  * this browser still holds one or can find it again.
  *
@@ -148,7 +205,8 @@ async function prfSupport(platform: typeof globalThis.PublicKeyCredential): Prom
  * minted one here before is asked for it by a discoverable assertion, so a
  * revoke, a dropped record or a stale blob reseals the same credential. A
  * fresh passkey is minted only when the browser has no marker for this
- * purpose (a cleared profile) or the scan finds nothing.
+ * purpose (a cleared profile) or the scan answers nothing - a dismissal or an
+ * empty picker included, because the alternative is a dead end.
  */
 export async function store(purpose: string, key: string): Promise<void> {
   const existing = readRecord(purpose);
@@ -157,11 +215,14 @@ export async function store(purpose: string, key: string): Promise<void> {
     if (credential !== null) {
       // **A dismissed gesture is not a dead record.** The prompt's own words
       // are not for a reader, and the held passkey is still there, so the
-      // refusal is the gate's own and the press can be repeated.
+      // refusal is the gate's own and the press can be repeated. **A focus
+      // refusal is its own sentence**: the passkey is intact and the page
+      // says what to do before the press is repeated.
       let prf: Uint8Array<ArrayBuffer> | null;
       try {
         prf = await assertPasskey(purpose, credential);
-      } catch {
+      } catch (why) {
+        if (isFocusSentence(why)) throw focusRefusal();
         throw new Error(PICKER_DISMISSED);
       }
       if (prf === null) {
@@ -176,7 +237,7 @@ export async function store(purpose: string, key: string): Promise<void> {
       if (wrapped === null) {
         throw new Error('the passkey released no usable key, so nothing was stored');
       }
-      writeRecord(purpose, { credential: existing.credential, wrapped });
+      keepRecord(purpose, { credential: existing.credential, wrapped });
       return;
     }
     remove(purpose);
@@ -194,7 +255,7 @@ export async function store(purpose: string, key: string): Promise<void> {
       if (wrapped === null) {
         throw new Error('the passkey released no usable key, so nothing was stored');
       }
-      writeRecord(purpose, {
+      keepRecord(purpose, {
         credential: toBase64(new Uint8Array(discovered.rawId)),
         wrapped,
       });
@@ -206,7 +267,7 @@ export async function store(purpose: string, key: string): Promise<void> {
   if (wrapped === null) {
     throw new Error('the passkey released no usable key, so nothing was stored');
   }
-  writeRecord(purpose, { credential: created.credential, wrapped });
+  keepRecord(purpose, { credential: created.credential, wrapped });
 }
 
 /** Ask the passkey for the gesture and unwrap the purpose key. */
@@ -215,7 +276,16 @@ export async function release(purpose: string): Promise<Release> {
   if (record === null) return { outcome: 'not_enrolled' };
   const credential = fromBase64(record.credential);
   if (credential === null) return { outcome: 'not_enrolled' };
-  const prf = await assertPasskey(purpose, credential);
+  let prf: Uint8Array<ArrayBuffer> | null;
+  try {
+    prf = await assertPasskey(purpose, credential);
+  } catch (why) {
+    // **A focus refusal is not a dead record.** The passkey is intact and
+    // the next press can open it, so the card says what to do and the record
+    // stays. Everything else is the platform's answer, drawn as its own.
+    if (!isFocusSentence(why)) throw why;
+    return { outcome: 'refused', reason: FOCUS_REFUSAL };
+  }
   if (prf === null) {
     return {
       outcome: 'refused',
@@ -280,13 +350,24 @@ async function createPasskey(
       extensions: { prf: { eval: { first: prfSalt(purpose) } } },
     },
   } as unknown as CredentialCreationOptions;
-  const created = (await globalThis.navigator.credentials.create(
-    options,
-  )) as PublicKeyCredential | null;
+  let created: PublicKeyCredential | null;
+  try {
+    created = (await globalThis.navigator.credentials.create(
+      options,
+    )) as PublicKeyCredential | null;
+  } catch (why) {
+    // **A focus refusal is answered in the card's own words, and marks
+    // nothing**: no credential was created, so there is nothing to find on
+    // the next press.
+    if (isFocusSentence(why)) throw focusRefusal();
+    throw why;
+  }
   if (created === null) throw new Error('the browser created no passkey');
   // **The credential exists in the person's manager from here on**, whatever
-  // the PRF answers. The marker is what lets a later enrol find it again and
-  // report it instead of minting a second one.
+  // the PRF answers. The marker records it now, before the PRF is proven, so
+  // a retry scans for this passkey instead of minting a second one; the
+  // unusable ending below clears it. The discover fall-through makes a marker
+  // with no record safe: an empty scan creates rather than dead-ending.
   markMinted(purpose);
   const credential = toBase64(new Uint8Array(created.rawId));
   const prf = prfOutput(created);
@@ -295,15 +376,31 @@ async function createPasskey(
   // returning the output at creation; one assertion fetches it, so a working
   // authenticator is not read as PRF-less.
   if (prfEnabled(created) === true) {
-    const asserted = await assertPasskey(purpose, new Uint8Array(created.rawId));
+    let asserted: Uint8Array<ArrayBuffer> | null;
+    try {
+      asserted = await assertPasskey(purpose, new Uint8Array(created.rawId));
+    } catch (why) {
+      // **A rejection proves nothing about the passkey.** The create reported
+      // the PRF enabled, so the credential may well work; a dismissed,
+      // timed-out or focus-refused prompt cannot clear the marker or claim it
+      // unusable. The marker stays, and the press is asked for again.
+      if (isFocusSentence(why)) throw focusRefusal();
+      throw new Error(CREATE_UNPROVEN);
+    }
     if (asserted !== null) return { credential, prf: asserted };
   }
+  // **A create proven unusable is not a passkey to look for later.** That is
+  // an answered assertion with no PRF, or a create that reports the PRF not
+  // enabled. Clear the marker so the next press creates instead of opening a
+  // discoverable picker that may have no candidates.
+  clearMinted(purpose);
   throw new Error(NO_UNLOCK_CREATED);
 }
 
 /**
  * A passkey this browser minted for `purpose` before, found by a discoverable
- * assertion with no `allowCredentials`, or null when none answered.
+ * assertion with no `allowCredentials`, or null when no credential answered -
+ * a dismissal or an empty picker included.
  *
  * **The scan runs only when the marker says one was minted here.** Running it
  * on a first enrol would open an empty passkey picker before every create.
@@ -321,12 +418,17 @@ async function discoverPasskey(purpose: string): Promise<PublicKeyCredential | n
   } as unknown as CredentialRequestOptions;
   try {
     return (await globalThis.navigator.credentials.get(options)) as PublicKeyCredential | null;
-  } catch {
-    // **A dismissed picker is not an absent passkey, and it is not a create.**
-    // No credential was made this time, so the marker stays: the passkey it
-    // records is still in the manager, and dropping the marker here would let
-    // the next press mint a second one beside it.
-    throw new Error(PICKER_DISMISSED);
+  } catch (why) {
+    // **A focus refusal raises nothing further.** A create now would be
+    // refused the same way, so the plain sentence goes straight to the card
+    // and the marker stays: the passkey it records may still be there.
+    if (isFocusSentence(why)) throw focusRefusal();
+    // **A dismissed or empty picker is not a dead end.** The browser answered
+    // the scan with nothing, so the press falls through to create, which is
+    // the only way left to enrol. The marker stays: the passkey it records is
+    // still in the manager, and a credential is minted only when none
+    // answered.
+    return null;
   }
 }
 
@@ -385,6 +487,21 @@ function mintedName(purpose: string): string {
   return MINTED_PREFIX + purpose;
 }
 
+/**
+ * Write the purpose's record and mark it minted here, in that order.
+ *
+ * **The marker and the record are two facts.** The marker says a passkey this
+ * purpose minted here may exist - written when a record lands, and also when
+ * a create returns a credential before its PRF is proven. The record is what
+ * proves a usable one is held. A marker without a record sends a later enrol
+ * to a discoverable scan, and the scan's fall-through to create keeps that
+ * from dead-ending.
+ */
+function keepRecord(purpose: string, record: WebRecord): void {
+  writeRecord(purpose, record);
+  markMinted(purpose);
+}
+
 /** Record that this purpose minted a passkey here, across any record loss. */
 function markMinted(purpose: string): void {
   try {
@@ -392,6 +509,21 @@ function markMinted(purpose: string): void {
   } catch {
     // Storage that refuses the flag costs the next re-enrol its scan; the
     // credential itself is already made, so there is nothing else here.
+  }
+}
+
+/**
+ * Drop the marker: a create proved no passkey this purpose can use is held.
+ *
+ * **This clears a marker an older build left behind too.** A profile that
+ * marked a passkey before proving its PRF would otherwise scan forever.
+ */
+function clearMinted(purpose: string): void {
+  try {
+    globalThis.localStorage.removeItem(mintedName(purpose));
+  } catch {
+    // Storage that refuses the delete leaves the marker; the next press scans
+    // once more, finds nothing, and creates, so the cost is a prompt.
   }
 }
 

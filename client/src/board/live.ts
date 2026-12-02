@@ -73,6 +73,67 @@ function boardStore(connection: Connection): Readable<BoardRead> {
   /** The record those values were last taken from. */
   let drawnSnapshot: unknown = null;
   let drawnVersion: number | null = null;
+  /**
+   * When each row's clock readings were captured, by task id.
+   *
+   * **A row is anchored to the write that carried it**, not to the newest
+   * write of any row: a patch carries only the rows that moved, and
+   * re-anchoring every row to it would draw an untouched row's age short by
+   * the time since the last whole read. A whole read carries every row and
+   * so re-anchors all of them.
+   */
+  const anchors = new Map<string, number>();
+  /** The raw rows the last write left, so identity says which rows it carried. */
+  const carried = new Map<string, unknown>();
+
+  /**
+   * Anchor the rows this write carried to the instant it landed.
+   *
+   * **Identity is what says which rows moved.** The patch application copies
+   * the list and replaces only the entries a `set` names (`wire/patch.ts`),
+   * so an untouched row is the same object it was after the last write; a
+   * whole read parses a new record and every row in it is new. A row the
+   * write brought is anchored here, and one it did not keeps the anchor it
+   * got when it last arrived - which is what lets the server send only the
+   * rows that moved without the untouched rows' ages collapsing toward the
+   * last read.
+   */
+  function anchorRows(data: unknown, at: number): void {
+    const projects = (data as { projects?: unknown } | null)?.projects;
+    if (!Array.isArray(projects)) return;
+    const seen = new Set<string>();
+    for (const project of projects) {
+      const rows = (project as { rows?: unknown } | null)?.rows;
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const id = (row as { task?: { id?: unknown } } | null)?.task?.id;
+        if (typeof id !== 'string') continue;
+        seen.add(id);
+        if (carried.get(id) !== row) anchors.set(id, at);
+        carried.set(id, row);
+      }
+    }
+    for (const id of [...anchors.keys()]) {
+      if (!seen.has(id)) {
+        anchors.delete(id);
+        carried.delete(id);
+      }
+    }
+  }
+
+  /** The narrowed record with each row's own clock anchor stamped on it. */
+  function anchorRecord(record: BoardWire): BoardWire {
+    return {
+      ...record,
+      projects: record.projects.map((project) => ({
+        ...project,
+        rows: project.rows.map((row) => ({
+          ...row,
+          read_at: anchors.get(row.task.id) ?? readAt,
+        })),
+      })),
+    };
+  }
 
   /**
    * Draw the store's record.
@@ -106,12 +167,13 @@ function boardStore(connection: Connection): Readable<BoardRead> {
       drawnSnapshot = data;
       drawnVersion = version;
       readAt = Date.now();
+      anchorRows(data, readAt);
     }
     const record = data === null ? null : boardFrom(data as unknown as BoardWire);
     // **A whole read never carries the drawer's own rows; they survive it.**
     // The record replaces the lanes, and a row the drawer asked whole keeps
     // its brief and history across the read.
-    drawn = record === null ? null : carryDetail(drawn, record);
+    drawn = record === null ? null : carryDetail(drawn, anchorRecord(record));
     view.set({
       wire: drawn,
       refused: null,

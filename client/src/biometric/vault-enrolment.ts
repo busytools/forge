@@ -17,7 +17,7 @@
  */
 
 import type { Connection } from '../socket';
-import { reasonOf, release, remove, store } from './index';
+import { isFocusRefusal, reasonOf, release, remove, store } from './index';
 import { deviceName } from './name';
 
 /** The connection half the commands need: one dispatch doorway, and the
@@ -95,6 +95,11 @@ export type VaultEnrolment =
   /// finds from the live lock state, never a lock it cannot prove.
   | { outcome: 'no_material' }
   | { outcome: 'unavailable'; reason: string }
+  /// **The gate refused and touched neither the record nor the marker.** Both
+  /// are unchanged (a credential the press created may exist), so the page
+  /// keeps an enrolled client's own state rather than drawing an enrolment
+  /// failure. The web gate is the only one that answers this today.
+  | { outcome: 'unchanged'; reason: string }
   | { outcome: 'failed'; reason: string };
 
 /** What the settings page's direct unlock ended as. */
@@ -181,36 +186,56 @@ function dropRecord(): Promise<void> {
  * instead of leaving the password path unexplained.
  */
 export async function enrolVault(connection: VaultConnection): Promise<VaultEnrolment> {
-  let material: VaultMaterial | null;
-  try {
-    material = await materialFrom(connection);
-  } catch (why) {
-    return { outcome: 'failed', reason: reasonOf(why) };
-  }
-  // **Null is not always a lock.** The core answers null for a locked
-  // session and for an unlocked one that holds no refresh token; the card
-  // asks the live lock state which of the two it is.
-  if (material === null) return { outcome: 'no_material' };
+  // **The synchronous check first, then the gesture.** The wrapping key is
+  // the only input the ceremony needs and it is made without a round-trip, so
+  // the passkey prompt opens in the press's own turn. A server call first
+  // spends the page's activation and focus, and Chromium then refuses the
+  // ceremony with its focus sentence - the reported defect.
   const key = newWrappingKey();
   if (key === null) {
     return { outcome: 'unavailable', reason: 'this browser cannot make a wrapping key' };
   }
-  const sealed = await sealVaultMaterial(material, key);
-  if (sealed === null) return { outcome: 'failed', reason: 'the material could not be sealed' };
   // **The gate first**: a blob registered before its key would be a record
   // no release could open.
   try {
     await store(VAULT_PURPOSE, key);
   } catch (why) {
-    // **A failed store drops the record.** A passkey the person deleted in
-    // the browser's own manager makes the held credential's assertion reject;
-    // without the drop, every later press would fail on that same dead
-    // credential. A cancelled prompt is indistinguishable from it here, so a
-    // cancel costs the record; the next press asks the browser for the
-    // passkey this purpose minted here, and either reuses it or mints one
-    // when none answers.
+    // **A focus refusal is a no-op on the record and the marker.** Nothing
+    // was proven unusable and the passkey is intact, so the card says to
+    // click again, the held record keeps opening releases, and an enrolled
+    // client keeps its own state.
+    if (isFocusRefusal(why)) return { outcome: 'unchanged', reason: reasonOf(why) };
+    // **Any other failed store drops the record.** A passkey the person
+    // deleted in the browser's own manager makes the held credential's
+    // assertion reject; without the drop, every later press would fail on
+    // that same dead credential. A cancelled prompt is indistinguishable from
+    // it here, so a cancel costs the record; the next press asks the browser
+    // for the passkey this purpose minted here, and either reuses it or mints
+    // one when none answers.
     await dropRecord();
     return { outcome: 'failed', reason: reasonOf(why) };
+  }
+  let material: VaultMaterial | null;
+  try {
+    material = await materialFrom(connection);
+  } catch (why) {
+    await dropRecord();
+    return { outcome: 'failed', reason: reasonOf(why) };
+  }
+  // **Null is not always a lock.** The core answers null for a locked
+  // session and for an unlocked one that holds no refresh token; the card
+  // asks the live lock state which of the two it is. The press's ceremony has
+  // already run by now, so its record goes with the missing row; the gate's
+  // marker stays, and the next press finds the passkey again instead of
+  // minting a second one.
+  if (material === null) {
+    await dropRecord();
+    return { outcome: 'no_material' };
+  }
+  const sealed = await sealVaultMaterial(material, key);
+  if (sealed === null) {
+    await dropRecord();
+    return { outcome: 'failed', reason: 'the material could not be sealed' };
   }
   let written: boolean;
   try {

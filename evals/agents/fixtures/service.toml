@@ -1,0 +1,7 @@
+[service]
+name = "documents"
+instances = 1
+region = "us-east-1"
+
+[upstream]
+url = "https://index.internal"

@@ -3726,6 +3726,45 @@ pub(crate) fn patch_projection(subject: &Subject, record: &Value) -> Value {
     }
 }
 
+/// **A patch re-read does not check the base, so it must not claim one.**
+///
+/// The seat patch re-encodes with `review = false`, and that read answers
+/// `unverified` beside any branch layer - the state of a read that did not
+/// look. Carried into a patch, it overwrites the checked pair a review page's
+/// own read produced, and the page's base line then draws a caveat nothing
+/// measured, for as long as the base it measured stays put: its own effect
+/// early-returns when the measured base is unchanged. So the pair the
+/// connection already holds is what the patch states - only the read that
+/// checked a base may name one.
+pub(crate) fn carry_checked_base(subject: &Subject, old: &Value, new: &mut Value) {
+    if !matches!(subject, Subject::Session(_)) {
+        return;
+    }
+    let Some(old_diff) = old.get("diff").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(new_diff) = new.get_mut("diff").and_then(Value::as_object_mut) else {
+        return;
+    };
+    // **No branch layer, no base claim.** The pair describes a layer that is
+    // there to be measured; a diff with nothing ahead of its base carries
+    // neither, and putting one back draws a base line for a layer the record
+    // does not have.
+    if new_diff.get("base").is_none_or(Value::is_null) {
+        return;
+    }
+    for field in ["base", "base_error"] {
+        match old_diff.get(field) {
+            Some(held) => {
+                new_diff.insert(field.to_owned(), held.clone());
+            }
+            None => {
+                new_diff.remove(field);
+            }
+        }
+    }
+}
+
 /// Every field whose value moved, as itself.
 fn whole_fields(old: &Value, new: &Value) -> Option<Value> {
     let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
@@ -3819,9 +3858,8 @@ fn project_board_field_diff(old: &Value, new: &Value) -> Option<Value> {
     for (key, value) in new {
         let changed = match key.as_str() {
             "project" => None,
-            "rows" => entry_field(old.get(key), value, |row| {
-                row.get("task").and_then(|task| task.get("id")).cloned()
-            }),
+            "rows" => board_rows_field(old.get(key), value),
+            "attention" => attention_field(old.get(key), value),
             _ => whole_field(old.get(key), value),
         };
         if let Some(value) = changed {
@@ -3829,6 +3867,60 @@ fn project_board_field_diff(old: &Value, new: &Value) -> Option<Value> {
         }
     }
     (!patch.is_empty()).then_some(Value::Object(patch))
+}
+
+/// A row's clock readings, which the page re-derives itself.
+///
+/// `worked_secs`, `updated_secs_ago` and `wait_secs` are ages computed at the
+/// instant of the encode, and `client/src/board/clock.ts` advances every one
+/// of them from the row's own anchor. So they move on every encode, and a
+/// row whose only difference is one of them has not changed: a board diff
+/// that compared them re-sent every row on every patch, which is how one
+/// dirty mark came to cost a 725 KB patch carrying the whole board
+/// (measured 2026-12-02).
+const BOARD_CLOCK_FIELDS: [&str; 3] = ["worked_secs", "updated_secs_ago", "wait_secs"];
+
+/// Whether two board rows are the same row, clock readings aside.
+fn board_row_equal(old: &Value, new: &Value) -> bool {
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
+        return old == new;
+    };
+    let clock = |key: &str| BOARD_CLOCK_FIELDS.contains(&key);
+    old.iter().all(|(key, value)| clock(key) || new.get(key) == Some(value))
+        && new.keys().all(|key| clock(key) || old.contains_key(key))
+}
+
+/// One project's rows by task id, with a clock-only movement no movement.
+fn board_rows_field(old: Option<&Value>, new: &Value) -> Option<Value> {
+    entry_field_same(
+        old,
+        new,
+        |row| row.get("task").and_then(|task| task.get("id")).cloned(),
+        board_row_equal,
+    )
+}
+
+/// The window's attention facts, with its encode instant left out.
+///
+/// `checked_at` is stamped with the moment of every encode, so comparing it
+/// would put the block into every patch and make a patch impossible when
+/// nothing else moved. It still crosses whenever the block does, so a reader
+/// draws the instant of the read that actually carried the facts.
+fn attention_field(old: Option<&Value>, new: &Value) -> Option<Value> {
+    fn without_instant(value: &Value) -> Value {
+        let Some(fields) = value.as_object() else {
+            return value.clone();
+        };
+        Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "checked_at")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+    let same = old.is_some_and(|old| without_instant(old) == without_instant(new));
+    (!same).then(|| new.clone())
 }
 
 /// A project entry the client has never read: every list of its detail.
@@ -3852,6 +3944,20 @@ fn entry_field(
     new: &Value,
     id: impl Fn(&Value) -> Option<Value>,
 ) -> Option<Value> {
+    entry_field_same(old, new, id, |held, entry| *held == *entry)
+}
+
+/// The same, with the caller saying what counts as one entry unchanged.
+///
+/// **A field some other side re-derives is not a change** - the board's rows
+/// carry clock readings the page advances itself - so the comparison is the
+/// record's to state rather than this helper's.
+fn entry_field_same(
+    old: Option<&Value>,
+    new: &Value,
+    id: impl Fn(&Value) -> Option<Value>,
+    same: impl Fn(&Value, &Value) -> bool,
+) -> Option<Value> {
     let old = old.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let new = new.as_array()?;
     let old_by_id = by_id(old, &id);
@@ -3861,7 +3967,7 @@ fn entry_field(
         let Some(entry_id) = id(entry) else { continue };
         let key = id_key(&entry_id);
         kept.insert(key.clone());
-        if old_by_id.get(&key).is_none_or(|(_, held)| *held != entry) {
+        if old_by_id.get(&key).is_none_or(|(_, held)| !same(held, entry)) {
             entries.push(serde_json::json!({ "op": "set", "id": entry_id, "record": entry }));
         }
     }
@@ -4355,7 +4461,7 @@ mod patches {
     fn a_board_patch_carries_the_moved_rows_and_projects() {
         let old = a_board();
         let mut new = old.clone();
-        new["projects"][0]["rows"][0]["worked_secs"] = serde_json::json!(60);
+        new["projects"][0]["rows"][0]["task"]["subject"] = serde_json::json!("a renamed row");
         let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
         assert_eq!(
             patch,
@@ -4386,6 +4492,121 @@ mod patches {
                     "identity": { "org": "TestOrg", "name": "proj" },
                 }],
             }),
+        );
+    }
+
+    /// **A clock reading is not a change.** The board's ages are re-derived at
+    /// draw time from the row's own anchor (`client/src/board/clock.ts`), and
+    /// all three move on every encode, so diffing them made every board patch
+    /// a whole board: 299/299 rows re-sent at ~725 KB per patch, several a
+    /// minute, while nothing on the board had actually moved (measured
+    /// 2026-12-02 from a guest socket and the client's frame log).
+    #[test]
+    fn a_board_row_that_only_aged_makes_no_patch() {
+        let old = a_board();
+        let mut new = old.clone();
+        new["projects"][0]["rows"][0]["worked_secs"] = serde_json::json!(61);
+        new["projects"][0]["rows"][0]["updated_secs_ago"] = serde_json::json!(700);
+        new["projects"][0]["rows"][0]["wait_secs"] = serde_json::json!(700);
+        assert_eq!(
+            patch_for_record(&Subject::Board, &old, &new),
+            None,
+            "a row whose only movement is its clock is not news",
+        );
+    }
+
+    /// The window's `checked_at` is stamped with the instant of every encode,
+    /// so diffing it would put the attention block into every patch and make
+    /// a patch with nothing else moved impossible.
+    #[test]
+    fn a_board_re_encode_at_a_new_instant_makes_no_patch() {
+        let mut old = a_board();
+        old["projects"][0]["attention"] = serde_json::json!({
+            "last_look": null,
+            "checked_at": "2026-12-02T03:50:29.870513Z",
+            "agents": 3,
+            "delta": { "moved": 1, "landed": 0, "expired": 0, "merged": 0 },
+            "sample": { "rows": [], "sampled": 0, "total": 0 },
+        });
+        let mut new = old.clone();
+        new["projects"][0]["attention"]["checked_at"] =
+            serde_json::json!("2026-12-02T03:50:32.931056Z");
+        assert_eq!(patch_for_record(&Subject::Board, &old, &new), None);
+
+        new["projects"][0]["attention"]["delta"]["moved"] = serde_json::json!(2);
+        let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
+        let projects = patch["projects"].as_array().expect("the entry list");
+        assert_eq!(
+            projects[0]["board"]["attention"], new["projects"][0]["attention"],
+            "a moved count carries the block whole, checked_at and all",
+        );
+    }
+
+    /// **The masked fields are the row's clock, and nothing else.** The row
+    /// below is a full literal on purpose: a field added to `BoardRow` is a
+    /// compile error here, and a field the fixture advances has to be masked
+    /// (or declared not a clock) rather than compared or silently dropped.
+    #[test]
+    fn the_board_rows_clock_is_exactly_the_masked_fields() {
+        fn row(advanced: u64) -> forge_workspace::board::BoardRow {
+            // The task itself was not touched between the two encodes: only
+            // what the encode derives from the instant moves.
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            forge_workspace::board::BoardRow {
+                task: forge_primitives::tasks::Task {
+                    id: "t1".into(),
+                    project_name: "proj".to_owned(),
+                    subject: "a row".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: forge_primitives::tasks::TaskStatus::InProgress,
+                    kind: forge_primitives::tasks::TaskKind::Finite,
+                    owner: None,
+                    parent: Some("epic".into()),
+                    waiting_on: None,
+                    request: None,
+                    estimate: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    attested: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                    version: 0,
+                    archived_at: None,
+                    created_at: at,
+                    updated_at: at,
+                },
+                worked_secs: advanced,
+                updated_secs_ago: advanced,
+                owner_live: true,
+                wait_secs: Some(advanced),
+                marks: forge_workspace::board::Marks::default(),
+                rollup: Some((1, 1)),
+                parent_subject: Some("epic".to_owned()),
+                history: Vec::new(),
+                history_total: 0,
+            }
+        }
+        let before = super::window_row(&row(100));
+        let after = super::window_row(&row(110));
+        assert!(board_row_equal(&before, &after), "a clock-only movement is a change: {before}");
+        let mut moved: Vec<&str> = before
+            .as_object()
+            .expect("a row is an object")
+            .keys()
+            .chain(after.as_object().expect("and so is the next").keys())
+            .filter(|key| before.get(*key) != after.get(*key))
+            .map(String::as_str)
+            .collect();
+        moved.sort_unstable();
+        moved.dedup();
+        let mut masked = BOARD_CLOCK_FIELDS.to_vec();
+        masked.sort_unstable();
+        assert_eq!(
+            moved, masked,
+            "a field derived at the instant is the mask's to name, not the diff's to compare",
         );
     }
 
@@ -4433,6 +4654,56 @@ mod patches {
             Some(serde_json::json!({ "reviews": new["reviews"] })),
             "a review row crossed as its own field",
         );
+    }
+
+    /// **A patch states the base its connection holds, and only where a
+    /// branch layer exists to describe.** The re-read behind a patch checks
+    /// no base, so the pair it answers is overwritten with the checked one -
+    /// as the whole field a seat patch sends, and as the base stored for the
+    /// next diff, which is the same value.
+    #[test]
+    fn a_patch_carries_the_checked_base_and_only_over_a_branch_layer() {
+        let subject = Subject::Session(fixture_seat());
+        let projected = |base: Value, error: Value| {
+            serde_json::json!({
+                "diff": {
+                    "worktree": "clean",
+                    "branch_ahead": "clean",
+                    "base": base,
+                    "base_error": error,
+                    "truncated": false,
+                },
+            })
+        };
+        let held = projected(serde_json::json!("local"), Value::Null);
+
+        let mut fresh = projected(serde_json::json!("unverified"), Value::Null);
+        carry_checked_base(&subject, &held, &mut fresh);
+        assert_eq!(
+            fresh["diff"]["base"],
+            serde_json::json!("local"),
+            "the checked state did not cross",
+        );
+
+        let held_failed = projected(serde_json::json!("current"), serde_json::json!("earlier"));
+        let mut failed = projected(serde_json::json!("unverified"), serde_json::json!("boom"));
+        carry_checked_base(&subject, &held_failed, &mut failed);
+        assert_eq!(failed["diff"]["base"], serde_json::json!("current"));
+        assert_eq!(
+            failed["diff"]["base_error"],
+            serde_json::json!("earlier"),
+            "the words did not cross with the state",
+        );
+
+        // A diff with no branch layer has no base to describe, and one over
+        // it draws a line for a layer the record does not carry.
+        let mut bare = projected(Value::Null, Value::Null);
+        carry_checked_base(&subject, &held, &mut bare);
+        assert_eq!(bare["diff"]["base"], Value::Null, "a bare diff grew a base claim");
+
+        let mut home = serde_json::json!({ "diff": { "base": "unverified" } });
+        carry_checked_base(&Subject::Home, &held, &mut home);
+        assert_eq!(home["diff"]["base"], "unverified", "a non-seat subject's diff was rewritten");
     }
 
     /// **The base a patch is diffed against is the projection, not the
@@ -9383,13 +9654,13 @@ mode = \"toggle\"
         let fleet = crate::testing::Fleet::in_dir_with_server(
             dir.path(),
             &[("TestOrg", &["proj"])],
-            "[server]\nconversation_memory_budget_bytes = 536870912\n",
+            "[server]\nconversation_memory_budget_bytes = 268435456\n",
         )
         .expect("a fleet");
         let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
         assert_eq!(
             state.conversations.budget_bytes(),
-            536_870_912,
+            268_435_456,
             "the file's value reaches the transport",
         );
         assert!(state.conversations.has_ring_evictor(), "and a non-zero budget brings the evictor");

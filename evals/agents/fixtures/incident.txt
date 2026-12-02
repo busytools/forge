@@ -1,0 +1,10 @@
+10:00:58Z documents-api deploy documents-api@2.14.0 started
+10:01:40Z documents-api deploy documents-api@2.14.0 completed
+10:02:10Z documents-api pool: connections active=48 idle=0 max=50
+10:02:31Z documents-api pool: connections active=50 idle=0 max=50
+10:02:47Z documents-api GET /documents/8812 503 "connection pool timeout after 5000ms"
+10:03:02Z documents-api POST /documents 503 "connection pool timeout after 5000ms"
+10:03:15Z documents-api pool: connections active=50 idle=0 max=50
+10:04:00Z documents-api GET /health 200
+10:12:30Z documents-api rollback to documents-api@2.13.4 started
+10:13:10Z documents-api pool: connections active=12 idle=38 max=50

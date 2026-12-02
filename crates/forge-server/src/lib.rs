@@ -26,6 +26,7 @@ mod fixtures;
 pub mod live;
 pub mod logging;
 mod perf_log;
+pub mod stall;
 pub mod startup;
 pub mod surface;
 #[cfg(test)]
