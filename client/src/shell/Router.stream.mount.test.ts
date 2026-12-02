@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+/**
+ * The board's subscription lives as long as its route needs it.
+ *
+ * **A subscription is a stream: one whole read, then updates** (rule 32, and
+ * the server's board patch carries only what moved). The board is held by the
+ * Router, so a seat move, a seat's own frames and the reader's own scrolling
+ * are all updates to a subscription that is already open - not reasons to
+ * release it and buy the whole board again.
+ */
+
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { homeWire } from '../dev/fixture.data';
+import { currentRoute, goTo } from '../routes';
+import { PROTOCOL_VERSION, subjectKey, type ServerMessage, type Subject } from '../protocol';
+import type { Connection, ConnectionStatus } from '../socket';
+import { Stores } from '../stores';
+import type { SessionSlot } from '../wire/types';
+import RouteHost from '../testing/RouteHost.svelte';
+
+const FIRST: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SECOND: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'worker' };
+
+let app: Record<string, unknown> | null = null;
+
+beforeEach(() => {
+  currentRoute.set({ name: 'home' });
+});
+
+afterEach(async () => {
+  if (app !== null) await unmount(app);
+  app = null;
+  document.body.innerHTML = '';
+  currentRoute.set({ name: 'home' });
+});
+
+/**
+ * A connection that records every subscription and ask, and holds the real
+ * stores so a frame's own fold is exercised.
+ */
+function recording() {
+  const stores = new Stores();
+  const asked: { kind: 'subscribe' | 'unsubscribe' | 'refresh'; subject: Subject }[] = [];
+  const listeners = new Set<(message: ServerMessage) => void>();
+  const quiet = (): (() => void) => () => {};
+  const connection = {
+    subscribe: (what: Subject) => {
+      asked.push({ kind: 'subscribe', subject: what });
+      return stores.open(what);
+    },
+    unsubscribe: (what: Subject) => {
+      asked.push({ kind: 'unsubscribe', subject: what });
+      return stores.close(what);
+    },
+    refresh: (what: Subject) => {
+      asked.push({ kind: 'refresh', subject: what });
+      return true;
+    },
+    holds: (what: Subject) => stores.get(what) !== undefined,
+    showing: () => {},
+    relist: () => {},
+    declare: () => {},
+    release: () => {},
+    dispatch: () => Promise.resolve(null),
+    more: () => false,
+    commitDiff: () => false,
+    fileContent: () => false,
+    readDocument: () => false,
+    seatRange: () => false,
+    frame: () => false,
+    browserInput: () => false,
+    onBrowserFrame: quiet,
+    onMessage: (fn: (message: ServerMessage) => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    onStatus: (fn: (status: ConnectionStatus) => void) => {
+      fn('open');
+      return () => {};
+    },
+    store: (what: Subject) => stores.get(what),
+    settings: () => null,
+    skew: () => null,
+    serverProtocol: () => PROTOCOL_VERSION,
+    status: () => 'open' as const,
+    lastHeard: () => null,
+    onHeard: quiet,
+    probe: () => {},
+    close: () => {},
+  } as unknown as Connection;
+  return {
+    connection,
+    stores,
+    asked,
+    /** Every whole read of `what`, however it was asked. */
+    reads: (what: Subject) =>
+      asked.filter(
+        (entry) =>
+          subjectKey(entry.subject) === subjectKey(what) &&
+          (entry.kind === 'subscribe' || entry.kind === 'refresh'),
+      ).length,
+    deliver(message: ServerMessage) {
+      for (const fn of [...listeners]) fn(message);
+    },
+  };
+}
+
+const BOARD: Subject = 'board';
+
+describe('the board stream across a seat', () => {
+  it('keeps one subscription across a seat move, not one per seat', () => {
+    const forge = recording();
+    goTo({ name: 'session', slot: FIRST });
+    app = mount(RouteHost, {
+      target: document.body,
+      props: {
+        connection: forge.connection,
+        home: { wire: homeWire, refused: null, failed: null, report: null },
+      },
+    });
+    flushSync();
+    expect(forge.reads(BOARD), 'the seat route did not open the board').toBe(1);
+
+    goTo({ name: 'session', slot: SECOND });
+    flushSync();
+    expect(forge.reads(BOARD), 'a seat move re-read the whole board').toBe(1);
+  });
+
+  /**
+   * **A seat's own frames and the reader's scrolling are updates**, and the
+   * board's read is 700 KB: neither may release the subscription or ask for a
+   * whole read. The trigger this pins was measured on the page's own activity
+   * (scroll and dictate beats preceded whole home reads, row 7c0541f7).
+   */
+  it('asks no whole read for a seat frame, a dictate beat or a scroll', () => {
+    const forge = recording();
+    goTo({ name: 'session', slot: FIRST });
+    app = mount(RouteHost, {
+      target: document.body,
+      props: {
+        connection: forge.connection,
+        home: { wire: homeWire, refused: null, failed: null, report: null },
+      },
+    });
+    flushSync();
+    const opened = forge.asked.length;
+
+    forge.deliver({
+      kind: 'update',
+      update: {
+        dictate_take_started: {
+          key: FIRST,
+          generation: 1,
+          initiator: null,
+          models: null,
+          device: null,
+        },
+      },
+    } as unknown as ServerMessage);
+    forge.deliver({
+      kind: 'update',
+      update: { chat_appended: { key: FIRST, msg: { type: 'assistant' } } },
+    });
+    window.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('scroll'));
+    flushSync();
+
+    expect(forge.asked.slice(opened), 'an activity beat re-armed a subscription').toEqual([]);
+    expect(forge.reads(BOARD), 'the board was read again on a beat').toBe(1);
+    expect(forge.reads('home'), 'the home was read again on a beat').toBe(0);
+  });
+});
