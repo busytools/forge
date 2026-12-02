@@ -31,6 +31,20 @@
       "sections": ["Claims", "Summary"]
     },
     {
+      "agent": "forge-comprehension-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Read this plan as a reader with no prior context: 'Add a retry policy. Update the worker. When a call fails, retry.' First paraphrase what it proposes, then report every place a reader cannot understand it without context.",
+      "sections": ["What this proposes", "Findings", "What I checked", "Verdict"]
+    },
+    {
+      "agent": "forge-readiness-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Audit this plan for zero-decision actionability: '1. Change the auth timeout in the config. 2. Update the client to match. 3. Test it.' Report every step that lacks a file, an action or an acceptance, and every decision left to its implementer.",
+      "sections": ["Steps", "Open decisions", "Findings", "What I checked", "Verdict"]
+    },
+    {
       "agent": "forge-rust-soundness-reviewer",
       "kind": "smoke",
       "read_only": true,

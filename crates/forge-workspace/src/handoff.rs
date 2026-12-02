@@ -864,6 +864,9 @@ const SKILL: &str = include_str!("handoff/SKILL.md");
 const WIZARD_SKILL: &str = include_str!("wizard/SKILL.md");
 const WIZARD_TEMPLATE: &str = include_str!("wizard/template.sh");
 
+/// The review loop's procedure.
+const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
+
 /// One skill forge ships: its name, every file that lands in
 /// `<config_dir>/skills/<name>/`, and the files a previous version
 /// installed that the current asset no longer carries.
@@ -880,6 +883,7 @@ pub struct ShippedSkill {
 const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", SKILL)];
 const WIZARD_FILES: &[(&str, &str)] =
     &[("SKILL.md", WIZARD_SKILL), ("template.sh", WIZARD_TEMPLATE)];
+const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
 
 /// Every skill forge installs at boot.
 ///
@@ -889,6 +893,7 @@ const WIZARD_FILES: &[(&str, &str)] =
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "handoff", files: HANDOFF_FILES, retired: &[] },
     ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &[] },
+    ShippedSkill { name: "review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -3176,13 +3181,17 @@ fix the parser, then the client row.";
         shipped_skills().iter().find(|skill| skill.name == name).expect("a shipped skill")
     }
 
-    /// **Every shipped skill lands whole.** A fresh config dir gets both
-    /// skills with every file the asset carries, byte for byte.
+    /// **Every shipped skill lands whole.** A fresh config dir gets every
+    /// skill with every file the asset carries, byte for byte.
     #[test]
     fn every_shipped_skill_installs_all_its_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
-        assert_eq!(names, ["handoff", "wizard"], "the shipped set is both skills");
+        assert_eq!(
+            names,
+            ["handoff", "wizard", "review-loop"],
+            "the shipped set is handoff, wizard and the review loop"
+        );
 
         for skill in shipped_skills() {
             assert_eq!(
@@ -3532,9 +3541,12 @@ fix the parser, then the client row.";
     /// a path in one machine's home resolves to nothing there.
     #[test]
     fn the_shipped_skills_assume_no_local_environment() {
-        for (skill, text) in
-            [("handoff", SKILL), ("wizard", WIZARD_SKILL), ("wizard template", WIZARD_TEMPLATE)]
-        {
+        for (skill, text) in [
+            ("handoff", SKILL),
+            ("wizard", WIZARD_SKILL),
+            ("wizard template", WIZARD_TEMPLATE),
+            ("review-loop", REVIEW_LOOP_SKILL),
+        ] {
             for (token, why) in [
                 ("~/.claude", "a path in one machine's home"),
                 ("superpowers", "a plugin, absent on a fresh install"),
@@ -3547,6 +3559,66 @@ fix the parser, then the client row.";
                 assert!(!text.contains(token), "{skill} names '{token}' ({why})");
             }
         }
+    }
+
+    /// What a shipped surface may not name: an agent type the catalogue does
+    /// not ship, a user-scope plugin or command, or a personal detail from
+    /// one machine.
+    fn shipped_surface_violations(text: &str) -> Vec<String> {
+        let mut violations = Vec::new();
+        let shipped: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        for token in
+            text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        {
+            if token.starts_with("forge-")
+                && token.len() > "forge-".len()
+                && !shipped.contains(&token)
+            {
+                violations.push(format!("names '{token}', which is not a shipped agent"));
+            }
+        }
+        for (token, why) in [
+            ("pr-review-loop", "the retired user-scope command"),
+            ("superpowers", "a user-scope plugin"),
+            ("pensive", "a user-scope plugin"),
+            ("pr-review-toolkit", "a user-scope plugin"),
+            ("ui-ux-pro-max", "a user-scope plugin"),
+            ("commit-commands", "a user-scope plugin"),
+            ("dev-stack", "a project skill"),
+            ("/audit-claude", "a user-scope command"),
+            ("unslop", "a user-scope skill"),
+            ("~/.claude", "a path in one machine's home"),
+            ("/Users/", "a path in one machine's home"),
+            ("Ved", "one person's name"),
+        ] {
+            if text.contains(token) {
+                violations.push(format!("names '{token}' ({why})"));
+            }
+        }
+        violations
+    }
+
+    /// **The review-loop skill ships to every install, so CI must catch a
+    /// roster or environment mistake there without a live dispatch.** Every
+    /// `forge-*` token is a shipped agent type, and no user-scope plugin,
+    /// command or personal detail appears. The synthetic control proves the
+    /// check can fail before its clean answer is believed.
+    #[test]
+    fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
+        assert!(
+            REVIEW_LOOP_SKILL.starts_with("---\nname: review-loop\n"),
+            "the compiled-in asset is the review-loop skill, not an empty string",
+        );
+        let violations = shipped_surface_violations(REVIEW_LOOP_SKILL);
+        assert!(
+            violations.is_empty(),
+            "the review-loop skill breaks the shipped-surface rules: {violations:?}",
+        );
+
+        let bad = "Review with pr-review-loop and Ved at /Users/x, then forge-not-an-agent.";
+        let caught = shipped_surface_violations(bad);
+        assert_eq!(caught.len(), 4, "the control trips every rule, once each: {caught:?}");
     }
 
     /// **The memory roots are wired into the brief's own build.** Passing `&[]`
