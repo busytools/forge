@@ -152,13 +152,15 @@ sign() {
         # A timestamp needs the network. A machine that cannot reach the TSA
         # still gets a usable signature, and the read-back below is what gates
         # the install.
+        # The fallback is not silenced: a failure that survives both attempts
+        # has to say why, the way install.sh's library signing does.
         codesign --force --options runtime --timestamp \
             --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$target" >/dev/null 2>&1 \
             || codesign --force --options runtime --timestamp=none \
-                --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$target" >/dev/null 2>&1
+                --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$target"
     else
         codesign --force --options runtime --timestamp --sign "$IDENTITY" "$target" >/dev/null 2>&1 \
-            || codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$target" >/dev/null 2>&1
+            || codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$target"
     fi
 }
 
@@ -195,10 +197,28 @@ if ! codesign --verify --deep --strict "$APP" >/dev/null 2>&1; then
     exit 3
 fi
 if [ "$ADHOC" = 0 ]; then
-    if ! team="$("$ROOT/scripts/browser_host_signature.sh" "$APP")"; then
+    SIGNATURE_CHECK="$ROOT/scripts/browser_host_signature.sh"
+    team="$("$SIGNATURE_CHECK" "$APP")" || {
         echo "[ERROR] the browser host is still ad-hoc after signing with $IDENTITY" >&2
         exit 3
-    fi
+    }
+    # **Every nested object must carry the same team.** The outer bundle's
+    # read-back alone would pass a nested object signed by something else,
+    # while library validation then refuses to load it at launch.
+    nested_objects=("$FRAMEWORK")
+    for SUFFIX in "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)" "Helper"; do
+        nested_objects+=("$APP/Contents/Frameworks/$MAIN $SUFFIX.app")
+    done
+    for nested in "${nested_objects[@]}"; do
+        nested_team="$("$SIGNATURE_CHECK" "$nested")" || {
+            echo "[ERROR] $nested is still ad-hoc after signing with $IDENTITY" >&2
+            exit 3
+        }
+        if [ "$nested_team" != "$team" ]; then
+            echo "[ERROR] $nested is on team $nested_team, expected $team" >&2
+            exit 3
+        fi
+    done
     echo "[OK] browser host signed with $IDENTITY (TeamIdentifier $team)"
 fi
 

@@ -143,8 +143,8 @@ run_binary "$STAGED_BIN" --version > /dev/null \
 # be given again; signing with a Developer ID makes the code requirement
 # stable, so the grant survives. **Signed in the staging tree, before the
 # live install is touched**, so a signing failure leaves the previous install
-# in place. A machine with no identity keeps working ad-hoc, and the log says
-# so rather than failing the install.
+# in place. With no identity this binary stays ad-hoc and the log says so;
+# the browser stage below is the half that refuses an ad-hoc host.
 if [ "$(uname -s)" = "Darwin" ]; then
     sign_identity="${FORGE_SIGN_IDENTITY:-}"
     if [ -z "$sign_identity" ]; then

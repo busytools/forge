@@ -59,7 +59,12 @@ class StageBrowserHostTests(unittest.TestCase):
             'printf "%s\\n" "---" >> "$CODESIGN_LOG"\n'
             'for arg in "$@"; do printf "%s\\n" "$arg" >> "$CODESIGN_LOG"; done\n'
             'case " $* " in\n'
-            '  *" -dv "*) printf "TeamIdentifier=%s\\n" "$CODESIGN_TEAM" >&2 ;;\n'
+            '  *" -dv "*)\n'
+            '    case "$*" in\n'
+            '      *"Forge Browser Helper (GPU).app"*)\n'
+            '        printf "TeamIdentifier=%s\\n" "$CODESIGN_NESTED_TEAM" >&2 ;;\n'
+            '      *) printf "TeamIdentifier=%s\\n" "$CODESIGN_TEAM" >&2 ;;\n'
+            "    esac ;;\n"
             "esac\n"
             "exit 0\n",
         )
@@ -84,6 +89,7 @@ class StageBrowserHostTests(unittest.TestCase):
             "FORGE_BROWSER_HOST_DIR": str(self.host_dir),
             "CODESIGN_LOG": str(self.log),
             "CODESIGN_TEAM": TEAM,
+            "CODESIGN_NESTED_TEAM": TEAM,
             "SECURITY_OUTPUT": "",
             "SECURITY_EXIT": "1",
         }
@@ -184,6 +190,17 @@ class StageBrowserHostTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.signed_with()), {MACHINE_IDENTITY})
+
+    def test_a_nested_object_on_another_team_is_refused(self) -> None:
+        # The outer bundle's own read-back cannot see this: one helper signed
+        # by something else passes the seal but library validation refuses it.
+        result = self.run_stage(
+            FORGE_SIGN_IDENTITY=IDENTITY, CODESIGN_NESTED_TEAM="OTHER123456"
+        )
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("expected " + TEAM, result.stderr)
+        self.assertFalse(self.staged_bundle().is_dir(), "a mismatched host was installed")
 
     def test_a_still_adhoc_signature_fails_the_read_back(self) -> None:
         # The read-back is the second guard: signing reported success, but the
