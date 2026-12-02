@@ -567,9 +567,13 @@ jobs:
       # host by the INSTALLED bundle's path, so this job stages one where
       # `just install` would put it.
       - run: cargo build -p forge-browser --bin forge-browser
+      # **A runner has no Developer ID identity**, so the stage would refuse an
+      # ad-hoc host. This job proves the bundle's layout, not its signature, so
+      # it takes the explicit ad-hoc path.
       - run: scripts/stage-browser-host.sh
         env:
           FORGE_BROWSER_BIN: target/debug/forge-browser
+          FORGE_BROWSER_ADHOC: "1"
       # `--run-ignored all` includes the host tests that need the installed
       # bundle: the staged one above is at this crate's version, which is
       # exactly what the service checks before launching.

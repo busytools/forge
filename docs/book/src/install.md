@@ -295,11 +295,16 @@ driver; `FORGE_INSTALL_BROWSER=0` skips that stage.
 
 On macOS the staged binary and its libraries are signed with a Developer
 ID identity before the install - the first `Developer ID Application`
-identity the machine holds, or `FORGE_SIGN_IDENTITY` to name one. A
-machine with no such identity installs ad-hoc, as before. The stable
-identity is what keeps a macOS privacy grant, Full Disk Access among
-them, across updates: an ad-hoc build gets a new cdhash on every install
-and macOS treats each one as a different app.
+identity the machine holds, or `FORGE_SIGN_IDENTITY` to name one. The
+browser host resolves the same way, also honours
+`APPLE_SIGNING_IDENTITY`, and refuses to stage ad-hoc: with no identity
+the install stops rather than shipping a host whose grant will not
+survive its next update. Set `FORGE_BROWSER_ADHOC=1` for a local
+ad-hoc host, or `FORGE_INSTALL_BROWSER=0` to skip the browser stage. The
+server binary itself still installs ad-hoc when no identity is present.
+The stable identity is what keeps a macOS privacy grant, Full Disk
+Access among them, across updates: an ad-hoc build gets a new cdhash on
+every install and macOS treats each one as a different app.
 
 `just release <version>` installs this binary too, and publishes the
 release. It bumps the workspace and the client's manifest to the same
