@@ -62,6 +62,7 @@ function recording() {
     showing: () => {},
     relist: () => {},
     declare: () => {},
+    claimVaultEnrolment: () => {},
     release: () => {},
     dispatch: () => Promise.resolve(null),
     more: () => false,
@@ -92,6 +93,10 @@ function recording() {
     probe: () => {},
     close: () => {},
   } as unknown as Connection;
+  // **The transport's own dictate subscription is part of opening**, as it is
+  // on both real connections, so a dictate frame here lands on a held store
+  // rather than on nothing.
+  connection.subscribe('dictate');
   return {
     connection,
     stores,
@@ -128,15 +133,22 @@ describe('the board stream across a seat', () => {
     goTo({ name: 'session', slot: SECOND });
     flushSync();
     expect(forge.reads(BOARD), 'a seat move re-read the whole board').toBe(1);
+    expect(
+      forge.asked.filter((entry) => entry.kind === 'unsubscribe'),
+      'a seat move released the board',
+    ).toEqual([]);
   });
 
   /**
    * **A seat's own frames and the reader's scrolling are updates**, and the
-   * board's read is 700 KB: neither may release the subscription or ask for a
-   * whole read. The trigger this pins was measured on the page's own activity
-   * (scroll and dictate beats preceded whole home reads, row 7c0541f7).
+   * board's read is 700 KB: none may release a subscription or ask for a
+   * whole read. This is a tripwire, not a reproduction - the page's watchers
+   * and the transport depend on the connection and the route, never on a
+   * frame or a scroll - and the whole home+board reads the rows first named
+   * turned out to be reconnects and the shell's stale-beat path, not page
+   * activity (7c0541f7's own finding, owned by #3152).
    */
-  it('asks no whole read for a seat frame, a dictate beat or a scroll', () => {
+  it('asks nothing of the connection for a seat frame, a dictate beat or a scroll', () => {
     const forge = recording();
     goTo({ name: 'session', slot: FIRST });
     app = mount(RouteHost, {
@@ -151,15 +163,7 @@ describe('the board stream across a seat', () => {
 
     forge.deliver({
       kind: 'update',
-      update: {
-        dictate_take_started: {
-          key: FIRST,
-          generation: 1,
-          initiator: null,
-          models: null,
-          device: null,
-        },
-      },
+      update: { dictate_started: { key: FIRST, floor_db: -50, generation: 1 } },
     } as unknown as ServerMessage);
     forge.deliver({
       kind: 'update',
@@ -171,6 +175,5 @@ describe('the board stream across a seat', () => {
 
     expect(forge.asked.slice(opened), 'an activity beat re-armed a subscription').toEqual([]);
     expect(forge.reads(BOARD), 'the board was read again on a beat').toBe(1);
-    expect(forge.reads('home'), 'the home was read again on a beat').toBe(0);
   });
 });
