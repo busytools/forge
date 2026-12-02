@@ -3380,7 +3380,7 @@ describe('one turn folded into the units a view draws', () => {
     ).toEqual(['user']);
   });
 
-  it('draws no ending line for a failed ending its call row already says', () => {
+  it('draws no ending line for a failed ending that its call row already says', () => {
     // The read carriers keep the live arm's claim (#3088): a failed foreground
     // call's summary is still the call's own description, so a reload holding
     // the call row must not draw the title again. Both carriers of the
