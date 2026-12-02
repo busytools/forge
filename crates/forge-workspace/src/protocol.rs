@@ -3349,7 +3349,7 @@ mod session_update_variants {
     /// what bounds it is the enum plus the page's own tables - a name in it
     /// the enum does not declare is a stale exclusion, a variant in neither
     /// set is a drop waiting to happen, and a group that no longer matches
-    /// its table (handled, take or ignored) is a reason that has gone stale.
+    /// its table (take or ignored) is a reason that has gone stale.
     #[test]
     fn every_session_update_variant_is_folded_or_excluded_for_the_shell() {
         use std::collections::{BTreeMap, BTreeSet};
@@ -3448,39 +3448,24 @@ mod session_update_variants {
         // reasons below cite the page, and this is what keeps the citations
         // true: a name that moves from `IGNORED` to `HANDLERS` because the
         // page starts folding it into the record reds here, where the enum
-        // alone cannot see it. The handled group is a subset because it is
-        // the page-handled names the shell has no arm for yet; the take and
-        // ignored groups are the page's own sets, whole.
-        let page_handlers = table_names(client, "HANDLERS");
+        // alone cannot see it; the take and ignored groups are the page's
+        // own sets, whole.
         let page_takes = table_names(client, "TAKE_HANDLERS");
         let page_ignored = array_entries(client, "IGNORED");
-        let handlers: BTreeSet<&str> = page_handlers.iter().map(String::as_str).collect();
         let takes: BTreeSet<&str> = page_takes.iter().map(String::as_str).collect();
         let ignored: BTreeSet<&str> = page_ignored.iter().map(String::as_str).collect();
         for (side, names, _) in UNFOLDED {
             let page = match side {
-                PageSide::Handled => &handlers,
                 PageSide::Take => &takes,
                 PageSide::Ignored => &ignored,
             };
-            if matches!(side, PageSide::Handled) {
-                let missing: Vec<&str> =
-                    names.iter().copied().filter(|name| !page.contains(*name)).collect();
-                assert!(
-                    missing.is_empty(),
-                    "`UNFOLDED` calls {missing:?} page-handled, and `apply.ts`'s `HANDLERS` no \
-                     longer names them: the group's reason is stale, so either the page moved \
-                     them or the shell is owed an arm",
-                );
-            } else {
-                let in_group: BTreeSet<&str> = names.iter().copied().collect();
-                assert_eq!(
-                    in_group, *page,
-                    "the `UNFOLDED` {side:?} group and `apply.ts`'s own table are not the same \
-                     set: a name the page moved must move here too, or the shell's catch-up \
-                     and the page's fold have parted ways",
-                );
-            }
+            let in_group: BTreeSet<&str> = names.iter().copied().collect();
+            assert_eq!(
+                in_group, *page,
+                "the `UNFOLDED` {side:?} group and `apply.ts`'s own table are not the same \
+                 set: a name the page moved must move here too, or the shell's catch-up \
+                 and the page's fold have parted ways",
+            );
         }
     }
 
@@ -3488,9 +3473,6 @@ mod session_update_variants {
     /// table that group is checked against.
     #[derive(Debug)]
     enum PageSide {
-        /// The page folds these into the record; the shell has no arm for
-        /// them yet, which is the gap #3152 closes.
-        Handled,
         /// The page's take handlers, which ride the connection rather than
         /// the seat.
         Take,
@@ -3508,24 +3490,7 @@ mod session_update_variants {
     /// group is checked against the table its reason names. Each group is
     /// one decision, and the reasons cite the page's own fold where that is
     /// what settles it.
-    ///
-    /// The first group is temporary. It is the six variants the shell gains
-    /// arms for on #3152; that PR is open, and when it lands this group is
-    /// deleted and nothing else in the list moves.
     const UNFOLDED: &[(PageSide, &[&str], &str)] = &[
-        (
-            PageSide::Handled,
-            &[
-                "document_hand_off_pending",
-                "document_hand_off_resolved",
-                "mcp_operation_error",
-                "terminal_changed",
-                "terminal_hand_off_pending",
-                "terminal_hand_off_resolved",
-            ],
-            "page-handled, and folded here by #3152's six terminal/document/mcp arms; this \
-             group goes when that lands",
-        ),
         (
             PageSide::Take,
             &[
