@@ -64,10 +64,11 @@ def unquote(value):
 def frontmatter(text, name):
     """Parse the small YAML subset the agent assets use.
 
-    Every line must be a known key, a continuation of a folded (`>`) or
-    literal (`|`) block, or blank. An unknown key, a duplicate, a line with no
-    colon, or an indented line outside a block is an error: a malformed line
-    must fail the gate rather than be silently dropped.
+    Every line must be a known key, a continuation of a folded (`>`) block, or
+    blank. An unknown key, a duplicate, a line with no colon, an indented line
+    outside a block, or a literal (`|`) block (whose newlines this parser does
+    not preserve) is an error: a malformed line must fail the gate rather than
+    be silently dropped.
     """
     if not text.startswith("---\n"):
         raise ValueError(f"{name}: no frontmatter")
@@ -94,7 +95,7 @@ def frontmatter(text, name):
         if key in fields:
             raise ValueError(f"{name}: duplicate frontmatter key {key!r}")
         value = value.strip()
-        if value in (">", ">-", ">+", "|", "|-", "|+"):
+        if value in (">", ">-", ">+"):
             current, block = key, value[0]
             fields[key] = ""
         elif value.startswith((">", "|")):
@@ -204,7 +205,7 @@ def static_checks(manifest):
             if not passed:
                 ok = fail(f"{case['agent']}: {what}")
         declared = set(tools_of(fields))
-        if case["read_only"]:
+        if read_only:
             if declared & {"Write", "Edit"}:
                 ok = fail(f"{case['agent']}: a read-only agent declares Write or Edit")
         elif not {"Write", "Edit"} <= declared:

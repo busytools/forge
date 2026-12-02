@@ -7,11 +7,14 @@ that checks it. The spec is section 16 of
 
 ## What runs where
 
-- `python3 evals/agents/run.py --static` (also `just agent-evals --static`)
-  checks the assets without a CLI: frontmatter, the read-only tool scope,
-  the description budget, and that `agents.rs` embeds exactly the files on
-  disk. CI's `agent definitions` job runs this. It needs no `claude` and no
-  account.
+- `python3 evals/agents/run.py --static` (also `just agent-evals --static`
+  and `just check`) checks the assets without a CLI: frontmatter (with a
+  self-test that rejects a malformed line and reads a folded value), the
+  read-only tool scope, the description budget, the manifest's schema and
+  every fixture its prompts name, that `agents.rs` embeds exactly the files
+  on disk, and that the shipped surfaces name no user-scope plugin and spell
+  only shipped agents. CI's `agent definitions` job runs this. It needs no
+  `claude` and no account.
 - `just agent-evals` runs the live smoke: two fresh scratch config dirs are
   installed from the assets, the init catalogue is read from each and
   compared, then every case in `manifest.json` is dispatched through the
