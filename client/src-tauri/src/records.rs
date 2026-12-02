@@ -201,6 +201,28 @@ impl Records {
         Vec::new()
     }
 
+    /// Whether the copy already covers the number a repair frame carries.
+    ///
+    /// **A repair is the page's own gap being filled, and the shell folds the
+    /// same stream**, so a frame numbered at or below the fold's high-water
+    /// mark is already in the copy: folding it again would undo what later
+    /// frames settled - a second `connection_failed` clears the queue again,
+    /// a doubled chat frame draws twice. This is the shell's half of the
+    /// page's #2564 rule. A record this side does not hold, or one with no
+    /// number yet, covers nothing.
+    pub fn covers(&self, update: &Value, seq: u64) -> bool {
+        let Some(key) = seat_key_of(update) else { return false };
+        let Some(Held::Ready(record)) = self.subjects.get(&key) else { return false };
+        let next = record
+            .get("header")
+            .and_then(|header| header.get("seq"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        // `header.seq` is the number the copy's next frame will bear, so the
+        // copy covers everything below it.
+        next > seq
+    }
+
     /// Record the number a seat's frame carried, so the copy this side hands
     /// a returning page says how far its fold has reached.
     ///

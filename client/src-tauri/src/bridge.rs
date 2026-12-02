@@ -202,16 +202,16 @@ struct State {
     /// rather than asking again. Cleared by the answer, a refusal, or a new
     /// connection.
     refreshing: HashSet<String>,
-    /// The occupant a seat's last replacement read was asked for.
+    /// The occupant a seat's in-flight replacement read was asked for.
     ///
-    /// **One replacement is one read, per occupant.** `Some(None)` is a read
-    /// asked for a frame that named no occupant (`spawning`), `Some(Some(id))`
-    /// one asked for that occupant, and absent when the last read was
-    /// ordinary. `refreshing` alone cannot join a frame the server holds for
-    /// a read and replays after the answer - the answer clears the mark
-    /// first - so this outlives it: the replay of the same replacement joins
-    /// here instead of buying a second whole encode, which is what keeps a
-    /// `spawning` then `connected` pair to one read.
+    /// `Some(None)` is a read asked for a frame that named no occupant
+    /// (`spawning`), `Some(Some(id))` one asked for that occupant. **It is
+    /// read only while `refreshing` holds the seat**: a frame arriving after
+    /// the answer asks its own read, because the shell cannot tell the
+    /// server's replay of a held frame from a genuine same-occupant seal (a
+    /// heal that resumes the same id) without a wire epoch, and treating a
+    /// seal as a replay is the silent row-loss path. The cost is one extra
+    /// seat read on a held replay; the trade is chosen in row ff93e126.
     replace_for: HashMap<String, Option<String>>,
     /// A replacement a seat's in-flight read could not answer: a later
     /// REPLACES naming a different occupant while that read ran. The answer
@@ -1759,8 +1759,17 @@ impl Bridge {
                     let mut state = self.lock();
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
+                        let seq = frame.get("seq").and_then(Value::as_u64);
+                        // **A repair the copy already covers is not re-applied**
+                        // (the page's #2564 rule): folding it again would undo
+                        // what later frames settled.
+                        if let Some(seq) = seq
+                            && state.records.covers(update, seq)
+                        {
+                            continue;
+                        }
                         state.records.apply(update);
-                        if let Some(seq) = frame.get("seq").and_then(Value::as_u64) {
+                        if let Some(seq) = seq {
                             state.records.reached(update, seq, 1);
                         }
                     }
@@ -2039,24 +2048,34 @@ impl Bridge {
         if !state.held.contains_key(key) {
             return;
         }
-        if let Some(asked) = state.replace_for.get(key) {
-            let joins = asked.is_none() || asked.as_deref() == occupant;
+        if state.refreshing.contains(key) {
+            // **The join lives only while the read is in flight.** A
+            // `spawning` read (no occupant) joins the `connected` of its own
+            // swap; a read for occupant X joins only X.
+            let joins = state
+                .replace_for
+                .get(key)
+                .is_some_and(|asked| asked.is_none() || asked.as_deref() == occupant);
             if joins {
                 // **A `spawning` read takes the occupant its `connected`
-                // names**, so that frame's replay joins the same read.
-                if asked.is_none() && occupant.is_some() {
+                // names**, so any later frame of the same swap joins too.
+                let upgrade =
+                    state.replace_for.get(key).is_some_and(Option::is_none) && occupant.is_some();
+                if upgrade {
                     state.replace_for.insert(key.to_owned(), occupant.map(str::to_owned));
                 }
                 return;
             }
-        }
-        if state.refreshing.contains(key) {
             // **A different occupant while a read runs is asked after it.**
             // The answer on its way was encoded for the occupant that left;
             // latched here, this one goes out when that answer lands.
             state.deferred_replace.insert(key.to_owned(), occupant.map(str::to_owned));
             return;
         }
+        // **A frame after the answer asks its own read.** A held replay and a
+        // same-occupant seal look identical here, and joining the seal is the
+        // silent row-loss path (row ff93e126); the extra read on a replay is
+        // the chosen trade.
         let Some(watch) = state.held.get(key) else { return };
         let (what, answering, review) = (watch.what.clone(), watch.answering, watch.review);
         state.refreshing.insert(key.to_owned());
@@ -4828,15 +4847,14 @@ mod tests {
         assert_eq!(reads_of(&heard, &seat()), 1, "one swap is one seat read: {heard:?}");
     }
 
-    /// **The server's replay of a replacement frame joins its read.** A read
-    /// holds every frame the seat emits while it runs and hands them over
-    /// after its snapshot (`Reading` and `finish_read` in the transport), so
-    /// the second frame of a `spawning` then `connected` pair arrives again
-    /// after the answer that cleared the in-flight mark. The occupant the
-    /// read was asked for tells that replay from a new replacement: this is
-    /// one read, not two.
+    /// **A held replay after the answer costs one extra read, and that is
+    /// the chosen trade** (row ff93e126). A read holds every frame the seat
+    /// emits while it runs and hands them over after its snapshot (`Reading`
+    /// and `finish_read` in the transport); the join does not outlive the
+    /// answer, because the shell cannot tell that replay from a genuine
+    /// same-occupant seal - and joining a seal is the silent row-loss path.
     #[tokio::test]
-    async fn a_spawning_then_connected_replay_is_one_read() {
+    async fn a_held_replay_after_the_answer_asks_its_own_read() {
         let (bridge, mut rx) = bridge();
         let mut server = stub().await;
         bridge.connect(server.url.clone());
@@ -4865,8 +4883,8 @@ mod tests {
         let first = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&first, &seat()), 1, "spawning asks one read: {first:?}");
 
-        // The pair's second frame arrives while the read runs, and its answer
-        // lands before the server's replay of that frame.
+        // The pair's second frame arrives while the read runs (one swap, one
+        // read so far), and its answer lands before the server's replay of it.
         let connected_frame = json!({
             "kind": "update",
             "seq": 5,
@@ -4879,7 +4897,57 @@ mod tests {
 
         sent(&bridge, connected_frame);
         let replay = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&replay, &seat()), 0, "the replay joined its read: {replay:?}");
+        assert_eq!(
+            reads_of(&replay, &seat()),
+            1,
+            "the replay after the answer asks its own read: {replay:?}",
+        );
+    }
+
+    /// **A same-occupant seal after the answer asks again.** This is the
+    /// round-3 Critical made a test: a heal or respawn that resumes the same
+    /// id arrives `Spawning` then `Connected` under that id, and the
+    /// `Connected` must not join the pre-seal read - the record would keep
+    /// the run the seal ended and its stale count would drop new rows.
+    #[tokio::test]
+    async fn a_same_occupant_seal_after_the_answer_asks_again() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        let connected_frame = json!({
+            "kind": "update",
+            "seq": 4,
+            "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+        });
+        sent(&bridge, connected_frame.clone());
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "connected asks one read: {first:?}");
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        // The heal resumes the same id: this is a new run, not a replay.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+            }),
+        );
+        let second = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&second, &seat()),
+            1,
+            "a same-occupant seal after the answer asks its own read: {second:?}",
+        );
     }
 
     /// **A replacement after its read's answer asks again.** The join is for
@@ -4982,6 +5050,135 @@ mod tests {
             caught["data"]["header"]["seq"],
             json!(6),
             "and the repair's number is the fold's: {caught}",
+        );
+    }
+
+    /// **A repair the copy already covers is not applied twice.** The page's
+    /// #2564 rule mirrors here: a replayed repair must not double a row the
+    /// copy already carries.
+    #[tokio::test]
+    async fn a_repaired_frame_the_copy_covers_is_not_applied_twice() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        let repair = json!({
+            "kind": "seat_frames",
+            "slot": seat()["session"],
+            "epoch": null,
+            "frames": [{
+                "seq": 1,
+                "update": {
+                    "chat_appended": {
+                        "key": seat()["session"],
+                        "msg": { "type": "user", "message": { "content": [] } },
+                    },
+                },
+            }],
+        });
+        // The first delivery fills the gap; the second is a replay of the
+        // same number and must be a no-op.
+        sent(&bridge, repair.clone());
+        sent(&bridge, repair);
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        let turns = caught["data"]["conversation"]["turns"].as_array().expect("the turns");
+        assert_eq!(turns.len(), 1, "the replayed repair opened a second turn: {caught}");
+    }
+
+    /// **A repaired failure does not clear a queue that moved on.** Without
+    /// the covered-number guard, a replayed `connection_failed` empties rows
+    /// queued after it - a silent loss on a repair.
+    #[tokio::test]
+    async fn a_repaired_failure_does_not_clear_a_newer_queue() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        let live = |seq: u64, update: Value| json!({ "kind": "update", "seq": seq, "span": 1, "update": update });
+        sent(
+            &bridge,
+            live(
+                1,
+                json!({ "prompt_queued": {
+                    "key": seat()["session"], "uuid": "p1", "text": "one", "source": "you",
+                }}),
+            ),
+        );
+        sent(&bridge, live(2, json!({ "connection_failed": { "key": seat()["session"] } })));
+        sent(
+            &bridge,
+            live(
+                3,
+                json!({ "prompt_queued": {
+                    "key": seat()["session"], "uuid": "p2", "text": "two", "source": "you",
+                }}),
+            ),
+        );
+        drain(&mut rx);
+
+        // The page asks for its gap: the answer replays the failure at 2.
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": seat()["session"],
+                "epoch": null,
+                "frames": [{
+                    "seq": 2,
+                    "update": { "connection_failed": { "key": seat()["session"] } },
+                }],
+            }),
+        );
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["data"]["state"]["queue"][0]["uuid"],
+            json!("p2"),
+            "the replayed failure cleared a queue that moved on: {caught}",
+        );
+        assert_eq!(
+            caught["data"]["header"]["seq"],
+            json!(4),
+            "and the covered replay did not move the count: {caught}",
         );
     }
 
