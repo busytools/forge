@@ -28,3 +28,7 @@ serde = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The SIGCHLD regression test drives the same self-pipe registration
+# alacritty_terminal performs per PTY; the workspace [patch.crates-io] points
+# this at vendor/signal-hook.
+signal-hook = "0.4"
