@@ -3931,8 +3931,8 @@ export function fold(
               suppressed.push({ key, text: said.summary });
               continue;
             }
-            // The text carrier's own claim, through this carrier's fields: a
-            // foreground call's ending says what its row already says.
+            // The same claim through this carrier's fields: when the ending's
+            // words are the call row's own title, the row already says them.
             if (statedByCall(pending, said.call, said.summary)) continue;
             push({
               kind: 'notice',
