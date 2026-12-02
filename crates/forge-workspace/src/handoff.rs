@@ -3561,10 +3561,32 @@ fix the parser, then the client row.";
         }
     }
 
+    /// The `forge-*` compounds the eval runner's guidance check allows
+    /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
+    /// project rather than an agent type. The two shipped-surface guards must
+    /// agree, or a surface passes one and fails the other.
+    const GUIDANCE_COMPOUNDS: [&str; 4] =
+        ["forge-driven", "forge-reserved", "forge-sdk", "forge-specific"];
+
+    /// The commands forge ships, so a slash reference to one is not foreign.
+    const SHIPPED_COMMANDS: [&str; 3] = ["handoff", "wizard", "review-loop"];
+
+    /// The first path segments a shipped skill may name. Without these a
+    /// `/tmp` in prose reads as a slash command.
+    const PATH_ROOTS: [&str; 17] = [
+        "tmp", "var", "etc", "usr", "opt", "home", "private", "dev", "proc", "sys", "run", "mnt",
+        "srv", "bin", "sbin", "root", "nix",
+    ];
+
+    /// Ordinary words the study found in user-scope skill directories. They
+    /// are banned only where they read as a skill reference, so a skill may
+    /// still say "read the CI logs".
+    const ORDINARY_SKILL_WORDS: [&str; 3] = ["logs", "observability", "deep-dive"];
+
     /// What a shipped surface may not name: an agent type the catalogue does
     /// not ship, a user-scope plugin or skill (by name, by a `plugin:skill`
-    /// token or by a `/command` token), or a personal detail from one
-    /// machine. The two shapes are checked generically so a name this list
+    /// token or by a foreign `/command` token), or a personal detail from one
+    /// machine. The token shapes are checked generically so a name this list
     /// has never heard of still fails.
     fn shipped_surface_violations(text: &str) -> Vec<String> {
         let mut violations = Vec::new();
@@ -3582,10 +3604,14 @@ fix the parser, then the client row.";
             if token.starts_with("forge-")
                 && token.len() > "forge-".len()
                 && !shipped.contains(token)
+                && !GUIDANCE_COMPOUNDS.contains(token)
             {
                 violations.push(format!("names '{token}', which is not a shipped agent"));
             }
         }
+        // **A trailing colon ends a label or a namespace; the name before it
+        // is still the name.** Without the trim, `superpowers:` would pass a
+        // token-based check that the old contains-based one caught.
         for (name, why) in [
             ("pr-review-loop", "the retired user-scope command"),
             ("superpowers", "a user-scope plugin"),
@@ -3597,12 +3623,16 @@ fix the parser, then the client row.";
             ("dev-stack", "a project skill"),
             ("audit-claude", "a user-scope command"),
             ("unslop", "a user-scope skill"),
-            ("deep-dive", "a user-scope skill"),
-            ("observability", "a user-scope skill"),
-            ("logs", "a user-scope skill"),
         ] {
-            if tokens.contains(&name) {
+            if tokens.iter().any(|token| token.trim_end_matches(':') == name) {
                 violations.push(format!("names '{name}' ({why})"));
+            }
+        }
+        for word in ORDINARY_SKILL_WORDS {
+            for shape in [format!("skills/{word}"), format!("`{word}` skill")] {
+                if text.contains(&shape) {
+                    violations.push(format!("names the user-scope skill '{word}' ({shape})"));
+                }
             }
         }
         let name_part = |part: &str| {
@@ -3621,6 +3651,8 @@ fix the parser, then the client row.";
             }
             if let Some(command) = token.strip_prefix('/')
                 && name_part(command)
+                && !SHIPPED_COMMANDS.contains(&command)
+                && !PATH_ROOTS.contains(&command)
             {
                 violations.push(format!("names the command-shaped token '{token}'"));
             }
@@ -3658,12 +3690,54 @@ fix the parser, then the client row.";
         // named list: only the shape checks can catch them.
         let bad = "Review with pr-review-loop and Ved at /Users/x; \
                    other-market:some-reviewer and /some-command; forge-not-an-agent.";
-        let caught = shipped_surface_violations(bad);
+        let mut caught = shipped_surface_violations(bad);
+        caught.sort();
+        let mut expected = [
+            "names 'forge-not-an-agent', which is not a shipped agent",
+            "names 'pr-review-loop' (the retired user-scope command)",
+            "names the plugin-shaped token 'other-market:some-reviewer'",
+            "names the command-shaped token '/some-command'",
+            "names '/Users/' (a path in one machine's home)",
+            "names 'Ved' (one person's name)",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<String>>();
+        expected.sort();
         assert_eq!(
-            caught.len(),
-            6,
-            "the control trips each rule once (agent, name, plugin shape, command shape, \
-             home path, personal name): {caught:?}",
+            caught, expected,
+            "the control trips each rule exactly once (agent, name, plugin shape, \
+             command shape, home path, personal name)",
+        );
+    }
+
+    /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
+    /// skill forge installs must pass it, so a path (`/tmp`), a shipped
+    /// command (`/handoff`) or the ordinary word `logs` in prose cannot be
+    /// what the check calls a violation.
+    #[test]
+    fn every_shipped_skill_passes_the_shipped_surface_rules() {
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                let violations = shipped_surface_violations(contents);
+                assert!(
+                    violations.is_empty(),
+                    "{}/{} breaks the shipped-surface rules: {violations:?}",
+                    skill.name,
+                    file,
+                );
+            }
+        }
+    }
+
+    /// A trailing colon ends a label or a namespace; the name before it is
+    /// still the name.
+    #[test]
+    fn a_user_scope_name_with_a_trailing_colon_is_caught() {
+        let caught = shipped_surface_violations("Load superpowers: then continue.");
+        assert!(
+            caught.iter().any(|violation| violation.contains("'superpowers'")),
+            "a trailing colon does not launder the name: {caught:?}",
         );
     }
 
