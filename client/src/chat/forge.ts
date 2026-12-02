@@ -314,7 +314,7 @@ interface CronEntry {
  * The cron family's card: create and delete carry an entry, list an array.
  *
  * The chip is the raw expression and the figure is how long until it fires -
- * Ved's shape: no client-side gloss of the expression, because a gloss this
+ * the maintainer's shape: no client-side gloss of the expression, because a gloss this
  * page invents is a second reading of the schedule that can disagree with the
  * one the server fired it on.
  */

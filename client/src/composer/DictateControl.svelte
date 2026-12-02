@@ -14,7 +14,7 @@
    * The mic is the trigger and the door both: a press starts or ends a take -
    * a phone has no push-to-talk key, so a mic that only SHOWED the settings
    * would leave a finger no way to dictate - and a hold opens what dictation
-   * is set to (Ved, 2026-10-08: press once to dictate, hold for settings).
+   * is set to (the maintainer, 2026-10-08: press once to dictate, hold for settings).
    */
   import Icon from '../components/Icon.svelte';
   import type { Dictation } from './dictate.svelte';

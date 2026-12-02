@@ -129,7 +129,7 @@ describe("forge's commands and the CLI's", () => {
     ).toEqual(['/compact', '/clear', '/memory']);
     expect(
       offer('/', sources)?.rows.map((row) => row.insert),
-      "and a bare trigger is forge's whole group before the CLI's, which is the list Ved presses / on",
+      "and a bare trigger is forge's whole group before the CLI's, which is the list the maintainer presses / on",
     ).toEqual(['/compact', '/memory', '/model', '/clear']);
   });
 

@@ -1,11 +1,11 @@
 /**
  * The seat's whole tree, as the strip's files slip draws it: the path the
  * panel names, and the tree's own NAME when it is not the project's (a
- * worker's worktree) - the slip itself carries no count (Ved, 2026-10-17),
+ * worker's worktree) - the slip itself carries no count (the maintainer, 2026-10-17),
  * because what a reader needs there is WHICH tree the door opens.
  *
  * Held as the record is: one seat is on screen, so one slip, replaced whole
- * when the record moves. **The slip is mandatory** (Ved, 2026-10-17): every
+ * when the record moves. **The slip is mandatory** (the maintainer, 2026-10-17): every
  * seat has a tree, so this draws wherever a record exists, where the git row
  * beside it stays away when nothing has moved.
  */

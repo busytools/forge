@@ -141,7 +141,7 @@ describe('applyUpdate', () => {
       // the next round's request can land BEFORE the previous round's
       // resolution - so a clear keyed on the id alone dropped the ask that
       // had just parked, and every round after the first lost its opening
-      // question (Ved's live find; #1717). The frame names the round it ends.
+      // question (the maintainer's live find; #1717). The frame names the round it ends.
       let held = empty();
       held = applyUpdate(held, asked(1));
       expect(held.pending_asks.map(roundOf), "the round's ask parks").toEqual(['toolu_q:1']);

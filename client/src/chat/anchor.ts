@@ -4,7 +4,7 @@
  * **Measured in rows, never in pixels.** The column's layout moves under a
  * reader who is not at the foot - a row measures taller once it is drawn, a
  * stretch is corrected as frames land - and an offset that stays put then
- * reads as the page sliding under them (Ved, 2026-10-03). The view this
+ * reads as the page sliding under them (the maintainer, 2026-10-03). The view this
  * client replaced kept the same record for the same reason (a message-local
  * anchor, restored across a layout remeasure); this is its client half. The
  * row is found by the key the fold gave it, which the rows draw in `data-k`,

@@ -270,7 +270,7 @@ const STOPPED: Pick<Blocker, 'bad' | 'shimmer'> = { bad: false, shimmer: false }
  * **A conversation whose first page is still out holds the box like any other
  * wait.** The reader has nothing to answer until the page lands, so the read
  * wait takes the body rather than a row above it: a line that came and went
- * above the field grew the composer and shrank it again (Ved, 2026-11-03).
+ * above the field grew the composer and shrank it again (the maintainer, 2026-11-03).
  * It is the last hold, because a machine turn or a command the reader sent is
  * the more specific truth about what they are waiting for. A parked ask still
  * wins, because the dock is the body when one waits, and a take in flight is

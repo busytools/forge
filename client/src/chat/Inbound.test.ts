@@ -103,7 +103,7 @@ describe('the inbound delivery row', () => {
     expect(summaryWords(fired), 'with the prompt in it').toContain('summarise overnight CI');
 
     // A fire the frame never named: the fold makes the title the body's first
-    // line, so the tail would be the same sentence twice (Ved, 2026-10-03).
+    // line, so the tail would be the same sentence twice (the maintainer, 2026-10-03).
     const doubled = draw();
     expect(summaryWords(doubled), 'the fire leads with its prompt').toContain('the morning sweep');
     expect(doubled, 'and the same line is not drawn twice').not.toContain('class="ev"');
@@ -130,7 +130,7 @@ describe('the inbound delivery row', () => {
 
     // **The open body is prose, not the raw text it arrived as.** A delivery is
     // a message meant to be read, so its marks render the way every other
-    // message's do (Ved, 2026-10-03).
+    // message's do (the maintainer, 2026-10-03).
     const prose = draw({
       title: 'Busytools \u{b7} #alerts',
       body: 'disk **almost** full\n\n- srv2',

@@ -72,7 +72,7 @@ history is the record.
    tab. A checklist of clicks is not a look.
 5. **PR + the lead's review loop.** Fixes land on the branch; the stack
    rebuilds and restarts from it.
-6. **For feature-scale work, the post-review re-look** (Ved's ruling): after
+6. **For feature-scale work, the post-review re-look** (the maintainer's ruling): after
    the loop's fixes, the maintainer looks once more before merge, so a fix
    round cannot change what was already approved. Small one-liners merge after
    the loop as usual. **If the re-look finds anything**: visual-only → a small
@@ -142,7 +142,7 @@ history is the record.
    stamp on the home (it rides the greeting too) is the invariant check, and
    the roster's org is the cross-check - together they catch a wrong-forge
    connect in one read.
-5. **The client - depth follows the change (Ved's ruling, 2026-10-10).** A
+5. **The client - depth follows the change (the maintainer's ruling, 2026-10-10).** A
    pure client change runs SHALLOW: the dev client from the worktree on its
    own (`npm --prefix client run dev`, step 7), pointed at the live forge's
    own address - no scratch forge, no `/tmp` tree, the change in front of the

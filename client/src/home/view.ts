@@ -377,7 +377,7 @@ export const groupClassOf = (rank: number): string => (rank === 0 ? 'state needs
  * sleep - and a project with no live seat ranks asleep, which is what the
  * home's flat list could not say. **A wait on the person is not part of the rank**:
  * a task wait is often future work and its seat can be asleep, so the mark
- * and its list stay on the row while the group stays the seats' own (Ved,
+ * and its list stay on the row while the group stays the seats' own (the maintainer,
  * 2026-11-03).
  */
 export function fleetGroups(rows: FleetViewRow[]): FleetGroup[] {
@@ -860,7 +860,7 @@ function band(wire: HomeWire, address: string): BandCard[] {
   // **The server card is a way in**, with dictation, extensions and
   // settings: the whole card opens the connect screen, so pointing the
   // client at another forge - a scratch stack, a second machine - needs no relaunch
-  // (Ved, 2026-10-12: "rename that web to server... make that entire box
+  // (the maintainer, 2026-10-12: "rename that web to server... make that entire box
   // clickable, just like how Dictation and Extensions are").
   return [
     gatewayCard,

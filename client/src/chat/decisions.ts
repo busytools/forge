@@ -16,7 +16,7 @@ import { firstLine } from './text';
  *
  * A structured value is named by its own naming field where it has one, draws
  * as its fallback where it has none, and is never dropped: `raw` carries the
- * value whole for the row's disclosure (Ved, 2026-10-06).
+ * value whole for the row's disclosure (the maintainer, 2026-10-06).
  */
 export interface Row {
   text: string;
@@ -33,7 +33,7 @@ export interface Decision {
    * The question the call asked, whole - the row's title holds one line of it.
    *
    * The input's `instructions`, which is what the model was asked and the one
-   * thing a reader qualifying the answer needs (Ved, 2026-10-04); a structured
+   * thing a reader qualifying the answer needs (the maintainer, 2026-10-04); a structured
    * one draws its naming field, its value behind a disclosure.
    */
   question: Row | null;
@@ -128,7 +128,7 @@ export function decisionWord(name: string): string | null {
  *
  * The row carries the question and never the tool's name - `ask choice` is
  * plumbing a reader scans past, and the question is the one thing they scan
- * for (Ved, 2026-10-12). `null` where the call named nothing, which leaves
+ * for (the maintainer, 2026-10-12). `null` where the call named nothing, which leaves
  * the caller its own word for the row.
  */
 export function decisionTitle(input: unknown): string | null {
@@ -317,7 +317,7 @@ function answerOf(value: unknown, input: unknown): DecisionAnswer | null {
  * The rows come in the order the CALLER wrote the criteria, not the result's
  * own key order: that order is alphabetical and carries nothing, while the
  * one the caller wrote is what the model saw and what a reader recognises as
- * the options they gave (Ved, 2026-10-12). A row the criteria never named
+ * the options they gave (the maintainer, 2026-10-12). A row the criteria never named
  * keeps its own place after them.
  */
 function probabilitiesOf(
@@ -437,7 +437,7 @@ function rowFacts(answer: DecisionAnswer): Pick<Decision, 'chips' | 'figure'> {
  * The material the call judged, or null for a call that carried none.
  *
  * The state is the one thing that answers what all was used in the call, and
- * it went unread until the picked card (Ved, 2026-10-12). It is read by its
+ * it went unread until the picked card (the maintainer, 2026-10-12). It is read by its
  * shape rather than dropped: a string as prose, an array as its own rows, an
  * object as its named fields, a nested value as the count of what it holds
  * with its own fields under it.

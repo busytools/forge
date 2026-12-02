@@ -528,7 +528,7 @@
    * The same notice, for a session page: it draws the line in its rail
    * footer - where the build facts live - rather than take the strip. The
    * strip is an in-flow row, and an in-flow row above a page declared
-   * `100dvh` is a page that scrolls: the stray window scrollbar Ved saw over
+   * `100dvh` is a page that scrolls: the stray window scrollbar the maintainer saw over
    * the chat's own. The door's copy stands down the same way.
    */
   const sessionNotice = $derived(

@@ -310,7 +310,7 @@ export const SILENT_NOTICE_MS = 3_000;
  *
  * **The delay is the point.** An open that lands inside it is not a state, it
  * is the press itself: the desktop's native capture is tens of milliseconds, so
- * drawing its breath made the band flash between colours on every press (Ved,
+ * drawing its breath made the band flash between colours on every press (the maintainer,
  * in the look: "the color changes, and then goes back to orange in a glitch
  * like that", and "if we are running it on the Rust side ... I should not
  * rightly be seeing any at all"). The composer's band and the takeover bar's

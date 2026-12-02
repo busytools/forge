@@ -483,7 +483,7 @@
   });
 
   /**
-   * The tree's keyboard, the files page's own walk (Ved, 2026-10-17): the
+   * The tree's keyboard, the files page's own walk (the maintainer, 2026-10-17): the
    * arrows move the mark WITHOUT a prior focus, Home and End go to the ends,
    * moving onto a file scrolls to it and Enter folds a directory. Only the
    * vertical pair: on this page the horizontal arrows are the scope and
@@ -681,7 +681,7 @@
       if (mode === 'split') {
         for (const side of ['new', 'old'] as const) {
           const spot = doorSpot(tr, side, mode);
-          // **A revealed gap line takes a door like any other** (Ved,
+          // **A revealed gap line takes a door like any other** (the maintainer,
           // 2026-10-22): its text and neighbours come from the file read,
           // so the anchor is captured where the line is drawn.
           if (
@@ -722,7 +722,7 @@
   /**
    * Whether the box being opened owes the reader the caret.
    *
-   * **A new comment takes the caret** (Ved, 2026-10-16): the reader clicked
+   * **A new comment takes the caret** (the maintainer, 2026-10-16): the reader clicked
    * a line to write on, so the box it opened is where the words go - and the
    * row mounts a frame later, which is why the ask is held here rather than
    * spent at the click.
@@ -797,7 +797,7 @@
     // to happen HERE, in the effect's tracked scope**: the key is computed
     // in the rAF callback below, where nothing tracks it, so a bare
     // `openedResolved.has()` there never re-runs the pass and the marker
-    // could never open (Ved, 2026-10-17; the contents map above is the same
+    // could never open (the maintainer, 2026-10-17; the contents map above is the same
     // shape).
     void reply.index;
     for (const thread of scoped) {
@@ -1085,7 +1085,7 @@
     const acts = document.createElement('div');
     acts.className = 'rv-acts';
     // Resolved draws no respond: it is accepted, and answering an accepted
-    // thread is the reopen's job (Ved, 2026-10-17: "should only be reopen,
+    // thread is the reopen's job (the maintainer, 2026-10-17: "should only be reopen,
     // collapse, and delete").
     if (statusName(thread.status) !== 'resolved') {
       const respond = document.createElement('button');
@@ -1195,7 +1195,7 @@
     wrap.className = 'rv-inline';
     if (statusName(thread.status) === 'resolved' && !openedResolved.has(thread.id)) {
       // The marker used to be a plain div with no press: a resolved thread
-      // collapsed and could never be opened again (Ved, 2026-10-17: "I
+      // collapsed and could never be opened again (the maintainer, 2026-10-17: "I
       // cannot even expand it... it never expands"). The shared marker is a
       // real button, and its press lands the row back as the card.
       const host = document.createElement('div');
@@ -1231,7 +1231,7 @@
   }
 
   /**
-   * One gap's strip, drawn where GitHub draws it (Ved, 2026-10-16, from the
+   * One gap's strip, drawn where GitHub draws it (the maintainer, 2026-10-16, from the
    * look): **a gutter-cell control with GitHub's own glyph and nothing
    * else** - no count, no word of this page's own on screen, and GitHub's
    * own wording as the tooltip. The accessible name still says what the
@@ -1288,7 +1288,7 @@
    * The gap controls of one drawn file, checked into the hunk headers - and
    * the one gap below the last hunk into a row of its own.
    *
-   * **GitHub's own placement, taken from its page** (Ved, 2026-10-16, from
+   * **GitHub's own placement, taken from its page** (the maintainer, 2026-10-16, from
    * the look): the gap above the first hunk and the gap between two hunks
    * ride the following hunk's header, in its gutter cell; the gap below the
    * last hunk has no header after it, so it gets a row after the last line,

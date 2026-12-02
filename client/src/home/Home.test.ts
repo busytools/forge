@@ -42,7 +42,7 @@ const withGate = (gate: Gate): HomeWire => {
 
 describe('the home page as it draws', () => {
   /**
-   * **The server card is the door back to the connect screen** (Ved,
+   * **The server card is the door back to the connect screen** (the maintainer,
    * 2026-10-12): the band names the forge this client is on, and the whole
    * card is a link - pointing the client at another forge needs no
    * relaunch.
@@ -305,7 +305,7 @@ describe('the home page as it draws', () => {
     );
   });
 
-  /// **The mark is not a lift** (Ved, 2026-11-03): a task wait is often future
+  /// **The mark is not a lift** (the maintainer, 2026-11-03): a task wait is often future
   /// work and its seat can be asleep, so the project keeps the group its own
   /// seats put it in while the mark and its count stay on the row. The
   /// fixture's lead holds a permission ask, cleared here to leave the wait as

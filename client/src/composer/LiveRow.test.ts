@@ -260,7 +260,7 @@ describe('the live row', () => {
     // - and a turn emitting about every 50 tokens emits faster than 1 s, which
     // is exactly when a reader is watching the clock. Frozen, the row reads
     // one number while the model works, then jumps when the stream pauses
-    // (Ved, 2026-10-09: "it stops and then it just jumps to a bigger value").
+    // (the maintainer, 2026-10-09: "it stops and then it just jumps to a bigger value").
     app = mount(Frames, {
       target: document.body,
       props: {},
@@ -283,7 +283,7 @@ describe('the live row', () => {
   });
 
   it('never walks the clock back when a correction arrives behind it', () => {
-    // **The rule Ved asked for (live look 2026-10-11): expect locally, correct
+    // **The rule the maintainer asked for (live look 2026-10-11): expect locally, correct
     // when the detail lands - forward.** A record whose measured span sits
     // behind the clock the tick has already carried (a delivery lag, a fold
     // window that starts later) must not step the display backward; the clock
@@ -450,7 +450,7 @@ describe('the live row', () => {
     // **The nested panel is portaled to the body, so it is not a child of the
     // `+N` panel** - and a pointerdown landing in it must not read as away, or
     // the panel is torn down before the browser dispatches the click on the
-    // link inside it (Ved, 2026-11-11: "open review" did nothing from a chip
+    // link inside it (the maintainer, 2026-11-11: "open review" did nothing from a chip
     // behind `+N`).
     reviewWaiting(true);
     boardTask();

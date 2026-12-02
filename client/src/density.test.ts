@@ -139,7 +139,7 @@ describe("the conversation draws at the terminal's density", () => {
   /**
    * **A row is its line.** A tool row carried 3px above and below on top of
    * the run's own margins, which stood two consecutive rows 26.25px apart
-   * against the 20.925px of the prose they sit among (Ved, 2026-11-08). The
+   * against the 20.925px of the prose they sit among (the maintainer, 2026-11-08). The
    * ground a hovered or running row draws is now the line's own box; the
    * horizontal inset stays, because it keeps the glyph and the text off the
    * band's edge.

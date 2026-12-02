@@ -129,7 +129,7 @@ impl Tool for HandOffTool {
         // The family segment is the family: every forge tool is
         // `mcp__forge__<family>__<verb>`, and the client reads the card and
         // glyph out of that segment - a tool without one draws as the
-        // generic MCP call (Ved, the look: "every tool has its own glyph").
+        // generic MCP call (the maintainer, the look: "every tool has its own glyph").
         "documents__hand_off"
     }
 

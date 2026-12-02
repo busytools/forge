@@ -223,7 +223,7 @@ const hookFrames = (): unknown[] => [
  * One session start's burst of hooks: a start and the response that settles
  * it, per run, the first `voiced` of them carrying output and the rest silent.
  *
- * Eleven runs is what a fresh session opened on (Ved, 2026-10-24: eleven
+ * Eleven runs is what a fresh session opened on (the maintainer, 2026-10-24: eleven
  * separate rows at the top of a fresh session, several of them empty), and a
  * transcript on this machine carries the nine-silent-plus-one shape the tail of
  * this fixture copies - `output` kept as a field and empty.
@@ -693,7 +693,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('hangs a slash-command expansion on the Skill call that launched it', () => {
-    // **The expansion carrier** (Ved, 2026-11-04): `/board-chores` drew its
+    // **The expansion carrier** (the maintainer, 2026-11-04): `/board-chores` drew its
     // body as the reader's own turn, raw backticks and all. It carries
     // neither of the marks the fold knew - no plumbing line, no heading - and
     // the live wire spells its mark `isMeta` where the read path re-synthesizes
@@ -846,7 +846,7 @@ describe('one turn folded into the units a view draws', () => {
 
   it('draws nothing for the local-command family, by decision', () => {
     // The reader's typing in the LAUNCH terminal arrives as plumbing, and the
-    // view this client replaced filtered the same heads. Ved's ruling,
+    // view this client replaced filtered the same heads. the maintainer's ruling,
     // 2026-10-03: ignored deliberately, which is why this test pins the
     // silence.
     const ignored = [
@@ -868,7 +868,7 @@ describe('one turn folded into the units a view draws', () => {
   it('draws a background task end as its summary line, never the XML', () => {
     // The CLI delivers a task's end as a user frame nobody typed - the
     // `<task-notification>` envelope - so it draws as an info line of its
-    // own: not the raw XML, and not the reader's own turn (#1680, Ved's
+    // own: not the raw XML, and not the reader's own turn (#1680, the maintainer's
     // shape: the summary line alone).
     const envelope = heard([
       text(
@@ -2374,7 +2374,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('draws no ending row when the page holds the dispatch it names', () => {
-    // Ved's one-row rule: the sub-agent's own row is the finish row. The
+    // the maintainer's one-row rule: the sub-agent's own row is the finish row. The
     // ending is what that row already carries, the way a tool_result is what
     // its call's row carries - so it draws nothing of its own. The turn holds
     // the work the completion woke, as a real page's does.
@@ -2616,7 +2616,7 @@ describe('one turn folded into the units a view draws', () => {
 
   it("draws a session start's hooks as one row, opened onto the hooks it carried", () => {
     // Eleven rows at the head of a fresh session, several of them empty, is
-    // what a reader met before this fold (Ved, 2026-10-24); the run is one
+    // what a reader met before this fold (the maintainer, 2026-10-24); the run is one
     // firing of the event, so it draws as one row carrying every hook.
     const units = fold(startupFrames(11));
 
@@ -4640,7 +4640,7 @@ const noticeOf = (unit: Unit | undefined): Notice | null =>
 /**
  * Frames the CLI sends that the fold had no row for.
  *
- * **Every row here is provisional** (Ved, 2026-10-26): the frame draws as
+ * **Every row here is provisional** (the maintainer, 2026-10-26): the frame draws as
  * itself, carrying a mark naming what it is, with its fields listed under the
  * open - so the shape is visible and can be decided later rather than being
  * dropped in silence. Each test asserts the ROW: its mark, what it says, the

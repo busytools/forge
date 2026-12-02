@@ -45,7 +45,7 @@
    * occupies is the face plus those steps, and the chat column above shrinks
    * by exactly that much. The face is whichever row the walk is on - the
    * newest when the walk is in the box - and only the face draws its words.
-   * **The step is wide on purpose** (Ved, 2026-10-04): at six pixels the
+   * **The step is wide on purpose** (the maintainer, 2026-10-04): at six pixels the
    * edges read as one smudge, so every queued prompt shows a strip of its own
    * card.
    */
@@ -163,7 +163,7 @@
   /**
    * The words the card draws, as one rendered line.
    *
-   * **A peer envelope draws its body alone** (Ved, 2026-10-04): the raw
+   * **A peer envelope draws its body alone** (the maintainer, 2026-10-04): the raw
    * `[Message id=...]` head is plumbing, and who sent it is already the meta
    * row's own word - a different lead shows its project, a worker its
    * `project/label` - so the text says nothing the row below it does not. Any
@@ -444,7 +444,7 @@
   }
   /* **The pile sits at the conversation's foot.** No seam above it: the
      header meets the last chat row, where the block gap this used to carry
-     read as a row of its own (Ved, 2026-11-03). Its height stays its own, so
+     read as a row of its own (the maintainer, 2026-11-03). Its height stays its own, so
      the column above shrinks by exactly that much and nothing paints over
      it, and the gap below it to the box stays. */
   .pile {
@@ -502,7 +502,7 @@
     color: var(--muted);
     font-weight: 400;
   }
-  /* No cancel control in the head (Ved, 2026-10-04): its appearing and
+  /* No cancel control in the head (the maintainer, 2026-10-04): its appearing and
      vanishing moved everything beside it with every step of the walk, and the
      hint below already says which key does it. */
   .qstack {

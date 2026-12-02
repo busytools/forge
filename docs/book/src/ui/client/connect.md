@@ -8,7 +8,7 @@ port. The drawing beside this page is
 
 ## The direction, chosen
 
-Four were drawn and Ved picked this one, 2026-09-29: *"I kind of like the
+Four were drawn and the maintainer picked this one, 2026-09-29: *"I kind of like the
 webconnect.html vibe more than the prompt spine, or type. Let's stick
 with that webconnect.html."* The other three are kept beside it as the
 record of the choice, the way `docs/mockups/web-logo-options-2.html`

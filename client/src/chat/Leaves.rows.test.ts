@@ -278,7 +278,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
   /**
    * **A peer message is prose from another session**, so its body reads the way
    * every other message's does: the marks render rather than sitting on the
-   * page as themselves, and the row's own preview renders them too (Ved,
+   * page as themselves, and the row's own preview renders them too (the maintainer,
    * 2026-10-03).
    */
   it('draws a peer body as prose, not as the raw text it arrived as', () => {

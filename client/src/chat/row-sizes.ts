@@ -25,7 +25,7 @@ import { SvelteMap } from 'svelte/reactivity';
  * has no size to preserve - the queued prompt's words are drawn by the pile's
  * card (rule 25: the state is drawn, by the pile), and the drain draws the row
  * fully when it starts. Reserving an estimate for one was a 386px empty box
- * standing for the whole queue wait (Ved, 2026-10-11: the black plane); the
+ * standing for the whole queue wait (the maintainer, 2026-10-11: the black plane); the
  * #1890 shake this reserve exists for is a row that measured while it HELD its
  * words, and only that case has a number to come back at.
  */

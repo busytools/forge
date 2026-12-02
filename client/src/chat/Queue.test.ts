@@ -211,7 +211,7 @@ describe('the queue pile', () => {
 
   it('sits at the conversation foot with no seam above it', () => {
     // The gap between the last chat row and the pile's top read as a row of
-    // its own (Ved, 2026-11-03). The pile keeps its own height and its gap
+    // its own (the maintainer, 2026-11-03). The pile keeps its own height and its gap
     // below, and takes none above: the header meets the last row.
     const { connection } = recording();
     draw(rows('one'), connection);
@@ -331,7 +331,7 @@ describe('the queue pile', () => {
 
   it('offers the cancel hint only while a row is walked', () => {
     // Nothing walked means nothing for the key to cancel, so the head must
-    // not advertise it (Ved, 2026-10-04): a key offered that does nothing
+    // not advertise it (the maintainer, 2026-10-04): a key offered that does nothing
     // reads as broken.
     const { connection } = recording();
     draw(rows('one'), connection);
@@ -345,7 +345,7 @@ describe('the queue pile', () => {
   });
 
   it('draws a queued envelope as its body alone, with the sender on the meta', () => {
-    // Ved, live 2026-10-04: the card showed the whole `[Message id=...]` head
+    // the maintainer, live 2026-10-04: the card showed the whole `[Message id=...]` head
     // and a "from X" lead; the sender belongs on the meta, where it explains
     // what the message is - project alone for a lead, project/label for a
     // worker.
@@ -578,7 +578,7 @@ describe('the walk and the box in one composer', () => {
  * list's own grid: `display: grid; grid-template-columns: var(--cols)`) and
  * bare `.hint` (the composer's), and a card that shared a name let a rule it
  * never declared - `display` - shrink its word line to a single character:
- * measured in the real engine against Ved's screenshot, `.w` drew 13px inside
+ * measured in the real engine against the maintainer's screenshot, `.w` drew 13px inside
  * a 498px card (#1705). The mock keeps the same namespaced set (`.qcard`,
  * `.qcount`, `.qstack`, `web-queue.html`), and this is the guard that the
  * sheet never grows a rule over one of them again.

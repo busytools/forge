@@ -436,7 +436,7 @@ describe('the chat column as it draws', () => {
    * kept current.
    *
    * **The state is lossless for every seat; shown-ness gates only the draw**
-   * (Ved, 2026-10-09). The frames arrive through the home feed anyway, and a
+   * (the maintainer, 2026-10-09). The frames arrive through the home feed anyway, and a
    * left seat's value is kept without being drawn - dropping them made the
    * state the place a conversation was lost.
    */
@@ -824,7 +824,7 @@ describe('the chat column as it draws', () => {
     // **A seat's history does not wait on the spawn.** The server can answer
     // the transcript a sleeping seat left, so a page lands while the seat is
     // still coming up - and the column draws it at once rather than waiting
-    // again for something already in hand (Ved, 2026-10-12: "as soon as it
+    // again for something already in hand (the maintainer, 2026-10-12: "as soon as it
     // has gone, I should fully be landed into the conversation").
     const server = stub();
     draw({ waking: true }, server);
@@ -1493,7 +1493,7 @@ describe('the chat column as it draws', () => {
   });
 
   it('reserves no space for a held row that never measured', async () => {
-    // **The black plane** (Ved, 2026-10-11): a queued send's row is kept
+    // **The black plane** (the maintainer, 2026-10-11): a queued send's row is kept
     // mounted and empty while the pile draws its words (#1890), and the
     // wrapper reserved the 386px estimator as a fallback for one it had never
     // measured - a big empty box standing for the whole queue wait. An

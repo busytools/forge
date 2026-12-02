@@ -1435,7 +1435,7 @@ const EMPTY_RETRY_MAX_MS = 30_000;
  * transcript to the 64th page answer (55 MB of pages): the build before this
  * one held 55.6 MB of turns, with the renderer at a 452 MB footprint.
  *
- * **Only the oldest end gives** (Ved, 2026-10-23): the latest turns are what
+ * **Only the oldest end gives** (the maintainer, 2026-10-23): the latest turns are what
  * the reader is waiting on, and a window that dropped them would hide the live
  * end. Reading back through a seat still loads whatever is pulled - the bound
  * is enforced when the reader returns to the latest, so the column settles on
@@ -1540,7 +1540,7 @@ export class Chat {
    *
    * Read only by `showing()`'s own idempotence guard; the DRAW gate is the
    * column's (a left seat's value lands in `kept`, not on the screen). The
-   * fold never consulted it (Ved, 2026-10-09).
+   * fold never consulted it (the maintainer, 2026-10-09).
    */
   private shown = true;
 
@@ -1670,7 +1670,7 @@ export class Chat {
    * **The drain returns the row to that turn**, which is #1890's no-splice
    * promise: a row the READ built carries neither `live` nor `running`, so the
    * settled-turn test in `append` reads it as finished and would open a second
-   * row below, leaving a blank band (Ved, 2026-10-27).
+   * row below, leaving a blank band (the maintainer, 2026-10-27).
    */
   private emptied = new Map<string, string>();
   /**
@@ -1696,7 +1696,7 @@ export class Chat {
    * The newest held turn a newest page failed to reach, while the
    * conversation walks down to it.
    *
-   * **A read that can be short walks on its own** (Ved, 2026-10-09): the
+   * **A read that can be short walks on its own** (the maintainer, 2026-10-09): the
    * held window's floor can sit inside the very stretch a client missed -
    * a suspended page's gap - and the stretch between the page and the held
    * tail is in no single page. The pages between come from the transcript
@@ -2051,7 +2051,7 @@ export class Chat {
   /**
    * Listen to the seat and take the page its snapshot carries.
    *
-   * **The subscription is the seat's own and outlives the page** (Ved,
+   * **The subscription is the seat's own and outlives the page** (the maintainer,
    * 2026-10-25): a visited seat stays subscribed for the life of the
    * connection, so a conversation holds nothing and a page leaving it sends
    * nothing. A kept conversation keeps receiving; the DRAW is what waits.
@@ -2068,7 +2068,7 @@ export class Chat {
     // return subscribes nothing, so nothing else would say.
     this.heard(this.heldRunning());
     // **A column that mounts on a seat the client already holds seeds from
-    // the seat's own record.** A visited seat keeps its subscription (Ved,
+    // the seat's own record.** A visited seat keeps its subscription (the maintainer,
     // 2026-10-25), so no snapshot follows a return; the record the frames
     // kept current carries the newest page, and taking it here is what makes
     // a Home round trip draw at once with no read of the seat.
@@ -2250,7 +2250,7 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
-    // **A seat the reader has left keeps only its newest window** (Ved,
+    // **A seat the reader has left keeps only its newest window** (the maintainer,
     // 2026-10-23): the conversation goes on folding every frame for the seat,
     // but the history read on the way up is not worth holding for a page
     // nobody is drawing. A return re-reads it from the first kept turn's
@@ -2289,7 +2289,7 @@ export class Chat {
    * dropped from inside them would be skipped by the re-fetch. Both stay whole
    * even when they alone are over the window: the latest end is what the
    * reader waits on, and the seed is the one page `more` can never name again
-   * (Ved, 2026-10-23, sharpened in #2532's reviews).
+   * (the maintainer, 2026-10-23, sharpened in #2532's reviews).
    *
    * **The kept top row's `before` is the ask that re-fetches the trimmed
    * stretch** - the page above the kept top - and it is the one the first kept
@@ -2567,7 +2567,7 @@ export class Chat {
         }
         return;
       case 'update':
-        // **Every frame folds, whatever the seat is doing** (Ved,
+        // **Every frame folds, whatever the seat is doing** (the maintainer,
         // 2026-10-09): the state is lossless for every seat, and whether a
         // seat is shown gates only what is DRAWN - the column hands a left
         // seat's value to `kept` rather than to the screen. Dropping frames
@@ -3116,7 +3116,7 @@ export class Chat {
         turn.live || turn.running === true || turn.held === true;
       const rest = healed.turns.filter((turn) => !inPlay(turn) && !inPage.has(turn.key));
       // **A newest page that does not reach the held state starts the walk.**
-      // The held tail is never dropped for it (Ved, 2026-10-09): the compare
+      // The held tail is never dropped for it (the maintainer, 2026-10-09): the compare
       // names the newest held turn no page has covered yet, the pages between
       // come from the transcript - `older()` walks from the page's own cursor
       // - and the tail keeps drawing throughout rather than waiting on a
@@ -3339,7 +3339,7 @@ export class Chat {
     // **One pull on a fresh open, not a chain.** A first landing that brought
     // nothing but one running turn asks once for the history above it - enough
     // to show there is something up - and the reader's own walking fills as
-    // they move (Ved, 2026-10-09: "it should pull at least something so that I
+    // they move (the maintainer, 2026-10-09: "it should pull at least something so that I
     // know that there is something up. And as I move up, it should start
     // filling up"). The ask guard makes a second call a no-op when the walk
     // above already asked.
@@ -3482,7 +3482,7 @@ export class Chat {
         // own mark goes with them.** The mark stands in for the row the words
         // will occupy, and while the prompt waits the pile's card IS that row -
         // left up, the mark draws the words a second time, in the chat, saying
-        // "sending" over a card already showing them (Ved, 2026-10-04). Ids
+        // "sending" over a card already showing them (the maintainer, 2026-10-04). Ids
         // only: two sends of the same text compare equal by words - and only
         // the echo this announcement names, or a send from another surface
         // would clear the composer's mark and take its refusal.
@@ -3498,7 +3498,7 @@ export class Chat {
         // A prompt the CLI queues never folds as a user unit - which is the one
         // thing that engages the follow - so sending mid-turn left the column
         // wherever the reader had it while their words went to the pile below
-        // (Ved, 2026-10-11: "the chat does not scroll to my message"). The same
+        // (the maintainer, 2026-10-11: "the chat does not scroll to my message"). The same
         // rule as a folded user frame: their own message arriving puts the foot
         // under their eyes, and here the pile's card IS that message's row.
         //
@@ -4424,7 +4424,7 @@ const BLOCK = new WeakMap<object, number>();
  * told was a prepend, and it reads that as a fact about the change - which is
  * why a flag describing a moment cannot stand in for it: held on for a page's
  * whole flight, it marks every turn that opens at the tail inside it as a
- * prepend too, and every row below lands on the row above's offset (Ved,
+ * prepend too, and every row below lands on the row above's offset (the maintainer,
  * 2026-10-28: two rows in one band, text over text, gone later in the same
  * view). Stamped where the list is built, the flag says what the change was.
  */

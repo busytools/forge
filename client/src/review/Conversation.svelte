@@ -3,7 +3,7 @@
    * The conversation: one scope's rounds, newest first, each holding its own
    * threads, with the parked ones above as their own group - **one draw for
    * both pages that hold a review** (the review page's branch, the files
-   * page's seat tree; Ved, 2026-10-17: "review it should ideally work just
+   * page's seat tree; the maintainer, 2026-10-17: "review it should ideally work just
    * like how the git diff").
    *
    * The page owns the state - the reply box, the busy flag, what a resolve
@@ -82,7 +82,7 @@
   const outdated = $derived(outdatedThreads(threads));
 
   /** The resolved threads the reader opened back up: collapsed by default,
-   *  the way the files reader collapses them (Ved, 2026-10-17). */
+   *  the way the files reader collapses them (the maintainer, 2026-10-17). */
   const opened = new SvelteSet<string>();
 
   function tallyChips(tally: ReturnType<typeof roundTally>): [string, number][] {
@@ -192,7 +192,7 @@
               {/each}
               <div class="acts">
                 <!-- Resolved draws no respond: it is accepted, and answering
-                     an accepted thread is the reopen's job (Ved, 2026-10-17:
+                     an accepted thread is the reopen's job (the maintainer, 2026-10-17:
                      "should only be reopen, collapse, and delete"). -->
                 {#if name !== 'resolved'}
                   <button
@@ -281,7 +281,7 @@
     scrollbar-gutter: stable;
   }
   /* The page with nothing to keep the space for: the rounds run the full row
-     (Ved, 2026-10-17: "use as much space as you can"). */
+     (the maintainer, 2026-10-17: "use as much space as you can"). */
   .rv-conv.wide {
     max-width: none;
   }

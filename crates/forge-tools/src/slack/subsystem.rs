@@ -774,7 +774,7 @@ impl Slack {
 
     /// Record a message forge posted, so the sweep refuses it by identity
     /// rather than by author. forge posts as the user, so this is the only
-    /// thing that tells its own words from the ones Ved typed. The owner is
+    /// thing that tells its own words from the ones the maintainer typed. The owner is
     /// the session that posted it, so the thread's other participants still
     /// receive words it wrote.
     pub fn record_slack_own_post(

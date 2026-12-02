@@ -334,7 +334,7 @@ describe('the viewer shapes the page reads back', () => {
 
 describe('the lines a comment can anchor to', () => {
   /**
-   * **A revealed line takes a comment like any other** (Ved, 2026-10-22):
+   * **A revealed line takes a comment like any other** (the maintainer, 2026-10-22):
    * the expansion's lines come from the file read, not the record's hunks,
    * so the anchor's text and neighbours come from the content. A line the
    * reader has not revealed, or one the read did not carry, anchors nothing.

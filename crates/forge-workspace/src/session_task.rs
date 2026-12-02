@@ -428,7 +428,7 @@ impl SessionTask {
                 // (permission denied, disk full, etc.) DO roll back:
                 // release session + emit Removed.
                 //
-                // TODO(ved): lead sessions are currently never tagged
+                // TODO(forge): lead sessions are currently never tagged
                 // with `forge:lead`, which the catalog tolerates but
                 // nobody relies on. Explicit lead tagging is a spec gap
                 // we should close (apply the same retry pattern via a
@@ -1812,7 +1812,7 @@ impl SessionTask {
 
     /// Send `update` to the workspace fan-out; log when no subscriber
     /// took it, so a regression there leaves a trail.
-    // TODO(ved): gate emits on a per-task session epoch so a superseded
+    // TODO(forge): gate emits on a per-task session epoch so a superseded
     // task (its slot re-spawned by a resume or an account switch) can't
     // emit a stale update onto its successor during the brief
     // post-supersession drain. Slot keying neither creates nor widens

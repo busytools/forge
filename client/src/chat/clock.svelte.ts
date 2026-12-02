@@ -6,7 +6,7 @@ import type { TurnInfo } from './units';
  * The clock a running row draws: the tenths keep moving locally, and the
  * server's own span corrects the reading when a frame lands.
  *
- * **The tick is the fix for the stutter** (Ved, live look 2026-10-11: "the
+ * **The tick is the fix for the stutter** (the maintainer, live look 2026-10-11: "the
  * duration, it is very stuttering... coming from the socket"). The row's
  * reading is `duration_ms + the wait since the last frame`, which cancels to
  * `now - turn start` - so the number only moved when the last tick fired, and

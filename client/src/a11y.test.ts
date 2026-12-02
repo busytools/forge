@@ -1408,6 +1408,6 @@ function seedStrip(on: boolean): void {
         ]
       : null,
   );
-  // The files slip is mandatory (Ved, 2026-10-17), so a seeded strip draws it.
+  // The files slip is mandatory (the maintainer, 2026-10-17), so a seeded strip draws it.
   files.sync(on ? '/Users/me/proj/.claude/worktrees/probe' : null, on ? 'probe' : null);
 }

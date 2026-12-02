@@ -10,7 +10,7 @@
    * **The row is a tool row, and the level is its glyph.** Three shapes - a
    * circle, a triangle, a circle with an exclamation - carry info, warning
    * and error where a bold word used to, because a notice sits among the calls
-   * and a second system inside the group reads as one (Ved, 2026-10-30). The
+   * and a second system inside the group reads as one (the maintainer, 2026-10-30). The
    * shapes differ, so the level is not carried by colour alone, and the
    * glyph's own name says it to a screen reader.
    *
@@ -24,7 +24,7 @@
    * build has no face for yet draws as itself, marked with its own type, and
    * the open body lists what the frame carried as labelled values - the raw
    * JSON was the first cut's face, and a reader asked for the facts instead
-   * (Ved, 2026-10-28). The frame itself stays one control further in, so the
+   * (the maintainer, 2026-10-28). The frame itself stays one control further in, so the
    * decision about its real face is still made from what arrived (rule 25).
    */
   let { notice }: { notice: Notice } = $props();

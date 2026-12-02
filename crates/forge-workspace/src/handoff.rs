@@ -2972,7 +2972,7 @@ fix the parser, then the client row.";
         }
     }
 
-    /// **The shipped skill is Ved's handoff skill, plus the forge additions.**
+    /// **The shipped skill is the maintainer's handoff skill, plus the forge additions.**
     /// His memory step, his handoff document and his index line are his text
     /// and stay verbatim. The forge additions are the closing section, the
     /// seat split that sends a worker to its own file, and - since the

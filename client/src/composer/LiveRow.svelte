@@ -46,7 +46,7 @@
    *
    * **It never wraps.** The chips that do not fit are collapsed behind `+N`,
    * which lists them in a panel; the ragged wrap this replaced grew the band to
-   * three rows between 780 and 860px (Ved, in the #2159 look).
+   * three rows between 780 and 860px (the maintainer, in the #2159 look).
    */
 
   let {

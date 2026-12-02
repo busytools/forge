@@ -21,7 +21,7 @@
    * stamp draws no chip rather than a confident `0m`.
    *
    * **A turn the reader wrote takes an `edit` act where the surface offers
-   * one** (Ved, 2026-10-17: comments are editable everywhere they are
+   * one** (the maintainer, 2026-10-17: comments are editable everywhere they are
    * drawn): the box opens under the turn with its own words in it, and the
    * words ride the page's reply slot - one box, one take, one landing - so
    * the mic works here exactly as in every other box.
@@ -71,7 +71,7 @@
       >
     {/if}
   </div>
-  <!-- **The box IS the turn while it is open** (Ved, 2026-10-17): the words
+  <!-- **The box IS the turn while it is open** (the maintainer, 2026-10-17): the words
        it holds are the words the box shows, so the turn is not drawn beside
        it - one copy, in the box, edited and saved. -->
   {#if !editing}

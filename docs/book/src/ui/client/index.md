@@ -46,7 +46,7 @@ spine, and [queue.md](./queue.md) is the page beside it.
 ## The spine
 
 **A vertical rule with its items hanging off it is the client's
-replacement for indentation and connector trees.** Ved,
+replacement for indentation and connector trees.** the maintainer,
 2026-09-29: *"webconnect spine kind of represents what I was looking for
 from the TUI. I like the tree structure that I used in the TUI, and I've
 been looking for a replacement. I think spine fits very nicely."*

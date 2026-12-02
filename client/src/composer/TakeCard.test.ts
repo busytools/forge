@@ -120,7 +120,7 @@ describe('the take card', () => {
   });
 
   it('draws a spread card as one smooth envelope, where the pill keeps its bars', () => {
-    // **The stretched graph** (Ved, 2026-10-11): at the row's width the 40
+    // **The stretched graph** (the maintainer, 2026-10-11): at the row's width the 40
     // per-cell bars read as chunks and their 16px track flattened the
     // readings, so a card spanning a line draws the same levels as ONE path -
     // and the curve is the point: straight segments through the same readings

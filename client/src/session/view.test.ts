@@ -273,7 +273,7 @@ describe('the rail', () => {
   /// project's worker leaves no row of its own, so the project's waits are the
   /// only place the ask can be seen - and they are all they are: the project
   /// keeps the group its own state puts it in, with the mark and its list on
-  /// the row (Ved, 2026-11-03).
+  /// the row (the maintainer, 2026-11-03).
   it('keeps a wait with no seat row marked, without lifting the project', () => {
     const home = withHome({
       agents: [{ ...lead(), lifecycle: 'Sleeping', pending: null }],
@@ -1320,7 +1320,7 @@ describe("the palette's rows", () => {
 
   /// **A decision wait keeps its seat where its own state puts it**, as the
   /// rail keeps it: a task wait is often future work and its seat can be
-  /// asleep, so only a pending ask ranks a seat with the asks (Ved,
+  /// asleep, so only a pending ask ranks a seat with the asks (the maintainer,
   /// 2026-11-03).
   it('keeps a seat holding a decision wait in its own group, and a pending ask in needs you', () => {
     const wire = withHome({
@@ -2014,7 +2014,7 @@ describe('the review rows the strip draws', () => {
   });
 
   it('shows wherever the git row shows: the two rows hide and show together', () => {
-    // #2203, Ved's ruling: the review button is never hidden - it is visible
+    // #2203, the maintainer's ruling: the review button is never hidden - it is visible
     // wherever the git is visible. The coupling is the pin: whatever the
     // tree's own condition decides, both rows must reach the same answer.
     const states: [string, SessionRecord][] = [
@@ -2539,7 +2539,7 @@ describe("the project's schedule rows", () => {
 });
 
 /**
- * **The sets the strip's panel draws** (Ved, 2026-10-15): the filed rounds,
+ * **The sets the strip's panel draws** (the maintainer, 2026-10-15): the filed rounds,
  * oldest first, each with its threads' COMMENTED CODE - borrowed from the
  * branch diff while the diff still holds the spot, else the context captured
  * with the comment - and each thread's state.

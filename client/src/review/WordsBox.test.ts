@@ -159,7 +159,7 @@ describe('the words box', () => {
   });
 
   it('files on Enter, and keeps the newline for Shift+Enter', () => {
-    // The same key sends in every box (Ved, 2026-10-15): Enter is the box's
+    // The same key sends in every box (the maintainer, 2026-10-15): Enter is the box's
     // own action, with the button's own guard on empty words.
     const at = drawn();
     at.typed('this read is the whole input');

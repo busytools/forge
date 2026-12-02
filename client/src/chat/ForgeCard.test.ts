@@ -166,7 +166,7 @@ describe('the forge card body', () => {
   });
 
   it('renders a quote as markdown, so a spawn charter draws as it was written', () => {
-    // The charter is written in markdown and drew raw before (Ved, 2026-10-09);
+    // The charter is written in markdown and drew raw before (the maintainer, 2026-10-09);
     // the quote piece is prose wherever it comes from, so it renders.
     const drawn = draw({
       pieces: [

@@ -30,7 +30,7 @@ const rules = (selector: string): string[] => {
  * The room a strip panel may take, measured against the segment's own box.
  *
  * A segment 250px in on a 390px phone has 238px of room to its left, and a
- * panel floored to 330 drew 80px off the screen's left edge (Ved,
+ * panel floored to 330 drew 80px off the screen's left edge (the maintainer,
  * 2026-10-08) - so the limits are the ROOM, never a floor.
  */
 const sheet = (width: number): void => {

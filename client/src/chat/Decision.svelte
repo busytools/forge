@@ -7,7 +7,7 @@
    * One System One decision, drawn as the picked record: the question it
    * answered, the answer as a facts line, the options as a plain list in the
    * order they were given, the material it judged behind one fold, and what
-   * it cost along the bottom (Ved, 2026-10-12).
+   * it cost along the bottom (the maintainer, 2026-10-12).
    *
    * Low-key, like the other tools' cards: no box, no big number, no bars. The
    * answer is the one loud element - the row's chip and the winner's own row -
@@ -18,7 +18,7 @@
    * nothing here states it.
    *
    * A structured value draws its own words where it has them, and the value
-   * in full behind a disclosure under its row (Ved, 2026-10-06): the block
+   * in full behind a disclosure under its row (the maintainer, 2026-10-06): the block
    * never drops what a call carried.
    */
   let { decision }: { decision: Decision } = $props();
@@ -168,7 +168,7 @@
   {#if decision.question !== null}
     <!-- The whole question over the answer: the row's own line cuts it, and
          the block used to join it to one line with its block marks stripped
-         (Ved, 2026-10-12) - so a reader expanding it saw the answer with only
+         (the maintainer, 2026-10-12) - so a reader expanding it saw the answer with only
          a fragment of what it answered. Rendered as the family renders a
          quote, lines preserved: an inline render emitted the lines and the
          page collapsed them, so a list question drew as its own marks. -->

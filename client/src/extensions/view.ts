@@ -42,7 +42,7 @@ interface ComponentGroup {
 /**
  * The mark a row carries, or `null` for the quiet case.
  *
- * Three shapes in this page's whole vocabulary (Ved, 2026-10-10): a
+ * Three shapes in this page's whole vocabulary (the maintainer, 2026-10-10): a
  * triangle for an update, a spinner for work in flight, an X for a
  * failure. Everything else is a chip in words - `auto-installed`,
  * `restart required`, `disabled` - because a vocabulary of seven shapes

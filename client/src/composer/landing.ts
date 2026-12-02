@@ -130,7 +130,7 @@ export class Landing {
    * reads is written once per painted frame (`session/live.ts`), so a take
    * whose start and end fold into one write arrives as a state with no take in
    * it at all - and a memory armed off the record then refuses the words the
-   * reader spoke (the composer's own quick-release fix, Ved, 2026-10-15).
+   * reader spoke (the composer's own quick-release fix, the maintainer, 2026-10-15).
    *
    * `under` is the notice still on the record at the press - the previous
    * landing, re-read by any write before the take's own start clears it. The

@@ -659,7 +659,7 @@ client-release version: sync-main client-release-deps
     # **The bundle's code identity is what keeps macOS privacy grants across
     # updates.** An ad-hoc build gets a new cdhash every time, so macOS treats
     # each install as a different app and every Full Disk Access grant has to
-    # be given again - which is what kept asking Ved after updates. Tauri
+    # be given again - which is what kept asking the maintainer after updates. Tauri
     # signs the bundle when APPLE_SIGNING_IDENTITY is set, and notarises when
     # APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID are set beside it.
     if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -1251,7 +1251,7 @@ check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests a
 # `just`, which a caller who invoked it by absolute path does not have on
 # PATH.
 #
-# The recipe takes NO machine-wide lock (removed 2026-11-29, Ved: "I don't
+# The recipe takes NO machine-wide lock (removed 2026-11-29, the maintainer: "I don't
 # want any machine-wide state lockups... make sure that they can run
 # parallelly"). Two gates on one machine may run at once: the one collision the
 # lock existed for - two runs booting CEF hosts into each other - is removed by

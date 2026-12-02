@@ -441,7 +441,7 @@ describe('the fleet the snapshot describes', () => {
 
   /// **A decision wait is the person's to answer, and both the project and
   /// the seat it names carry it** (#2756). **The count is the mark's, not the
-  /// rank's** (Ved, 2026-11-03): a task wait is often future work and its
+  /// rank's** (the maintainer, 2026-11-03): a task wait is often future work and its
   /// seat can be asleep, so the mark and its list stay while the row keeps
   /// the group its own state puts it in.
   it('counts the decision waits a project holds, on its row and its seat', () => {
@@ -484,7 +484,7 @@ describe('the fleet the snapshot describes', () => {
   /// **A wait outlives the seat that raised it** (review focus 5): a
   /// sleeping project draws no worker row, so the project mark is the only
   /// place its decision wait can be seen. It stays a mark: the wait does not
-  /// lift the project out of the group its own state names (Ved, 2026-11-03).
+  /// lift the project out of the group its own state names (the maintainer, 2026-11-03).
   it('keeps a seatless wait marked on its project, without lifting its group', () => {
     const wait: AttentionRow = {
       task: 't1',
@@ -956,7 +956,7 @@ describe('a row over the fleet', () => {
 
   it('draws the band with the address a reader recognises, not the socket URL', () => {
     const view = homeView(homeWire, 'ws://127.0.0.1:8790/socket');
-    // **The server card is a way in** (Ved, 2026-10-12): it names the forge
+    // **The server card is a way in** (the maintainer, 2026-10-12): it names the forge
     // this client is on, and the whole card opens the connect screen - the
     // pattern dictation, extensions and settings share.
     const server = view.band.find((card) => card.title === 'server');

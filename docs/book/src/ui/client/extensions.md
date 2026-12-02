@@ -36,7 +36,7 @@ rather than driving it from its own layer.
 
 ## The rules
 
-**Three marks, and words for everything else.** Ved, 2026-10-10: a
+**Three marks, and words for everything else.** the maintainer, 2026-10-10: a
 vocabulary of seven shapes is decode-work, not information. A triangle is an
 update waiting, a spinner is work in flight, an X is a failure whose reason
 is on the row, and **no mark** is the ordinary case. `auto-installed`,

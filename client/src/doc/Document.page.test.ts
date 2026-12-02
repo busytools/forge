@@ -821,7 +821,7 @@ describe('the reviewable document', () => {
 
   /**
    * **A comment written here is editable and retractable, like every other
-   * surface's** (Ved, 2026-10-17): the draft's edit opens the page's own box
+   * surface's** (the maintainer, 2026-10-17): the draft's edit opens the page's own box
    * over its text and save rewrites the stored thread, and delete takes the
    * draft off the shelf and out of the store.
    */
@@ -2055,7 +2055,7 @@ describe("the block's own take", () => {
    * reads is written once per painted frame, so a press and a release can fold
    * into one write with no take in it at all: the arm is the press's own, and
    * the words land in the box that began the take all the same (the composer's
-   * own quick-release case, Ved, 2026-10-15).
+   * own quick-release case, the maintainer, 2026-10-15).
    */
   it('lands a take the record never showed, after a quick release', async () => {
     drawWithDictation();

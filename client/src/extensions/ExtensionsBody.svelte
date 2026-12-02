@@ -3,7 +3,7 @@
    * The Extensions page's drawing: the rail of kinds, the pane's rows, and
    * the plugin fold.
    *
-   * The shape is the mock Ved settled on 2026-10-10 (set 2): kinds down the
+   * The shape is the mock the maintainer settled on 2026-10-10 (set 2): kinds down the
    * left with their counts, one pane at a time, a plugin row that folds its
    * components out (one open at a time), and three marks in the whole
    * vocabulary - a triangle for an update, a spinner for work in flight, an

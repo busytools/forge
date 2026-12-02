@@ -913,7 +913,7 @@ describe('the box', () => {
   });
 
   /**
-   * **Escape is the stop's other door** (Ved, 2026-10-15). The view this
+   * **Escape is the stop's other door** (the maintainer, 2026-10-15). The view this
    * client replaced bound the key to the same dispatch the button makes, and
    * this client never wired it - so the key fell through to the OS and left
    * fullscreen instead. A take consumes the key first: one press is one
@@ -1129,7 +1129,7 @@ describe('the box', () => {
   /**
    * The keyboard comes with the words.
    *
-   * Ved's report: a take lands, he presses Enter straight away, and nothing
+   * the maintainer's report: a take lands, he presses Enter straight away, and nothing
    * sends - the key went to whatever still held the focus, so he had to click
    * back into the box first.
    */
@@ -1208,7 +1208,7 @@ describe('the box', () => {
   });
 
   /**
-   * **The box is the keyboard's** (Ved, 2026-10-15): the first printable key
+   * **The box is the keyboard's** (the maintainer, 2026-10-15): the first printable key
    * with nothing focused lands in the composer, and Tab never walks the pane -
    * it comes to the box from outside and cycles the box's own controls once
    * it is there, so a reader typing never watches the focus wander.
@@ -1873,7 +1873,7 @@ describe('the box', () => {
   });
 
   /**
-   * **An idle bar is one row, whatever else the seat is doing** (Ved,
+   * **An idle bar is one row, whatever else the seat is doing** (the maintainer,
    * 2026-10-09), so the controls ride the field's own line.
    *
    * The gate was `filled || dictation || running`, which made a seat with a
@@ -2175,7 +2175,7 @@ describe('the key', () => {
   /**
    * The states a take passes through, named in order.
    *
-   * This is the lie Ved reported: the row said recording while the microphone
+   * This is the lie the maintainer reported: the row said recording while the microphone
    * was still warming up, so the first words were spoken into a take that
    * already claimed to be keeping them. **The open is the band's own state
    * now, and adds no line** - the words read here are its status line for a
@@ -2415,7 +2415,7 @@ describe('the key', () => {
   /**
    * The press writes no line into the composer.
    *
-   * Ved, in the #2159 look: "the layout of the composer shifts up and down
+   * the maintainer, in the #2159 look: "the layout of the composer shifts up and down
    * ... the text comes in between". The open is the band's own state now - a
    * colour that breathes, and a status line for a screen reader - so pressing
    * the key adds no row and moves nothing.
@@ -2469,7 +2469,7 @@ describe('the key', () => {
    * The record keeps the last take through its transcription, so it can still
    * be showing one while this page's next take is live - and the band must
    * follow this page's own take rather than the one the record is finishing
-   * (Ved, in the look: "the color changes, and then goes back to orange").
+   * (the maintainer, in the look: "the color changes, and then goes back to orange").
    */
   it("keeps the band on this page's take while the record shows a transcribing one", async () => {
     const harness = open({ dictation: true });
@@ -3345,7 +3345,7 @@ describe('a sent message', () => {
    * the next take happens while the previous landing still sits on the record
    * (the notice only goes null when the server's take-start arrives), and any
    * frame in that window hands that same notice over again as a fresh object:
-   * consuming the arm on it left the new take's own words nowhere to go (Ved,
+   * consuming the arm on it left the new take's own words nowhere to go (the maintainer,
    * live, 2026-10-15).
    */
   it('places a take pressed under a landing the record re-hands', async () => {
@@ -3412,7 +3412,7 @@ describe('a sent message', () => {
     // The next take begins here too, with the previous landing still on the
     // record at the press: an arm is spent by the landing it placed, so the
     // words of a take this page never began are not its own, and the notice
-    // already showing must not spend the arm either (Ved, live, 2026-10-15).
+    // already showing must not spend the arm either (the maintainer, live, 2026-10-15).
     await beginTake(harness);
     harness.page.record = withNotice({ ...LANDED, text: 'and run the gate too' });
     flushSync();
@@ -4660,7 +4660,7 @@ describe('the one body slot', () => {
   it('holds the box with the read wait, like every other narrative state', () => {
     // **The read wait is a hold, not a row above the field.** A line that
     // came and went above a live field grew the composer and shrank it again
-    // before the chat appeared (Ved, 2026-11-03); it takes the body now, and
+    // before the chat appeared (the maintainer, 2026-11-03); it takes the body now, and
     // the reader has nothing to type into until the page lands.
     const page = open({ reading: true });
 
@@ -8536,7 +8536,7 @@ describe('the dock', () => {
         },
       },
     ]);
-    // **Answering also lowers the window** (Ved live, 2026-10-07: "I said
+    // **Answering also lowers the window** (the maintainer live, 2026-10-07: "I said
     // done, but the browser tab is still open"): Open raised it, and the
     // answer is what takes it down. This line was the live bug's fix and
     // nothing pinned it.
@@ -9584,7 +9584,7 @@ describe('the dock', () => {
     ).toBe('this connection is not viewing that terminal');
   });
 
-  /** **The window, not an overlay** (Ved, 2026-10-07): Open raises the
+  /** **The window, not an overlay** (the maintainer, 2026-10-07): Open raises the
    * person's own browser over the profile the agents drive - and the raise
    * carries the ASKING SEAT, which the shell checks against the profile's
    * record before it raises anything. */
@@ -11069,7 +11069,7 @@ describe('two clients on one seat', () => {
    * the arm it sets is spent by the landing it placed.** A take's landing is
    * the seat's, so it reaches every client reading that record: a client that
    * never began the take meets the words with no arm of its own, and one that
-   * did begin a take must not ride a later landing with the spent arm (Ved,
+   * did begin a take must not ride a later landing with the spent arm (the maintainer,
    * live, 2026-10-15). Take news itself is unicast to its initiator, so these
    * guards are safety today rather than a live route - they are what the cases
    * here pin.
@@ -12341,7 +12341,7 @@ describe("the dock's settled shape", () => {
 });
 
 /**
- * One shape for every kind, approving first (Ved, 2026-10-10): a permission's
+ * One shape for every kind, approving first (the maintainer, 2026-10-10): a permission's
  * actions and a held post's verbs lead with the action that carries the
  * reader's intent forward, and the refusal sits last.
  */

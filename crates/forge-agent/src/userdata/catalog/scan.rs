@@ -553,7 +553,7 @@ fn session_in_row(value: &Value) -> String {
 ///
 /// **The CLI writes `sessionId` and the wire sends `session_id`.** Stamping
 /// the wire's spelling onto a clone that still held the CLI's put both in the
-/// frame, so the raw a reader opens showed the session twice (Ved, 2026-10-28).
+/// frame, so the raw a reader opens showed the session twice (the maintainer, 2026-10-28).
 fn wire_session_frame(value: &Value) -> Value {
     let mut frame = value.clone();
     if let Some(record) = frame.as_object_mut() {
@@ -3153,7 +3153,7 @@ mod tests {
     /// **One spelling of the session in a read frame.** The CLI writes
     /// `sessionId` on a row and the wire sends `session_id`; a kept row that
     /// carried both named the session twice, which is what a reader expanding
-    /// a provisional row saw raw (Ved, 2026-10-28). The scan drops the row's
+    /// a provisional row saw raw (the maintainer, 2026-10-28). The scan drops the row's
     /// own spelling, so the read frame is shaped like the live one.
     #[test]
     fn a_kept_system_row_carries_one_session_spelling() {

@@ -130,7 +130,7 @@ scope names this seat - and the page does not re-read after its own write.
 The Conversation tab answers over the same calls a diff review does - reply,
 resolve, reopen - and a rail row opens its file at its line in the reader.
 
-**A comment is editable and retractable wherever its card is drawn** (Ved,
+**A comment is editable and retractable wherever its card is drawn** (the maintainer,
 2026-10-17): `edit` on a turn the reader wrote opens the page's own box over
 that turn's words - the same mic and take as every box - and `save` upserts
 the text with the turn's identity kept; `delete` removes the whole thread,

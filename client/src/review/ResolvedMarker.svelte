@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * A resolved thread, collapsed to one line - **one marker for every
-   * surface that draws a thread** (Ved, 2026-10-17: "git diff also does not
+   * surface that draws a thread** (the maintainer, 2026-10-17: "git diff also does not
    * show the resolve expansion like the file view does... I want all of them
    * to have almost similar things"). A press opens the thread again, which
    * is where its reopen and collapse acts live.

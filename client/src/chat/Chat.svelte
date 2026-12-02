@@ -213,7 +213,7 @@
    * replaced kept, and `anchor.ts` carries the reasoning): the layout moves
    * under a reader who is not at the foot - a row measures taller once drawn,
    * a stretch is corrected as frames land - and an offset that stays put reads
-   * as the page sliding under them (Ved, 2026-10-03). It goes the moment the
+   * as the page sliding under them (the maintainer, 2026-10-03). It goes the moment the
    * follow is back on, because the foot is where that reader wants to be.
    */
   let anchor: Anchor | null = null;
@@ -1051,7 +1051,7 @@
     // model's foot"; on a mount that is the wrong answer - the model lags the
     // rows already in the new element, and holding there lands the reader
     // above the conversation and walks them down as the measurement catches
-    // up (Ved's "starts somewhere up and then scrolls down"). A same-id
+    // up (the maintainer's "starts somewhere up and then scrolls down"). A same-id
     // re-spawn reloads the record and mounts a new list without a switch, so
     // the open's own write is the one that must place the reader.
     placed = null;
@@ -1111,7 +1111,7 @@
      * A drag fires neither a wheel nor a touch, so its moves were read only
      * past `DISARM_SLACK` above the pin's landing - and while the follow is
      * on, the pin re-writes the foot on every arriving update, so a drag had
-     * to out-run the pin before the disarm could land (Ved, 2026-10-16: "I
+     * to out-run the pin before the disarm could land (the maintainer, 2026-10-16: "I
      * have to make an effort to actually move it up, and it is still fighting
      * me"). The press lands on the pane's own box - a scrollbar is not a row,
      * and no row covers the gutter - so the hand is heard where the drag
@@ -1573,7 +1573,7 @@
     working = entry.chat;
     // **Every seat folds; only the shown one draws.** The conversation folds
     // every frame it receives wherever the seat is (the seat's own
-    // subscription is the client's and outlives the page - Ved, 2026-10-25),
+    // subscription is the client's and outlives the page - the maintainer, 2026-10-25),
     // so the state never falls behind;
     // whether the seat is on screen decides only which value this column
     // renders. Written to the seat's own entry rather than straight to
@@ -2755,7 +2755,7 @@
         // growing on open - and jsdom performs no layout, so the suite cannot
         // distinguish it from a no-op. The class it leaves open is the
         // landing's exactness under post-mount movement; the acceptance is
-        // Ved clicking a cold row on the live page (it did, and the fix is
+        // the maintainer clicking a cold row on the live page (it did, and the fix is
         // what he signed off), and the reintroduction would read exactly as
         // "first click random, second click right" did. The unit-level half
         // IS pinned: reveal's instant, nearest argument in subagents.test.
@@ -3118,7 +3118,7 @@
     }
     // The event's own direction, read before any branch moves on: a scroll
     // that came down toward the foot is the reader's return, and it arms no
-    // up-capable wheel token at all - Ved's own gesture is "scroll up and
+    // up-capable wheel token at all - the maintainer's own gesture is "scroll up and
     // come back down" (2026-10-11). Every event updates the tracker, the
     // pin's echo included: a pin is a write like any other move.
     const towardFoot = offset > movedFrom;
@@ -3314,7 +3314,7 @@
       // estimate to its drawn height corrects the content shorter exactly as
       // their scroll lands - so the re-arm was swallowed and, with nothing
       // left to fire another event, the way-back arrow stuck at the foot until
-      // pressed (Ved, 2026-10-11, "even if there is nothing to scroll"). Three
+      // pressed (the maintainer, 2026-10-11, "even if there is nothing to scroll"). Three
       // things make such an event theirs: a hand heard just before it either
       // way - an up gesture, a touch or a bar press, or a down gesture, which
       // aims at the foot and arms no up-token - or the event's own direction,
@@ -3361,7 +3361,7 @@
     // run it is unknown, and a reader above the foot is above it whatever
     // that number is - so the comparison falls back to any upward move
     // rather than never disarming, which left the way-back hidden on a
-    // column that had not pinned yet (Ved, 2026-10-03).
+    // column that had not pinned yet (the maintainer, 2026-10-03).
     //
     // **And an event nobody made may not switch the follow off.** A move the
     // event's own layout made is the column carrying the reader, at whatever
@@ -3442,7 +3442,7 @@
          the roster noticing (a spawn the core is running, or the lead's own
          this page dispatched), and a worker's seat with no spawn coming says
          `not running` there too. This column draws nothing for either state.
-         **A wake with history in hand draws the history instead** (Ved,
+         **A wake with history in hand draws the history instead** (the maintainer,
          2026-10-12): the server answers a sleeping seat's own transcript, so
          the page lands while the spawn is still in flight - and the waking
          line is for a seat with nothing to draw yet, not a cover over a

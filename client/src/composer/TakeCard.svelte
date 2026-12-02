@@ -42,7 +42,7 @@
      * Whether the card spans a line - the composer's take line, the dock's
      * words row - rather than sitting as the pill. **The graph follows the
      * shape**: the pill keeps its per-cell bars, and a spread card draws the
-     * same readings as one smooth envelope (Ved, 2026-10-11: at the row's
+     * same readings as one smooth envelope (the maintainer, 2026-10-11: at the row's
      * width the cells' gaps read as chunks, and a path through the same
      * readings moves as a line).
      */

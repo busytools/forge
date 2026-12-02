@@ -543,7 +543,7 @@ describe('the conversation the chat draws', () => {
    * A seat the reader has left still FOLDS.
    *
    * **The state is lossless for every seat; whether one is shown gates only
-   * the draw** (Ved, 2026-10-09). The frames arrive for every visited seat
+   * the draw** (the maintainer, 2026-10-09). The frames arrive for every visited seat
    * through the home feed anyway - dropping them here made the state the
    * place a conversation was lost, because the return's reads cannot restore
    * what the bounded window has itself already dropped. The column keeps a
@@ -1307,7 +1307,7 @@ describe('the conversation the chat draws', () => {
    * A return whose page does not reach the held tail KEEPS the tail and
    * walks back to it. Dropping it (the old contract) made the stretch
    * between the page and the tail unreachable except by a scroll, and the
-   * tail itself was held state no read owed anyone (Ved, 2026-10-09). The
+   * tail itself was held state no read owed anyone (the maintainer, 2026-10-09). The
    * page's own cursor is the walk, so the pages between load on their own.
    */
   it('keeps the unreached tail and walks back to it', () => {
@@ -1649,7 +1649,7 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A seat the reader leaves keeps only its newest window** (Ved,
+   * **A seat the reader leaves keeps only its newest window** (the maintainer,
    * 2026-10-23): the conversation goes on folding every frame for the seat,
    * but the history read on the way up is not held for a page nobody draws.
    */
@@ -2084,7 +2084,7 @@ describe('the conversation the chat draws', () => {
    * The strip draws its clock from the held row and its thinking count from
    * the counter frames the row carries - so a held turn that grew without
    * them (the frames crossed while the seat was away) shows a ticking clock
-   * and no count until a page puts them back. Ved saw exactly that on
+   * and no count until a page puts them back. the maintainer saw exactly that on
    * 2026-10-09: "the duration just appeared... thinking tokens does not
    * appear."
    */
@@ -2117,7 +2117,7 @@ describe('the conversation the chat draws', () => {
    * flight: the CLI ends a turn per delivered prompt, so a mid-turn message
    * fires `turn_complete` while the seat is still running - and taking that
    * frame as the end killed the clock and the thinking count until a
-   * remount (Ved, 2026-10-09: "the thinking tokens... is also very finicky").
+   * remount (the maintainer, 2026-10-09: "the thinking tokens... is also very finicky").
    */
   it('keeps the live row through a completion the record says is not the end', () => {
     const server = fakeConnection();
@@ -2146,7 +2146,7 @@ describe('the conversation the chat draws', () => {
    *
    * A page is twenty TURNS - and a seat whose running turn is giant fills
    * that whole page alone, so a first open drew the newest turn and nothing
-   * above it (Ved, 2026-10-09: "it is only showing me the latest one... not
+   * above it (the maintainer, 2026-10-09: "it is only showing me the latest one... not
    * able to pull down the older messages"). The fill asks for what is above
    * once, from the page's own cursor, and stops as soon as a landing brings
    * settled turns with it.
@@ -2677,7 +2677,7 @@ describe('the conversation the chat draws', () => {
    * **A saved conversation reconciles from a newer answer it did not ask for.**
    *
    * The desktop's strip read `78m 43s` for a turn that had ended while a page
-   * opened beside it drew the live one (Ved, 2026-11-07).
+   * opened beside it drew the live one (the maintainer, 2026-11-07).
    */
   it('reconciles a saved conversation from a subscribe answer', () => {
     const server = fakeConnection();
@@ -3986,7 +3986,7 @@ describe('the conversation the chat draws', () => {
    * turn of its own. The result was then joined to the NEWEST turn - not the
    * one holding its call - so the call's own turn never saw an answer and
    * drew `failed: no result` for a call that came back cleanly, with the card
-   * that reads its warning never built (Ved, 2026-10-14, #2201).
+   * that reads its warning never built (the maintainer, 2026-10-14, #2201).
    */
   it('gives a result back to the turn holding the call it answers', () => {
     const server = fakeConnection();
@@ -4045,7 +4045,7 @@ describe('the conversation the chat draws', () => {
    * mid-wait opens a row of its own on the read path, and the question's
    * assistant frames ride it. The answer must still draw on the row the
    * question was asked in, and the split must not draw the exchange twice
-   * (Ved, 2026-10-20, #2458).
+   * (the maintainer, 2026-10-20, #2458).
    */
   it('draws a question answered after a page read in the turn it was asked in', () => {
     const server = fakeConnection();
@@ -4745,7 +4745,7 @@ describe('the conversation the chat draws', () => {
    * cut, without the absorbed row in the middle. Both rows match the one live
    * turn by the frames they share, so the second goes through the `placedAt`
    * arm - and that arm placed its frames by their neighbour inside the page
-   * row, where the first frame has none. The page Ved watched put the row he
+   * row, where the first frame has none. The page the maintainer watched put the row he
    * had already seen back at the bottom: the first page row's frames jumped
    * below the prompt's, and the earlier capacity answer drew as the newest row.
    *
@@ -7002,7 +7002,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // **The card is what carries a waiting prompt's words.** The mark stands
     // in for the row the words will occupy - and the pile's card IS that row
     // while the prompt waits, so the mark left up would draw the words twice:
-    // once in the pile, once in the chat saying "sending" (Ved's live find,
+    // once in the pile, once in the chat saying "sending" (the maintainer's live find,
     // 2026-10-04). Keyed on the id, like the cancel: two sends of the same
     // text compare equal by words.
     const seatKey = subjectKey({ session: LEAD });
@@ -7479,7 +7479,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * The row above is one the frames built, which the drain joins because it is
    * still being written; a row the transcript gave this page carries neither
    * `live` nor `running`, so the drain opened a new row below and left the
-   * emptied one drawing nothing - the blank band Ved reported after a queued
+   * emptied one drawing nothing - the blank band the maintainer reported after a queued
    * send (2026-10-27).
    */
   it('fills the row the read built when the drain lands, in place', () => {
@@ -7732,7 +7732,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
   });
 
   /**
-   * **A queued send is the reader acting** (Ved, 2026-10-11: "when I press a
+   * **A queued send is the reader acting** (the maintainer, 2026-10-11: "when I press a
    * message, the chat does not scroll to my message"). A prompt the CLI queues
    * never folds as a user unit - the one thing the fold engages the follow for
    * - so sending mid-turn left the column wherever the reader had it while

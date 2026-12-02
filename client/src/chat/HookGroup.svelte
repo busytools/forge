@@ -12,7 +12,7 @@
    *
    * **One row per firing, because the burst is one event.** Eleven rows at the
    * head of a fresh session buried the turn's first work, and several of them
-   * were empty (Ved, 2026-10-24). The firing is the row; the hooks are what it
+   * were empty (the maintainer, 2026-10-24). The firing is the row; the hooks are what it
    * opens onto.
    *
    * **A hook that finished without a word draws no row of its own** - that

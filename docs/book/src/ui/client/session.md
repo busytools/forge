@@ -549,7 +549,7 @@ it, and the row draws for every seat - on one no agent has opened, its button
 is **start**, the person's own door; a seat whose read is refused draws the
 note that says why instead.
 
-**The files slip is the one mandatory segment** (Ved, 2026-10-17): every
+**The files slip is the one mandatory segment** (the maintainer, 2026-10-17): every
 seat has a tree - a worker's own worktree, the lead's checkout - so it
 draws for every seat with a record, where the tree row beside it keeps its
 rule of staying away when nothing has moved. **That rule does not silence

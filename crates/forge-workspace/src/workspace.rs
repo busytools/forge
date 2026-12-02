@@ -20976,7 +20976,7 @@ mod worker_activity_tests {
 
     /// A parked browser hand-off is a pending interaction like any other:
     /// the seat waits on a person, so the lifecycle says `Attention` - every
-    /// needs mark draws from this. Ved, live round 2026-10-07: the hand-off
+    /// needs mark draws from this. the maintainer, live round 2026-10-07: the hand-off
     /// dock waited while the rail and the tabs stayed quiet. Same shape as
     /// the parked draft's arm, registry read and all.
     #[tokio::test]

@@ -1874,7 +1874,7 @@ pub enum SessionUpdate {
     /// one tool call id and advances `question_index`, and the next round's
     /// request can land before this round's resolution - so a clear keyed
     /// on the id alone dropped the ask that had just parked, and every
-    /// round after the first lost its opening question (Ved's live find;
+    /// round after the first lost its opening question (the maintainer's live find;
     /// #1717). `None` on every interaction that is not a question, and on
     /// the frames of a core older than this field.
     PendingInteractionResolved {

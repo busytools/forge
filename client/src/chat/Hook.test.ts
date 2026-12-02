@@ -102,7 +102,7 @@ describe('the hook run row', () => {
   /**
    * The tail is what the hook SAID, not what it printed: a session-start hook
    * prints markdown it injects, whose block marks cannot draw on one line, or
-   * a JSON envelope whose braces are punctuation rather than words (Ved,
+   * a JSON envelope whose braces are punctuation rather than words (the maintainer,
    * 2026-10-03).
    */
   it("draws the tail as the hook's words, marks and envelope read through", () => {
@@ -174,7 +174,7 @@ describe('the hook run row', () => {
       );
       // **And the cut never takes the name's letters.** Two clamped spans
       // share the flex shrink, and a long tail shrank `SessionStart:startup`
-      // to `Se...` until the tail was given the width the name leaves (Ved,
+      // to `Se...` until the tail was given the width the name leaves (the maintainer,
       // 2026-10-03) - a tail laid out on a zero basis asks for nothing of the
       // name's own, and one longer than the row is cut instead of it.
       expect(sheet, `${what} gives the tail the width the name leaves`).toMatch(

@@ -529,7 +529,7 @@ function createSeat(
    */
   function showing(): () => void {
     shown = true;
-    // **A visited seat is subscribed once and stays subscribed** (Ved,
+    // **A visited seat is subscribed once and stays subscribed** (the maintainer,
     // 2026-10-25): the first visit opens it, and leaving no longer gives it
     // back, so a return draws the record the frames kept current. Only a
     // session ending, the connection closing, and the server refusing the seat

@@ -113,7 +113,7 @@
         aria={{ label }}
         bind:value={box.draft}
         onkeydown={(event: KeyboardEvent) => {
-          // **Enter is the box's own action** (Ved, 2026-10-15): the words go
+          // **Enter is the box's own action** (the maintainer, 2026-10-15): the words go
           // with the same key that sends them everywhere else, Shift+Enter
           // keeps the newline, and an empty or busy box ignores it exactly as
           // its button does.

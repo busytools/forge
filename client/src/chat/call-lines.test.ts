@@ -107,7 +107,7 @@ describe("the lines a call's row draws", () => {
 
     // The reason draws in the hint chrome rather than as a box of its own:
     // the message first, its detail under it, the CLI's envelope read off in
-    // the fold (Ved's shape, 2026-10-03).
+    // the fold (the maintainer's shape, 2026-10-03).
     const hint = document.querySelector('.errhint');
     expect(hint, 'the reason draws in the hint chrome').not.toBeNull();
     expect(hint?.textContent, 'the message says what happened').toContain(

@@ -241,7 +241,7 @@ header.top {
 .brand { display: flex; align-items: center; gap: 10px; }
 /* The mark rides the same optical lift the icon rule carries: svg ink
    centered against a text line box reads low, and this lockup is no
-   different from a row of icon and words (Ved, 2026-10-04). */
+   different from a row of icon and words (the maintainer, 2026-10-04). */
 .brand .mark { width: 30px; height: 30px; flex: 0 0 30px; color: var(--accent);
   position: relative; top: -1px; }
 .brand .mark svg { display: block; width: 100%; height: 100%; }
@@ -379,7 +379,7 @@ button.upd { border: 0; background: none; padding: 0; font: inherit; cursor: poi
 .band .dot.warn { background: var(--warn); }
 
 /* The strip's way into the board, first in the tasks list; the door's words
-   sit at the panel's right edge, where their arrow points (Ved, 2026-10-15). */
+   sit at the panel's right edge, where their arrow points (the maintainer, 2026-10-15). */
 .sg-open {
   display: block;
   font-family: var(--mono); font-size: var(--fs-label);
@@ -1456,7 +1456,7 @@ section.org .note {
 /* One icon rule for the whole sheet, and it carries the optical nudge: an
    icon centered against a text line box reads low, because the box carries
    the descender space the ink does not. The lift lives HERE so every site
-   inherits the alignment instead of each rule rediscovering it (Ved's
+   inherits the alignment instead of each rule rediscovering it (the maintainer's
    2026-10-04 screenshots). */
 .ic { width: 15px; height: 15px; flex: 0 0 15px; display: block;
   position: relative; top: -1px; }
@@ -2026,7 +2026,7 @@ details.sfold div.wk:hover { background: none; }
    what keeps it a mark rather than structure. */
 /* Tighter than the terminal's blank line: a user turn is an aside in the
    column, not a chapter - a line of air either side made it own more of the
-   view than its words did (Ved, 2026-10-04). */
+   view than its words did (the maintainer, 2026-10-04). */
 .mine { margin: 4px 0; padding: 4px 15px; border-left: 1px solid var(--accent); }
 /* The echo: the reader's words from submit until the core has them. The word
    carries the state rather than the rule, because the accent line means "these
@@ -2169,12 +2169,12 @@ details.leaf > summary .gl.err, div.leaf > .rrow .gl.err { color: var(--bad); }
    The row sits a half-step under the prose: a size of its own between the
    data and the reading sizes, kept distinct by its muted tone with the prose
    at the reading one - a run of rows at the reading size outweighed the words
-   they sit among, and the data size read a touch small (Ved, 2026-10-04).
+   they sit among, and the data size read a touch small (the maintainer, 2026-10-04).
    A `.rrow` is the same row without a disclosure: a static line has no
    pointer and no hover, because it opens nothing.
    **No vertical padding, so a row is its line**: three pixels above and below
    made a column of calls and notices read loose against the prose they sit
-   among (Ved, 2026-11-08). */
+   among (the maintainer, 2026-11-08). */
 details.leaf > summary, div.leaf > .rrow { list-style: none; display: flex; align-items: center;
   gap: 8px; padding: 0 9px 0 8px; border-radius: 7px; cursor: pointer;
   font-family: var(--mono); font-size: 15px; color: var(--muted); }
@@ -2541,7 +2541,7 @@ details.leaf.running > summary { color: var(--text); }
    facts line, the options as a plain list in the order they were given, the
    material it judged behind one fold, and what it cost along the bottom.
    Low-key, like the other tools' cards: no box, no big number, no bars, the
-   winner's row the one bright element (Ved, 2026-10-12). The block is the
+   winner's row the one bright element (the maintainer, 2026-10-12). The block is the
    container the state's columns are measured against. */
 .dec { container-type: inline-size; }
 /* The answer, as the other cards state their facts: one run of label and
@@ -2942,7 +2942,7 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
 /* The run's own inset, carried by the notice row itself. A notice is always a
    run of one row, so the `.leaves` block that seats a run would give it the
    run's outer spacing as vertical padding on a single line - four above and
-   eight below - where the rows it sits among stand flush (Ved, 2026-11-26,
+   eight below - where the rows it sits among stand flush (the maintainer, 2026-11-26,
    #3083). */
 .work > .unit > .leaf.nrow { margin-left: 4px; }
 /* A notice's text is the message, not a call's title, so it wraps and keeps
@@ -2971,10 +2971,10 @@ details.leaf.nrow > summary .sub2, div.leaf.nrow > .rrow .sub2 { color: var(--di
   font-size: var(--fs-label); font-family: var(--mono); }
 /* The open row's face: the frame's facts as one labelled line each, and the
    frame itself behind one more control - rule 25 keeps the payload reachable
-   without making JSON the row's face (Ved, 2026-10-28). */
+   without making JSON the row's face (the maintainer, 2026-10-28). */
 details.leaf.nrow .nbody { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
 /* A fact reads as one line, label and value together: the page's shared `.kv`
-   pushes the two ends apart, which reads as two unrelated ends (Ved,
+   pushes the two ends apart, which reads as two unrelated ends (the maintainer,
    2026-10-28). */
 details.leaf.nrow .nfact { display: flex; gap: 6px; padding: 1px 0;
   font-family: var(--mono); font-size: 12.5px; }
@@ -3025,7 +3025,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 .strip .ti { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 2px;
   font-family: var(--mono); font-size: var(--fs-base); color: var(--dim); }
 /* Below the width that holds the figures and the chips together, the chips
-   take a lane of their own that scrolls sideways (Ved, 2026-10-10: the ragged
+   take a lane of their own that scrolls sideways (the maintainer, 2026-10-10: the ragged
    wrap "does not look great") - deliberate, not accidental, and the turn's
    figures keep their line. Desktop is untouched: one lane, everything on it. */
 @container (max-width: 720px) {
@@ -3056,7 +3056,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* What this seat is holding, one line, above the body: the turn's own figures
    and the seat's segments. It NEVER wraps - a chip that does not fit collapses
    behind +N - because the ragged wrap is what grew the band to three rows
-   between 780 and 860px (Ved, in the #2159 look). Nor is it a sideways
+   between 780 and 860px (the maintainer, in the #2159 look). Nor is it a sideways
    scroller: the row clips the frame before it is measured, and the +N is the
    door for whatever does not fit. */
 .live-row { position: relative; display: flex; align-items: center; gap: 2px;
@@ -3179,7 +3179,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 .surf:focus-within:not(.rec, .tr, .done, .err) { border-color: var(--accent); }
 /* The capture being opened. The band breathes rather than naming itself in a
    line: a line that appears with the open moves the composer, and this state
-   is where the state belongs anyway (Ved, in the #2159 look). The breath is
+   is where the state belongs anyway (the maintainer, in the #2159 look). The breath is
    the accent dimmed toward the rest colour, so the resting band and the
    working one are one family, and the dimming is shallower and slower than
    the first cut of it - a pulse that reads as a breath. */
@@ -3342,7 +3342,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 .tc .x { color: var(--dim); background: none; border: 0; cursor: pointer;
   font-family: inherit; font-size: inherit; padding: 0 3px; line-height: 1; }
 .tc .x:hover { color: var(--text); }
-/* **The take takes the line, and the graph takes the line's room** (Ved,
+/* **The take takes the line, and the graph takes the line's room** (the maintainer,
    2026-10-11): the draft's own line in the composer, the question's words row
    in the dock, the takeover bar's feedback line and a held card's send-back
    box all hand the card everything the controls leave, and the card wears
@@ -3364,7 +3364,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 .takeline .tc { min-height: calc(1.5 * var(--fs-base)); }
 .takeline .tc .bar, .dock .qrow .tc .bar, .tb-feedback .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
 .takeline .tc .ticks, .dock .qrow .tc .ticks, .tb-feedback .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
-/* **One smooth envelope, a deeper track for it** (Ved, 2026-10-11, on the
+/* **One smooth envelope, a deeper track for it** (the maintainer, 2026-10-11, on the
    stretched take): the pill's per-cell bars read as chunks once the graph has
    the row's width, and their 16px track made the readings look flat - the
    highs and lows of what is being recorded sat inside two pixels. A spread
@@ -3373,7 +3373,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 .tc .wave { flex: 1 1 auto; min-width: 0; height: 26px; align-self: center; }
 /* **The graph eases in where the ready line stood.** The row swaps its middle
    at the first real sample, and the pop read as a jump rather than as the
-   take starting (Ved, 2026-10-15). One fade on everything the swap mounts. */
+   take starting (the maintainer, 2026-10-15). One fade on everything the swap mounts. */
 @keyframes take-in { from { opacity: 0; } }
 .tc .wave,
 .tc .bars,
@@ -3657,7 +3657,7 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 .dock .chevb { color: var(--dim); background: none; border: 0; padding: 0 2px;
   cursor: pointer; display: grid; place-items: center; margin-left: 6px; }
 .dock .chevb:hover { color: var(--accent); }
-/* The folded state: the bar is the question and nothing else (Ved, 2026-10-10
+/* The folded state: the bar is the question and nothing else (the maintainer, 2026-10-10
    - the count is the one other thing it carries, so a reader knows more wait
    behind it). A click, Enter or Space unfolds. It is a real `<button>` and
    wears the house reset, or the UA's chrome paints through - measured: a
@@ -3781,7 +3781,7 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 /* **The dock takes the keyboard, the surface shows it.** The card's root is
    focused when a prompt arrives with no row to take the caret, and the
    global `:focus-visible` ring then drew an orange box around the card on
-   that first focus (Ved, 2026-10-19); the composer's own focus-within ring is
+   that first focus (the maintainer, 2026-10-19); the composer's own focus-within ring is
    the one place the focus is said. */
 .dock:focus, .dock:focus-visible { outline: none; }
 /* Aligned to the option's own LINE rather than to the row's full height: an
@@ -4619,7 +4619,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
    reader. The tint plus the bar, because hover and "here" would otherwise
    read the same at rest. */
 .rv-frow.here { background: rgba(27,33,48,.5); box-shadow: inset 2px 0 0 var(--accent); }
-/* The row the page's keyboard is on wears the same mark (Ved, 2026-10-17):
+/* The row the page's keyboard is on wears the same mark (the maintainer, 2026-10-17):
    one visual language for "this row", never the browser's ring on top of
    it - the tree's rows carry no outline, because the mark IS the indicator
    and focus moves it. */
@@ -4657,7 +4657,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   gap: 18px; flex: 1; min-height: 0; padding: 12px 0 0; }
 /* The conversation half: the rounds take the whole row - no rail, and the
    component's own `wide` drops its measure cap - because there is nothing
-   the space is being kept for (Ved, 2026-10-17: the comments rail is the
+   the space is being kept for (the maintainer, 2026-10-17: the comments rail is the
    files tab's, and "use as much space as you can"). */
 .files-body.conv { grid-template-columns: minmax(0, 1fr); }
 .files-conv { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -4693,7 +4693,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 /* The row is one column, not a grid: the chip and the path ride the first
    line, the words take the whole width, and a note gets a line of its own -
    a two-column grid squeezed the note into a one-word column beside the
-   retraction button (Ved's screenshot, 2026-10-17). */
+   retraction button (the maintainer's screenshot, 2026-10-17). */
 .files-crow { display: block; width: 100%; text-align: left; background: none;
   border: 0; padding: 7px 8px; border-radius: 7px; cursor: pointer;
   color: inherit; font: inherit; }
@@ -4750,7 +4750,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 /* A card under a rendered block, between two blocks: the editor's blocks
    carry their own margin; these need the same air. */
 .files-markdown .files-block { margin: 8px 0; }
-/* The reader's ground is the head's own tone (Ved, 2026-10-17): the module
+/* The reader's ground is the head's own tone (the maintainer, 2026-10-17): the module
    theme carries GitHub Dark's legacy `#24292e`, which sat far lighter than
    every surface around it. The override needs `!important` because the
    theme's own rules carry it; the two-class selector outranks them. */
@@ -4766,13 +4766,13 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   padding: 6px 2px 6px; }
 /* A folded run's placeholder and the fold gutter's markers: CodeMirror's
    stock rules paint the placeholder a light gray that breaks the surface
-   (measured live, Ved 2026-10-17). */
+   (measured live, the maintainer 2026-10-17). */
 .files-reader .cm-foldPlaceholder { background: var(--s2); border: 1px solid var(--line);
   border-radius: 4px; color: var(--dim); padding: 0 4px; }
 .files-reader .cm-foldGutter .cm-gutterElement { color: var(--dim); }
 /* The door's own column keeps its width whether or not a `+` is in it: an
    empty gutter collapses, and the marker's arrival shifted the code a
-   character right (measured live, Ved 2026-10-17). */
+   character right (measured live, the maintainer 2026-10-17). */
 .files-reader .files-doors { min-width: 16px; }
 .files-reader .files-doors .cm-gutterElement { width: 16px; text-align: center; }
 /* The reader's target line: the same tint and bar the tree's current row
@@ -4797,18 +4797,18 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   border-radius: 9px; color: var(--dim); font-size: var(--fs-base); }
 .files-notice b { color: var(--text); font-weight: 500; }
 /* The resolved marker is a press target in the reader, and it takes the row's
-   whole width AND the expanded card's own ground (Ved, 2026-10-17), so a
+   whole width AND the expanded card's own ground (the maintainer, 2026-10-17), so a
    folded thread and an open one are one surface. */
 .files-reader .rv-marker { width: 100%; cursor: pointer; font: inherit;
   text-align: left; background: var(--s2); }
 /* The reader's thread cards draw the page's own type, not the code's, and
    they take the reader's whole width: the diff's card only LOOKS narrower
-   because its half opens split - the unified view fills it too (Ved,
+   because its half opens split - the unified view fills it too (the maintainer,
    2026-10-17: "make it full, like how it was before").
 
    **The whitespace normalizes.** CM's content is `white-space: pre-wrap`,
    so every newline in this markup rendered as a real blank line INSIDE the
-   card - Ved's "big multiple rows of gaps" against the diff's card, which
+   card - the maintainer's "big multiple rows of gaps" against the diff's card, which
    sits in ordinary HTML. The rendered prose carries its own blocks, so
    collapsing the markup's whitespace loses nothing.
 
@@ -4901,7 +4901,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   font-size: var(--fs-label); color: var(--muted); }
 .review-page .rv-parked-note { margin-left: auto; color: var(--dim); }
 
-/* The gap control, shaped the way GitHub shapes it (Ved, 2026-10-16, from
+/* The gap control, shaped the way GitHub shapes it (the maintainer, 2026-10-16, from
    the look): a strip across the hunk header's own gutter cell - the column
    the line numbers sit in - whose whole box lights up under the pointer. A
    hunk between two others carries two strips, one per end of the gap it
@@ -5009,7 +5009,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 /* The tab strip: one row of buttons, the half that is up underlined in the
    accent - drawn by the review page and the files page, so the sheet's.
    The family is stated because a `button` does not inherit one and the UA's
-   own font leaked in (measured live: Arial, Ved 2026-10-17 - "looks a little
+   own font leaked in (measured live: Arial, the maintainer 2026-10-17 - "looks a little
    off... font or style"); the drawings' tabs are spans of the page's font. */
 .rv-tabs { display: flex; align-items: center; gap: 2px; padding: 0 0 6px; }
 .rv-tabs > button { font-family: var(--ui); font-size: var(--fs-base); color: var(--dim);
@@ -5021,9 +5021,9 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 
 /* The finish stack: the round's summary over the sealing button, each on its
    own row, room to write and the mic before the button - one shape for the
-   review page's two finishes, the files rail and the document's exit (Ved,
+   review page's two finishes, the files rail and the document's exit (the maintainer,
    2026-10-17). The pair sits flush right so the sealing button keeps the
-   bottom-right corner the collapsed control has (Ved, 2026-10-28). */
+   bottom-right corner the collapsed control has (the maintainer, 2026-10-28). */
 .rv-finishstack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 /* The review half's bar keeps the stack filling it, wherever the stack is
    drawn from (its own component's scoped root). */
@@ -5031,7 +5031,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .rv-finishacts { display: flex; gap: 9px; align-items: center; position: relative; }
 /* **The mic pushes what follows it to the row's end.** In the finish stack it
    now renders before the sealing button, so the button lands on the sheet's
-   right edge - the corner the collapsed control has (Ved, 2026-10-28); the
+   right edge - the corner the collapsed control has (the maintainer, 2026-10-28); the
    document's exit keeps its door on the left with the mic at the far end. */
 .rv-finishacts .mic { margin-left: auto; }
 /* With no mic offered (no model installed, or no box that takes one) the
@@ -5388,7 +5388,7 @@ details[open] > summary .arw { opacity: 1; }
 }
 
 /* ---------- the settings page ---------- */
-/* The card direction Ved picked (2026-11-01): a sub-nav of areas with their
+/* The card direction the maintainer picked (2026-11-01): a sub-nav of areas with their
    key counts and every class they hold, and one area's pane drawn as instance
    cards. Each key is a 40px line - its leaf and class badge on the left, the
    value or the control right-aligned to the card's edge - and the badge is
@@ -5706,13 +5706,13 @@ details[open] > summary .arw { opacity: 1; }
    page.** The page background stays the window's width; the document sits on
    it as one wide centred sheet that uses the space, rather than a narrow
    column with a desk of empty room beside it. Prose runs the sheet's whole
-   width (Ved, 2026-11-04: the centred column was right in direction and
+   width (the maintainer, 2026-11-04: the centred column was right in direction and
    wrong in measure). The scroller wears the sheet's one scrollbar skin (the
    group at the top), corner included - the platform's unstyled corner is the
    white block this page used to show at its bottom-right. */
 .doc-page { max-width: none; margin: 0; height: 100dvh; overflow-y: auto;
   overflow-x: hidden; scrollbar-gutter: stable; }
-/* **The sheet** (Ved, the look): the document rests on the app like a page
+/* **The sheet** (the maintainer, the look): the document rests on the app like a page
    on a desk - one wide centred panel, and the space around it is the desk
    rather than emptiness. The typography inside is the chat's own rules under
    the doc scope, carrying the reading scale the drawing settled on: a
@@ -5744,7 +5744,7 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
   font-family: var(--mono); font-size: var(--fs-data); color: var(--text);
   line-height: 1.6; }
-/* The platform's own PDF viewer: **the page itself** (Ved, the look - a
+/* The platform's own PDF viewer: **the page itself** (the maintainer, the look - a
    boxed panel read as "does not open up a full page"), so the PDF state
    gives up the column's padding and the embed takes the window down to its
    own done row - nothing between them but the hairline. */
@@ -5779,14 +5779,14 @@ details[open] > summary .arw { opacity: 1; }
 :is(.doc-page, .files-reader) .doc-block { position: relative; border-radius: 6px;
   cursor: pointer;
   /* The highlight band gives the text the same air on both sides; a
-     right-only overhang read as clamping the text on the left (Ved,
+     right-only overhang read as clamping the text on the left (the maintainer,
      2026-11-05). */
   padding: 0 12px; margin: 0 -12px; }
 :is(.doc-page, .files-reader) .doc-block:hover,
 :is(.doc-page, .files-reader) .doc-block.target,
 :is(.doc-page, .files-reader) .doc-block:focus-within {
   background: var(--s2); outline: none; }
-/* The `+` is a plain mark in the margin - no chip, no rule (Ved, 2026-11-04) -
+/* The `+` is a plain mark in the margin - no chip, no rule (the maintainer, 2026-11-04) -
    shown on hover or focus, and drawn always for a finger, because an
    affordance that exists only on hover is unreachable on touch. */
 :is(.doc-page, .files-reader) .doc-add { position: absolute; left: -1.4rem;
@@ -5804,7 +5804,7 @@ details[open] > summary .arw { opacity: 1; }
 :is(.doc-page, .files-reader) .doc-block-body { min-width: 0; }
 /* **A table's first column names the row, so it keeps room to read as a
    name.** Auto layout squeezes it to its longest word while the prose
-   columns take the width, which ribbons a long first-column entry (Ved,
+   columns take the width, which ribbons a long first-column entry (the maintainer,
    2026-11-05: "the first column looks very bad"). */
 :is(.doc-page, .files-reader) .doc-block :is(th, td):first-child {
   width: 20%; min-width: 11rem; }

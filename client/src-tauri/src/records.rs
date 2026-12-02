@@ -665,7 +665,7 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
             // and advances the question index, and the next round's request
             // can land before this round's resolution - clearing on the id
             // alone dropped the ask that had just parked, so every round after
-            // the first lost its opening question (Ved's live find; #1717). A
+            // the first lost its opening question (the maintainer's live find; #1717). A
             // frame naming no round is an older core, and the id is all it can
             // mean there; a permission's frames never name one.
             let index = payload.get("question_index").and_then(Value::as_u64);
@@ -1478,7 +1478,7 @@ mod tests {
 
     /// The round as well as the call: a resolution naming a later round does
     /// not clear the parked ask, and the one naming its own round does
-    /// (Ved's live find, #1717).
+    /// (the maintainer's live find, #1717).
     #[test]
     fn a_resolution_clears_only_the_round_it_names() {
         let mut records = open();

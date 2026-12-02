@@ -31,7 +31,7 @@
    *
    * **A cron fire's title IS its body's first line** (the fold reads it so),
    * so the row drew the same sentence twice - the first copy cut by its
-   * one-line clamp, the second whole (Ved, 2026-10-03). A tail that adds
+   * one-line clamp, the second whole (the maintainer, 2026-10-03). A tail that adds
    * nothing to the title is not a tail, and everything the delivery carried
    * is still behind the row's own open.
    */
