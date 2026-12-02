@@ -1707,6 +1707,22 @@ describe('the box', () => {
     expect(document.querySelector('.b1 .ring'), 'a ring joined the lead wake').toBeNull();
   });
 
+  /**
+   * **A question raised while the turn is still running is drawn.**
+   *
+   * Every ask is raised mid-turn - the asking tool runs inside the turn -
+   * so a dock gated on an idle seat would hide all of them until the turn
+   * ended. Ved's live report read a 2026-12-02 silence as this; the ask there
+   * did not exist yet (one model call was still running), and this pins the
+   * state the client draws the moment one does.
+   */
+  it('draws a question raised while the turn is still running', () => {
+    open({ record: record({ header: { turn_in_flight: true }, pending_asks: [questionAsk()] }) });
+    expect(drawn(), 'the question is the body while the turn runs').toContain(
+      'Pick the environments to deploy to.',
+    );
+  });
+
   it('takes the mark off a send the core has started, and keeps the words', async () => {
     const harness = open();
     type('push it once CI is green');

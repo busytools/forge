@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import axe from 'axe-core';
 import { JSDOM } from 'jsdom';
 import { flushSync, mount } from 'svelte';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { subjectKey } from '../protocol';
 import type { Connection } from '../socket';
@@ -102,6 +102,30 @@ describe('the reader own words in the pile', () => {
       host.textContent,
       'uncertainty, not failure: the next authoritative read settles it',
     ).toContain('no word yet');
+  });
+
+  /**
+   * **A crossing that never resolves is bounded from the press.** The clock
+   * used to start only at acceptance, so a link that stopped answering left
+   * the card on `sending` with no word about the silence.
+   */
+  it('says it has no word yet when the press never crossed for the bound', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 0));
+      const { connection } = recording();
+      echoes.post(seat, 'p-stuck', 'a press the link never took', false, echoes.mint());
+      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 30));
+      draw([], connection);
+
+      expect(host.textContent, "the words are still the reader's").toContain(
+        'a press the link never took',
+      );
+      expect(host.textContent, 'and the silence has a word').toContain('no word yet');
+      expect(host.textContent, 'not the stale sending line').not.toContain('sending');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives a refused send its reason and a retry, under a fresh id', () => {

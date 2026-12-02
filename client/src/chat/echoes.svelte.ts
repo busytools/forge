@@ -37,10 +37,22 @@ export interface PendingSend {
   reason: string;
   /**
    * When the transport accepted the frame, in milliseconds, or `null` while
-   * it has not. The 30 s `no word yet` is measured from here: acceptance is
-   * the last moment anything at this end can vouch for the send.
+   * it has not. The 30 s `no word yet` is measured from here once it lands:
+   * acceptance is the last moment anything at this end can vouch for the send.
    */
   acceptedAt: number | null;
+  /**
+   * When the press posted the row, in milliseconds.
+   *
+   * **A crossing that never resolves is still bounded.** The transport's
+   * answer is what `acceptedAt` waits for, so a link that stops answering
+   * would leave the press at `sending` for as long as the page lives - the
+   * pile has no other word for a send it is still holding. So the bound
+   * counts from here until acceptance lands: past it the row says `no word
+   * yet`, which is uncertainty rather than failure, exactly as a quiet
+   * accepted send does.
+   */
+  postedAt: number;
   /** Whether the seat already had a turn in flight when the words were posted. */
   running: boolean;
   dispatch: number;
@@ -100,6 +112,7 @@ class Echoes {
       state: 'sending',
       reason: '',
       acceptedAt: null,
+      postedAt: Date.now(),
       running,
       dispatch,
     });

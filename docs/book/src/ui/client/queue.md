@@ -29,9 +29,11 @@ is the settled state rather than every instant of the crossing.
 **The card's state is one vocabulary.** `sending` is this client's word for
 a press the core has not answered; `queued` is the core's, drawn by the
 row's place in the pile rather than as a chip; `sent` is where the row
-leaves for the chat. **An accepted send that hears nothing for thirty
-seconds says `no word yet`** - uncertainty, never failure: nothing is
-auto-failed by the clock, and the next authoritative read settles it.
+leaves for the chat. **A card that hears nothing for thirty seconds says
+`no word yet`** - whether the transport accepted the frame and the core
+stayed quiet, or the frame never crossed at all - uncertainty, never
+failure: nothing is auto-failed by the clock, and the next authoritative
+read settles it.
 
 **One mechanism makes the depth.** Every row sits at the pile's foot,
 lifted one step per queued prompt, so the rows behind the face show as
