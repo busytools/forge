@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { boardWire, homeWire } from '../dev/fixture.data';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskStatus, TaskLinkWire } from '../wire/home';
+import { agedRow } from './clock';
 import { applyMoves, boardView, fmtSecs, landed, waitAsk, waitSentence } from './view';
+import { windowView } from './window';
 
 function task(id: string, subject: string, status: TaskStatus, over: Partial<Task> = {}): Task {
   return {
@@ -161,7 +163,7 @@ describe("one project's board", () => {
         }),
         // An epic with two of its four children still open: the strip has to
         // carry that, because the core refuses the approve over it.
-        { updated_secs_ago: 2_400, rollup: [2, 4] },
+        { updated_secs_ago: 2_400, wait_secs: 2_400, rollup: [2, 4] },
       ),
       row(
         task('ask', 'a question', 'waiting', {
@@ -194,6 +196,53 @@ describe("one project's board", () => {
     // A row with no children at all can complete, so nothing is held.
     expect(view.waiting[1]?.open).toBe(0);
     expect(view.waiting[1]?.rollup).toBeNull();
+  });
+
+  /**
+   * **One ask, one age.** The strip, the NEEDS YOU card and the chip read
+   * the server's anchored wait figure, advanced from the row's own landing.
+   * A page whose clock is days from the server's draws the same age in both
+   * places; comparing the page's clock with the wait's absolute instant
+   * would split one ask into two ages on one page.
+   */
+  it('draws one wait age on the strip and the card under a skewed clock', () => {
+    const serverNow = 1_700_000_000;
+    const waitSince = serverNow - 600;
+    const skewedNow = serverNow + 3 * 86_400;
+    const waited = row(
+      task('ask', 'a question', 'waiting', {
+        waiting_on: {
+          kind: 'user',
+          detail: 'which shape',
+          on: null,
+          verification: false,
+          since: { secs_since_epoch: waitSince, nanos_since_epoch: 0 },
+        },
+      }),
+      { wait_secs: 600 },
+    );
+    // The row landed a minute ago on the page's own clock, which is three
+    // days ahead of the server's; its wait is ten minutes old.
+    const aged = agedRow(waited, skewedNow + 60, skewedNow * 1_000);
+    const wire = wireWith([aged]);
+    const strip = boardView(wire.home, wire.board, 'TestOrg', 'proj').waiting[0];
+    const card = windowView(wire.home, wire.board, 'TestOrg', 'proj', skewedNow + 60).needs[0];
+    expect(strip?.age).toBe('11m');
+    expect(card?.age, 'the strip and the card split one ask into two ages').toBe('11m');
+
+    // A server older than the field leaves `wait_secs` null; the fallback is
+    // the page's clock against the wait's own start on every surface, so the
+    // two still agree, even though that path is not skew-proof. The page's
+    // clock sits within the wait band here, so view.ts's hour figure and
+    // window.ts's day figure do not split.
+    const oldWire = wireWith([agedRow({ ...waited, wait_secs: null }, serverNow + 60, 0)]);
+    const oldStrip = boardView(oldWire.home, oldWire.board, 'TestOrg', 'proj', serverNow + 60)
+      .waiting[0];
+    const oldCard = windowView(oldWire.home, oldWire.board, 'TestOrg', 'proj', serverNow + 60)
+      .needs[0];
+    expect(oldStrip?.age, 'the degraded fallback differs between the strip and the card').toBe(
+      oldCard?.age,
+    );
   });
 
   /**
@@ -319,7 +368,7 @@ describe("one project's board", () => {
         task('t2', 'waits', 'waiting', {
           waiting_on: { kind: 'resource', detail: null, on: null, verification: false },
         }),
-        { updated_secs_ago: 18_000, marks: marks({ overdue: true }) },
+        { updated_secs_ago: 18_000, wait_secs: 18_000, marks: marks({ overdue: true }) },
       ),
       row(
         task('t3', 'very over', 'in_progress', {
@@ -364,7 +413,7 @@ describe("one project's board", () => {
       },
     });
     const wire = wireWith([
-      row(lead, { updated_secs_ago: 18_000, marks: marks({ overdue: true }) }),
+      row(lead, { updated_secs_ago: 18_000, wait_secs: 18_000, marks: marks({ overdue: true }) }),
     ]);
     const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
     const card = view.lanes.flatMap((lane) => lane.cards).find((entry) => entry.id === 'lead');
