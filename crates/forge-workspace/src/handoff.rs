@@ -2977,8 +2977,8 @@ fix the parser, then the client row.";
         }
     }
 
-    /// **The shipped skill is Ved's handoff skill, plus the forge additions.**
-    /// His memory step, his handoff document and his index line are his text
+    /// **The shipped skill is the maintainer's handoff skill, plus the forge additions.**
+    /// Their memory step, their handoff document and their index line are their text
     /// and stay verbatim. The forge additions are the closing section, the
     /// seat split that sends a worker to its own file, and - since the
     /// handoff-shape cut - the note's shape clauses: the bounded decisions
@@ -2989,7 +2989,7 @@ fix the parser, then the client row.";
         // Pinned on the words, not the wrap: the file is prose.
         let flat = SKILL.split_whitespace().collect::<Vec<_>>().join(" ");
         for (clause, why) in [
-            ("## Step 1 - Memory first (REQUIRED, before any handoff text)", "his memory step"),
+            ("## Step 1 - Memory first (REQUIRED, before any handoff text)", "their memory step"),
             ("## Where the handoff goes: lead or worker", "the seat decides the destination"),
             ("workers/<label>.md` in the same memory directory", "a worker writes its own file"),
             ("A worker writes no index line", "a worker writes no index line"),
@@ -3000,7 +3000,7 @@ fix the parser, then the client row.";
             ),
             ("Update the memory index (`MEMORY.md`) in the SAME edit", "index in the same edit"),
             ("A learning that exists only in the handoff is not recorded", "memory over handoff"),
-            ("The file is `handoff.md` in that directory", "the document he writes"),
+            ("The file is `handoff.md` in that directory", "the document they write"),
             (
                 "Write the continuation the next session needs, in your own shape",
                 "the shape is its author's",

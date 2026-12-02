@@ -338,7 +338,7 @@ export const HANDLERS: Record<string, Apply> = {
     // advances the question index, and the next round's request can land
     // before this round's resolution - clearing on the id alone dropped the
     // ask that had just parked, so every round after the first lost its
-    // opening question (Ved's live find; #1717). A frame naming no round is
+    // opening question (the maintainer's live find; #1717). A frame naming no round is
     // an older core, and the id is all it can mean there; a permission's
     // frames never name one.
     const index = numberOrNull(payload['question_index']);

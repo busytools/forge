@@ -16,7 +16,7 @@
  * puts one there (Android keyboard and IME behaviour is unmeasured) - has its
  * anchor pulled back in first, and what remains (the width left of it, the
  * height above it) is what the panel may take. A floor is what drew panels
- * 80px off a phone's left edge and clipped their tops (Ved, 2026-10-08):
+ * 80px off a phone's left edge and clipped their tops (the maintainer, 2026-10-08):
  * below the floor the panel fits the room and stays reachable.
  *
  * The width also stops at a readable measure, so a long command ellipsizes

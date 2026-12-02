@@ -295,7 +295,7 @@
     <!-- A chunk or grammar that failed is a state, not an empty editor. -->
     <p class="files-quiet">the reader could not be built: {buildError}</p>
   {:else if commentable}
-    <!-- The door has to be VISIBLE before it is used (Ved, 2026-10-17): a
+    <!-- The door has to be VISIBLE before it is used (the maintainer, 2026-10-17): a
          line takes a comment, and nothing said so until a press. -->
     <p class="files-hint">press a line to comment</p>
     <div class="files-editor" bind:this={mount}></div>

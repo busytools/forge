@@ -257,7 +257,7 @@ describe('what a call body draws', () => {
 
   it("reads the CLI's own envelope off a failed result, keeping the words it wrapped", () => {
     // **The wrapper is addressed to the model, not to a reader.** It was drawn
-    // raw under the diff (measured on Ved's 2026-10-03 screenshot), and the
+    // raw under the diff (measured on the maintainer's 2026-10-03 screenshot), and the
     // fold is the one point every result's text enters - so it is read off
     // once here, the same reading the view this client replaced gave the same
     // payload. The first line is the message; the rest is detail the note path

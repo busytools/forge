@@ -780,7 +780,7 @@ describe('the session page over a socket', () => {
    * was a whole record sent twice: the page's record and the conversation
    * both read the seat's frames, and each opened a subscription of its own -
    * 6.5 MB encoded and sent twice on the dotfiles/lead seat (measured
-   * 2026-10-09). The conversation only listens now (Ved, 2026-10-25), so the
+   * 2026-10-09). The conversation only listens now (the maintainer, 2026-10-25), so the
    * page's own read is the one subscription.
    */
   it('subscribes the seat once when the conversation mounts with the page', async () => {
@@ -812,7 +812,7 @@ describe('the session page over a socket', () => {
 
   /**
    * **A return sends nothing because the seat was never given up.** The first
-   * visit subscribes it and the leave keeps it (Ved, 2026-10-25), so the
+   * visit subscribes it and the leave keeps it (the maintainer, 2026-10-25), so the
    * return draws the record the frames kept current rather than paying a
    * whole record re-encoded and re-sent for a client that still holds it.
    */
@@ -3091,7 +3091,7 @@ describe('the record a page holds over an update stream', () => {
   /**
    * **A page leaving keeps its seat subscribed** - the record and the frames
    * both stay - and only a session ending, the connection closing or the
-   * server refusing the seat releases it (Ved, 2026-10-25).
+   * server refusing the seat releases it (the maintainer, 2026-10-25).
    */
   it('keeps the subscription when the last reader leaves, and the record with it', () => {
     const connection = drivable();

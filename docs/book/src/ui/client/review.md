@@ -101,7 +101,7 @@ carries no such line.
 
 The keys, as the keycap row under the tabs states them: `←` and `→` step one
 scope and `shift`+`←`/`→` step one comment. **The scopes are a line, not a
-ring** (Ved, 2026-10-22): all changes sits at position 0 and the commits
+ring** (the maintainer, 2026-10-22): all changes sits at position 0 and the commits
 1..N follow it oldest to newest, so right from all changes lands on commit 1,
 right at N stops, and left walks back to all changes and stops there - each
 end's arrow disabled rather than wrapping, so which commit is first is never
@@ -186,7 +186,7 @@ answer decides which controls exist: a read that could not run, or one cut
 before the gap it would fill, earns none rather than a door that opens on
 nothing.
 
-**A revealed line takes a comment like any other** (Ved, 2026-10-22): it
+**A revealed line takes a comment like any other** (the maintainer, 2026-10-22): it
 carries a door on its own side, and its anchor's text and neighbours come
 from the file read rather than a hunk. The record places such an anchor in
 the whole file - the branch tip for a new-side line, the merge-base for an
@@ -228,7 +228,7 @@ The four states are the server's own: `open`, answered by nobody yet;
 `addressed`, the agent has answered and the ball is with the reader;
 `resolved`, read and accepted; `outdated`, the anchored code moved too far
 to place. **A resolved thread collapses to its marker line - on the canvas,
-in the conversation and in the files reader alike** (Ved, 2026-10-17: "git
+in the conversation and in the files reader alike** (the maintainer, 2026-10-17: "git
 diff also does not show the resolve expansion like the file view does"): a
 press opens it again, where its reopen and collapse acts are. The set of
 threads the Outdated section lists is the page's own reading of the record:
@@ -273,7 +273,7 @@ reopen a `set_review_thread_status`, and `finish review` a `submit_review`
 sealing every thread this sitting has drafted or replied on. The summary
 field is the round's own.
 
-**A comment is editable and retractable wherever its card is drawn** (Ved,
+**A comment is editable and retractable wherever its card is drawn** (the maintainer,
 2026-10-17): `edit` on a turn the reader wrote opens the page's own box
 under it with its words - the same take and mic every box wears - and `save`
 upserts the text back with the turn's identity kept; `delete` takes the
@@ -293,7 +293,7 @@ shape every surface that finishes a round draws (the files rail, the
 document's exit) - the field takes the caret, and Enter (or the button)
 seals the round. The button keeps the row's right edge whether the stack is
 open or collapsed, so the second press lands where the first did. **A seal
-closes the page onto the seat's chat** (Ved, 2026-10-28), the way a
+closes the page onto the seat's chat** (the maintainer, 2026-10-28), the way a
 hand-off's Done does: the round is filed and the agent is who the reader
 came from. The write path is the conversation half's own either way.
 

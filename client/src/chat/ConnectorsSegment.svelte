@@ -13,7 +13,7 @@
    * a worker's page its own label's; the filter lives in `seatConnectorRows`.
    *
    * **Nothing pops here, deliberately.** A subscription change already lands
-   * in the chat when a message arrives, and Ved ruled the segment need only
+   * in the chat when a message arrives, and the maintainer ruled the segment need only
    * show and open - so no mark, no flash, no click-through: the rows are the
    * detail.
    */

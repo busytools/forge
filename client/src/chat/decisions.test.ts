@@ -59,7 +59,7 @@ describe('reading the three primitives', () => {
   it('keeps the whole question and the options the call was made with', () => {
     // The row's title cuts the question to its first line, and the block drew
     // the answer alone - so nothing on the page held the rest of it, or what
-    // the options meant (Ved, 2026-10-04: "I'm not able to see the question,
+    // the options meant (the maintainer, 2026-10-04: "I'm not able to see the question,
     // the full question, even after I expand - and also full options").
     const text = JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.93 } });
     const noul = decisionOf(
@@ -257,7 +257,7 @@ describe('reading the three primitives', () => {
 describe('a structured value, read the way the block draws it', () => {
   // The tools take the API's own union for `instructions` and criteria values
   // (#1771), and this block is the only surface that reads them back. The
-  // picked shape (Ved, 2026-10-06): a naming field names the row, the value in
+  // picked shape (the maintainer, 2026-10-06): a naming field names the row, the value in
   // full rides for the disclosure, and nothing is dropped.
 
   it('names its row from the naming field and keeps the value for the disclosure', () => {
@@ -490,7 +490,7 @@ describe('a structured value, read the way the block draws it', () => {
 describe('the state the call judged', () => {
   // The state is the material the decision was made on, and it went unread
   // until the picked card: it is the one thing that answers what all was used
-  // in the call, and the longest part of most of them (Ved, 2026-10-12).
+  // in the call, and the longest part of most of them (the maintainer, 2026-10-12).
   const answer = (kind: 'noul' | 'choice'): string =>
     kind === 'noul'
       ? JSON.stringify({ model: 'm', answer: { type: 'noul', noul: 0.6 } })
@@ -594,7 +594,7 @@ describe("the distribution in the caller's own order", () => {
   it('draws the options in the order the criteria were written, a row they never named after them', () => {
     // The result's own key order is alphabetical and carries nothing; the
     // order the caller wrote is what the model saw and what a reader
-    // recognises as the options they gave (Ved, 2026-10-12).
+    // recognises as the options they gave (the maintainer, 2026-10-12).
     const text = JSON.stringify({
       model: 'm',
       answer: {

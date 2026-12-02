@@ -126,8 +126,8 @@ describe('the text a command produced, as a page draws it', () => {
   });
 
   it('names a call the way its row draws it', () => {
-    expect(headline('Read', { file_path: '/Users/ved/Projects/forge/src/lib.rs' })).toBe(
-      '/Users/ved/Projects/forge/src/lib.rs',
+    expect(headline('Read', { file_path: '/Users/you/Projects/forge/src/lib.rs' })).toBe(
+      '/Users/you/Projects/forge/src/lib.rs',
     );
     expect(headline('Bash', { command: 'just check', description: 'run the gate' })).toBe(
       'run the gate',
@@ -148,12 +148,12 @@ describe('the text a command produced, as a page draws it', () => {
     expect(
       headline('LSP', {
         operation: 'goToDefinition',
-        filePath: '/Users/ved/Projects/forge/client/src/chat/units.ts',
+        filePath: '/Users/you/Projects/forge/client/src/chat/units.ts',
         line: 42,
         character: 7,
       }),
       'a position-bearing operation names the line it asked about',
-    ).toBe('goToDefinition \u{b7} /Users/ved/Projects/forge/client/src/chat/units.ts:42');
+    ).toBe('goToDefinition \u{b7} /Users/you/Projects/forge/client/src/chat/units.ts:42');
     expect(
       headline('LSP', {
         operation: 'workspaceSymbol',
@@ -204,10 +204,10 @@ describe('the text a command produced, as a page draws it', () => {
   });
 
   it('drops the working directory a reader is already in', () => {
-    expect(shortPath('/Users/ved/Projects/forge/crates/a.rs', '/Users/ved/Projects/forge')).toBe(
+    expect(shortPath('/Users/you/Projects/forge/crates/a.rs', '/Users/you/Projects/forge')).toBe(
       'crates/a.rs',
     );
-    expect(shortPath('/etc/hosts', '/Users/ved/Projects/forge')).toBe('/etc/hosts');
+    expect(shortPath('/etc/hosts', '/Users/you/Projects/forge')).toBe('/etc/hosts');
     expect(shortPath('crates/a.rs', null)).toBe('crates/a.rs');
   });
 });

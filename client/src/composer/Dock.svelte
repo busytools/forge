@@ -190,7 +190,7 @@
 
   /**
    * The order a permission's actions are drawn in: **the approving action
-   * leads** (Ved, 2026-10-10 - the settled design draws Allow always, Allow
+   * leads** (the maintainer, 2026-10-10 - the settled design draws Allow always, Allow
    * once, Deny), then edit, and the refusal last.
    */
   const RANK: Record<PermissionOption['kind'], number> = { allow: 0, edit: 1, notes: 2, deny: 3 };
@@ -302,7 +302,7 @@
    * `tags-below` is the mock's crowded state: the thread takes the row and
    * the tags move under it. `pill-stacked` is the chip's: its two halves
    * stack only when they cannot share a line, so the `·` between them is not
-   * hidden while they still read as one line (Ved's round-2 note).
+   * hidden while they still read as one line (the maintainer's round-2 note).
    */
   let destEl = $state<HTMLSpanElement | null>(null);
   let tagsBelow = $state(false);
@@ -1374,8 +1374,8 @@
   /** A hand-off's answer, which is the only release for its blocked handler.
    *  **Answering also lowers the takeover**: Open covers the chat, Done or
    *  Not now gives it back, and the browser keeps running with its page and
-   *  tabs intact (Ved, 2026-10-07: "I said done, but the browser is still
-   *  open" - he stops seeing it, and the next call drives it).
+   *  tabs intact (the maintainer, 2026-10-07: "I said done, but the browser is still
+   *  open" - they stop seeing it, and the next call drives it).
    *
    *  **The source rides the answer** so the core's log names the door the
    *  ending came through, not just its meaning. */
@@ -1792,7 +1792,7 @@
     </button>
     {#if take !== null}{@render wordsRow()}{/if}
   {:else}
-    <!-- The waiting prompts lead the EXPANDED lane only (Ved, 2026-10-10):
+    <!-- The waiting prompts lead the EXPANDED lane only (the maintainer, 2026-10-10):
          knowing there are more behind this one is part of reading it, and the
          folded bar carries the count in its own chip instead of this line. -->
     {#if depth > 1}
@@ -2239,7 +2239,7 @@
         {#if surface.phase === 'live' && (ask.request.tab === null || surface.tab === ask.request.tab)}
           <span class="fo">the browser is open over the window</span>
         {:else}
-          <!-- **The card's three, as Ved asked (2026-10-19):** Open browser,
+          <!-- **The card's three, as the maintainer asked (2026-10-19):** Open browser,
                Done and Not now before the takeover; inside it the bar adds
                the note line and back to chat. -->
           <button class="btn p" onclick={open}>Open browser</button>

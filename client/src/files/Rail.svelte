@@ -13,7 +13,7 @@
    * `submit_review` for the TREE scope that seals every unfiled turn in one
    * round, and the seat hears `Review #N ready` exactly as it does for a
    * branch review. Its box is the page's `WordsBox` over the page's take,
-   * so the summary dictates like every other box (Ved's hard rule).
+   * so the summary dictates like every other box (the maintainer's hard rule).
    */
   import type { Voice, Words } from '../review/boxes';
   import RoundFinish from '../review/RoundFinish.svelte';

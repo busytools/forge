@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The files slip: **the one mandatory strip segment** (Ved, 2026-10-17) -
+ * The files slip: **the one mandatory strip segment** (the maintainer, 2026-10-17) -
  * every seat has a tree, so it draws wherever a record does, and it is a
  * BARE DOOR: a press opens the files page, the label names the tree it
  * opens, and there is no count and no panel (the second and third rulings).

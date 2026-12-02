@@ -646,7 +646,7 @@ describe('a landing', () => {
    * reads is written once per painted frame, so a press and a release can fold
    * into one write with no take in it at all: the arm is the press's own, and
    * the words land in the box that began the take all the same (the composer's
-   * own quick-release case, Ved, 2026-10-15).
+   * own quick-release case, the maintainer, 2026-10-15).
    */
   it('lands a take the record never showed, after a quick release', async () => {
     await draw();
@@ -758,7 +758,7 @@ describe('a landing', () => {
   });
 
   /**
-   * **A parked row is not a dead end** (Ved, 2026-10-15). The Outdated rows
+   * **A parked row is not a dead end** (the maintainer, 2026-10-15). The Outdated rows
    * used to draw no actions at all - no respond, no resolve - so the one
    * thread the resolver could not place was the one row with no door back.
    * Here the thread is held by no round, so the reply box - which draws only
@@ -868,7 +868,7 @@ describe('a landing', () => {
 
   /**
    * **A comment is editable and retractable, wherever its card is drawn**
-   * (Ved, 2026-10-17): the edit act opens the page's own box on that turn
+   * (the maintainer, 2026-10-17): the edit act opens the page's own box on that turn
    * with its words in it and save upserts the text, and delete asks before
    * anything is written.
    */
@@ -946,7 +946,7 @@ describe('a landing', () => {
   });
 
   /**
-   * **A resolved thread collapses to its marker line, everywhere** (Ved,
+   * **A resolved thread collapses to its marker line, everywhere** (the maintainer,
    * 2026-10-17: "git diff also does not show the resolve expansion like the
    * file view does"): the conversation draws the marker, a press opens the
    * card back up, and its acts are the hand-back and the fold.
@@ -1002,7 +1002,7 @@ describe('a landing', () => {
   });
 
   /**
-   * **Done closes the round** (Ved, 2026-10-15): a landed seal closes the
+   * **Done closes the round** (the maintainer, 2026-10-15): a landed seal closes the
    * comment and reply boxes and clears the summary - the page is back to the
    * diff with nothing of the round left open. The mock answers the seal with
    * a round, which is what `finishRound` reads to call it landed (inert for
@@ -1169,7 +1169,7 @@ describe('a landing', () => {
 
 describe('a comment box opens', () => {
   /**
-   * **The caret goes in with the box** (Ved, 2026-10-16): clicking a line to
+   * **The caret goes in with the box** (the maintainer, 2026-10-16): clicking a line to
    * comment is a reader asking to write there, and a box that opened
    * unfocused made them click a second time before a word could be typed.
    */
@@ -1218,10 +1218,10 @@ describe('the steppers', () => {
   }
 
   /**
-   * **The comments' stepper cycles, with buttons a finger can press** (Ved,
+   * **The comments' stepper cycles, with buttons a finger can press** (the maintainer,
    * 2026-10-16): the last comment steps round to the first rather than
    * stopping at a wall, and the pair is on screen so a touch reader has a
-   * door the keys are not. The scope stepper's ends stop (Ved, 2026-10-22).
+   * door the keys are not. The scope stepper's ends stop (the maintainer, 2026-10-22).
    */
   it('walks the scope comments with wrap-around, from its own buttons', async () => {
     await draw([
@@ -1347,7 +1347,7 @@ describe('the steppers', () => {
   });
 
   /**
-   * **The scopes are a line, not a ring** (Ved, 2026-10-22): All changes at
+   * **The scopes are a line, not a ring** (the maintainer, 2026-10-22): All changes at
    * position 0, the commits 1..N oldest to newest, right walks into commit 1
    * and stops at N, left walks back to All changes and stops there. Neither
    * end wraps, so which commit is first is never ambiguous.
@@ -1446,7 +1446,7 @@ describe('the steppers', () => {
    * **A diff drawn from a stale base says so.** The server refreshes the base
    * before it reads the branch layer; when that refresh could not run, the
    * page names the lag beside the files rather than drawing them as the
-   * branch's own change - the silence Ved reported.
+   * branch's own change - the silence the maintainer reported.
    */
   it('says how far behind a base the diff could not refresh is', async () => {
     // The wire names the remote-tracking ref; the reader knows it as `main`.
@@ -2086,7 +2086,7 @@ describe('the files half finishes the round too', () => {
   }
 
   /**
-   * **The summary's box follows the half that draws it** (Ved, 2026-10-16):
+   * **The summary's box follows the half that draws it** (the maintainer, 2026-10-16):
    * the files half's finish row is the round's own box, so the dictation key
    * speaks into it and the words land there. A rule that knew only the
    * conversation half's copy would leave a reader dictating into a box that
@@ -2133,7 +2133,7 @@ describe('the files half finishes the round too', () => {
 
   /**
    * **A press opens the round's row, and the seal returns the reader to the
-   * seat's chat** (Ved, 2026-10-16; the landing 2026-10-28): a
+   * seat's chat** (the maintainer, 2026-10-16; the landing 2026-10-28): a
    * `finish review (N)` control in the files half opens the page's own
    * finish row in place, the summary field takes the caret, and Enter seals
    * the round - after which the page closes onto the seat's conversation,
@@ -2156,7 +2156,7 @@ describe('the files half finishes the round too', () => {
     expect(document.activeElement, 'the field a press opened takes the caret').toBe(
       document.querySelector('.rv-finishbar .rv-txarea'),
     );
-    // **The sealing button keeps the row's right edge** (Ved, 2026-10-28):
+    // **The sealing button keeps the row's right edge** (the maintainer, 2026-10-28):
     // the acts row's last control is the button, so the second press lands in
     // the corner the collapsed control had.
     expect(
@@ -2189,7 +2189,7 @@ describe('the files half finishes the round too', () => {
   });
 
   /**
-   * **A live take seals nothing** (Ved, 2026-10-28): the seal closes the
+   * **A live take seals nothing** (the maintainer, 2026-10-28): the seal closes the
    * page, so words the take is still carrying would close with it and never
    * reach the box. The button waits for the take to settle.
    */
@@ -2213,7 +2213,7 @@ describe('the files half finishes the round too', () => {
 
 describe("the diff half draws the files view's own glyphs", () => {
   /**
-   * **One tree, one set of marks** (Ved, 2026-10-28): the diff half's file
+   * **One tree, one set of marks** (the maintainer, 2026-10-28): the diff half's file
    * tree is the files page's own rows, so a reader recognises a folder and a
    * file by the same glyph in both places. A tree drawn without icons makes
    * the same paths read as two different listings.
@@ -2335,7 +2335,7 @@ describe('the lines a diff left out', () => {
     expect(control?.getAttribute('title'), "and the tooltip is GitHub's own word").toBe(
       'Expand All',
     );
-    // **The hunk header's own gutter cell is the control's place** (Ved,
+    // **The hunk header's own gutter cell is the control's place** (the maintainer,
     // 2026-10-16, from the look): a strip in the line-number column of a row
     // the diff already draws, the way GitHub puts it, rather than a strip
     // row of its own.
@@ -2538,7 +2538,7 @@ describe('the lines a diff left out', () => {
 
   /**
    * **A long gap wears GitHub's own pair of strips, one per end, and steps
-   * open a screenful a press.** Ved, 2026-10-16, from the look: between two
+   * open a screenful a press.** The maintainer, 2026-10-16, from the look: between two
    * hunks GitHub draws the down strip at the top of the header's gutter and
    * the up strip under it, the gap below the last hunk gets a row of its own
    * after the file's last line, and a press moves twenty lines from the end
@@ -3070,7 +3070,7 @@ describe("the record's line", () => {
 
 describe("the key's box", () => {
   /**
-   * **The key speaks in every box on this page** (Ved, 2026-10-16): the
+   * **The key speaks in every box on this page** (the maintainer, 2026-10-16): the
    * dictation key starts a take in the box the reader is in - the comment
    * box on the diff and the reply box under a thread, as well as the round's
    * summary - over the same registration the composer's own box uses.

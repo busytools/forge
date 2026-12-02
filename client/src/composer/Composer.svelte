@@ -335,7 +335,7 @@
    * **This page's own take first.** A record still showing the PREVIOUS take
    * transcribing outlives it - it is the record's, not this page's - so on the
    * next press it would paint the new take's first moment blue and then snap
-   * to orange, which is the glitch Ved named in the look ("the color changes,
+   * to orange, which is the glitch the maintainer named in the look ("the color changes,
    * and then goes back to orange"). A take this page holds, or one it is
    * opening, is what the band is about; another view's take is what the record
    * has. The landed beat reaches it only when no take does.
@@ -344,7 +344,7 @@
     // The capture being opened, before there is a take to record: the band
     // says "working" without claiming to hear anything, and without writing a
     // line into the composer - a line that came with the press moved the
-    // composer under the reader's hands (Ved, in the #2159 look).
+    // composer under the reader's hands (the maintainer, in the #2159 look).
     if (openingShown) return 'load';
     if (dictate.take !== null) return 'rec';
     if (composer.take !== null) return composer.take.phase === 'recording' ? 'rec' : 'tr';
@@ -1566,7 +1566,7 @@
       }
     };
     /**
-     * **The last rung is the turn's** (Ved, 2026-10-15): the view this client
+     * **The last rung is the turn's** (the maintainer, 2026-10-15): the view this client
      * replaced bound Escape to the stop, and the button carries that same
      * dispatch - so a key every other surface declined stops the running
      * turn, and with nothing to stop it is left to the OS, which is where
@@ -1599,7 +1599,7 @@
   });
 
   /**
-   * **The box is the keyboard's** (Ved, 2026-10-15).
+   * **The box is the keyboard's** (the maintainer, 2026-10-15).
    *
    * A printable key with the window focused lands in the composer, Tab keeps
    * the keyboard in the box - cycling its own controls, never walking the
@@ -1669,7 +1669,7 @@
   });
 
   /**
-   * **A started take keeps the caret on the mic** (Ved, 2026-10-09).
+   * **A started take keeps the caret on the mic** (the maintainer, 2026-10-09).
    *
    * The row gate moves the mic from the field's line down to the bottom row the
    * moment a take exists, which destroys and rebuilds the button - so a reader
@@ -2150,7 +2150,7 @@
     inert={takeoverUp}
   >
     <!-- The open, said on the band rather than in a line: a line that comes
-         with it moves the composer (Ved, in the #2159 look), and the band is
+         with it moves the composer (the maintainer, in the #2159 look), and the band is
          what carries the state anyway. One status per state, not per frame. -->
     {#if ring === 'load'}
       <span class="sr" role="status">opening the microphone</span>

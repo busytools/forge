@@ -6,12 +6,12 @@ import type { TurnInfo } from './units';
  * The clock a running row draws: the tenths keep moving locally, and the
  * server's own span corrects the reading when a frame lands.
  *
- * **The tick is the fix for the stutter** (Ved, live look 2026-10-11: "the
+ * **The tick is the fix for the stutter** (the maintainer, live look 2026-10-11: "the
  * duration, it is very stuttering... coming from the socket"). The row's
  * reading is `duration_ms + the wait since the last frame`, which cancels to
  * `now - turn start` - so the number only moved when the last tick fired, and
  * the tenths it shows (`12.3s`) stepped in whole seconds with whatever phase
- * and jitter a loaded main thread left the timer on. His rule for it: expect
+ * and jitter a loaded main thread left the timer on. Their rule for it: expect
  * locally, correct when the detail lands. The tick is fast enough that the
  * tenths move rather than step, and the reading only corrects FORWARD - a
  * frame whose measured span sits behind the local reading (a delivery lag, a

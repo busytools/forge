@@ -146,7 +146,7 @@ describe('the browser segment', () => {
     shown.stop();
   });
 
-  /// **A profile with nothing behind it draws no row at all.** Ved saw
+  /// **A profile with nothing behind it draws no row at all.** The maintainer saw
   /// "0 tabs / no host is up" on a page that had never used the browser; an
   /// empty row is noise, not a state.
   it('draws nothing when the profile has no host and no tabs', async () => {

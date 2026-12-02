@@ -36,7 +36,7 @@ vi.mock('../browser/link', async (importOriginal) => {
     // No window in tests: the shell's raise answers the reason it could not
     // land, or null when it did. The default takes it as landing; a case
     // that wants the failure resolves the reason instead.
-    showBrowser: vi.fn(() => Promise.resolve({ profile: 'job-hunt', tab: 2 })),
+    showBrowser: vi.fn(() => Promise.resolve({ profile: 'example', tab: 2 })),
     hideBrowser: vi.fn(() => Promise.resolve(true)),
     // The overlay's own key route, opened by the composer while a takeover is
     // up. jsdom has no responder chain to deliver it from, so a case fires
@@ -295,7 +295,7 @@ afterEach(() => {
   // so either would decide the next case's open or lower. Both doors are reset
   // and re-armed with the defaults the module mock declares.
   vi.mocked(showBrowser).mockReset();
-  vi.mocked(showBrowser).mockImplementation(() => Promise.resolve({ profile: 'job-hunt', tab: 2 }));
+  vi.mocked(showBrowser).mockImplementation(() => Promise.resolve({ profile: 'example', tab: 2 }));
   vi.mocked(hideBrowser).mockReset();
   vi.mocked(hideBrowser).mockImplementation(() => Promise.resolve(true));
   document.body.innerHTML = '';
@@ -571,7 +571,7 @@ function barText(): string {
  * for another seat leaves it. The shell's answer is the suite's mock.
  */
 async function surfaceOn(seat: SessionSlot, tab: number): Promise<void> {
-  vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab });
+  vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab });
   await openSurface(null, seat, tab);
   flushSync();
 }
@@ -913,7 +913,7 @@ describe('the box', () => {
   });
 
   /**
-   * **Escape is the stop's other door** (Ved, 2026-10-15). The view this
+   * **Escape is the stop's other door** (the maintainer, 2026-10-15). The view this
    * client replaced bound the key to the same dispatch the button makes, and
    * this client never wired it - so the key fell through to the OS and left
    * fullscreen instead. A take consumes the key first: one press is one
@@ -1129,9 +1129,9 @@ describe('the box', () => {
   /**
    * The keyboard comes with the words.
    *
-   * Ved's report: a take lands, he presses Enter straight away, and nothing
-   * sends - the key went to whatever still held the focus, so he had to click
-   * back into the box first.
+   * The maintainer's report: a take lands, they press Enter straight away, and
+   * nothing sends - the key went to whatever still held the focus, so they had
+   * to click back into the box first.
    */
   it('moves the keyboard to the box a take landed in, so an immediate Enter sends', async () => {
     const harness = open({ dictation: true });
@@ -1208,7 +1208,7 @@ describe('the box', () => {
   });
 
   /**
-   * **The box is the keyboard's** (Ved, 2026-10-15): the first printable key
+   * **The box is the keyboard's** (the maintainer, 2026-10-15): the first printable key
    * with nothing focused lands in the composer, and Tab never walks the pane -
    * it comes to the box from outside and cycles the box's own controls once
    * it is there, so a reader typing never watches the focus wander.
@@ -1888,7 +1888,7 @@ describe('the box', () => {
   });
 
   /**
-   * **An idle bar is one row, whatever else the seat is doing** (Ved,
+   * **An idle bar is one row, whatever else the seat is doing** (the maintainer,
    * 2026-10-09), so the controls ride the field's own line.
    *
    * The gate was `filled || dictation || running`, which made a seat with a
@@ -2190,7 +2190,7 @@ describe('the key', () => {
   /**
    * The states a take passes through, named in order.
    *
-   * This is the lie Ved reported: the row said recording while the microphone
+   * This is the lie the maintainer reported: the row said recording while the microphone
    * was still warming up, so the first words were spoken into a take that
    * already claimed to be keeping them. **The open is the band's own state
    * now, and adds no line** - the words read here are its status line for a
@@ -2430,7 +2430,7 @@ describe('the key', () => {
   /**
    * The press writes no line into the composer.
    *
-   * Ved, in the #2159 look: "the layout of the composer shifts up and down
+   * The maintainer, in the #2159 look: "the layout of the composer shifts up and down
    * ... the text comes in between". The open is the band's own state now - a
    * colour that breathes, and a status line for a screen reader - so pressing
    * the key adds no row and moves nothing.
@@ -2484,7 +2484,7 @@ describe('the key', () => {
    * The record keeps the last take through its transcription, so it can still
    * be showing one while this page's next take is live - and the band must
    * follow this page's own take rather than the one the record is finishing
-   * (Ved, in the look: "the color changes, and then goes back to orange").
+   * (the maintainer, in the look: "the color changes, and then goes back to orange").
    */
   it("keeps the band on this page's take while the record shows a transcribing one", async () => {
     const harness = open({ dictation: true });
@@ -3360,7 +3360,7 @@ describe('a sent message', () => {
    * the next take happens while the previous landing still sits on the record
    * (the notice only goes null when the server's take-start arrives), and any
    * frame in that window hands that same notice over again as a fresh object:
-   * consuming the arm on it left the new take's own words nowhere to go (Ved,
+   * consuming the arm on it left the new take's own words nowhere to go (the maintainer,
    * live, 2026-10-15).
    */
   it('places a take pressed under a landing the record re-hands', async () => {
@@ -3427,7 +3427,7 @@ describe('a sent message', () => {
     // The next take begins here too, with the previous landing still on the
     // record at the press: an arm is spent by the landing it placed, so the
     // words of a take this page never began are not its own, and the notice
-    // already showing must not spend the arm either (Ved, live, 2026-10-15).
+    // already showing must not spend the arm either (the maintainer, live, 2026-10-15).
     await beginTake(harness);
     harness.page.record = withNotice({ ...LANDED, text: 'and run the gate too' });
     flushSync();
@@ -4675,7 +4675,7 @@ describe('the one body slot', () => {
   it('holds the box with the read wait, like every other narrative state', () => {
     // **The read wait is a hold, not a row above the field.** A line that
     // came and went above a live field grew the composer and shrank it again
-    // before the chat appeared (Ved, 2026-11-03); it takes the body now, and
+    // before the chat appeared (the maintainer, 2026-11-03); it takes the body now, and
     // the reader has nothing to type into until the page lands.
     const page = open({ reading: true });
 
@@ -6602,7 +6602,7 @@ describe('the dock', () => {
     open({ record: record({ pending_asks: [slackDraftAsk()] }) });
 
     expect(drawn()).toContain('Post to Slack');
-    expect(drawn()).toContain('Trust Machines · #granite-staging-alerts');
+    expect(drawn()).toContain('Acme · #granite-staging-alerts');
     expect(drawn(), 'the words being approved are shown in full').toContain(
       'Deploy finished on staging.',
     );
@@ -6691,7 +6691,7 @@ describe('the dock', () => {
     // (`.tsep`) so a wrapped tag row never opens with it. The gaps are the
     // layout's, which is why the names carry commas but no spaces.
     expect(dest(), 'the thread is named by its author and its opening words').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
+      `Acme · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
     );
     expect(drawn(), 'the dock says where it goes, not which tool asked').not.toContain(
       'slack__post',
@@ -6706,7 +6706,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a root post says where it lands rather than saying nothing').toBe(
-      'Trust Machines · #granite-staging-alerts root message · tags: @bob',
+      'Acme · #granite-staging-alerts root message · tags: @bob',
     );
     expect(dest(), 'and it never claims a thread it does not reply into').not.toContain('thread:');
   });
@@ -6717,7 +6717,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), "an upload's thread field is a destination, so a null one is the root").toBe(
-      'Trust Machines · #granite-staging-alerts root message',
+      'Acme · #granite-staging-alerts root message',
     );
   });
 
@@ -6734,7 +6734,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a label with no names behind it would read as a failed read').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
+      `Acme · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
     );
     expect(dest()).not.toContain('tags:');
   });
@@ -6753,7 +6753,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a thread nobody could name is still named as a thread').toBe(
-      'Trust Machines · #granite-staging-alerts thread: a thread · tags: U3',
+      'Acme · #granite-staging-alerts thread: a thread · tags: U3',
     );
     expect(dest(), 'and the raw stamp never reaches the reader').not.toContain(STAMP);
     expect(
@@ -6789,7 +6789,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'no excerpt means no quote marks and no empty pair').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice`,
+      `Acme · #granite-staging-alerts thread: @alice`,
     );
   });
 
@@ -6801,9 +6801,7 @@ describe('the dock', () => {
     fold?.click();
     flushSync();
 
-    expect(document.querySelector('.qbar .t')?.textContent).toBe(
-      'Trust Machines · #granite-staging-alerts',
-    );
+    expect(document.querySelector('.qbar .t')?.textContent).toBe('Acme · #granite-staging-alerts');
   });
 
   /**
@@ -8227,7 +8225,7 @@ describe('the dock', () => {
       expect(
         dest.replace(/\s+/g, ' ').trim(),
         'a message stamp and a thread stamp are different facts',
-      ).toBe(`Trust Machines · #granite-staging-alerts${stamp === null ? '' : ` ${stamp}`}`);
+      ).toBe(`Acme · #granite-staging-alerts${stamp === null ? '' : ` ${stamp}`}`);
     },
   );
 
@@ -8551,7 +8549,7 @@ describe('the dock', () => {
         },
       },
     ]);
-    // **Answering also lowers the window** (Ved live, 2026-10-07: "I said
+    // **Answering also lowers the window** (the maintainer live, 2026-10-07: "I said
     // done, but the browser tab is still open"): Open raised it, and the
     // answer is what takes it down. This line was the live bug's fix and
     // nothing pinned it.
@@ -8679,7 +8677,7 @@ describe('the dock', () => {
     expect(barButtons(), 'but its answers wait for the page').not.toContain('Done');
 
     (release as ((answer: { profile: string; tab: number }) => void) | null)?.({
-      profile: 'job-hunt',
+      profile: 'example',
       tab: 2,
     });
     await raised();
@@ -8876,7 +8874,7 @@ describe('the dock', () => {
     expect(surface.reason).toContain('did not start in time');
     expect(drawn(), 'and the bar offers the door back').toContain('try again');
 
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 2 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 2 });
     barAction('try again').click();
     await Promise.resolve();
     await Promise.resolve();
@@ -9206,7 +9204,7 @@ describe('the dock', () => {
 
     // The retry asked for tab null; the shell answers with the ask's own tab,
     // so the page is answerable again and the line stays it.
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
     const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
@@ -9272,7 +9270,7 @@ describe('the dock', () => {
     const { land } = retryHeld();
     landBarTake(harness);
 
-    land({ profile: 'job-hunt', tab: 3 });
+    land({ profile: 'example', tab: 3 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
 
@@ -9295,7 +9293,7 @@ describe('the dock', () => {
     harness.page.record = record({ pending_asks: [] });
     flushSync();
     landBarTake(harness, []);
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
 
@@ -9315,7 +9313,7 @@ describe('the dock', () => {
     flushSync();
     await startBarTake();
 
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 3 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 3 });
     await selectTab(3);
     flushSync();
     expect(surface.tab, 'the reader left the ask its tab').toBe(3);
@@ -9599,12 +9597,12 @@ describe('the dock', () => {
     ).toBe('this connection is not viewing that terminal');
   });
 
-  /** **The window, not an overlay** (Ved, 2026-10-07): Open raises the
+  /** **The window, not an overlay** (the maintainer, 2026-10-07): Open raises the
    * person's own browser over the profile the agents drive - and the raise
    * carries the ASKING SEAT, which the shell checks against the profile's
    * record before it raises anything. */
   it('opens the browser window', async () => {
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 2 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 2 });
     open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
 
     action('Open browser').click();
@@ -10654,7 +10652,7 @@ describe("the takeover bar's note line", () => {
       'the note line stays drawn, but no take begins under a page with no controls',
     ).not.toBeNull();
 
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await raised();
   });
 
@@ -11084,7 +11082,7 @@ describe('two clients on one seat', () => {
    * the arm it sets is spent by the landing it placed.** A take's landing is
    * the seat's, so it reaches every client reading that record: a client that
    * never began the take meets the words with no arm of its own, and one that
-   * did begin a take must not ride a later landing with the spent arm (Ved,
+   * did begin a take must not ride a later landing with the spent arm (the maintainer,
    * live, 2026-10-15). Take news itself is unicast to its initiator, so these
    * guards are safety today rather than a live route - they are what the cases
    * here pin.
@@ -12053,7 +12051,7 @@ describe("the dock's settled shape", () => {
     const cases = [
       ['question', questionAsk(), 'Pick the environments to deploy to.'],
       ['permission', permissionAsk(), 'Bash'],
-      ['slack_draft', slackDraftAsk(), 'Trust Machines'],
+      ['slack_draft', slackDraftAsk(), 'Acme'],
       ['document_hand_off', documentHandOffAsk(), '/proj/docs/plan.md'],
       ['browser_hand_off', browserHandOffAsk(), 'browser hand-off'],
       ['settings_write', settingsWriteAsk(), 'orgs.Default.projects.forge.max_workers'],
@@ -12356,7 +12354,7 @@ describe("the dock's settled shape", () => {
 });
 
 /**
- * One shape for every kind, approving first (Ved, 2026-10-10): a permission's
+ * One shape for every kind, approving first (the maintainer, 2026-10-10): a permission's
  * actions and a held post's verbs lead with the action that carries the
  * reader's intent forward, and the refusal sits last.
  */

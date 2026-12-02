@@ -17,7 +17,7 @@
    * ready`. Every write announces `reviews_changed`, so the record's review
    * fields arrive as a patch and the page never re-reads for its own write.
    *
-   * **Every box dictates** (Ved, 2026-10-17: dictation in a text box is a
+   * **Every box dictates** (the maintainer, 2026-10-17: dictation in a text box is a
    * hard rule): the comment, the reply and the finish summary wear the mic
    * through the composer's own `WordsBox`, over this page's take - the same
    * arrangement the review page has, ported whole so the two pages' boxes
@@ -463,7 +463,7 @@
    * What `finish review` seals: every thread carrying an unfiled USER turn,
    * read off the record rather than off a set of ids this sitting happened
    * to write. The page-local set said "(1) ready" while the button stayed
-   * disabled after a reload took the memory with it (measured live, Ved
+   * disabled after a reload took the memory with it (measured live, the maintainer
    * 2026-10-17); the record always knows what is unsealed.
    */
   const unsealed = $derived(
@@ -477,7 +477,7 @@
 
   /**
    * Which half of the page is up: the tree and the reader, or the
-   * conversation - the seat-tree scope's rounds, newest first (Ved,
+   * conversation - the seat-tree scope's rounds, newest first (the maintainer,
    * 2026-10-17: "just like how the git diff"). Defaults to the files, which
    * is what the page is for; the rail stays drawn on both.
    */
@@ -541,7 +541,7 @@
   });
 
   /**
-   * The tree's keyboard (Ved, 2026-10-17): the arrows walk the rows WITHOUT
+   * The tree's keyboard (the maintainer, 2026-10-17): the arrows walk the rows WITHOUT
    * a prior focus - pressing one from anywhere on the page marks the row it
    * lands on (the tree's own mark, never the browser's ring) and moving
    * onto a file opens it. Home and End go to the ends, left and right fold
@@ -703,7 +703,7 @@
   /**
    * Put the composer away and take the reader's target with it: the tint,
    * the gutter `+` and the orange rule belong to the open box, and closing
-   * one without the other left the marks behind (measured live, Ved
+   * one without the other left the marks behind (measured live, the maintainer
    * 2026-10-17).
    */
   function closeComposer(): void {
@@ -872,7 +872,7 @@
         // The key carries the thread's own state: a card the key keeps is a
         // card CM does not re-mount, and a resolve, a reply or an EDIT would
         // leave its stale DOM (acts, chip, words) under the line (measured
-        // live, Ved 2026-10-17 - the edit landed in the store and the card
+        // live, the maintainer 2026-10-17 - the edit landed in the store and the card
         // read the old words until the stamp joined the key).
         key: `thread:${id}:${row.line}:${statusKey(row.thread.status)}:${row.thread.comments.length}:${row.thread.updated_at}:${reply.thread === id ? 'reply' : 'shut'}:${reply.thread === id && reply.index !== null ? `edit-${reply.index}` : 'noedit'}`,
         mount: (host) => {
@@ -909,7 +909,7 @@
               onhold: () => (panelIn = 'reply'),
               field: (el: HTMLElement | null) => {
                 elements.reply = el;
-                // The caret goes in with the box (Ved, 2026-10-17): respond
+                // The caret goes in with the box (the maintainer, 2026-10-17): respond
                 // opens the box AND the keyboard, so no press is needed
                 // before typing.
                 el?.focus();
@@ -942,7 +942,7 @@
               onhold: () => (panelIn = 'comment'),
               field: (el: HTMLElement | null) => {
                 elements.comment = el;
-                // The caret goes in with the box (Ved, 2026-10-15).
+                // The caret goes in with the box (the maintainer, 2026-10-15).
                 el?.focus();
               },
             },

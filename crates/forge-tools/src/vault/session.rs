@@ -1184,7 +1184,7 @@ mod tests {
     fn config() -> VaultConfig {
         VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         }
     }
@@ -1215,7 +1215,7 @@ mod tests {
     async fn released_rotation_announcement(next: &str) -> bool {
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
-        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
             .expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let token = serde_json::json!({
@@ -1232,7 +1232,7 @@ mod tests {
         let emit = std::sync::Arc::new(TestEmit::default());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -1254,7 +1254,7 @@ mod tests {
     async fn a_released_unlock_without_a_new_refresh_token_keeps_the_one_it_spent() {
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
-        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
             .expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let token = serde_json::json!({
@@ -1269,7 +1269,7 @@ mod tests {
         .await;
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, None, "test").expect("a session");
@@ -1308,7 +1308,7 @@ mod tests {
         let emit = std::sync::Arc::new(TestEmit::default());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -1329,7 +1329,7 @@ mod tests {
         let emit = std::sync::Arc::new(TestEmit::default());
         let bound = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: Some(30),
         };
         let session =
@@ -1370,7 +1370,7 @@ mod tests {
 
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
-        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
             .expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let token = serde_json::json!({
@@ -1409,7 +1409,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 None,
@@ -1440,7 +1440,7 @@ mod tests {
 
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
-        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
             .expect("the master key");
         let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
@@ -1483,7 +1483,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 None,
@@ -1516,7 +1516,7 @@ mod tests {
         .await;
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, None, "test").expect("a session");
@@ -1580,7 +1580,7 @@ mod tests {
         .await;
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("a session");
@@ -1604,7 +1604,7 @@ mod tests {
     async fn a_released_unlock_is_audited_as_ok() {
         let pre =
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
-        let master_key = crypto::derive_master_key("open sesame", "hi@vedhavyas.dev", &pre)
+        let master_key = crypto::derive_master_key("open sesame", "vault@example.com", &pre)
             .expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let token = serde_json::json!({
@@ -1621,7 +1621,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("a session");
@@ -1657,7 +1657,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("a session");
@@ -1680,7 +1680,7 @@ mod tests {
         let idle_dir = tempfile::tempdir().expect("tempdir");
         let idle_config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: Some(1),
         };
         let idle = test_session(&idle_config, Some(idle_dir.path()), "store").expect("a session");
@@ -1712,7 +1712,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("a session");
@@ -1749,7 +1749,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("a session");
@@ -1835,7 +1835,7 @@ mod tests {
     fn session_for(address: std::net::SocketAddr) -> VaultSession {
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, None, "test").expect("a session");
@@ -1893,7 +1893,7 @@ mod tests {
         let emit = std::sync::Arc::new(TestEmit::default());
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: Some(30),
         };
         let session =
@@ -1927,7 +1927,7 @@ mod tests {
         // No bound means no idle lock, however old the stamp.
         let open = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&open, None, "test").expect("a session");
@@ -1958,7 +1958,7 @@ mod tests {
         let emit = std::sync::Arc::new(TestEmit::default());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -2053,7 +2053,7 @@ mod tests {
         let session = test_session(
             &VaultConfig {
                 url: format!("http://{address}"),
-                email: "hi@vedhavyas.dev".to_owned(),
+                email: "vault@example.com".to_owned(),
                 idle_minutes: None,
             },
             None,
@@ -2074,7 +2074,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("session");

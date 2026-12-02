@@ -1522,12 +1522,12 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('re-arms when the reader comes back DOWN to the foot in a shrinking event', async () => {
-    // **Ved's gesture verbatim** (2026-10-11): "I scroll up and come back
+    // **the maintainer's gesture verbatim** (2026-10-11): "I scroll up and come back
     // down... the arrow does not go until I press it". A down-scroll arms no
     // up-capable token - wheel-up, ArrowUp, PageUp, Home and shift-space are
     // what do - so the return is read from the event's own direction: it
     // moved the reader toward the foot. Without this the fix covered only
-    // the clamp shape and his own gesture still stuck the arrow.
+    // the clamp shape and their own gesture still stuck the arrow.
     const server = stub();
     await draw(server);
     machineAt(0);
@@ -1618,7 +1618,7 @@ describe('whether the column follows the newest end', () => {
     // fires none of them, so its moves were read only past `DISARM_SLACK`
     // above the pin's landing - and while the follow is on, the pin re-writes
     // the foot on every arriving update, so a slow drag has to out-run the pin
-    // before the disarm can land (Ved, 2026-10-16: "I have to make an effort
+    // before the disarm can land (the maintainer, 2026-10-16: "I have to make an effort
     // to actually move it up, and it is still fighting me"). The press that
     // starts the drag lands on the pane's own box - the scrollbar is not a row
     // - so it is heard where the drag begins.
@@ -2424,7 +2424,7 @@ describe('whether the column follows the newest end', () => {
     // as the foot. Without the write's own token the handler re-arms the
     // follow over the place being restored and deletes it, and the reader is
     // carried down to the foot as the turn measures: "it starts somewhere up
-    // and then it scrolls down to the bottom" (Ved, 2026-11-05).
+    // and then it scrolls down to the bottom" (the maintainer, 2026-11-05).
     const seat = writable(LEAD);
     const server = stub();
     clear();
@@ -4682,7 +4682,7 @@ describe('a saved place outliving the connection', () => {
     // reloads the record and mounts a new list, and the model has not
     // measured the rows already in the element. A first pin that holds at the
     // model's short foot lands the reader above the conversation and walks
-    // them down as the measurement catches up - Ved's "starts somewhere up
+    // them down as the measurement catches up - the maintainer's "starts somewhere up
     // and then scrolls down". The open must write the element's own foot.
     const server = stub();
     clear();

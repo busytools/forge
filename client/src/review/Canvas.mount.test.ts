@@ -375,7 +375,7 @@ describe('the clock a mounted row draws', () => {
 
   /**
    * **A resolved thread collapses to its marker, and a press opens it back
-   * up** (Ved, 2026-10-17: "the resolved comment, if I click on it, it
+   * up** (the maintainer, 2026-10-17: "the resolved comment, if I click on it, it
    * should expand... right now I cannot even expand it"): the card draws
    * with the reopen and fold acts once opened.
    */

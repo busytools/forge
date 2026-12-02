@@ -31,7 +31,7 @@ nothing to draw, and the client never falls back to bundled data.
 The fleet reads in the same three sections the session rail draws, ranked
 from each project's strongest seat: a worker holding an ask lifts its
 project into `needs you`, and a project with no live seat ranks asleep.
-**An ask on the user does not move a row** (Ved, 2026-11-03): a task wait is
+**An ask on the user does not move a row** (the maintainer, 2026-11-03): a task wait is
 often future work and its seat can be asleep, so the mark and its count stay
 on the project's row and on the seat's chip while the row keeps the group
 its own state names. The asleep section folds, like the rail's, but starts expanded
@@ -82,7 +82,7 @@ socket (the build in `forge_version_short`), `client` is this app's own build,
 labels keep one build's version from being read as another's, and each update
 notice sits beside the build it belongs to.
 
-**The band's server card is the way back to the connect screen** (Ved,
+**The band's server card is the way back to the connect screen** (the maintainer,
 2026-10-12): the card names the forge this client is on - `host:port`, as a
 reader recognises it - and the whole card is a link to `/connect`, the
 other door cards' own pattern. It is how the client is pointed at another

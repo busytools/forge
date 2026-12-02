@@ -436,7 +436,7 @@ mod tests {
         workspace.enrol_biometric(sso_id, "sso device", "sso", &blob(b"other")).expect("enrol");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));
@@ -529,7 +529,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
         let token = serde_json::json!({
             "access_token": "access",
@@ -543,7 +543,7 @@ mod tests {
             Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));
@@ -580,13 +580,13 @@ mod tests {
         let id = Uuid::new_v4();
 
         workspace
-            .enrol_biometric(id, "Ved's MacBook Pro", "vault", &blob(b"wrapped-vault"))
+            .enrol_biometric(id, "Alex's MacBook Pro", "vault", &blob(b"wrapped-vault"))
             .expect("enrol");
 
         let enrolments = workspace.biometric_enrolments().expect("read");
         assert_eq!(enrolments.len(), 1);
         assert_eq!(enrolments[0].id, id);
-        assert_eq!(enrolments[0].device, "Ved's MacBook Pro");
+        assert_eq!(enrolments[0].device, "Alex's MacBook Pro");
         assert_eq!(enrolment_purposes(&enrolments[0]), vec!["vault".to_owned()]);
 
         let released = workspace

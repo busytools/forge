@@ -177,7 +177,7 @@ class BlockWidget extends WidgetType {
     // the page's components reaches them - the DOM's own focus behaviour and
     // no CodeMirror selection handling. Returning false is the opposite
     // reading and swallowed every click: the reply box could not be focused
-    // at all (measured live, Ved 2026-10-17).
+    // at all (measured live, the maintainer 2026-10-17).
     return true;
   }
 }

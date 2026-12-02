@@ -289,7 +289,7 @@
     kind: 'slack_draft',
     request: {
       id: 'draft-1',
-      workspace: 'Trust Machines',
+      workspace: 'Acme',
       conversation_label: '#granite-staging-alerts',
       thread_ts: null,
       text: 'The staging deploy is green, <@U2> and <@U3>. Rolling to production once the 14:30 window closes.',
@@ -401,7 +401,7 @@
       text: '[delete] message 1790956000.969469',
       operation: 'delete',
       thread: {
-        author: 'ved',
+        author: 'alex',
         excerpt: 'the replica caught the bad statement, so production is...',
       },
       tagged: [],

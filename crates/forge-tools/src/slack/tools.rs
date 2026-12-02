@@ -2684,7 +2684,7 @@ mod tests {
             text: "hello".to_owned(),
             conversation_id: "C1".to_owned(),
             conversation_name: Some("general".to_owned()),
-            username: Some("ved".to_owned()),
+            username: Some("alex".to_owned()),
             user: Some("U9".to_owned()),
             thread_ts: None,
             files: Vec::new(),
@@ -2849,8 +2849,8 @@ mod tests {
         let mock = Arc::new(MockSlackFacade::new());
         *mock.user_result.lock() = Some(Ok(forge_primitives::slack::SlackUser {
             id: "U1".to_owned(),
-            name: "ved".to_owned(),
-            real_name: Some("Vedhavyas S".to_owned()),
+            name: "alex".to_owned(),
+            real_name: Some("Alex Doe".to_owned()),
             tz: Some("Asia/Kolkata".to_owned()),
             deleted: false,
             profile: None,
@@ -2859,7 +2859,7 @@ mod tests {
 
         let out = tool.call(input(serde_json::json!({ "user": "U1" }))).await;
         assert!(!out.is_error, "a lookup succeeds: {}", text_of(&out));
-        assert!(text_of(&out).contains("Vedhavyas S"), "got: {}", text_of(&out));
+        assert!(text_of(&out).contains("Alex Doe"), "got: {}", text_of(&out));
         let json: serde_json::Value =
             serde_json::from_str(&text_of(&out)).expect("the result is the user record");
         assert_eq!(json["workspace"], "acme", "the resolved label rides the result");
@@ -2927,7 +2927,7 @@ mod tests {
             "Subspace".to_owned(),
             AuthTest {
                 team: "Autonomys".to_owned(),
-                user: "ved".to_owned(),
+                user: "alex".to_owned(),
                 team_id: "T2".to_owned(),
                 user_id: "U2".to_owned(),
                 url: "https://autonomys.slack.com/".to_owned(),
@@ -2942,7 +2942,7 @@ mod tests {
             serde_json::from_str(&text_of(&out)).expect("the result is the identity record");
         assert_eq!(json["workspace"], "Subspace", "the resolved label is named in the result");
         assert_eq!(json["team"], "Autonomys", "the team the token belongs to");
-        assert_eq!(json["user"], "ved");
+        assert_eq!(json["user"], "alex");
         assert_eq!(json["user_id"], "U2", "the id a mention and a message's user carry");
         assert_eq!(json["url"], "https://autonomys.slack.com/");
         assert_eq!(

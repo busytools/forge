@@ -133,7 +133,7 @@ pub fn browser_takeover(app: tauri::AppHandle, on: bool) {
     // never enters full screen: the window keeps its title bar and its
     // traffic lights, so leaving the browser is the ordinary window, and
     // Back to chat only lowers this layer. **A full-screen takeover hid the
-    // controls that get the person out** (Ved, 2026-10-24).
+    // controls that get the person out** (the maintainer, 2026-10-24).
     #[cfg(target_os = "macos")]
     {
         if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {

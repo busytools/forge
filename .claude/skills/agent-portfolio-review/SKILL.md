@@ -5,7 +5,7 @@ description: Use when the monthly agent-portfolio review falls due, when a shipp
 
 # Agent portfolio review
 
-Keep the shipped agent portfolio improving on evidence, once a month: autonomously for small changes, with Ved's call for structural ones.
+Keep the shipped agent portfolio improving on evidence, once a month: autonomously for small changes, with the maintainer's call for structural ones.
 
 ## The cadence and its cron
 
@@ -17,7 +17,7 @@ Keep the shipped agent portfolio improving on evidence, once a month: autonomous
 Nothing comes from memory. Read:
 
 - the ledger and every revision of the report;
-- Ved's review comments on the portfolio report, and the PRs that touched agents;
+- the maintainer's review comments on the portfolio report, and the PRs that touched agents;
 - the transcript scan: the parent session files under `~/.claude/projects/*/*.jsonl`, parsed for tool-use lines and dispatch types. Exclude known templates (peer messages, worker kicks, crons, task notifications) and worktree sessions, as the report's method section does; counts are a floor;
 - the current assets under `crates/forge-workspace/src/agents/`, the eval manifest at `evals/agents/manifest.json`, and the replacement map in the report;
 - the discovery channels (the official and community marketplaces, the large collections, the GitHub topics) and the language review sources the report lists;
@@ -40,8 +40,8 @@ Nothing comes from memory. Read:
 
 Small, evidence-backed changes go through the normal branch, review and merge flow without asking: a checklist refinement, a prompt fix, a new finding class inside an approved family, retiring an idle agent that has a named cover.
 
-Wait for Ved on structural changes: adding or removing a whole family, changing the 26-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
+Wait for the maintainer on structural changes: adding or removing a whole family, changing the 26-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
 
 ## Output
 
-Append one ledger entry: date, inputs read, the metrics table, each decision with its evidence, the changes made (PR numbers), and what to watch next month. Post one monthly note saying what changed and what needs Ved's call.
+Append one ledger entry: date, inputs read, the metrics table, each decision with its evidence, the changes made (PR numbers), and what to watch next month. Post one monthly note saying what changed and what needs the maintainer's call.

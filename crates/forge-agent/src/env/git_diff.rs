@@ -4071,7 +4071,7 @@ mod tests {
 
     /// **The display read's refresh moves the base before the diff is read.**
     ///
-    /// Ved's Granite case: the checkout's `origin/main` was stale while the
+    /// The maintainer's Granite case: the checkout's `origin/main` was stale while the
     /// remote had moved on, so the merge-base with HEAD moved back and every
     /// commit main had gained since the stale ref folded into the branch's
     /// diff - a 3-commit branch read as 19 changed files. The read that draws

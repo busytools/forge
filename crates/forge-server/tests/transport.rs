@@ -2077,7 +2077,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
 /// one live on the seat - and the connection that drops after one must still
 /// free its seat. Read as an end and used to forget the seat, the refusal
 /// leaves the live take registered with nobody left to close it: every later
-/// client is refused until the capture cap, which is the hold Ved met after a
+/// client is refused until the capture cap, which is the hold the maintainer met after a
 /// seat switch (#1880).
 #[tokio::test]
 async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
@@ -3097,7 +3097,7 @@ fn a_reading_past_the_gate() -> ContextUsage {
 /// and handed back beside it.
 async fn a_page_on(url: &str, what: Subject) -> (Client, serde_json::Value) {
     let mut socket = connect(url).await;
-    // **A page on a seat SHOWS it** (Ved, 2026-10-25). The subscribe carries
+    // **A page on a seat SHOWS it** (the maintainer, 2026-10-25). The subscribe carries
     // the seat's frames; the showing is what spends its marks and what makes
     // a turn finishing on it a turn the reader watched. Sent BEFORE the
     // subscribe so the snapshot answering the subscribe proves both crossed -

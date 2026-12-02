@@ -412,7 +412,7 @@ mod tests {
     }
 
     /// The panel shows the canonical model name exactly as forge.toml
-    /// declares it (Ved, 2026-09-15): the name the session asked for,
+    /// declares it (the maintainer, 2026-09-15): the name the session asked for,
     /// never a humanised label or the id the CLI resolved. A known
     /// family is the discriminating case - without the rule it renders
     /// as "Opus 5".

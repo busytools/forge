@@ -251,9 +251,9 @@ describe('a slack read the page cannot card', () => {
       'a blank thread names nothing either',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__slack__users', { query: 'ved' }, 'settled'),
+      forgeRowTitle('mcp__forge__slack__users', { query: 'alex' }, 'settled'),
       'a user search names the people it looked for, not a bare search',
-    ).toBe("searched users for 'ved'");
+    ).toBe("searched users for 'alex'");
     expect(forgeRowTitle('mcp__forge__slack__users', {}, 'settled')).toBe('read the users');
     expect(
       forgeRowTitle('mcp__forge__slack__users', { query: '  ' }, 'settled'),
@@ -389,7 +389,7 @@ describe('the terminal card', () => {
           cwd: '/tmp/proj',
           cols: 80,
           rows: 24,
-          screen: 'vedhavyas@host:/tmp/proj $ ',
+          screen: 'user@host:/tmp/proj $ ',
         }),
       ),
     );
@@ -400,7 +400,7 @@ describe('the terminal card', () => {
     });
     expect(card?.pieces.find((piece) => piece.kind === 'quote')).toEqual({
       kind: 'quote',
-      text: 'vedhavyas@host:/tmp/proj $',
+      text: 'user@host:/tmp/proj $',
     });
   });
 
@@ -1108,7 +1108,7 @@ describe('the slack card', () => {
 
   it('names a post by its channel, with its parts and ts', () => {
     const posted = {
-      workspace: 'Trust Machines',
+      workspace: 'Acme',
       ts: ['1790186552.442169', '1790186552.442170'],
       conversation_name: 'granite-staging',
       parts: 2,
@@ -1119,7 +1119,7 @@ describe('the slack card', () => {
       result(JSON.stringify(posted)),
     );
     expect(card?.title, 'the resolved workspace names where it landed').toBe(
-      'posted to Trust Machines · #granite-staging',
+      'posted to Acme · #granite-staging',
     );
     expect(card?.chips).toEqual([{ text: '2 parts', tone: 'plain' }]);
     expect(card?.figure).toBe('ts 1790186552.442169');

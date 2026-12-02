@@ -18,7 +18,7 @@ import { violationsOf } from '../testing/axe';
  * dropping onto a line of its own - and an open body that was the raw frame
  * rather than the frame's facts. The facts then landed on a shared
  * label/value row that pushed each label and its value to opposite ends of
- * the box, which reads as two unrelated ends rather than one line (Ved,
+ * the box, which reads as two unrelated ends rather than one line (the maintainer,
  * 2026-10-28). So the row is a tool row, the summary keeps the expander inside
  * it, the body draws each fact as one `label: value` line, and the frame
  * itself waits behind its own control (rule 25 keeps it reachable).
@@ -166,8 +166,8 @@ describe('the provisional notice, mounted', () => {
           mark: 'memory_recall',
           text: 'Recalled 2 memories',
           fields: [
-            { label: 'path', value: '/home/ved/.claude/memory/one.md' },
-            { label: 'path', value: '/home/ved/.claude/memory/two.md' },
+            { label: 'path', value: '/home/you/.claude/memory/one.md' },
+            { label: 'path', value: '/home/you/.claude/memory/two.md' },
           ],
         }),
       },
@@ -182,10 +182,10 @@ describe('the provisional notice, mounted', () => {
 
       expect(row.querySelectorAll('.nfact').length, 'each memory draws its own fact line').toBe(2);
       expect(row.textContent, 'the first path is drawn').toContain(
-        '/home/ved/.claude/memory/one.md',
+        '/home/you/.claude/memory/one.md',
       );
       expect(row.textContent, 'and the second beside it').toContain(
-        '/home/ved/.claude/memory/two.md',
+        '/home/you/.claude/memory/two.md',
       );
     } finally {
       void unmount(app);
@@ -210,7 +210,7 @@ describe('the provisional notice, mounted', () => {
   /**
    * The fact line's own pin: the shared label/value row spreads the two ends
    * apart, and reusing it here is what made `tool` and `Bash` read as two
-   * unrelated sides of the box (Ved, 2026-10-28).
+   * unrelated sides of the box (the maintainer, 2026-10-28).
    */
   it('keeps each fact line together rather than pushing its two ends apart', () => {
     const rule = /details\.leaf\.nrow \.nfact \{([^}]*)\}/.exec(SHEET)?.[1];

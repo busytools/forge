@@ -4,7 +4,7 @@
    * its own row, the mic before it - **one draw for the review page and the
    * files rail** (the lead's gate, 2026-10-17: the rail reproduced the
    * review's block for block). The pair sits flush right so the sealing
-   * button keeps the bottom-right corner the collapsed control has (Ved,
+   * button keeps the bottom-right corner the collapsed control has (the maintainer,
    * 2026-10-28). The page owns the words, the count and the write; this owns
    * the arrangement.
    */
@@ -85,7 +85,7 @@
         onkeydown={(event: KeyboardEvent) => {
           // **Enter finishes the review**, as its own button does: the same
           // key sends everywhere, and the same guard keeps a round with
-          // nothing filed from sealing (Ved, 2026-10-15).
+          // nothing filed from sealing (the maintainer, 2026-10-15).
           if (event.key !== 'Enter' || event.shiftKey) return;
           event.preventDefault();
           // **A take's words seal nothing** (the seal closes the page, and

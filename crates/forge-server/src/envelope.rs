@@ -668,10 +668,10 @@ mod tests {
     /// printed as a name.
     #[test]
     fn detect_slack_inbound_parses_header_and_drops_the_unknown_author() {
-        let text = "[Slack - workspace 'Trust Machines', granite-staging-alerts] id C0AE0CBJ77G ts 1789182982.499299\nunknown: _Large STX Transfer_\nAmount: 233468.293536 STX (~$60434.82 USD)";
+        let text = "[Slack - workspace 'Acme', granite-staging-alerts] id C0AE0CBJ77G ts 1789182982.499299\nunknown: _Large STX Transfer_\nAmount: 233468.293536 STX (~$60434.82 USD)";
         match detect_inbound(text).expect("slack") {
             PeerInboundKind::Slack { workspace, channel, author, body } => {
-                assert_eq!(workspace, "Trust Machines", "workspace off the header");
+                assert_eq!(workspace, "Acme", "workspace off the header");
                 assert_eq!(channel, "granite-staging-alerts", "channel off the header");
                 assert_eq!(author, None, "`unknown` is not an author to print");
                 assert_eq!(
@@ -688,11 +688,11 @@ mod tests {
     /// below covers.
     #[test]
     fn detect_slack_inbound_keeps_a_real_author() {
-        let text = "[Slack - workspace 'Subspace', mainnet-chain-alerts] id C0AE1 ts 1789.5\nalert-bot: Slow slot: 57296338 took 1s";
+        let text = "[Slack - workspace 'Subspace', alerts] id C0AE1 ts 1789.5\nalert-bot: Slow slot: 57296338 took 1s";
         match detect_inbound(text).expect("slack") {
             PeerInboundKind::Slack { workspace, channel, author, body } => {
                 assert_eq!(workspace, "Subspace");
-                assert_eq!(channel, "mainnet-chain-alerts");
+                assert_eq!(channel, "alerts");
                 assert_eq!(author.as_deref(), Some("alert-bot"));
                 assert_eq!(body, "Slow slot: 57296338 took 1s");
             }
@@ -700,7 +700,7 @@ mod tests {
         }
 
         // Only an id is dropped: an uppercase first letter alone is a name.
-        let titled = "[Slack - workspace 'Subspace', mainnet-chain-alerts] id C0AE1 ts 1789.5\nGranite-Bot: Slow slot: 57296338 took 1s";
+        let titled = "[Slack - workspace 'Subspace', alerts] id C0AE1 ts 1789.5\nGranite-Bot: Slow slot: 57296338 took 1s";
         match detect_inbound(titled).expect("slack") {
             PeerInboundKind::Slack { author, .. } => {
                 assert_eq!(
@@ -812,7 +812,7 @@ mod tests {
     /// every real delivery until the producer resolves a handle.
     #[test]
     fn detect_slack_inbound_drops_an_id_shaped_author() {
-        let text = "[Slack - workspace 'Trust Machines', granite-staging-alerts] id C0AE ts 1789.5\nU0AE0CBJ77G: Large STX Transfer";
+        let text = "[Slack - workspace 'Acme', granite-staging-alerts] id C0AE ts 1789.5\nU0AE0CBJ77G: Large STX Transfer";
         match detect_inbound(text).expect("slack") {
             PeerInboundKind::Slack { author, body, .. } => {
                 assert_eq!(author, None, "a `U…` id names nobody to print");

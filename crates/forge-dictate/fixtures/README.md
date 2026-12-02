@@ -82,7 +82,7 @@ Two further rules that cost nothing and close real gaps:
    captures what the ASR heard, not background conversation, a radio, or someone
    else in the room.
 2. **Get the speaker's explicit approval.** This is someone's voice going into a
-   public repo permanently. Ved approved this set clip by clip; that approval is
+   public repo permanently. The maintainer approved this set clip by clip; that approval is
    the authority for shipping it, not anyone's screening.
 
 ## Adding clips

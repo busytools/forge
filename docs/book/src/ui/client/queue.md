@@ -39,7 +39,7 @@ read settles it.
 lifted one step per queued prompt, so the rows behind the face show as
 edges rather than as a list. The face is the walked row - the newest when
 the walk is in the box - and only the face draws its words. The step is
-wide on purpose (Ved, 2026-10-04): at six pixels the edges read as one
+wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as one
 smudge, and every queued prompt keeps a strip of its own.
 
 **The arithmetic has no cap.** A pile deeper than the room draws deeper

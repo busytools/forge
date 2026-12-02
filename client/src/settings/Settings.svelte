@@ -122,7 +122,7 @@
       // **The press goes straight to what will satisfy it.** An enrolled
       // client on a capable device opens the dialog already asking for the
       // gesture - the choice screen asked the person a question the client
-      // could answer (Ved, 2026-11-25). Everything else opens on the password
+      // could answer (the maintainer, 2026-11-25). Everything else opens on the password
       // with the reason it is being asked.
       if (device.outcome === 'enrolled' && biometricOf(device)) {
         openDialog('unlock', true);

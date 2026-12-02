@@ -23,7 +23,7 @@
    * the markdown it injects - whose headings and lists are marks a one-line row
    * cannot draw, so the line read `## The PR review gate` - or a JSON envelope
    * the CLI reads, whose braces are punctuation and whose text sits inside it,
-   * so the line read `{` (Ved, 2026-10-03).
+   * so the line read `{` (the maintainer, 2026-10-03).
    *
    * The body still carries the output VERBATIM behind the row's own open - a
    * hook's output is long and secondary, and a summary standing in for it would

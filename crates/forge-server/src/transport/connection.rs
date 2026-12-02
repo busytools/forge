@@ -7527,7 +7527,7 @@ mod tests {
         // The session as an unlocked vault leaves it, holding a token.
         let config = forge_tools::vault::VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(

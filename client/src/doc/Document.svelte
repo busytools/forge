@@ -681,7 +681,7 @@
   /**
    * The document's own re-read: a write here rides the read the way a review
    * change rides the record on the other pages - without it the card keeps
-   * the words the write replaced (measured live, Ved 2026-10-17, the edit
+   * the words the write replaced (measured live, the maintainer 2026-10-17, the edit
    * landing in the store and the page still reading the old text).
    */
   function reread(): void {
@@ -965,7 +965,7 @@
          line. The always-visible source-line numbers are gone. -->
     <article class="doc-body doc-blocks">
       {#each rows as row (row.line)}
-        <!-- The row itself is the target (Ved's shape): a pointer press
+        <!-- The row itself is the target (the maintainer's shape): a pointer press
              opens the composer, and the keyboard reaches it with tabindex +
              Enter. svelte-check wants role=button for that, which would nest
              any link the rendered markdown carries inside a button - so the
@@ -1148,7 +1148,7 @@
                   bind:value={commentText}
                   onkeydown={(event: KeyboardEvent) => {
                     // **Enter comments**, as the button does, with the button's
-                    // own guard: the same key sends in every box (Ved,
+                    // own guard: the same key sends in every box (the maintainer,
                     // 2026-10-15).
                     if (event.key !== 'Enter' || event.shiftKey) return;
                     event.preventDefault();
@@ -1157,7 +1157,7 @@
                   field={(el: HTMLElement | null) => {
                     field = el;
                     // Clicking the target opens a box that is already ready
-                    // to type: the reader types and presses Enter (Ved,
+                    // to type: the reader types and presses Enter (the maintainer,
                     // 2026-11-05).
                     el?.focus();
                   }}

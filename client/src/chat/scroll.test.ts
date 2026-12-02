@@ -274,7 +274,7 @@ describe('the compensation the list is handed', () => {
     // A page is on its way, which is the window the compensation used to be
     // armed for the whole of: a turn opening at the tail inside it went
     // through the prepend path, and every row below landed on the row above's
-    // offset until it re-measured (Ved, 2026-10-28: two rows in one band).
+    // offset until it re-measured (the maintainer, 2026-10-28: two rows in one band).
     list()?.scrolledTo(0, 500, 320);
     flushSync();
     expect(server.asks, 'the page is in flight').toHaveLength(1);

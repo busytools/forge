@@ -256,7 +256,7 @@ export function dispatchFrames(
     }
 
     // A hook summary under the dispatch draws WHERE THE INSTANCE'S OWN STEPS
-    // ARE, with the batch whole behind it - Ved's rule for #3054: opening a
+    // ARE, with the batch whole behind it - the maintainer's rule for #3054: opening a
     // sub-agent shows its steps and its hooks together, never the hooks in the
     // main conversation. The batch is the same shape the session's fold
     // builds, read by the same parser.

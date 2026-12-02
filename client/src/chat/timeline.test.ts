@@ -318,7 +318,7 @@ describe('a dispatch read into its timeline', () => {
   });
 
   it("draws the instance's own hook batch where its steps are, batch whole", () => {
-    // Ved's rule for #3054: opening a sub-agent shows its steps AND its hooks,
+    // The maintainer's rule for #3054: opening a sub-agent shows its steps AND its hooks,
     // never the hooks in the main conversation. The line carries the batch the
     // session's own fold would build, so the expansion's disclosure has every
     // command and duration behind it rather than a count and nothing else.

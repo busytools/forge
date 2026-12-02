@@ -111,7 +111,7 @@ function topLevelBody(sheet: string, selector: string): string {
 describe('the chat notice row', () => {
   /**
    * **The level is the glyph.** A notice sits among the calls as a tool row,
-   * and a bold level word made a second system inside the group (Ved,
+   * and a bold level word made a second system inside the group (the maintainer,
    * 2026-10-30). The three shapes differ, so colour is not the only carrier on
    * screen, and the glyph's own name says the level to a screen reader.
    */

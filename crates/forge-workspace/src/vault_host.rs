@@ -396,7 +396,7 @@ mod tests {
     fn unlocked_session() -> Arc<VaultSession> {
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));

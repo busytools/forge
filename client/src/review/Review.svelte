@@ -329,7 +329,7 @@
   /**
    * Whether the FILES half's finish row is open.
    *
-   * **The files half draws the finish collapsed** (Ved, 2026-10-16): a
+   * **The files half draws the finish collapsed** (the maintainer, 2026-10-16): a
    * reader still in the diff gets one control - `finish review (N)` - a
    * press opens the page's own finish row where they are reading, and a
    * sealed round collapses it again. The conversation half always draws the
@@ -889,7 +889,7 @@
   }
 
   /** Replace one turn's words - the same upsert, the turn's identity kept.
-   *  A save that landed closes the box, as cancel does (Ved, 2026-10-17:
+   *  A save that landed closes the box, as cancel does (the maintainer, 2026-10-17:
    *  "the save is saving, but it is not changing the state like how cancel
    *  does, instead just stays there"). */
   async function editedTurn(thread: { id: string }, index: number, text: string): Promise<boolean> {
@@ -955,12 +955,12 @@
     if (sealed) {
       drafts.clear();
       summary = '';
-      // **A sealed round returns the reader to the seat's chat** (Ved,
+      // **A sealed round returns the reader to the seat's chat** (the maintainer,
       // 2026-10-28): the page has nothing left to show, and the agent is
       // waiting, so the close lands where a hand-off's Done does.
       finishOpen = false;
       summaryFocus = false;
-      // **Done closes the round** (Ved, 2026-10-15): the boxes, the summary's
+      // **Done closes the round** (the maintainer, 2026-10-15): the boxes, the summary's
       // panel and any take line go with it, so no box of the sealed round is
       // left open behind the reader.
       box.spot = null;
@@ -1734,7 +1734,7 @@
   }
   /* The finish stack itself - `.rv-finishstack`, `.rv-finishacts`, the
      `.rv-txarea` and `.rv-finish` - lives in the sheet now: the review
-     page, the files rail and the document's exit all draw one shape (Ved,
+     page, the files rail and the document's exit all draw one shape (the maintainer,
      2026-10-17). What stays here is the page's own bar around it: the
      collapsed button right-aligned, the stack in its place once it opens. */
   .rv-finishbar {

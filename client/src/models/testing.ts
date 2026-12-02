@@ -47,7 +47,7 @@ function row(
 /** What a forge with both pins ready, a fresh feed and one proposal answers. */
 export const modelsWire: DictateModelsWire = modelsFrom({
   enabled: true,
-  models_dir: '/Users/ved/Library/Caches/forge-dictate',
+  models_dir: '/Users/you/Library/Caches/forge-dictate',
   in_use: [
     {
       role: 'transcribing',
@@ -149,7 +149,7 @@ export const modelsWire: DictateModelsWire = modelsFrom({
   },
   speaking: {
     enabled: true,
-    models_dir: '/Users/ved/Library/Caches/forge-tts',
+    models_dir: '/Users/you/Library/Caches/forge-tts',
     speaking_model: 'hexgrad/Kokoro-82M',
     active: {
       variant: 'kokoro-82m-int8',

@@ -811,7 +811,7 @@ function whyOf(lead: Row, workers: Row[]): { line: string; bad: boolean } | null
 /**
  * The rail, grouped by the strongest state among each project's rows. A
  * project's decision waits stay on its row as a mark and never move its
- * group (Ved, 2026-11-03).
+ * group (the maintainer, 2026-11-03).
  *
  * The projects keep the roster's order inside a group, because that is
  * `forge.toml`'s order and the rail is how a person reads the fleet - which is
@@ -850,7 +850,7 @@ export function railGroups(
     const all = [lead, ...workers];
     const rankOfRow = (row: Row): number =>
       closing(row.slot) ? 2 : rankOf(row.state, row.pending);
-    // A decision wait is a mark on the row, never a rank (Ved, 2026-11-03):
+    // A decision wait is a mark on the row, never a rank (the maintainer, 2026-11-03):
     // a task wait is often future work and its seat can be asleep, so a
     // project with nothing running stays in its own group and still draws the
     // marks its waits carry.
@@ -1878,7 +1878,7 @@ export interface ReviewSetView {
  * The seat's review SETS, as the strip's panel draws them: each filed round,
  * oldest first - the conversation's own direction - with its threads' code
  * and states, so a reader meets the round as the review it was rather than
- * as loose comments (Ved, 2026-10-15).
+ * as loose comments (the maintainer, 2026-10-15).
  */
 export function reviewSets(record: SessionRecord | null, now: number): ReviewSetView[] | null {
   if (record === null || !treeShows(record)) return null;

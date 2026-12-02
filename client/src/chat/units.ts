@@ -193,14 +193,14 @@ export interface Notice {
   /**
    * The visible mark a row wears for its wire type: always on a provisional
    * row, so a frame with no designed face is told apart from an integrated
-   * one on sight rather than by colour (Ved, 2026-10-26), and on a designed
+   * one on sight rather than by colour (the maintainer, 2026-10-26), and on a designed
    * marker row where the type is what the row names.
    */
   mark?: string;
   /**
    * The frame's own fields, labelled for a reader, as the open body draws
    * them. Set on a provisional row or a marker row: JSON under the open was
-   * the first cut's shape, and a reader asked for the facts instead (Ved,
+   * the first cut's shape, and a reader asked for the facts instead (the maintainer,
    * 2026-10-28).
    */
   fields?: NoticeField[];
@@ -372,7 +372,7 @@ export interface HookLeaf {
  *
  * The event fires a burst of hooks at once - eleven is what a fresh session
  * opened on - and one row per hook buried the first of the turn's work under
- * them (Ved, 2026-10-24). The firing is the row: it carries every run, and the
+ * them (the maintainer, 2026-10-24). The firing is the row: it carries every run, and the
  * reader opens it onto the hooks that said anything.
  */
 export interface HookGroupLeaf {
@@ -732,10 +732,10 @@ function obj(value: unknown): Record<string, unknown> {
 /**
  * A row for a frame or block this build draws but has no face for.
  *
- * **Visible on purpose** (rule 25, Ved 2026-10-26): the mark names the
+ * **Visible on purpose** (rule 25, the maintainer 2026-10-26): the mark names the
  * wire's own type and the frame's fields sit labelled behind the row's
  * open, so the gap draws itself rather than reading as a frame that never
- * arrived - and the frame itself stays one control further in (Ved,
+ * arrived - and the frame itself stays one control further in (the maintainer,
  * 2026-10-28).
  */
 function provisional(
@@ -1216,7 +1216,7 @@ function commandBodyOf(frame: Frame, text: string): { name: string; body: string
  * echo of a command, and a local command's output. They are the reader's
  * typing in the LAUNCH terminal arriving as plumbing, and the view this
  * client replaced filtered the same set - so this is a decided ignore rather
- * than an accidental drop. Ved's ruling, 2026-10-03, after the audit measured the
+ * than an accidental drop. The maintainer's ruling, 2026-10-03, after the audit measured the
  * family across every transcript: caveat 31, command echo 75, output 30, and
  * nothing else in the family.
  */
@@ -1249,7 +1249,7 @@ export function isInterruptText(text: string): boolean {
  *
  * The CLI delivers a background task's end as a user frame whose text is this
  * envelope, with no stamp and no reader behind it - so the summary draws as an
- * info line of its own and the XML never reaches the page (#1680, Ved's shape:
+ * info line of its own and the XML never reaches the page (#1680, the maintainer's shape:
  * the summary line alone). A frame carrying no summary is not claimed here.
  */
 function taskNotificationOf(text: string): string | null {
@@ -2283,7 +2283,7 @@ export function fold(
    *
    * **A queue, not one value.** A tool_use id is not unique in a transcript:
    * the engine behind the CLI reuses `call_...` ids across separate calls -
-   * measured on the litep2p-backend seat, where one id carried four Read calls
+   * measured on the backend seat, where one id carried four Read calls
    * with four different results - and a map keeping only the last one would
    * answer every earlier row with the newest result.
    *
@@ -2817,7 +2817,7 @@ export function fold(
    * keeps its place. A turn whose every row is one of these has nothing for
    * the row to close yet, so it stays at the end. A work unit ENDING in
    * messages is split, so the calls above them keep their side of the line
-   * (Ved, #2766).
+   * (the maintainer, #2766).
    */
   const reportPlace = (): number => {
     let at = units.length;
@@ -3661,7 +3661,7 @@ export function fold(
             // **A sub-agent's ending draws on the sub-agent's row.** The
             // dispatch row already carries the finish - its card flips when
             // the agent ends - so a notice beside it is the same fact twice
-            // (Ved, 2026-11-24). The frame is not dropped: it is what that
+            // (the maintainer, 2026-11-24). The frame is not dropped: it is what that
             // row ends on, the way a tool result is what its call's row
             // carries. A call the page does not hold keeps the notice, which
             // is then the only row the fact has (rule 25).

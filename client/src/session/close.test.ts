@@ -101,7 +101,7 @@ describe('where a close lands the reader', () => {
    * cascades `close_session` to the project's live workers, so every seat
    * this roster still names there is closing - offering one landed the
    * reader on a session-less seat and drew the refusal before anything else
-   * happened (Ved's live find). The close marks the project's seats, and the
+   * happened (the maintainer's live find). The close marks the project's seats, and the
    * landing reads the rail's own order from the top: the first live row
    * outside the closing project, not the adjacent walk's pick.
    */

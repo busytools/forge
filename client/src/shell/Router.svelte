@@ -317,7 +317,7 @@
     <!-- **Not keyed on the seat, deliberately.** A palette switch moves the
          route in place and the page keeps its instance - which is the
          contract, not an oversight: a visited seat keeps its subscription
-         (Ved, 2026-10-25), so returning to one sends nothing; a remount
+         (the maintainer, 2026-10-25), so returning to one sends nothing; a remount
          would tear the page's readers down and make the return re-ask. The
          page's per-seat facts are `$derived` from (wire, slot) and move with
          the prop; `railMode` and `leftChosen` are the reader's own

@@ -79,7 +79,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: 'granite-staging-alerts',
         thread_ts: null,
@@ -92,7 +92,7 @@ describe('the ask as the composer reads it', () => {
     expect(held.request.id, 'a draft is answered by its own id, not by a tool call').toBe(
       '0192e1c0-0000-7000-8000-000000000000',
     );
-    expect(held.request.workspace).toBe('Trust Machines');
+    expect(held.request.workspace).toBe('Acme');
     expect(held.request.conversationLabel).toBe('granite-staging-alerts');
     expect(held.request.text).toBe('Deploy finished on staging.');
     expect(
@@ -106,7 +106,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: 'granite-staging-alerts',
         thread_ts: '1758901234.482910',
@@ -138,7 +138,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: 'granite-staging-alerts',
         thread_ts: '1758901234.482910',
@@ -160,7 +160,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: '#granite-staging-alerts',
         thread_ts: '1758901234.482910',
@@ -185,7 +185,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: '#granite-staging-alerts',
         thread_ts: '1758901234.482910',
@@ -211,7 +211,7 @@ describe('the ask as the composer reads it', () => {
       kind: 'slack_draft',
       request: {
         id: '0192e1c0-0000-7000-8000-000000000000',
-        workspace: 'Trust Machines',
+        workspace: 'Acme',
         conversation: 'C0123',
         conversation_label: 'granite-staging-alerts',
         thread_ts: null,

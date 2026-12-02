@@ -1717,7 +1717,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let profile = dir.path();
         assert_eq!(singleton_pid(profile), None, "no lock, no pid");
-        std::os::unix::fs::symlink("mac-studio-4242", profile.join("SingletonLock"))
+        std::os::unix::fs::symlink("workstation-4242", profile.join("SingletonLock"))
             .expect("the lock");
         assert_eq!(singleton_pid(profile), Some(4242));
         assert!(!is_our_binary(std::process::id()), "the test binary is not the host");

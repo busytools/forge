@@ -229,7 +229,7 @@ fn os_version() -> String {
         .map_or_else(|| "unknown".to_owned(), |s| format!("macOS {}", s.trim()))
 }
 
-/// One results file per machine. Ved runs three Macs; a run on one must
+/// One results file per machine. The maintainer runs three Macs; a run on one must
 /// not rewrite another's trend, and a different machine creating a NEW
 /// untracked file is a visible addition rather than a misleading diff.
 fn machine_slug(model: &str) -> String {

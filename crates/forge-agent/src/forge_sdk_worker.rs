@@ -183,8 +183,8 @@ its contract; dispatch it by name.\n\
 Every text box a client draws carries dictation: the mic control beside \
 it, the take's bar while one runs, and the landing that puts the \
 recognized words in the box. A box without it is a defect, not a gap - \
-dictation is how this machine writes, so a box with no mic is a box \
-that cannot be used as intended. Build a new box with `DictateControl` \
+a box with no mic cannot take dictation, so it cannot be used as \
+intended. Build a new box with `DictateControl` \
 and the take and landing model the composer already wires (`Dictation`, \
 `TakeCard`, `Landing`), not a second mic of its own.\n\
 \n\

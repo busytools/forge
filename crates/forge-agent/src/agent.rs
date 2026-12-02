@@ -414,7 +414,7 @@ fn dispatch(cmd: AgentCommand, bridge: &ForgeSdkBridge) -> anyhow::Result<()> {
 /// Decode launch settings off the dispatcher channel. Symmetric to the
 /// encode-side `?`-propagation in `AgentHandle::new_session`.
 ///
-/// **A failure refuses the spawn** (Ved, 2026-10-15). The settings carry the
+/// **A failure refuses the spawn** (the maintainer, 2026-10-15). The settings carry the
 /// blocked-tools denial (`disallowedTools`) among the rest, so a spawn on
 /// defaults would start a session WIDER than the one that was configured -
 /// silently unblocking tools. The decode runs in the BRIDGE, where a refusal
@@ -466,7 +466,7 @@ mod decode_launch_settings_tests {
         // arm (`decode_launch_settings(..).unwrap_or_default()`) compiles and
         // passes every other test while every spawn launches on defaults with
         // the denial dropped - so the refusal is asserted where it is used,
-        // not only inside the decoder (Ved refused the spawn, 2026-10-15).
+        // not only inside the decoder (the maintainer refused the spawn, 2026-10-15).
         let command = forge_primitives::AgentCommand::NewSession {
             session_id: Some("a-test-seat".to_owned()),
             cwd: "/tmp".to_owned(),
@@ -496,7 +496,7 @@ mod decode_launch_settings_tests {
     fn refuses_the_spawn_on_an_undecodable_value() {
         // The settings carry the blocked-tools denial, so a decode failure
         // must not start a session on defaults: it refuses, naming the
-        // denial's carrier (Ved, 2026-10-15).
+        // denial's carrier (the maintainer, 2026-10-15).
         let error = decode_launch_settings(serde_json::json!(42))
             .expect_err("an undecodable value refuses rather than defaults");
         assert!(

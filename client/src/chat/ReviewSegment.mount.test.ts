@@ -162,7 +162,7 @@ describe("the review panel's placement", () => {
   });
 
   /**
-   * **The panel draws the sets: a round, its threads, their code** (Ved,
+   * **The panel draws the sets: a round, its threads, their code** (the maintainer,
    * 2026-10-15). A thread's row is collapsed to its own line until the reader
    * clicks it - then the commented code and the words arrive, and the row
    * says it is expanded.

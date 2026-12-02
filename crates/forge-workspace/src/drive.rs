@@ -1023,8 +1023,8 @@ mod tests {
     }
 
     /// **A wait on the user is not a cause.** A project whose only row is
-    /// a decision left for Ved is never driven - the agent does not chase
-    /// his answer - and a look is the same.
+    /// a decision left for the user is never driven - the agent does not chase
+    /// that answer - and a look is the same.
     #[test]
     fn a_wait_on_the_user_never_drives_the_lead() {
         let dir = tempdir().expect("tempdir");

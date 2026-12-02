@@ -696,7 +696,7 @@ function questionTitle(input: unknown): string | null {
 function titleOf(name: string, input: unknown, record: unknown): string {
   // A decision's row IS the question it asked: the tool word reads as plumbing
   // a reader scans past, and the question is the one thing they scan for
-  // (Ved, 2026-10-12). A call that named nothing keeps the word, which is the
+  // (the maintainer, 2026-10-12). A call that named nothing keeps the word, which is the
   // same fallback every other family's row has.
   const word = decisionWord(name);
   if (word !== null) return decisionTitle(input) ?? word;

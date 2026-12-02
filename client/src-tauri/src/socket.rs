@@ -12,7 +12,7 @@
 //! again with the role flags it carried - **except a seat, which is the
 //! page's own to re-open** and re-attaches on its next click - a refusal is
 //! attributed to the oldest subscribe still waiting, and a drop fails
-//! whatever a command was holding. The web client at forge.hub has no
+//! whatever a command was holding. The web client at forge.example.com has no
 //! Tauri process behind it and keeps `socket.ts`; only the desktop selects
 //! this half.
 

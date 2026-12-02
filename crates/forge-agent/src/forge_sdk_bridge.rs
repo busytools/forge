@@ -886,7 +886,7 @@ impl ForgeSdkBridge {
     }
 
     /// Decode the launch settings, or report the refusal as the spawn failure
-    /// it is (Ved refused the spawn, 2026-10-15).
+    /// it is (the maintainer refused the spawn, 2026-10-15).
     ///
     /// **The event is the point of doing it here.** `ConnectionFailed` is what
     /// the seat's own task records a spawn failure by and rolls the row on, so

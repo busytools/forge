@@ -16098,7 +16098,7 @@ base_url = "https://openrouter.ai/api"
         let path = forge_toml_path(dir.path());
         let raw = fs::read_to_string(&path).expect("read fixture");
         let raw = format!(
-            "{raw}\n[vault]\nurl = \"https://bitwarden.hub\"\nemail = \"hi@vedhavyas.dev\"\n"
+            "{raw}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\n"
         );
         fs::write(&path, &raw).expect("write vault section");
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
@@ -20976,7 +20976,7 @@ mod worker_activity_tests {
 
     /// A parked browser hand-off is a pending interaction like any other:
     /// the seat waits on a person, so the lifecycle says `Attention` - every
-    /// needs mark draws from this. Ved, live round 2026-10-07: the hand-off
+    /// needs mark draws from this. The maintainer, live round 2026-10-07: the hand-off
     /// dock waited while the rail and the tabs stayed quiet. Same shape as
     /// the parked draft's arm, registry read and all.
     #[tokio::test]
@@ -27674,13 +27674,13 @@ base_url = "https://openrouter.ai/api"
     #[test]
     fn the_refusal_names_the_project_model_org_and_accounts_considered() {
         let error = WorkspaceError::NoAccountServesProjectModel {
-            project: "steve".to_owned(),
+            project: "example-project".to_owned(),
             org: "Busytools".to_owned(),
             model: "glm-5.3-flash".to_owned(),
-            accounts: "Zai, Personal".to_owned(),
+            accounts: "Acme, Work".to_owned(),
         };
         let message = error.to_string();
-        for needle in ["steve", "glm-5.3-flash", "Busytools", "Zai, Personal"] {
+        for needle in ["example-project", "glm-5.3-flash", "Busytools", "Acme, Work"] {
             assert!(message.contains(needle), "the refusal must name {needle}: {message}");
         }
     }

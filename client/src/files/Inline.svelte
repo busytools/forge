@@ -78,7 +78,7 @@
 
   /**
    * A resolved thread collapses to its marker line, the way the review
-   * page's canvas does (Ved, 2026-10-17) - and is opened by a press on it.
+   * page's canvas does (the maintainer, 2026-10-17) - and is opened by a press on it.
    * Reopening un-resolves the thread, which expands it again by itself.
    *
    * **The open state is the PAGE's, not this card's**: a write moves the
@@ -114,7 +114,7 @@
     <div class="rv-acts">
       {#if status === 'resolved'}
         <!-- A resolved thread's acts are the open hand-back and the fold
-             (Ved, 2026-10-17): no respond on something accepted, and one
+             (the maintainer, 2026-10-17): no respond on something accepted, and one
              way back to the marker it came from. -->
         <button class="rv-a" type="button" disabled={busy} onclick={onreopen}>reopen</button>
         <button class="rv-a" type="button" onclick={() => oncollapse(row.thread.id)}

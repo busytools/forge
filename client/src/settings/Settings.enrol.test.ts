@@ -278,7 +278,7 @@ describe('the vault press', () => {
     await settled();
 
     // **No choice screen**: the client knows this device can release the
-    // vault, so the press asks for the gesture at once (Ved, 2026-11-25).
+    // vault, so the press asks for the gesture at once (the maintainer, 2026-11-25).
     button('unlock')?.click();
     await settled();
 

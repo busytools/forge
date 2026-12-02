@@ -324,7 +324,7 @@ describe('the settings page', () => {
           value: [
             {
               id: 'device-1',
-              device: "Ved's MacBook Pro",
+              device: "Alex's MacBook Pro",
               created_at: at,
               purposes: [{ purpose: 'vault', created_at: at, last_used_at: null }],
             },
@@ -337,7 +337,7 @@ describe('the settings page', () => {
     });
     flushSync();
 
-    expect(document.body.textContent).toContain("Ved's MacBook Pro");
+    expect(document.body.textContent).toContain("Alex's MacBook Pro");
     expect(document.body.textContent, 'the revoke is drawn with its purpose').toContain('revoke');
     expect(document.body.textContent, 'this client draws its own gate state').toContain(
       'not enrolled',

@@ -381,7 +381,7 @@
                 placeholder="what to change"
                 label="what to change (sent back with it)"
                 onkeydown={(event: KeyboardEvent) => {
-                  // **Enter is the box's own action** (Ved, 2026-10-15): the
+                  // **Enter is the box's own action** (the maintainer, 2026-10-15): the
                   // same key that sends everywhere sends this back, and an
                   // empty box ignores it as the button does.
                   if (event.key !== 'Enter' || event.shiftKey) return;
@@ -454,7 +454,7 @@
                     ? 'the lesson that settles the class'
                     : 'your answer'}
                   onkeydown={(event: KeyboardEvent) => {
-                    // Enter answers, as the button does (Ved, 2026-10-15).
+                    // Enter answers, as the button does (the maintainer, 2026-10-15).
                     if (event.key !== 'Enter' || event.shiftKey) return;
                     event.preventDefault();
                     if (answer.trim() === '') return;

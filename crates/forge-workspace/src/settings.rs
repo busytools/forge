@@ -2018,7 +2018,7 @@ timeout_ms = 1000
 
 [vault]
 url = "https://vault.test"
-email = "hi@vedhavyas.dev"
+email = "vault@example.com"
 idle_minutes = 30
 
 [[slack]]

@@ -5,7 +5,7 @@
  * gone the instrument moves to the layer that actually stutters: the page. The
  * page MEASURES - rAF cadence and the long tasks the browser itself reports
  * are page facts - and hands finished records to the shell over `invoke`,
- * which is where the file lives. That is the client's own split (Ved,
+ * which is where the file lives. That is the client's own split (the maintainer,
  * 2026-10-12): measuring stays in the page, and only the write needs the OS
  * side.
  *
