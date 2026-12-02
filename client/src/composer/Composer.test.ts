@@ -1129,9 +1129,9 @@ describe('the box', () => {
   /**
    * The keyboard comes with the words.
    *
-   * The maintainer's report: a take lands, he presses Enter straight away, and nothing
-   * sends - the key went to whatever still held the focus, so he had to click
-   * back into the box first.
+   * The maintainer's report: a take lands, they press Enter straight away, and
+   * nothing sends - the key went to whatever still held the focus, so they had
+   * to click back into the box first.
    */
   it('moves the keyboard to the box a take landed in, so an immediate Enter sends', async () => {
     const harness = open({ dictation: true });

@@ -655,8 +655,8 @@ pub fn shared_messages(file: &SlackFile) -> Vec<(String, String)> {
 
 /// Whether one subscription wants this message. forge posts as the user, so
 /// a message is refused by identity - its ts in the outbound ledger - and
-/// never by author: refusing every message the user wrote drops what the maintainer
-/// types himself, and a thread he is in then reads one-sided. The refusal is
+/// never by author: refusing every message the user wrote drops the user's
+/// typed replies, and a thread they are in then reads one-sided. The refusal is
 /// per session: a post one session made through forge still reaches every
 /// other subscriber, so a shared thread reads whole on every side.
 fn matches(
@@ -2149,7 +2149,7 @@ pub(crate) async fn sweep_scope(
                 // path that sees a session's own answers to the threads it
                 // anchors. The echo is refused per destination below - for
                 // the session that posted it alone - so a shared thread reads
-                // whole on every side, and the maintainer's own replies, which carry no
+                // whole on every side, and the user's own replies, which carry no
                 // ledger row, still arrive.
                 // Resolved the same way the conversation batch's are: a
                 // reply usually comes from someone who posted nothing in
@@ -2382,8 +2382,8 @@ pub(crate) async fn sweep_mentions(
             // The query is the literal mention token, so it matches the
             // agent's own posts that quote one. The ledger is what refuses
             // those: the hit is refused outright, as it was before thread
-            // participation existed. A message the maintainer wrote himself mentioning
-            // himself is not in the ledger, so it is still delivered. A
+            // participation existed. A message the user wrote mentioning themselves
+            // is not in the ledger, so it is still delivered. A
             // search hit sends the handle alongside the id, so the mention
             // path needs no lookup at all - except for the user's own
             // posts, where that handle can be the Slack app's name.
@@ -2448,7 +2448,7 @@ pub(crate) async fn sweep_mentions(
                 // the next tick retry the whole window.
                 return Ok(SweepOutcome { delivered, ..Default::default() });
             }
-            // the maintainer's ask: a mention pulls the agent into the conversation, so
+            // The user's ask: a mention pulls the agent into the conversation, so
             // the reply back and forth does not need another subscription.
             host.auto_subscribe(workspace, &message);
             // A mention inside a thread anchors that thread the same way,
@@ -5809,7 +5809,7 @@ mod tests {
     }
 
     /// forge posts as the user, so the author cannot decide this: a
-    /// message the maintainer typed in a watched conversation is delivered, and only
+    /// message the user typed in a watched conversation is delivered, and only
     /// the ts forge recorded when it posted is refused.
     #[tokio::test]
     async fn a_sweep_delivers_what_the_user_typed_and_refuses_what_forge_posted() {
@@ -6111,8 +6111,7 @@ mod tests {
     /// The search query is the literal mention token, so it matches the
     /// agent's own posts that quote one. The ledger refuses those, at the
     /// indexing lag that would otherwise make a self-echo loop; a message
-    /// the maintainer wrote himself is delivered, or his own side of the thread is
-    /// missing.
+    /// the user wrote is delivered, or their own side of the thread is missing.
     #[tokio::test]
     async fn the_mention_sweep_refuses_its_own_ledgered_post_and_delivers_the_users_own() {
         let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
@@ -8227,7 +8226,7 @@ mod tests {
     /// Replies never appear in history, so this walk is the one path that
     /// sees the agent's own answers to the threads it anchors - and a
     /// ledgered one must not come back, or an agent answering the echo
-    /// answers itself. the maintainer's own reply carries no ledger row and arrives.
+    /// answers itself. The user's own reply carries no ledger row and arrives.
     #[tokio::test]
     async fn the_thread_walk_refuses_the_agents_ledgered_reply_not_the_users_own() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(

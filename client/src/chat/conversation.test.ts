@@ -4745,8 +4745,8 @@ describe('the conversation the chat draws', () => {
    * cut, without the absorbed row in the middle. Both rows match the one live
    * turn by the frames they share, so the second goes through the `placedAt`
    * arm - and that arm placed its frames by their neighbour inside the page
-   * row, where the first frame has none. The page the maintainer watched put the row he
-   * had already seen back at the bottom: the first page row's frames jumped
+   * row, where the first frame has none. The page the maintainer watched put the
+   * row they had already seen back at the bottom: the first page row's frames jumped
    * below the prompt's, and the earlier capacity answer drew as the newest row.
    *
    * Measured on a scratch forge: live frames opening a turn, a mid-turn prompt

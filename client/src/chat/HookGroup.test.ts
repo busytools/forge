@@ -22,7 +22,7 @@ const start = (runs: HookLeaf[]): HookGroupLeaf => ({
 
 /**
  * Eleven hooks, two of them with output: the shape a fresh session opens on,
- * and the count the maintainer named when he asked for the row.
+ * and the count the maintainer named when they asked for the row.
  */
 const ELEVEN = start([
   run(0, 'repository is clean\n'),
