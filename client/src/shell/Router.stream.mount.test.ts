@@ -14,9 +14,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
 import { currentRoute, goTo } from '../routes';
-import { PROTOCOL_VERSION, subjectKey, type ServerMessage, type Subject } from '../protocol';
+import {
+  PROTOCOL_VERSION,
+  slotOf,
+  subjectKey,
+  type ServerMessage,
+  type Subject,
+} from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
+import { coversHome } from '../wire/fleet';
 import type { SessionSlot } from '../wire/types';
 import RouteHost from '../testing/RouteHost.svelte';
 
@@ -109,6 +116,15 @@ function recording() {
           (entry.kind === 'subscribe' || entry.kind === 'refresh'),
       ).length,
     deliver(message: ServerMessage) {
+      // **The transport's own routing, not a bare listener call.** An update
+      // reaches the seat's store, and the home's when its covering rule says
+      // so (`Connection::route`), so a store-fold regression reds this test
+      // rather than slipping past a listener that saw the frame.
+      if (message.kind === 'update') {
+        const seat = slotOf(message.update);
+        if (seat !== null) stores.get({ session: seat })?.push(message.update);
+        if (coversHome(message.update)) stores.get('home')?.push(message.update);
+      }
       for (const fn of [...listeners]) fn(message);
     },
   };

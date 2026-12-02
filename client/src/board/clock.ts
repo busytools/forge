@@ -18,7 +18,8 @@
  *   page whose clock is far from the server's still draws the right age;
  * - `wait_secs` grows the same way, from the wait's own start, so a NEEDS YOU
  *   card's age keeps ticking: the core derives it at the encode like the
- *   other two, and the server's board patch leaves all three out;
+ *   other two, and the server's board patch leaves all three out of its
+ *   comparison;
  * - `overdue` and `stale` cross at the same thresholds the core uses: a
  *   finite row past its estimate or a wait past the band is overdue, and a
  *   row nobody has moved (or whose owner is gone) is stale.
@@ -58,11 +59,12 @@ export function agedRow(row: BoardRow, nowSecs: number, readAtMs: number): Board
   // instants from two clocks would be wrong by the skew.
   const updatedAgo = row.updated_secs_ago + elapsed;
   // **A wait's age is the server's own figure plus the same elapsed time**,
-  // and it has to advance here: the server leaves the clock fields out of its
-  // board patches, so a carried `wait_secs` would otherwise freeze at the
-  // write that named it, and the wait band's overdue crossing could never
-  // fire on this side. `null` stays null: a row that is not waiting has no
-  // wait age to move.
+  // and it has to advance here: the server leaves the clock fields out of the
+  // board patch's comparison, so a row whose only movement is time sends no
+  // patch, and a carried `wait_secs` would otherwise freeze at the write that
+  // named it - the wait band's overdue crossing could never fire on this
+  // side. `null` stays null: a row that is not waiting has no wait age to
+  // move.
   const wait = row.wait_secs === null ? null : row.wait_secs + elapsed;
   const parked = row.task.waiting_on?.parked === true;
   const estimate = row.task.estimate;

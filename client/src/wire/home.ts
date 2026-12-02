@@ -339,12 +339,13 @@ export interface BoardRow {
   /**
    * The instant this row's carried figures were captured, ms since the epoch.
    *
-   * **The row's own write, not the newest write of any row.** A whole read
-   * anchors every row to itself, and a later patch anchors only the rows it
-   * carried (the server sends just the rows that moved, and leaves the clock
-   * fields to the page); a frame that introduces a row anchors it to the
-   * frame. An untouched row keeps the instant it last arrived with. The
-   * page's clock advances each row from its own instant (`board/clock.ts`).
+   * **This client's landing of the row's own write, not the newest write of
+   * any row.** A whole read anchors every row to itself, and a later patch
+   * anchors only the rows it carried (the server sends just the rows that
+   * moved, and leaves the clock fields to the page); a frame that introduces
+   * a row anchors it to the frame. An untouched row keeps the instant it
+   * last arrived with. The page's clock advances each row from its own
+   * instant (`board/clock.ts`).
    */
   read_at?: number;
 }
