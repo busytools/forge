@@ -117,13 +117,30 @@ describe('a foreground call ending with its task notification', () => {
     expect(callsOf(units)).toHaveLength(1);
   });
 
-  it('always draws a failed notification', () => {
+  it('draws no notice for a failed ending that repeats the call title', () => {
+    // The ending's status is not what decides whether its words are news: a
+    // failed foreground call's summary is still the call's own description,
+    // and the call row already draws it - the repro was a Bash call exiting 1
+    // whose title landed twice.
     const units = fold([
-      call('t1', 'Slow probe'),
-      started('t1', 'Slow probe'),
-      notified('t1', 'Slow probe', 'failed'),
+      call('t1', 'Preview the release without publishing'),
+      started('t1', 'Preview the release without publishing'),
+      notified('t1', 'Preview the release without publishing', 'failed'),
     ]);
-    expect(noticesOf(units)).toEqual(['Slow probe']);
+    expect(noticesOf(units)).toEqual([]);
+    expect(callsOf(units)[0]?.leaf.status).toBe('failed');
+  });
+
+  it('keeps a failed ending whose words are the failure reason', () => {
+    // The control: a reason the row does not say is the news the notice is
+    // for, so the gate is the words rather than the ending's status.
+    const units = fold([
+      call('t1', 'Watch CI'),
+      started('t1', 'Watch CI'),
+      notified('t1', 'Background command "Watch CI" failed with exit code 1', 'failed'),
+    ]);
+    expect(noticesOf(units)).toEqual(['Background command "Watch CI" failed with exit code 1']);
+    expect(callsOf(units)[0]?.leaf.status).toBe('failed');
   });
 
   it('keeps a summary the call row does not already say', () => {

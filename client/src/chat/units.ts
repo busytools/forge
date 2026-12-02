@@ -2118,6 +2118,31 @@ function turnFailure(frame: Frame): Notice | null {
 }
 
 /**
+ * Whether a task ending's words are a call row's own title in the run.
+ *
+ * The rule the live arm keeps and both read carriers share: the CLI opens a
+ * task for a foreground call that outlives its threshold and ends it with this
+ * summary, which IS the call's description - so drawing it is the same line
+ * twice (#3088). **The words decide, not the ending's status**: a
+ * failed ending repeats the call's title just as a completed one's does, and a
+ * failure's REASON still draws because it says words the row does not. The id
+ * names the row - two calls can share a description.
+ */
+function statedByCall(
+  pending: readonly WorkRow[],
+  call: string | null,
+  summary: string | null,
+): boolean {
+  return (
+    call !== null &&
+    summary !== null &&
+    pending.some(
+      (item) => item.tag === 'call' && item.leaf.id === call && item.leaf.title === summary,
+    )
+  );
+}
+
+/**
  * The line a BACKGROUNDED task leaves behind, from the frame that ended it.
  *
  * The task frames arrive for every task the CLI runs, a foreground call and a
@@ -2132,7 +2157,7 @@ function turnFailure(frame: Frame): Notice | null {
  * finished, red only for one that failed or was killed, and no tone for a word
  * this page does not know, because an unknown word is not a failure.
  */
-function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
+export function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
   if (summary === null || summary.trim() === '') return null;
   const said = wire !== null && !summary.includes(wire) ? `${summary} \u{b7} ${wire}` : summary;
   const tone =
@@ -3414,31 +3439,28 @@ export function fold(
           suppressed.push({ key: keyOf(at, frame, 'notice'), text: summary });
           continue;
         }
-        // **A completion whose call row is in the current run is that row's
-        // own ending** (#3088). The CLI opens a task for a foreground call
-        // that outlives a few seconds and ends it with this frame, whose
-        // summary IS the call's description; the call row already draws those
-        // words and the task fact has already settled it, so the notice is the
-        // same line twice. **The id finds the row, not the run's tail**: two
-        // calls in one assistant message put the second call's row above the
-        // first call's ending, and a tail check then missed the row the ending
-        // names and drew its words again. A repeated `tool_use` id is no trap
-        // either: every call row the run holds is asked, so the one whose
-        // title carries the words is the one that answers. A call whose row
-        // has left the run - other rows landed after it and the run flushed -
-        // keeps its notice, because the ending is then the news.
+        // **An ending whose call row is in the current run is that row's own
+        // ending** (#3088). The CLI opens a task for a foreground call that
+        // outlives a few seconds and ends it with this frame, whose summary IS
+        // the call's description; the call row already draws those words and
+        // the task fact has already settled it, so the notice is the same line
+        // twice. **The id finds the row, not the run's tail**: two calls in one
+        // assistant message put the second call's row above the first call's
+        // ending, and a tail check then missed the row the ending names and
+        // drew its words again. A repeated `tool_use` id is no trap either:
+        // every call row the run holds is asked, so the one whose title
+        // carries the words is the one that answers. A call whose row has left
+        // the run - other rows landed after it and the run flushed - keeps its
+        // notice, because the ending is then the news.
         //
-        // **Only what the call row already states is skipped** (rule 25): a
-        // completed ending whose words are the row's own title. A failure's
-        // reason, a background command's own summary, or any wording the row
-        // lacks still draws its notice, and the id is what names the call - two
+        // **Only what the call row already states is skipped** (rule 25): the
+        // ending's words equal to the row's own title. **The words decide, not
+        // the status**: a failed foreground call's summary is still its
+        // description, so the gate keeps that duplicate out too; a failure's
+        // REASON, a background command's own summary, or any wording the row
+        // lacks still draws its notice. The id is what names the call - two
         // calls can share a description.
-        const stated =
-          call !== null &&
-          pending.some(
-            (item) => item.tag === 'call' && item.leaf.id === call && item.leaf.title === summary,
-          );
-        if (shown && str(frame, 'status') === 'completed' && stated) {
+        if (shown && statedByCall(pending, call, summary)) {
           continue;
         }
         if (shown) {
@@ -3649,6 +3671,11 @@ export function fold(
               suppressed.push({ key, text: taskEnd });
               continue;
             }
+            // **A foreground call's own words draw nothing again**, the claim
+            // the live arm keeps, read from the envelope a reload carries: a
+            // failed ending's summary is still the call's title, and only
+            // words the row lacks draw.
+            if (statedByCall(pending, said.call, said.summary)) continue;
             push({
               kind: 'notice',
               key,
@@ -3904,6 +3931,9 @@ export function fold(
               suppressed.push({ key, text: said.summary });
               continue;
             }
+            // The same claim through this carrier's fields: when the ending's
+            // words are the call row's own title, the row already says them.
+            if (statedByCall(pending, said.call, said.summary)) continue;
             push({
               kind: 'notice',
               key,

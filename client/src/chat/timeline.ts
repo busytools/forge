@@ -30,6 +30,7 @@ import {
   hookBatchOf,
   providerStateMarker,
   providerStateOf,
+  taskLine,
   type HookBatchLeaf,
   type Notice,
 } from './units';
@@ -402,15 +403,12 @@ export function dispatchFrames(
           const summary = str(frame.summary);
           tasks.set(owner, {
             status: taskStatus(wire) ?? held.status,
+            // The session fold's own status line: the description a stopped
+            // task's ending repeats is not news, so the word the ending
+            // carries is, and an unknown status gets no tone at all.
             note:
               frame.subtype === 'task_notification' && summary !== null
-                ? {
-                    text: summary,
-                    tone:
-                      taskStatus(wire) === 'failed' || taskStatus(wire) === 'killed'
-                        ? 'fail'
-                        : 'sum',
-                  }
+                ? taskLine(summary, wire)
                 : held.note,
             backgrounded: held.backgrounded,
           });
