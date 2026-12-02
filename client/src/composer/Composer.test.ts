@@ -6587,7 +6587,7 @@ describe('the dock', () => {
     open({ record: record({ pending_asks: [slackDraftAsk()] }) });
 
     expect(drawn()).toContain('Post to Slack');
-    expect(drawn()).toContain('Trust Machines · #granite-staging-alerts');
+    expect(drawn()).toContain('Acme · #granite-staging-alerts');
     expect(drawn(), 'the words being approved are shown in full').toContain(
       'Deploy finished on staging.',
     );
@@ -6676,7 +6676,7 @@ describe('the dock', () => {
     // (`.tsep`) so a wrapped tag row never opens with it. The gaps are the
     // layout's, which is why the names carry commas but no spaces.
     expect(dest(), 'the thread is named by its author and its opening words').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
+      `Acme · #granite-staging-alerts thread: @alice "the staging deploy is green..." · tags: @bob,@carol`,
     );
     expect(drawn(), 'the dock says where it goes, not which tool asked').not.toContain(
       'slack__post',
@@ -6691,7 +6691,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a root post says where it lands rather than saying nothing').toBe(
-      'Trust Machines · #granite-staging-alerts root message · tags: @bob',
+      'Acme · #granite-staging-alerts root message · tags: @bob',
     );
     expect(dest(), 'and it never claims a thread it does not reply into').not.toContain('thread:');
   });
@@ -6702,7 +6702,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), "an upload's thread field is a destination, so a null one is the root").toBe(
-      'Trust Machines · #granite-staging-alerts root message',
+      'Acme · #granite-staging-alerts root message',
     );
   });
 
@@ -6719,7 +6719,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a label with no names behind it would read as a failed read').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
+      `Acme · #granite-staging-alerts thread: @alice "should we roll the rest of the fleet now?"`,
     );
     expect(dest()).not.toContain('tags:');
   });
@@ -6738,7 +6738,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'a thread nobody could name is still named as a thread').toBe(
-      'Trust Machines · #granite-staging-alerts thread: a thread · tags: U3',
+      'Acme · #granite-staging-alerts thread: a thread · tags: U3',
     );
     expect(dest(), 'and the raw stamp never reaches the reader').not.toContain(STAMP);
     expect(
@@ -6774,7 +6774,7 @@ describe('the dock', () => {
     });
 
     expect(dest(), 'no excerpt means no quote marks and no empty pair').toBe(
-      `Trust Machines · #granite-staging-alerts thread: @alice`,
+      `Acme · #granite-staging-alerts thread: @alice`,
     );
   });
 
@@ -6787,7 +6787,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(document.querySelector('.qbar .t')?.textContent).toBe(
-      'Trust Machines · #granite-staging-alerts',
+      'Acme · #granite-staging-alerts',
     );
   });
 
@@ -8212,7 +8212,7 @@ describe('the dock', () => {
       expect(
         dest.replace(/\s+/g, ' ').trim(),
         'a message stamp and a thread stamp are different facts',
-      ).toBe(`Trust Machines · #granite-staging-alerts${stamp === null ? '' : ` ${stamp}`}`);
+      ).toBe(`Acme · #granite-staging-alerts${stamp === null ? '' : ` ${stamp}`}`);
     },
   );
 
@@ -12038,7 +12038,7 @@ describe("the dock's settled shape", () => {
     const cases = [
       ['question', questionAsk(), 'Pick the environments to deploy to.'],
       ['permission', permissionAsk(), 'Bash'],
-      ['slack_draft', slackDraftAsk(), 'Trust Machines'],
+      ['slack_draft', slackDraftAsk(), 'Acme'],
       ['document_hand_off', documentHandOffAsk(), '/proj/docs/plan.md'],
       ['browser_hand_off', browserHandOffAsk(), 'browser hand-off'],
       ['settings_write', settingsWriteAsk(), 'orgs.Default.projects.forge.max_workers'],

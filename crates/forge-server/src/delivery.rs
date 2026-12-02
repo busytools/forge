@@ -148,7 +148,7 @@ mod tests {
             },
             SessionUpdate::SlackMessageAppended {
                 key: slot.clone(),
-                prose: "[Slack - workspace 'Trust Machines', granite-staging-alerts] \
+                prose: "[Slack - workspace 'Acme', granite-staging-alerts] \
                         id C0AE ts 1789.5\nunknown: _Large STX Transfer_ [ts 1789.5]"
                     .to_owned(),
                 uuid: "cap-slack".to_owned(),

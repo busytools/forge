@@ -162,7 +162,7 @@ export function slackDraftAsk(over: Record<string, unknown> = {}): unknown {
     kind: 'slack_draft',
     request: {
       id: '0192e1c0-0000-7000-8000-000000000000',
-      workspace: 'Trust Machines',
+      workspace: 'Acme',
       conversation: 'C0123456789',
       conversation_label: '#granite-staging-alerts',
       thread_ts: null,

@@ -1108,7 +1108,7 @@ describe('the slack card', () => {
 
   it('names a post by its channel, with its parts and ts', () => {
     const posted = {
-      workspace: 'Trust Machines',
+      workspace: 'Acme',
       ts: ['1790186552.442169', '1790186552.442170'],
       conversation_name: 'granite-staging',
       parts: 2,
@@ -1119,7 +1119,7 @@ describe('the slack card', () => {
       result(JSON.stringify(posted)),
     );
     expect(card?.title, 'the resolved workspace names where it landed').toBe(
-      'posted to Trust Machines · #granite-staging',
+      'posted to Acme · #granite-staging',
     );
     expect(card?.chips).toEqual([{ text: '2 parts', tone: 'plain' }]);
     expect(card?.figure).toBe('ts 1790186552.442169');

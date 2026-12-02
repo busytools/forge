@@ -3528,7 +3528,7 @@ mod tests {
 
     #[test]
     fn an_ok_true_envelope_decodes_its_payload() {
-        let body = r#"{"ok":true,"team":"Trust Machines","user":"alex","team_id":"T1","user_id":"U1","url":"https://x.slack.com/"}"#;
+        let body = r#"{"ok":true,"team":"Acme","user":"alex","team_id":"T1","user_id":"U1","url":"https://x.slack.com/"}"#;
         let got: AuthTest = decode_envelope("auth.test", body).expect("decodes");
         assert_eq!(got.team_id, "T1", "the flattened payload carries team_id");
         assert_eq!(got.user, "alex", "the flattened payload carries user");

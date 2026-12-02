@@ -1027,7 +1027,7 @@ describe('applyUpdate', () => {
           request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
         },
       });
-      const draft = { id: 'd1', workspace: 'Trust Machines', text: 'hello' };
+      const draft = { id: 'd1', workspace: 'Acme', text: 'hello' };
       const parked = applyUpdate(asked, { slack_post_pending: { key: SLOT, draft } });
 
       expect(kinds(parked), 'the draft leads the question that was already waiting').toEqual([
@@ -1041,7 +1041,7 @@ describe('applyUpdate', () => {
     });
 
     it('parks a held slack draft, and drops the one the core resolved', () => {
-      const draft = { id: 'd1', workspace: 'Trust Machines', text: 'hello' };
+      const draft = { id: 'd1', workspace: 'Acme', text: 'hello' };
       const held = applyUpdate(empty(), { slack_post_pending: { key: SLOT, draft } });
       expect(held.pending_asks).toEqual([{ kind: 'slack_draft', request: draft }]);
 
