@@ -790,7 +790,7 @@ mod tests {
         );
         ws.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
 
-        ws.slack.name_slack_conversation("acme", "C1", "ved-test");
+        ws.slack.name_slack_conversation("acme", "C1", "alex-test");
 
         let db = ws.db.lock();
         let stored = crate::store::slack::list(db.as_ref().expect("db installed")).expect("list");
@@ -802,7 +802,7 @@ mod tests {
         });
         assert_eq!(
             named,
-            Some(Some("ved-test".to_owned())),
+            Some(Some("alex-test".to_owned())),
             "the backfilled name is persisted, not only held in memory",
         );
     }

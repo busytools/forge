@@ -401,7 +401,7 @@
       text: '[delete] message 1790956000.969469',
       operation: 'delete',
       thread: {
-        author: 'ved',
+        author: 'alex',
         excerpt: 'the replica caught the bad statement, so production is...',
       },
       tagged: [],

@@ -4095,7 +4095,7 @@ mod tests {
         let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -4197,7 +4197,7 @@ mod tests {
         let (workspace, rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("a session"));
@@ -4250,7 +4250,7 @@ mod tests {
         let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -4399,7 +4399,7 @@ mod tests {
         let (host, _rx) = test_host(dir.path());
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -4438,7 +4438,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -5358,7 +5358,7 @@ mod tests {
         let (host, _rx) = test_host(dir);
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("a session"));
@@ -6213,7 +6213,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6249,7 +6249,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -6345,7 +6345,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6373,7 +6373,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -6446,7 +6446,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6476,7 +6476,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -6565,7 +6565,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6591,7 +6591,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -6666,7 +6666,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6692,7 +6692,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: Some(1),
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -6780,7 +6780,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -6806,7 +6806,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -7040,7 +7040,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -7074,7 +7074,7 @@ mod tests {
         let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =
@@ -7206,7 +7206,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let folders = serde_json::json!({
             "data": [{
@@ -7237,7 +7237,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -7300,7 +7300,7 @@ mod tests {
         let (workspace, mut rx) = test_host(dir.path());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
@@ -7357,7 +7357,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
         let token = serde_json::json!({
@@ -7399,7 +7399,7 @@ mod tests {
         let (workspace, mut rx) = test_host(dir.path());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
@@ -7506,7 +7506,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
         let refused =
@@ -7542,7 +7542,7 @@ mod tests {
         let (workspace, mut rx) = test_host(dir.path());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
@@ -7649,7 +7649,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -7718,7 +7718,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -7888,7 +7888,7 @@ mod tests {
             kdf_parallelism: None,
         };
         let master_key =
-            derive_master_key("open sesame", "hi@vedhavyas.dev", &pre).expect("the master key");
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
         let (_user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
         let refused = r#"{"error":"invalid_grant","error_description":"refresh token is invalid"}"#
@@ -7918,7 +7918,7 @@ mod tests {
         let (workspace, mut rx) = test_host(dir.path());
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
@@ -8017,7 +8017,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
@@ -8491,7 +8491,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: format!("http://{address}"),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let old =
@@ -8580,7 +8580,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 Some(dir.path()),
@@ -8648,7 +8648,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 Some(dir.path()),
@@ -8720,7 +8720,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 Some(dir.path()),
@@ -8783,7 +8783,7 @@ mod tests {
             test_session(
                 &VaultConfig {
                     url: format!("http://{address}"),
-                    email: "hi@vedhavyas.dev".to_owned(),
+                    email: "vault@example.com".to_owned(),
                     idle_minutes: None,
                 },
                 Some(dir.path()),
@@ -10489,7 +10489,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         let session =

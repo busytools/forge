@@ -2258,7 +2258,7 @@ export function fold(
    *
    * **A queue, not one value.** A tool_use id is not unique in a transcript:
    * the engine behind the CLI reuses `call_...` ids across separate calls -
-   * measured on the litep2p-backend seat, where one id carried four Read calls
+   * measured on the backend seat, where one id carried four Read calls
    * with four different results - and a map keeping only the last one would
    * answer every earlier row with the newest result.
    *

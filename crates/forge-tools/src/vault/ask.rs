@@ -369,7 +369,7 @@ mod tests {
     fn a_session() -> Arc<VaultSession> {
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: None,
         };
         Arc::new(test_session(&config, None, "test").expect("a session"))
@@ -492,7 +492,7 @@ mod tests {
     fn the_held_read_does_not_lock_an_idle_session() {
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
-            email: "hi@vedhavyas.dev".to_owned(),
+            email: "vault@example.com".to_owned(),
             idle_minutes: Some(1),
         };
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));

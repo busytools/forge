@@ -96,7 +96,7 @@ mod tests {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
         Enrolment {
             id,
-            device: "Ved's MacBook Pro".to_owned(),
+            device: "Alex's MacBook Pro".to_owned(),
             created_at: at,
             purposes: purposes
                 .iter()

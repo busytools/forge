@@ -3404,7 +3404,7 @@ mod tests {
         other.workspace = "beta".to_owned();
         h.slack.add_slack_subscription(other, true);
 
-        h.slack.name_slack_conversation("acme", "C1", "ved-test");
+        h.slack.name_slack_conversation("acme", "C1", "alex-test");
 
         let named: BTreeMap<String, Option<String>> = h
             .store
@@ -3419,7 +3419,7 @@ mod tests {
             .collect();
         assert_eq!(
             named.get("acme"),
-            Some(&Some("ved-test".to_owned())),
+            Some(&Some("alex-test".to_owned())),
             "the named workspace's record is healed",
         );
         assert_eq!(named.get("beta"), Some(&None), "the other workspace's record is untouched");
@@ -3433,7 +3433,7 @@ mod tests {
         let h = harness();
         h.slack.add_slack_subscription(sub_for_conversation("forge", Some("tester"), "C1"), false);
 
-        h.slack.name_slack_conversation("acme", "C1", "ved-test");
+        h.slack.name_slack_conversation("acme", "C1", "alex-test");
 
         assert!(
             h.store.subscriptions().is_empty(),
@@ -3449,7 +3449,7 @@ mod tests {
             });
         assert_eq!(
             named,
-            Some(Some("ved-test".to_owned())),
+            Some(Some("alex-test".to_owned())),
             "the in-memory record still gets its name",
         );
     }

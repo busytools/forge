@@ -626,14 +626,14 @@ mod tests {
             serve_once("200 OK", r#"{"kdf":0,"kdfIterations":1000000}"#, "").await;
         let client = VaultClient::new(&format!("http://{address}")).unwrap();
 
-        let pre = client.prelogin("hi@vedhavyas.dev").await.unwrap();
+        let pre = client.prelogin("vault@example.com").await.unwrap();
 
         assert_eq!(pre.kdf, 0);
         assert_eq!(pre.kdf_iterations, 1_000_000);
         let request = server.await.unwrap();
         let text = String::from_utf8_lossy(&request);
         assert!(text.starts_with("POST /identity/accounts/prelogin "), "{text}");
-        assert!(text.contains("hi@vedhavyas.dev"), "{text}");
+        assert!(text.contains("vault@example.com"), "{text}");
         assert!(text.contains("bitwarden-client-version: 2026.6.0"), "{text}");
     }
 
@@ -693,7 +693,7 @@ mod tests {
         let client = VaultClient::new(&format!("http://{address}")).unwrap();
 
         let error =
-            client.login_password("hi@vedhavyas.dev", "the-password-hash", None).await.unwrap_err();
+            client.login_password("vault@example.com", "the-password-hash", None).await.unwrap_err();
         let text = error.to_string();
 
         assert!(text.contains("invalid_grant"), "{text}");
@@ -752,7 +752,7 @@ mod tests {
         let client = VaultClient::new(&format!("http://{address}")).unwrap();
 
         let error =
-            client.login_password("hi@vedhavyas.dev", "the-password-hash", None).await.unwrap_err();
+            client.login_password("vault@example.com", "the-password-hash", None).await.unwrap_err();
         let text = error.to_string();
 
         assert!(

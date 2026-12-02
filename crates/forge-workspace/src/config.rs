@@ -5008,14 +5008,14 @@ base_url = "http://localhost:18765"
         write_config(
             dir.path(),
             &format!(
-                "{}\n[vault]\nurl = \"https://bitwarden.hub\"\nemail = \"hi@vedhavyas.dev\"\nidle_minutes = 30\n",
+                "{}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\nidle_minutes = 30\n",
                 minimal_config()
             ),
         );
         let config = load_from_dir(dir.path()).expect("a complete section loads");
         let vault = config.vault.expect("the section reaches the loaded config");
-        assert_eq!(vault.url, "https://bitwarden.hub");
-        assert_eq!(vault.email, "hi@vedhavyas.dev");
+        assert_eq!(vault.url, "https://vault.example.com");
+        assert_eq!(vault.email, "vault@example.com");
         assert_eq!(vault.idle_minutes, Some(30));
     }
 
@@ -5025,7 +5025,7 @@ base_url = "http://localhost:18765"
         write_config(
             dir.path(),
             &format!(
-                "{}\n[vault]\nurl = \"https://bitwarden.hub\"\nemail = \"hi@vedhavyas.dev\"\n",
+                "{}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\n",
                 minimal_config()
             ),
         );
@@ -5039,7 +5039,7 @@ base_url = "http://localhost:18765"
         write_config(
             dir.path(),
             &format!(
-                "{}\n[vault]\nurl = \"https://bitwarden.hub\"\nemail = \"hi@vedhavyas.dev\"\nidle_minutes = 0\n",
+                "{}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\nidle_minutes = 0\n",
                 minimal_config()
             ),
         );
@@ -5061,7 +5061,7 @@ base_url = "http://localhost:18765"
         write_config(
             dir.path(),
             &format!(
-                "{}\n[vault]\nurl = \"http://bitwarden.hub\"\nemail = \"hi@vedhavyas.dev\"\n",
+                "{}\n[vault]\nurl = \"http://vault.example.com\"\nemail = \"vault@example.com\"\n",
                 minimal_config()
             ),
         );
@@ -5074,7 +5074,7 @@ base_url = "http://localhost:18765"
         let dir = tempdir().expect("tempdir");
         write_config(
             dir.path(),
-            &format!("{}\n[vault]\nemail = \"hi@vedhavyas.dev\"\n", minimal_config()),
+            &format!("{}\n[vault]\nemail = \"vault@example.com\"\n", minimal_config()),
         );
         let err = load_from_dir(dir.path()).expect_err("a section needs a url");
         assert!(err.to_string().contains("[vault] `url` is required"), "{err}");
@@ -5085,7 +5085,7 @@ base_url = "http://localhost:18765"
         let dir = tempdir().expect("tempdir");
         write_config(
             dir.path(),
-            &format!("{}\n[vault]\nurl = \"https://bitwarden.hub\"\n", minimal_config()),
+            &format!("{}\n[vault]\nurl = \"https://vault.example.com\"\n", minimal_config()),
         );
         let err = load_from_dir(dir.path()).expect_err("a section needs an email");
         assert!(err.to_string().contains("[vault] `email` is required"), "{err}");

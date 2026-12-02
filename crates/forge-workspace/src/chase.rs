@@ -1559,7 +1559,7 @@ mod tests {
         ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
             task.waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::User),
-                detail: Some("backlog at Ved's word".to_owned()),
+                detail: Some("backlog at the user's word".to_owned()),
                 on: None,
                 verification: false,
                 parked: true,
@@ -1919,7 +1919,7 @@ mod tests {
         let mut row = task("t-1", TaskStatus::Waiting);
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
-            detail: Some("backlog at Ved's word".to_owned()),
+            detail: Some("backlog at the user's word".to_owned()),
             on: None,
             verification: false,
             parked: true,
@@ -2003,7 +2003,7 @@ mod tests {
         row.owner = Some(owner.clone());
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
-            detail: Some("backlog at Ved's word".to_owned()),
+            detail: Some("backlog at the user's word".to_owned()),
             on: None,
             verification: false,
             parked: true,
@@ -2123,7 +2123,7 @@ mod tests {
         let mut row = task("t-1", TaskStatus::Waiting);
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
-            detail: Some("backlog at Ved's word".to_owned()),
+            detail: Some("backlog at the user's word".to_owned()),
             on: None,
             verification: false,
             parked: true,
@@ -2712,7 +2712,7 @@ mod tests {
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::Resource),
-            detail: Some("backlog at Ved's word".to_owned()),
+            detail: Some("backlog at the user's word".to_owned()),
             on: None,
             verification: false,
             parked: true,

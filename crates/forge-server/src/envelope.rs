@@ -688,11 +688,11 @@ mod tests {
     /// below covers.
     #[test]
     fn detect_slack_inbound_keeps_a_real_author() {
-        let text = "[Slack - workspace 'Subspace', mainnet-chain-alerts] id C0AE1 ts 1789.5\nalert-bot: Slow slot: 57296338 took 1s";
+        let text = "[Slack - workspace 'Subspace', alerts] id C0AE1 ts 1789.5\nalert-bot: Slow slot: 57296338 took 1s";
         match detect_inbound(text).expect("slack") {
             PeerInboundKind::Slack { workspace, channel, author, body } => {
                 assert_eq!(workspace, "Subspace");
-                assert_eq!(channel, "mainnet-chain-alerts");
+                assert_eq!(channel, "alerts");
                 assert_eq!(author.as_deref(), Some("alert-bot"));
                 assert_eq!(body, "Slow slot: 57296338 took 1s");
             }
@@ -700,7 +700,7 @@ mod tests {
         }
 
         // Only an id is dropped: an uppercase first letter alone is a name.
-        let titled = "[Slack - workspace 'Subspace', mainnet-chain-alerts] id C0AE1 ts 1789.5\nGranite-Bot: Slow slot: 57296338 took 1s";
+        let titled = "[Slack - workspace 'Subspace', alerts] id C0AE1 ts 1789.5\nGranite-Bot: Slow slot: 57296338 took 1s";
         match detect_inbound(titled).expect("slack") {
             PeerInboundKind::Slack { author, .. } => {
                 assert_eq!(

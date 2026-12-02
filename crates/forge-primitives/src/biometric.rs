@@ -76,7 +76,7 @@ mod tests {
     fn an_enrolment() -> BiometricEnrolment {
         BiometricEnrolment {
             id: Uuid::nil(),
-            device: "Ved's MacBook Pro".to_owned(),
+            device: "Alex's MacBook Pro".to_owned(),
             created_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000),
             purposes: vec![BiometricPurpose {
                 purpose: "vault".to_owned(),

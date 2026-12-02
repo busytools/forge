@@ -178,7 +178,7 @@ mod tests {
     /// idle shell a secret read; the marks say no command is running.
     #[test]
     fn echo_off_at_an_idle_prompt_is_not_a_password() {
-        let state = classify(input(marks(true, false, Some(0)), false, true, "ved@host:~ $ "));
+        let state = classify(input(marks(true, false, Some(0)), false, true, "user@host:~ $ "));
         assert_ne!(
             state.input_expected.map(|expected| expected.kind),
             Some(InputKind::Password),
@@ -200,7 +200,7 @@ mod tests {
     /// `heuristic`.
     #[test]
     fn a_quiet_prompt_is_a_prompt_and_says_heuristic() {
-        let state = classify(input(marks(false, false, None), true, true, "ved@host:~/p $ "));
+        let state = classify(input(marks(false, false, None), true, true, "user@host:~/p $ "));
         assert_eq!(state.source, Source::Heuristic);
         assert!(!state.running, "a quiet prompt is not a running command");
         assert_eq!(state.input_expected.expect("a prompt").kind, InputKind::Prompt);

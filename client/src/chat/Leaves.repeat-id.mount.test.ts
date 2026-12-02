@@ -74,7 +74,7 @@ afterEach(async () => {
  * **A tool_use id repeated across calls does not stop the turn drawing.**
  *
  * An engine behind the CLI can reuse a `call_...` id across separate calls:
- * measured on `Subspace/subspace/litep2p-backend` (one id carried four Read
+ * measured on `Subspace/subspace/backend` (one id carried four Read
  * calls with four different results) and on `Personal/companies/sphere-press`
  * (two ids carried five calls each). Keyed by the id alone, the second row
  * repeats the first's key, Svelte's keyed each throws `each_key_duplicate`,

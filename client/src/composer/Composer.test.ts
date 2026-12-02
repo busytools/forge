@@ -36,7 +36,7 @@ vi.mock('../browser/link', async (importOriginal) => {
     // No window in tests: the shell's raise answers the reason it could not
     // land, or null when it did. The default takes it as landing; a case
     // that wants the failure resolves the reason instead.
-    showBrowser: vi.fn(() => Promise.resolve({ profile: 'job-hunt', tab: 2 })),
+    showBrowser: vi.fn(() => Promise.resolve({ profile: 'example', tab: 2 })),
     hideBrowser: vi.fn(() => Promise.resolve(true)),
     // The overlay's own key route, opened by the composer while a takeover is
     // up. jsdom has no responder chain to deliver it from, so a case fires
@@ -295,7 +295,7 @@ afterEach(() => {
   // so either would decide the next case's open or lower. Both doors are reset
   // and re-armed with the defaults the module mock declares.
   vi.mocked(showBrowser).mockReset();
-  vi.mocked(showBrowser).mockImplementation(() => Promise.resolve({ profile: 'job-hunt', tab: 2 }));
+  vi.mocked(showBrowser).mockImplementation(() => Promise.resolve({ profile: 'example', tab: 2 }));
   vi.mocked(hideBrowser).mockReset();
   vi.mocked(hideBrowser).mockImplementation(() => Promise.resolve(true));
   document.body.innerHTML = '';
@@ -571,7 +571,7 @@ function barText(): string {
  * for another seat leaves it. The shell's answer is the suite's mock.
  */
 async function surfaceOn(seat: SessionSlot, tab: number): Promise<void> {
-  vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab });
+  vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab });
   await openSurface(null, seat, tab);
   flushSync();
 }
@@ -8664,7 +8664,7 @@ describe('the dock', () => {
     expect(barButtons(), 'but its answers wait for the page').not.toContain('Done');
 
     (release as ((answer: { profile: string; tab: number }) => void) | null)?.({
-      profile: 'job-hunt',
+      profile: 'example',
       tab: 2,
     });
     await raised();
@@ -8861,7 +8861,7 @@ describe('the dock', () => {
     expect(surface.reason).toContain('did not start in time');
     expect(drawn(), 'and the bar offers the door back').toContain('try again');
 
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 2 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 2 });
     barAction('try again').click();
     await Promise.resolve();
     await Promise.resolve();
@@ -9191,7 +9191,7 @@ describe('the dock', () => {
 
     // The retry asked for tab null; the shell answers with the ask's own tab,
     // so the page is answerable again and the line stays it.
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
     const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
@@ -9257,7 +9257,7 @@ describe('the dock', () => {
     const { land } = retryHeld();
     landBarTake(harness);
 
-    land({ profile: 'job-hunt', tab: 3 });
+    land({ profile: 'example', tab: 3 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
 
@@ -9280,7 +9280,7 @@ describe('the dock', () => {
     harness.page.record = record({ pending_asks: [] });
     flushSync();
     landBarTake(harness, []);
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
 
@@ -9300,7 +9300,7 @@ describe('the dock', () => {
     flushSync();
     await startBarTake();
 
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 3 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 3 });
     await selectTab(3);
     flushSync();
     expect(surface.tab, 'the reader left the ask its tab').toBe(3);
@@ -9589,7 +9589,7 @@ describe('the dock', () => {
    * carries the ASKING SEAT, which the shell checks against the profile's
    * record before it raises anything. */
   it('opens the browser window', async () => {
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'job-hunt', tab: 2 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'example', tab: 2 });
     open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
 
     action('Open browser').click();
@@ -10639,7 +10639,7 @@ describe("the takeover bar's note line", () => {
       'the note line stays drawn, but no take begins under a page with no controls',
     ).not.toBeNull();
 
-    land({ profile: 'job-hunt', tab: 2 });
+    land({ profile: 'example', tab: 2 });
     await raised();
   });
 

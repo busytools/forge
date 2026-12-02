@@ -291,7 +291,7 @@ describe('one turn folded into the units a view draws', () => {
     // names a call - but the wire does not always give one, and an engine
     // behind the CLI can REPEAT one across calls. A duplicate key stops the
     // whole turn drawing at mount (Svelte's keyed each rejects it; measured on
-    // the litep2p-backend seat, whose turn carried one id four times). So every
+    // the backend seat, whose turn carried one id four times). So every
     // call takes the frame and block it arrived in beside its id - that pair
     // cannot repeat - and the view lists by that.
     const idLess = (uuid: string): unknown =>

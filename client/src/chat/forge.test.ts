@@ -251,9 +251,9 @@ describe('a slack read the page cannot card', () => {
       'a blank thread names nothing either',
     ).toBe('conversations');
     expect(
-      forgeRowTitle('mcp__forge__slack__users', { query: 'ved' }, 'settled'),
+      forgeRowTitle('mcp__forge__slack__users', { query: 'alex' }, 'settled'),
       'a user search names the people it looked for, not a bare search',
-    ).toBe("searched users for 'ved'");
+    ).toBe("searched users for 'alex'");
     expect(forgeRowTitle('mcp__forge__slack__users', {}, 'settled')).toBe('read the users');
     expect(
       forgeRowTitle('mcp__forge__slack__users', { query: '  ' }, 'settled'),
@@ -389,7 +389,7 @@ describe('the terminal card', () => {
           cwd: '/tmp/proj',
           cols: 80,
           rows: 24,
-          screen: 'vedhavyas@host:/tmp/proj $ ',
+          screen: 'user@host:/tmp/proj $ ',
         }),
       ),
     );
@@ -400,7 +400,7 @@ describe('the terminal card', () => {
     });
     expect(card?.pieces.find((piece) => piece.kind === 'quote')).toEqual({
       kind: 'quote',
-      text: 'vedhavyas@host:/tmp/proj $',
+      text: 'user@host:/tmp/proj $',
     });
   });
 

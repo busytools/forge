@@ -38,7 +38,7 @@ mod tests {
         workspace
             .dispatch(Command::BiometricEnrol {
                 enrolment: id,
-                device: "Ved's MacBook Pro".to_owned(),
+                device: "Alex's MacBook Pro".to_owned(),
                 purpose: "vault".to_owned(),
                 blob: blob.blob.clone(),
                 respond: None,
@@ -48,7 +48,7 @@ mod tests {
         let view = ViewSurface::new(Arc::clone(&workspace)).biometric_enrolments().expect("read");
         assert_eq!(view.len(), 1);
         assert_eq!(view[0].id, id);
-        assert_eq!(view[0].device, "Ved's MacBook Pro");
+        assert_eq!(view[0].device, "Alex's MacBook Pro");
         assert_eq!(view[0].purposes[0].purpose, "vault");
         assert!(
             serde_json::to_value(&view[0]).expect("renders").get("blob").is_none(),

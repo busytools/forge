@@ -3521,17 +3521,17 @@ mod tests {
     /// stop both.
     #[test]
     fn auth_test_yields_the_tokens_own_user_id() {
-        let body = r#"{"ok":true,"team":"acme","user":"ved","team_id":"T1","user_id":"U123","url":"https://x.slack.com/"}"#;
+        let body = r#"{"ok":true,"team":"acme","user":"alex","team_id":"T1","user_id":"U123","url":"https://x.slack.com/"}"#;
         let auth: AuthTest = decode_envelope("auth.test", body).expect("decodes");
         assert_eq!(auth.user_id, "U123", "the id is what the filters compare");
     }
 
     #[test]
     fn an_ok_true_envelope_decodes_its_payload() {
-        let body = r#"{"ok":true,"team":"Trust Machines","user":"ved","team_id":"T1","user_id":"U1","url":"https://x.slack.com/"}"#;
+        let body = r#"{"ok":true,"team":"Trust Machines","user":"alex","team_id":"T1","user_id":"U1","url":"https://x.slack.com/"}"#;
         let got: AuthTest = decode_envelope("auth.test", body).expect("decodes");
         assert_eq!(got.team_id, "T1", "the flattened payload carries team_id");
-        assert_eq!(got.user, "ved", "the flattened payload carries user");
+        assert_eq!(got.user, "alex", "the flattened payload carries user");
     }
 
     #[test]
@@ -3762,7 +3762,7 @@ mod tests {
         let channel = conversation_channel("C1", "general");
         assert!(
             wants(&subs, &channel, "what I typed", "1700000000.000100", "U1", &not_ours),
-            "a thread Ved talks in must not read one-sided",
+            "a thread the user talks in must not read one-sided",
         );
     }
 
@@ -5328,23 +5328,23 @@ mod tests {
     #[test]
     fn a_search_decodes_matches_and_their_channel_names() {
         let body = r#"{"ok":true,"messages":{"total":2,"matches":[
-            {"ts":"100.1","text":"hello","channel":{"id":"C1","name":"general"},"username":"ved"},
+            {"ts":"100.1","text":"hello","channel":{"id":"C1","name":"general"},"username":"alex"},
             {"ts":"200.2","text":"world","channel":{"id":"D1","is_im":true},"username":"other"}]}}"#;
         let page = decode_search(body).expect("decodes");
         let matches = &page.matches;
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].conversation_id, "C1");
         assert_eq!(matches[0].conversation_name.as_deref(), Some("general"));
-        assert_eq!(matches[0].username.as_deref(), Some("ved"));
+        assert_eq!(matches[0].username.as_deref(), Some("alex"));
         assert_eq!(matches[1].conversation_name, None, "a DM has no name");
         assert_eq!(page.next_cursor, None);
     }
 
     #[test]
     fn a_user_lookup_decodes_the_display_name() {
-        let body = r#"{"ok":true,"user":{"id":"U1","name":"ved","real_name":"Vedhavyas S","tz":"Asia/Kolkata"}}"#;
+        let body = r#"{"ok":true,"user":{"id":"U1","name":"alex","real_name":"Alex Doe","tz":"Asia/Kolkata"}}"#;
         let user = decode_user(body).expect("decodes");
-        assert_eq!(user.name, "ved");
+        assert_eq!(user.name, "alex");
         assert_eq!(user.tz.as_deref(), Some("Asia/Kolkata"));
     }
 
@@ -5356,8 +5356,8 @@ mod tests {
         let body = r#"{
           "ok": true,
           "members": [
-            {"id":"U1","name":"ved","real_name":"Vedhavyas S",
-             "profile":{"display_name":"ved"}},
+            {"id":"U1","name":"alex","real_name":"Alex Doe",
+             "profile":{"display_name":"alex"}},
             {"id":"U2","name":"gina","deleted":true,
              "profile":{"display_name":"Gina Abrams"}}
           ],
@@ -5367,7 +5367,7 @@ mod tests {
         assert_eq!(page.members.len(), 2, "both rows survive the decode");
         assert_eq!(
             page.members[0].profile.as_ref().and_then(|p| p.display_name.as_deref()),
-            Some("ved"),
+            Some("alex"),
             "the display name is what people type and the handle is not",
         );
         assert!(!page.members[0].deleted);
@@ -5389,7 +5389,7 @@ mod tests {
             Ok(UsersPage {
                 members: vec![SlackUser {
                     id: "U1".to_owned(),
-                    name: "ved".to_owned(),
+                    name: "alex".to_owned(),
                     real_name: None,
                     tz: None,
                     deleted: false,
@@ -5820,7 +5820,7 @@ mod tests {
             "C1",
             vec![
                 history_message("200.2", "U1", "the agent's own post"),
-                history_message("200.1", "U1", "what Ved typed"),
+                history_message("200.1", "U1", "what the user typed"),
             ],
         );
         host.record_own_post("acme", "C1", "200.2", Some(thread_owner("forge", None)));
@@ -5830,7 +5830,7 @@ mod tests {
         let texts: Vec<_> = host.delivered().into_iter().map(|m| m.text).collect();
         assert_eq!(
             texts,
-            vec!["what Ved typed".to_owned()],
+            vec!["what the user typed".to_owned()],
             "the ledger refuses the agent's post by ts; the user's own words arrive",
         );
     }
@@ -5844,7 +5844,7 @@ mod tests {
         let host =
             FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
         host.set_watermark("acme", "C1", "100.0");
-        host.seed_history("C1", vec![history_message("200.0", "U1", "what Ved typed")]);
+        host.seed_history("C1", vec![history_message("200.0", "U1", "what the user typed")]);
         host.set_post_in_flight("acme", "C1", true);
 
         let outcome = sweep(&host, &host, "acme").await.expect("sweep");
@@ -7968,7 +7968,7 @@ mod tests {
         let host =
             FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
         host.set_watermark("acme", "C1", "050.0");
-        host.seed_user_name("U9", "ved");
+        host.seed_user_name("U9", "alex");
         host.seed_history(
             "C1",
             vec![history_message("300.0", "U9", "second"), history_message("200.0", "U9", "first")],
@@ -7979,7 +7979,7 @@ mod tests {
         let delivered = host.delivered();
         assert_eq!(delivered.len(), 2, "both messages are delivered");
         assert!(
-            delivered.iter().all(|message| message.author.as_deref() == Some("ved")),
+            delivered.iter().all(|message| message.author.as_deref() == Some("alex")),
             "each carries the resolved handle: {delivered:?}",
         );
         assert_eq!(host.user_info_calls(), 1, "the second message costs no lookup");
@@ -8250,7 +8250,7 @@ mod tests {
                 parent,
                 history_message("150.0", "U1", "the agent's own reply"),
                 history_message("140.0", "U8", "someone else's reply"),
-                history_message("160.0", "U1", "what Ved typed"),
+                history_message("160.0", "U1", "what the user typed"),
             ],
         );
         sweep(&host, &host, "acme").await.expect("follow-up sweep");
@@ -8261,7 +8261,7 @@ mod tests {
             "the agent's own reply must not echo back: {delivered:?}",
         );
         assert!(
-            delivered.iter().any(|message| message.text == "what Ved typed"),
+            delivered.iter().any(|message| message.text == "what the user typed"),
             "the user's own reply is delivered: {delivered:?}",
         );
         assert!(
@@ -9081,7 +9081,7 @@ mod tests {
     async fn a_sweep_backfills_a_missing_conversation_name() {
         let host =
             FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
-        host.conversations.lock().expect("lock").push(conversation_channel("C1", "ved-test"));
+        host.conversations.lock().expect("lock").push(conversation_channel("C1", "alex-test"));
 
         sweep(&host, &host, "acme").await.expect("sweep");
 
@@ -9095,7 +9095,7 @@ mod tests {
             .expect("the C1 record");
         assert_eq!(
             stored.as_deref(),
-            Some("ved-test"),
+            Some("alex-test"),
             "the sweep stamps the name the directory reports",
         );
     }

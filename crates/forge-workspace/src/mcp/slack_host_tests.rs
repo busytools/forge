@@ -1175,7 +1175,7 @@ async fn a_channel_is_prefixed_and_a_dm_and_a_group_dm_are_not() {
     let recording = Arc::new(RecordingApi::default());
     recording.seed_conversation("C1", "ops");
     recording.seed_dm("D1", "U9");
-    recording.seed_mpim("G1", "mpdm-ved-alice-1");
+    recording.seed_mpim("G1", "mpdm-alex-alice-1");
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
 
     assert_eq!(
@@ -1190,7 +1190,7 @@ async fn a_channel_is_prefixed_and_a_dm_and_a_group_dm_are_not() {
     );
     assert_eq!(
         ProdSlackFacade::resolve_conversation(&api, "acme", "G1").await,
-        ("G1".to_owned(), "mpdm-ved-alice-1".to_owned()),
+        ("G1".to_owned(), "mpdm-alex-alice-1".to_owned()),
         "a group DM keeps Slack's own generated name",
     );
     assert_eq!(
@@ -2986,12 +2986,12 @@ fn directory_user(
 async fn a_user_resolver_matches_the_handle_the_real_name_and_the_display_name() {
     let (facade, _ws, api, _rx) = facade_with_recording_slack();
     api.seed_users(vec![
-        directory_user("U1", "ved", Some("Vedhavyas S"), Some("ved"), false),
+        directory_user("U1", "alex", Some("Alex Doe"), Some("alex"), false),
         directory_user("U2", "gina", Some("Gina Abrams"), None, false),
         directory_user("U3", "csmith", None, Some("Chris"), false),
     ]);
 
-    let (_, by_handle) = facade.users(&caller(), "VED").await.expect("handle, case-insensitive");
+    let (_, by_handle) = facade.users(&caller(), "ALEX").await.expect("handle, case-insensitive");
     assert_eq!(by_handle.iter().map(|user| user.id.as_str()).collect::<Vec<_>>(), ["U1"]);
 
     let (_, by_real_name) = facade.users(&caller(), "abrams").await.expect("real name");
@@ -3010,7 +3010,7 @@ async fn a_user_resolver_matches_the_handle_the_real_name_and_the_display_name()
 #[tokio::test]
 async fn a_user_resolver_returns_nothing_for_an_empty_query() {
     let (facade, _ws, api, _rx) = facade_with_recording_slack();
-    api.seed_users(vec![directory_user("U1", "ved", None, None, false)]);
+    api.seed_users(vec![directory_user("U1", "alex", None, None, false)]);
 
     let (_, found) = facade.users(&caller(), "   ").await.expect("the guard is not a failure");
 
@@ -3184,7 +3184,7 @@ async fn a_search_filtered_by_a_named_conversation_narrows_and_drops_foreign_hit
 async fn a_search_filtered_by_a_dm_or_group_dm_keeps_the_query_whole() {
     let (facade, _ws, api, _rx) = facade_with_recording_slack();
     api.seed_dm("D1", "U9");
-    api.seed_mpim("G1", "mpdm-ved--gina-1");
+    api.seed_mpim("G1", "mpdm-alex--gina-1");
     api.seed_search(vec![
         search_hit("D1", "100.1"),
         search_hit("G1", "100.2"),
