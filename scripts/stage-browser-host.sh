@@ -199,7 +199,7 @@ fi
 if [ "$ADHOC" = 0 ]; then
     SIGNATURE_CHECK="$ROOT/scripts/browser_host_signature.sh"
     team="$("$SIGNATURE_CHECK" "$APP")" || {
-        echo "[ERROR] the browser host is still ad-hoc after signing with $IDENTITY" >&2
+        echo "[ERROR] the browser host did not read back a TeamIdentifier after signing with $IDENTITY" >&2
         exit 3
     }
     # **Every nested object must carry the same team.** The outer bundle's
@@ -211,7 +211,7 @@ if [ "$ADHOC" = 0 ]; then
     done
     for nested in "${nested_objects[@]}"; do
         nested_team="$("$SIGNATURE_CHECK" "$nested")" || {
-            echo "[ERROR] $nested is still ad-hoc after signing with $IDENTITY" >&2
+            echo "[ERROR] $nested did not read back a TeamIdentifier after signing with $IDENTITY" >&2
             exit 3
         }
         if [ "$nested_team" != "$team" ]; then

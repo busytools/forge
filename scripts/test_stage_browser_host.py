@@ -37,7 +37,9 @@ class StageBrowserHostTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.cef = self.root / "cef"
-        (self.cef / "Chromium Embedded Framework.framework").mkdir(parents=True)
+        framework = self.cef / "Chromium Embedded Framework.framework"
+        (framework / "Libraries").mkdir(parents=True)
+        (framework / "Libraries" / "libtest.dylib").write_text("dylib")
         self.binary = self.root / "forge-browser"
         self.binary.write_text("#!/bin/sh\nexit 0\n")
         self.binary.chmod(0o755)
@@ -52,7 +54,8 @@ class StageBrowserHostTests(unittest.TestCase):
             'exit "$SECURITY_EXIT"\n',
         )
         # codesign logs each invocation one argument per line, split on a
-        # marker, and answers the read-back's -dv with CODESIGN_TEAM.
+        # marker. A -dv read answers CODESIGN_TEAM, or CODESIGN_NESTED_TEAM
+        # when the path matches CODESIGN_MISMATCH_TARGET.
         self.write_tool(
             "codesign",
             "#!/bin/sh\n"
@@ -60,11 +63,17 @@ class StageBrowserHostTests(unittest.TestCase):
             'for arg in "$@"; do printf "%s\\n" "$arg" >> "$CODESIGN_LOG"; done\n'
             'case " $* " in\n'
             '  *" -dv "*)\n'
-            '    case "$*" in\n'
-            '      *"Forge Browser Helper (GPU).app"*)\n'
-            '        printf "TeamIdentifier=%s\\n" "$CODESIGN_NESTED_TEAM" >&2 ;;\n'
-            '      *) printf "TeamIdentifier=%s\\n" "$CODESIGN_TEAM" >&2 ;;\n'
-            "    esac ;;\n"
+            "    mismatch=0\n"
+            '    if [ -n "$CODESIGN_MISMATCH_TARGET" ]; then\n'
+            '      case "$*" in\n'
+            '        *"$CODESIGN_MISMATCH_TARGET"*) mismatch=1 ;;\n'
+            "      esac\n"
+            "    fi\n"
+            '    if [ "$mismatch" = 1 ]; then\n'
+            '      printf "TeamIdentifier=%s\\n" "$CODESIGN_NESTED_TEAM" >&2\n'
+            "    else\n"
+            '      printf "TeamIdentifier=%s\\n" "$CODESIGN_TEAM" >&2\n'
+            "    fi ;;\n"
             "esac\n"
             "exit 0\n",
         )
@@ -90,6 +99,7 @@ class StageBrowserHostTests(unittest.TestCase):
             "CODESIGN_LOG": str(self.log),
             "CODESIGN_TEAM": TEAM,
             "CODESIGN_NESTED_TEAM": TEAM,
+            "CODESIGN_MISMATCH_TARGET": "",
             "SECURITY_OUTPUT": "",
             "SECURITY_EXIT": "1",
         }
@@ -118,13 +128,21 @@ class StageBrowserHostTests(unittest.TestCase):
             invocations.append(current)
         return invocations
 
-    def signed_with(self) -> "list[str]":
-        """The identity each signing call passed to --sign."""
-        identities = []
+    def sign_calls(self) -> "list[tuple[str, str, list[str]]]":
+        """Each signing call as (target, identity, argv)."""
+        calls = []
         for call in self.codesign_calls():
             if "--sign" in call:
-                identities.append(call[call.index("--sign") + 1])
-        return identities
+                calls.append((call[-1], call[call.index("--sign") + 1], call))
+        return calls
+
+    def signed_with(self) -> "list[str]":
+        """The identity each signing call passed to --sign."""
+        return [identity for _, identity, _ in self.sign_calls()]
+
+    def read_paths(self) -> "list[str]":
+        """The bundle path each -dv read named."""
+        return [call[-1] for call in self.codesign_calls() if "-dv" in call]
 
     def staged_bundle(self) -> Path:
         return (
@@ -157,6 +175,50 @@ class StageBrowserHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.signed_with()), {IDENTITY})
         self.assertIn(f"TeamIdentifier {TEAM}", result.stdout)
+        # The read-back visits the bundle and every nested object, not just
+        # the outer bundle.
+        self.assertEqual(
+            [Path(path).name for path in self.read_paths()],
+            [
+                "Forge Browser.app",
+                "Chromium Embedded Framework.framework",
+                "Forge Browser Helper (GPU).app",
+                "Forge Browser Helper (Renderer).app",
+                "Forge Browser Helper (Plugin).app",
+                "Forge Browser Helper (Alerts).app",
+                "Forge Browser Helper.app",
+            ],
+        )
+
+    def test_the_framework_and_every_helper_are_signed_before_the_bundle(self) -> None:
+        # A dropped or reordered nested sign is invisible to an identity-only
+        # assertion: the bundle alone satisfies it, the seal then covers
+        # unsigned nested code, and the host dies at launch under library
+        # validation.
+        result = self.run_stage(FORGE_SIGN_IDENTITY=IDENTITY)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.sign_calls()
+        self.assertEqual(
+            [Path(target).name for target, _, _ in calls],
+            [
+                "libtest.dylib",
+                "Chromium Embedded Framework.framework",
+                "Forge Browser Helper (GPU).app",
+                "Forge Browser Helper (Renderer).app",
+                "Forge Browser Helper (Plugin).app",
+                "Forge Browser Helper (Alerts).app",
+                "Forge Browser Helper.app",
+                "Forge Browser.app",
+            ],
+        )
+        # The framework and its library take no entitlements; the helpers and
+        # the bundle carry the JIT pair, and the bundle is signed last.
+        for _, _, call in calls[:2]:
+            self.assertNotIn("--entitlements", call)
+        for _, _, call in calls[2:]:
+            self.assertIn("--entitlements", call)
+        self.assertTrue(calls[-1][0].endswith("/Forge Browser.app"))
 
     def test_forge_sign_identity_wins_over_apple_signing_identity(self) -> None:
         result = self.run_stage(
@@ -191,16 +253,48 @@ class StageBrowserHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.signed_with()), {MACHINE_IDENTITY})
 
-    def test_a_nested_object_on_another_team_is_refused(self) -> None:
-        # The outer bundle's own read-back cannot see this: one helper signed
-        # by something else passes the seal but library validation refuses it.
+    def test_every_nested_object_on_another_team_is_refused(self) -> None:
+        # The outer bundle's own read-back cannot see this: a nested object
+        # signed by something else passes the seal but library validation
+        # refuses it. The whole population is checked, not one fixture, so a
+        # dropped object or a typo in a suffix cannot stay green.
+        for fragment in (
+            "Chromium Embedded Framework.framework",
+            "Forge Browser Helper (GPU).app",
+            "Forge Browser Helper (Renderer).app",
+            "Forge Browser Helper (Plugin).app",
+            "Forge Browser Helper (Alerts).app",
+            "Forge Browser Helper.app",
+        ):
+            with self.subTest(object=fragment):
+                self.log.unlink(missing_ok=True)
+                result = self.run_stage(
+                    FORGE_SIGN_IDENTITY=IDENTITY,
+                    CODESIGN_MISMATCH_TARGET=fragment,
+                    CODESIGN_NESTED_TEAM="OTHER123456",
+                )
+
+                self.assertEqual(result.returncode, 3, f"{fragment}: {result.stderr}")
+                self.assertIn("expected " + TEAM, result.stderr)
+                self.assertFalse(
+                    self.staged_bundle().is_dir(), f"{fragment}: a mismatched host was installed"
+                )
+
+    def test_the_adhoc_opt_in_beats_a_present_identity(self) -> None:
+        # The dev-stack stages a scratch look with the opt-in on a machine
+        # that holds an identity; the opt-in has to win, or the look pays a
+        # timestamp round-trip and can fail on a locked keychain.
         result = self.run_stage(
-            FORGE_SIGN_IDENTITY=IDENTITY, CODESIGN_NESTED_TEAM="OTHER123456"
+            FORGE_BROWSER_ADHOC="1",
+            FORGE_SIGN_IDENTITY=IDENTITY,
+            SECURITY_EXIT="0",
+            SECURITY_OUTPUT=f'  1) 0123456789ABCDEF "{MACHINE_IDENTITY}"',
         )
 
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("expected " + TEAM, result.stderr)
-        self.assertFalse(self.staged_bundle().is_dir(), "a mismatched host was installed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.signed_with()), {"-"})
+        for _, _, call in self.sign_calls():
+            self.assertNotIn("--options", call, "the opt-in still used the hardened runtime")
 
     def test_a_still_adhoc_signature_fails_the_read_back(self) -> None:
         # The read-back is the second guard: signing reported success, but the
@@ -208,7 +302,7 @@ class StageBrowserHostTests(unittest.TestCase):
         result = self.run_stage(FORGE_SIGN_IDENTITY=IDENTITY, CODESIGN_TEAM="not set")
 
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("still ad-hoc", result.stderr)
+        self.assertIn("did not read back a TeamIdentifier", result.stderr)
         self.assertFalse(self.staged_bundle().is_dir(), "an ad-hoc host was installed")
 
 
