@@ -31,7 +31,7 @@ describe('the seat index as a tree', () => {
   ];
 
   /**
-   * the maintainer, 2026-10-19: the page opens folded. A folder holding a file is
+   * The maintainer, 2026-10-19: the page opens folded. A folder holding a file is
    * folded; a folder holding only folders opens, so the skeleton reads.
    */
   it('folds the folders that hold a file and opens the folder-only ones', () => {

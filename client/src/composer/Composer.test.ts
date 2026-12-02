@@ -1129,7 +1129,7 @@ describe('the box', () => {
   /**
    * The keyboard comes with the words.
    *
-   * the maintainer's report: a take lands, he presses Enter straight away, and nothing
+   * The maintainer's report: a take lands, he presses Enter straight away, and nothing
    * sends - the key went to whatever still held the focus, so he had to click
    * back into the box first.
    */
@@ -2415,7 +2415,7 @@ describe('the key', () => {
   /**
    * The press writes no line into the composer.
    *
-   * the maintainer, in the #2159 look: "the layout of the composer shifts up and down
+   * The maintainer, in the #2159 look: "the layout of the composer shifts up and down
    * ... the text comes in between". The open is the band's own state now - a
    * colour that breathes, and a status line for a screen reader - so pressing
    * the key adds no row and moves nothing.

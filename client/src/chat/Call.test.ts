@@ -133,7 +133,7 @@ describe('the row one call draws', () => {
   });
 
   /**
-   * **An MCP result is markdown, one style for every call.** the maintainer, live round
+   * **An MCP result is markdown, one style for every call.** The maintainer, live round
    * 2026-10-07: an expanded browser call showed its words raw - headings and
    * fences as themselves. A local command's OUTPUT is not prose and stays the
    * terminal box; an MCP result is what a server wrote, and servers write
@@ -153,7 +153,7 @@ describe('the row one call draws', () => {
   });
 
   /**
-   * **The peer card's own voice.** the maintainer, same round: a browser call's body
+   * **The peer card's own voice.** The maintainer, same round: a browser call's body
    * "should follow the same styles like peer messaging does" - peers flow
    * their soft breaks, and the browser's body does too now; literal lines
    * are a fence's business.
@@ -674,7 +674,7 @@ describe('the forge card row', () => {
   });
 
   it('keeps the reason off every other failed row', () => {
-    // the maintainer's shape: the tail is the MCP family cards' own, and a generic call
+    // The maintainer's shape: the tail is the MCP family cards' own, and a generic call
     // row keeps its reason in the body alone.
     const drawn = render(Call, {
       props: {

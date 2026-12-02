@@ -2084,7 +2084,7 @@ describe('the conversation the chat draws', () => {
    * The strip draws its clock from the held row and its thinking count from
    * the counter frames the row carries - so a held turn that grew without
    * them (the frames crossed while the seat was away) shows a ticking clock
-   * and no count until a page puts them back. the maintainer saw exactly that on
+   * and no count until a page puts them back. The maintainer saw exactly that on
    * 2026-10-09: "the duration just appeared... thinking tokens does not
    * appear."
    */

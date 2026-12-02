@@ -1216,7 +1216,7 @@ function commandBodyOf(frame: Frame, text: string): { name: string; body: string
  * echo of a command, and a local command's output. They are the reader's
  * typing in the LAUNCH terminal arriving as plumbing, and the view this
  * client replaced filtered the same set - so this is a decided ignore rather
- * than an accidental drop. the maintainer's ruling, 2026-10-03, after the audit measured the
+ * than an accidental drop. The maintainer's ruling, 2026-10-03, after the audit measured the
  * family across every transcript: caveat 31, command echo 75, output 30, and
  * nothing else in the family.
  */

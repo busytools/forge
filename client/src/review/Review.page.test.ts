@@ -2538,7 +2538,7 @@ describe('the lines a diff left out', () => {
 
   /**
    * **A long gap wears GitHub's own pair of strips, one per end, and steps
-   * open a screenful a press.** the maintainer, 2026-10-16, from the look: between two
+   * open a screenful a press.** The maintainer, 2026-10-16, from the look: between two
    * hunks GitHub draws the down strip at the top of the header's gutter and
    * the up strip under it, the gap below the last hunk gets a row of its own
    * after the file's last line, and a press moves twenty lines from the end

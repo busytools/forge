@@ -846,7 +846,7 @@ describe('one turn folded into the units a view draws', () => {
 
   it('draws nothing for the local-command family, by decision', () => {
     // The reader's typing in the LAUNCH terminal arrives as plumbing, and the
-    // view this client replaced filtered the same heads. the maintainer's ruling,
+    // view this client replaced filtered the same heads. The maintainer's ruling,
     // 2026-10-03: ignored deliberately, which is why this test pins the
     // silence.
     const ignored = [
@@ -2374,7 +2374,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('draws no ending row when the page holds the dispatch it names', () => {
-    // the maintainer's one-row rule: the sub-agent's own row is the finish row. The
+    // The maintainer's one-row rule: the sub-agent's own row is the finish row. The
     // ending is what that row already carries, the way a tool_result is what
     // its call's row carries - so it draws nothing of its own. The turn holds
     // the work the completion woke, as a real page's does.

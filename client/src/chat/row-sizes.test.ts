@@ -91,7 +91,7 @@ describe('what a held row reserves', () => {
   });
 
   it('reserves nothing for a row that never measured, so no estimate draws as a plane', () => {
-    // the maintainer, 2026-10-11: an unmeasured held row reserved the 386px estimate as
+    // The maintainer, 2026-10-11: an unmeasured held row reserved the 386px estimate as
     // an EMPTY box and stood as a black plane for the whole queue wait - the
     // queued words are the pile's to draw, and an estimate is not a size the
     // row ever had.

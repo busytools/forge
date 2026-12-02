@@ -345,7 +345,7 @@ describe('the queue pile', () => {
   });
 
   it('draws a queued envelope as its body alone, with the sender on the meta', () => {
-    // the maintainer, live 2026-10-04: the card showed the whole `[Message id=...]` head
+    // The maintainer, live 2026-10-04: the card showed the whole `[Message id=...]` head
     // and a "from X" lead; the sender belongs on the meta, where it explains
     // what the message is - project alone for a lead, project/label for a
     // worker.
