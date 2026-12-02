@@ -219,6 +219,7 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     }
 
     install_shipped_skills(config_dir);
+    install_shipped_agents(config_dir);
     // **The runtime's own silence is reported from outside it.** The watchdog
     // arms itself with one beat and runs on an OS thread of its own, so a
     // runtime whose workers are all blocked can still write the warning that
@@ -287,22 +288,82 @@ fn install_shipped_skills(config_dir: &Path) {
 ///
 /// **A sweep is not a write**, so its line says what actually happened
 /// rather than claiming the skill was written.
-fn install_line(outcome: forge_workspace::SkillInstall) -> Option<(&'static str, &'static str)> {
+fn install_line(outcome: forge_workspace::InstallOutcome) -> Option<(&'static str, &'static str)> {
     match outcome {
-        forge_workspace::SkillInstall::Created => {
+        forge_workspace::InstallOutcome::Created => {
             Some(("created", "the skill was written at boot"))
         }
-        forge_workspace::SkillInstall::Replaced => {
+        forge_workspace::InstallOutcome::Replaced => {
             Some(("replaced", "the skill was written at boot"))
         }
-        forge_workspace::SkillInstall::Swept => {
+        forge_workspace::InstallOutcome::Swept => {
             // **Not "were removed":** a removal can fail and its WARN sits
             // beside this line, so the INFO says what was owed, not what
             // happened.
             Some(("swept", "the skill's leftover files were due for removal at boot"))
         }
-        forge_workspace::SkillInstall::Unchanged => None,
+        forge_workspace::InstallOutcome::Unchanged => None,
     }
+}
+
+/// Install the agent definitions forge ships into the config dir.
+///
+/// **forge.toml is not written by this path; the agents directory is.**
+/// Every file is compared byte for byte and only what differs is rewritten,
+/// so an upgrade refreshes the definitions and a boot with identical copies
+/// touches nothing. A failure leaves whatever the config dir already
+/// carried, and the line says so.
+fn install_shipped_agents(config_dir: &Path) {
+    let dir = forge_workspace::agents_dir(config_dir);
+    match forge_workspace::install_agents(config_dir) {
+        Ok(outcome) => {
+            let Some((action, message)) = agent_install_line(outcome) else { return };
+            tracing::info!(
+                target: "forge_workspace::agents",
+                event_name = "agents_installed",
+                path = %dir.display(),
+                action,
+                agents = forge_workspace::shipped_agents().len(),
+                "{message}",
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "forge_workspace::agents",
+                event_name = "agents_install_failed",
+                path = %dir.display(),
+                consequence = agent_failure_consequence(),
+                %error,
+                "the agent definitions could not be installed",
+            );
+        }
+    }
+}
+
+/// The line an agent install gets, or `None` when it changed nothing.
+///
+/// **A sweep is not a write**, so its line says what actually happened
+/// rather than claiming the files were written.
+fn agent_install_line(
+    outcome: forge_workspace::InstallOutcome,
+) -> Option<(&'static str, &'static str)> {
+    match outcome {
+        forge_workspace::InstallOutcome::Created => {
+            Some(("created", "the agent definitions were written at boot"))
+        }
+        forge_workspace::InstallOutcome::Replaced => {
+            Some(("replaced", "the agent definitions were written at boot"))
+        }
+        forge_workspace::InstallOutcome::Swept => {
+            Some(("swept", "the agent definitions' leftover files were due for removal at boot"))
+        }
+        forge_workspace::InstallOutcome::Unchanged => None,
+    }
+}
+
+/// What a failed agent install leaves behind.
+fn agent_failure_consequence() -> &'static str {
+    "sessions keep whatever agent types the config dir already carries until a later boot writes them"
 }
 
 /// What a failed install leaves behind, per skill.
@@ -1047,8 +1108,9 @@ pub(crate) fn close_runtime_within(runtime: tokio::runtime::Runtime, grace: std:
 mod tests {
     use super::{
         BLOCKING_DRAIN_GRACE, BOOT_WAVE_WAIT, close_runtime, close_runtime_within,
-        install_crypto_provider, install_shipped_skills, panic_record, run_startup_gate,
-        start_boot_wave, start_config_watch, start_subsystems, stop_result, wait_for_accounts,
+        install_crypto_provider, install_shipped_agents, install_shipped_skills, panic_record,
+        run_startup_gate, start_boot_wave, start_config_watch, start_subsystems, stop_result,
+        wait_for_accounts,
     };
     #[cfg(target_os = "macos")]
     use super::{configure_fleet_profiles, reap_then_prune};
@@ -1245,6 +1307,97 @@ mod tests {
             "the refusal is a warning naming the skill: {events:?}",
         );
         assert!(!outside.path().join("SKILL.md").exists(), "nothing is written through it");
+    }
+
+    /// **The agent definitions install at boot, byte-identically**, and a
+    /// second boot writes nothing. Every shipped agent lands under
+    /// `<config_dir>/agents/` with the asset's exact bytes.
+    #[test]
+    fn the_boot_installs_every_shipped_agent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let events = crate::test_support::logged(|| install_shipped_agents(dir.path()));
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::INFO
+                    && fields.contains("event_name=\"agents_installed\"")
+                    && fields.contains("action=\"created\"")
+                    && fields
+                        .contains(&format!("agents={}", forge_workspace::shipped_agents().len()))
+            }),
+            "the boot names the agent install: {events:?}",
+        );
+        for agent in forge_workspace::shipped_agents() {
+            let installed = std::fs::read(forge_workspace::agent_path(dir.path(), agent.name))
+                .unwrap_or_else(|error| panic!("{} did not install: {error}", agent.name));
+            assert_eq!(installed, agent.contents.as_bytes(), "{} is its asset's bytes", agent.name);
+        }
+        let second = crate::test_support::logged(|| install_shipped_agents(dir.path()));
+        assert!(
+            !second.iter().any(|(_, fields)| fields.contains("agents_installed")
+                || fields.contains("agents_install_failed")),
+            "an unchanged boot writes no agent line: {second:?}",
+        );
+    }
+
+    /// An edited definition is rewritten at boot, and the rewrite is named.
+    #[test]
+    fn an_edited_agent_definition_is_replaced_at_boot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        install_shipped_agents(dir.path());
+        std::fs::write(forge_workspace::agent_path(dir.path(), "forge-code-reviewer"), b"edited")
+            .expect("edit");
+        let events = crate::test_support::logged(|| install_shipped_agents(dir.path()));
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::INFO
+                    && fields.contains("event_name=\"agents_installed\"")
+                    && fields.contains("action=\"replaced\"")
+            }),
+            "the rewrite is named: {events:?}",
+        );
+        let restored =
+            std::fs::read(forge_workspace::agent_path(dir.path(), "forge-code-reviewer"))
+                .expect("read");
+        let asset = forge_workspace::shipped_agents()
+            .iter()
+            .find(|agent| agent.name == "forge-code-reviewer")
+            .expect("shipped");
+        assert_eq!(restored, asset.contents.as_bytes());
+    }
+
+    /// The agents directory is the person's too: an agent of their own is
+    /// never touched by an install or a later boot.
+    #[test]
+    fn a_users_own_agent_file_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(forge_workspace::agents_dir(dir.path())).expect("agents dir");
+        let mine = forge_workspace::agents_dir(dir.path()).join("my-own-agent.md");
+        std::fs::write(&mine, b"my own definition").expect("write");
+        install_shipped_agents(dir.path());
+        install_shipped_agents(dir.path());
+        assert_eq!(std::fs::read(&mine).expect("read"), b"my own definition");
+    }
+
+    /// A symlinked agents directory is refused with its own warning.
+    #[test]
+    fn a_symlinked_agents_directory_is_refused_with_a_warning() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        symlink(outside.path(), forge_workspace::agents_dir(dir.path())).expect("symlink");
+
+        let events = crate::test_support::logged(|| install_shipped_agents(dir.path()));
+        assert!(
+            events.iter().any(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && fields.contains("event_name=\"agent_dir_is_a_symlink\"")
+            }),
+            "the refusal is a warning: {events:?}",
+        );
+        assert!(
+            !outside.path().join("forge-code-reviewer.md").exists(),
+            "nothing is written through it",
+        );
     }
 
     /// A stop whose teardown ran out of budget exits non-zero and names
