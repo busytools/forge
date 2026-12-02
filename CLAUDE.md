@@ -812,7 +812,7 @@ inspected.
     directives in `crates/forge-server/src/logging.rs` are where a record
     that no longer claims a problem stays readable.
 
-21. **The web view is ONE theme built from reusable components.** Ved,
+21. **The web view is ONE theme built from reusable components.** The maintainer,
     2026-09-26: *"Everything reusability, single theme. It's a hard
     project scope rule."* Not a preference, and it applies to every page
     from the home onward.
@@ -843,7 +843,7 @@ inspected.
       is genuinely maintained - a real release history rather than one
       commit, an issue tracker that gets answered, a version that is not
       years behind - and say in the pull request what was checked. A
-      single maintainer is fine and often right; dormant is not. Ved's
+      single maintainer is fine and often right; dormant is not. The maintainer's
       words: *"we don't want to rely on random things. We want to verify,
       see how well it is maintained, and all that stuff... it needs to be
       genuinely good."* Reach for the framework before the helper, and
@@ -934,7 +934,7 @@ inspected.
     fan-out charters carry the order, so a worker meets it before it is
     writing. The structural comparison against the mock and measured
     geometry at 1600 and 430 go in the PR body, and a page's final word
-    is Ved looking at it. **And the shipped app carries no fixture, no
+    is the maintainer looking at it. **And the shipped app carries no fixture, no
     mock data and no dev-only default**: its only input is the server
     URL, it opens on the last address a connection was kept on and shows the
     connect screen when none does, and nothing bundled ever stands in for a
@@ -942,7 +942,7 @@ inspected.
     `client/src/dev/fixture.test.ts` builds the app and fails if one
     reaches the bundle.
 
-23. **Upstream before building, and a minimal core on both sides.** Ved,
+23. **Upstream before building, and a minimal core on both sides.** The maintainer,
     2026-09-29: *"keep server minimal, keep the client minimal, depend on
     upstream as much as we can, and provide as much flexibility."* This is
     project-level rather than rule 21's web-view framing: prefer a
@@ -968,7 +968,7 @@ inspected.
     time kept what it derived. Kept as a number so citations do not
     renumber.
 25. **No message the CLI sends may be dropped, on the server or on the
-    client.** Ved, 2026-09-30: *"all the updates that we are getting,
+    client.** The maintainer, 2026-09-30: *"all the updates that we are getting,
     not only for the server and the client, for both, is that we do not
     want to drop any message updates coming from CLI. Every CLI, every
     message... No message should be dropped on the server side and also
@@ -993,7 +993,7 @@ inspected.
     no matching case: each of those is this rule's subject whether or
     not the code calls itself a filter.
 
-    **Rows are never skipped either.** Ved, 2026-10-08: "rows must
+    **Rows are never skipped either.** The maintainer, 2026-10-08: "rows must
     never be skipped, either on the client or on the server. Everything
     should be shown to me, so that is how I know if a row looks off -
     that means it is new, and I need to capture the style for it; if
@@ -1011,7 +1011,7 @@ inspected.
 
     Audience: everything that draws.
 26. **One feature, one issue, one fix, one shot: a work cut lands
-    whole.** Ved, 2026-10-11: *"one feature, one issue, one fix, one
+    whole.** The maintainer, 2026-10-11: *"one feature, one issue, one fix, one
     shot. I do not want intermediate steps... they should start up a
     dev stack for that same reason, because I want end to end."*
 
@@ -1070,13 +1070,13 @@ inspected.
     boot (`Replaced`), so until a binary built from the new asset is installed,
     a restart reverts the file. The asset edit plus the release that ships it
     is the whole change; a restart is a no-op only once that build is
-    installed (`InstallOutcome::Unchanged`). Where a skill is Ved's own text plus forge additions, keep his
+    installed (`InstallOutcome::Unchanged`). Where a skill is the maintainer's own text plus forge additions, keep those
     clauses verbatim - `the_shipped_skill_keeps_the_whole_handoff_procedure` pins
     them - and add the forge rule as an override section rather than rewriting
     his sentences.
 
 29. **A change to what forge can do moves the settings page in the same change.**
-    Ved, 2026-11-02: *"whenever anything is changed in forge, automatic, new
+    The maintainer, 2026-11-02: *"whenever anything is changed in forge, automatic, new
     additions, or removing old things, the same should be updated on the
     settings page as well. They go hand in hand."* A new config key, a removed
     key, a new or removed model, voice, provider, connector, or any other
@@ -1087,7 +1087,7 @@ inspected.
     learns it exists at all.
 
 30. **Every design or UI change says what it does on every client forge ships,
-    and the review checks each one.** Ved, 2026-11-04: *"Every design or UI
+    and the review checks each one.** The maintainer, 2026-11-04: *"Every design or UI
     change must say what it does on every client Forge ships, and the review
     checks each one, not just the web layout."* The clients forge ships today
     are the **desktop app** (the macOS bundle) and the **Android app** (the
@@ -1101,17 +1101,17 @@ inspected.
     adds or removes a client**: a stale list is how a new client ships
     unconsidered.
 31. **No backward-compatibility machinery; a skew warns, then continues.**
-    Ved, 2026-11-20: forge maintains no backward compatibility. A wire change
+    The maintainer, 2026-11-20: forge maintains no backward compatibility. A wire change
     replaces the old shape and bumps `PROTOCOL_VERSION`; it does not
     dual-send, version-gate a branch, or carry a shim. A client and server a
     version or two apart are expected to keep working where the wire
     tolerates it - missing fields default, unknown fields are ignored, and
     the skew is drawn as a warning on the home and the seat - and to fail
     loudly at the point an actual type or shape differs: the client errors,
-    and the server refuses the frame it cannot read, so Ved can restart
+    and the server refuses the frame it cannot read, so the user can restart
     whichever half is older. Passive tolerance in decoding is the design, not
     compatibility code. An explicit version-gated behaviour found in the tree
-    is reported to Ved for approval, never removed unilaterally.
+    is reported to the maintainer for approval, never removed unilaterally.
 32. **A subscription is a stream: one whole read, then updates only.** A
     subscription's first answer is its only whole read. After that a view
     applies the frames it receives and never answers an update by
@@ -1269,7 +1269,7 @@ that build leaves off.
   and confirm the content is there - the rows, the state, the brief - before
   saying a door is up. Say which of the two you checked: "the ports are
   listening" is not a door, "I opened it and the table draws both halves" is.
-  Ved, 2026-10-27, after two doors opened on blank pages: *"Do you not check
+  The maintainer, 2026-10-27, after two doors opened on blank pages: *"Do you not check
   for yourself before you ask me to verify?"*
 
 ## The claude-headless port
@@ -1281,16 +1281,16 @@ project's lead owns it since the handover of 2026-11-29.
 fixed by replicating the reference's observed behaviour - its source, its wire
 frames, its paired probe - and merging that reproduction. We do not invent
 behaviour, do not improve an oddity the reference has, and do not accept a
-known residual without Ved ratifying an exemption (today only EX-1..EX-3).
-Ved, 2026-11-29: *"We are not going to invent anything, we are just going to
+known residual without the maintainer ratifying an exemption (today only EX-1..EX-3).
+The maintainer, 2026-11-29: *"We are not going to invent anything, we are just going to
 simply replicate what Claude CLI does and then merge it. This goes for all the
 fixes on the port."*
 
-**The batch loop and the completion bar (Ved's process, 2026-12-01).** Port
+**The batch loop and the completion bar (the maintainer's process, 2026-12-01).** Port
 work runs as a continuous cycle. Each batch is one landing unit - one branch,
 one review (the verifier's full-net pass), one merge to the trunk; rule 26's
 cut is a feature, issue or fix, and a batch is the unit that carries its rows
-whole. The loop's batches are separate landings by Ved's design, not one cut
+whole. The loop's batches are separate landings by the maintainer's design, not one cut
 sliced.
 
 - **Convergence runs continuously and never waits on a verification run.**
@@ -1313,7 +1313,7 @@ sliced.
   list", which predates the board). The lead declares
   the cut. From that moment the batch carries every known port change - never
   a subset, and never a second batch for something already known.
-- **A dedicated convert worker composes the batch** (the role Ved named): it
+- **A dedicated convert worker composes the batch** (the role the maintainer named): it
   merges the fixer branches into `port-batch-N` in a fresh gate worktree (a
   detached worktree of the port repo used only for the composition), runs
   the port repository's full gate once on the composed head (the README's
@@ -1347,7 +1347,7 @@ sliced.
   finding goes forward - and the completion bar stays unfulfilled. The
   verifier never fixes, merges, pushes the port's trunk, or installs. The
   batch process lands no pull request - the batch is pushed to the port's
-  trunk - so this full-net verdict is the port's review gate, by Ved's
+  trunk - so this full-net verdict is the port's review gate, by the maintainer's
   process; the PR review loop does not apply to a port trunk push.
 - **Once the batch has landed, everything found from then on waits for the
   next batch**: the issues its verification surfaced and any divergence
@@ -1357,12 +1357,12 @@ sliced.
   previous cut rode the previous batch). Then run again.
 - **The lead does not merge branches or build candidates itself**: it
   dispatches, checks the evidence, and pushes and installs on the verifier's
-  clean verdict. Ved's standing authorization covers exactly that push to the
+  clean verdict. The maintainer's standing authorization covers exactly that push to the
   port trunk and that install - nothing else.
 
 **The completion bar.** Convergence keeps expanding until every axis of the
 reference's headless `-p` surface (the pinned `claude` 2.1.280) has either a
-paired probe or a recorded reason it cannot have one, barring Ved's ratified
+paired probe or a recorded reason it cannot have one, barring the maintainer's ratified
 exemptions (EX-1..EX-3, defined in the port's FINDINGS.md; the
 replicated-by-design SF-1..SF-6 are not issues).
 Porting is done only when an independent convergence round (one that wrote
@@ -1371,7 +1371,7 @@ under the port epic, and no axis left without a probe or a recorded reason -
 and an independent verification finds
 ZERO issues - the full net matching at the candidate and the installed
 artifact, every red explained. Until both are zero, no session may state
-that no porting work remains. Ved, 2026-12-01: *"the
+that no porting work remains. The maintainer, 2026-12-01: *"the
 convergence should keep expanding until it has fully captured everything"*
 and *"convergence should give zero issues, verification should
 give zero issues, and that's when we can guarantee you say there is no other
