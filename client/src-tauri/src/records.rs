@@ -81,10 +81,10 @@ pub enum Held {
 /// the roster moves arrive as the home's own patches, which `patch` folds
 /// like any other subject's.
 ///
-/// **Every other subject is asked for again instead.** The reconcile
-/// subscribes the board, models or extensions afresh and never reads a copy,
-/// so holding one was a second copy of every catalogue the page reads - the
-/// snapshot path copied it in and nothing ever read it back out.
+/// **Every other subject is left out.** A reconcile asks the server for
+/// nothing (rule 32), so a copy of the board or a catalogue would be one
+/// nothing ever read: the page's own stores fold those subjects off the
+/// frames, and holding a second copy here was surplus.
 pub struct Records {
     subjects: HashMap<String, Held>,
 }
@@ -101,8 +101,8 @@ impl Records {
     }
 
     /// A snapshot for a subject this side reads: a seat's record, or the home
-    /// roster the ask rule folds. Any other subject is dropped - the
-    /// reconcile asks for it again rather than reading a copy.
+    /// roster the ask rule folds. Any other subject is dropped - the page's
+    /// own store holds it, and this half never reads it back out.
     pub fn snapshot(&mut self, subject: &Value, data: Value) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
@@ -113,7 +113,7 @@ impl Records {
 
     /// A subscribe the core refused: the seat answers "refused" so a page
     /// draws the reason rather than an empty seat. A non-seat refusal has no
-    /// record to answer - the reconcile asks for it again.
+    /// record to answer here - the page that asked draws its own.
     pub fn refuse(&mut self, key: &str, why: &str) {
         if !key.starts_with("session:") {
             return;
@@ -199,6 +199,58 @@ impl Records {
         }
         seat_update(record, name, payload);
         Vec::new()
+    }
+
+    /// Whether the copy already covers the number a repair frame carries.
+    ///
+    /// **A repair is the page's own gap being filled, and the shell folds the
+    /// same stream**, so a frame numbered at or below the fold's high-water
+    /// mark is already in the copy: folding it again would undo what later
+    /// frames settled - a second `connection_failed` clears the queue again,
+    /// a doubled chat frame draws twice. This is the shell's half of the
+    /// page's #2564 rule. A record this side does not hold, or one with no
+    /// number yet, covers nothing.
+    pub fn covers(&self, update: &Value, seq: u64) -> bool {
+        let Some(key) = seat_key_of(update) else { return false };
+        let Some(Held::Ready(record)) = self.subjects.get(&key) else { return false };
+        let next = record
+            .get("header")
+            .and_then(|header| header.get("seq"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        // `header.seq` is the number the copy's next frame will bear, so the
+        // copy covers everything below it.
+        next > seq
+    }
+
+    /// Record the number a seat's frame carried, so the copy this side hands
+    /// a returning page says how far its fold has reached.
+    ///
+    /// **The catch-up record is only taken by a page if its `header.seq`
+    /// agrees with the stream** (`client/src/session/live.ts` drops an answer
+    /// the frames have outrun). This half folds every frame a seat streams,
+    /// ring or no ring, so its count is the authority for what the record
+    /// covers - without it the copy stays at the number of the last whole
+    /// read and a page that has since drawn frames discards it.
+    ///
+    /// **A REPLACES frame records nothing.** It is numbered on the run it
+    /// ends, and the read that answers it restarts the count; the record it
+    /// leaves is the previous occupant's until that answer lands.
+    pub fn reached(&mut self, update: &Value, seq: u64, span: u64) {
+        if variant_of(update).is_some_and(|(name, _)| REPLACES.contains(&name)) {
+            return;
+        }
+        let Some(key) = seat_key_of(update) else { return };
+        let Some(Held::Ready(record)) = self.subjects.get_mut(&key) else { return };
+        let next = seq.saturating_add(span.max(1));
+        if let Some(header) = record.get_mut("header").and_then(Value::as_object_mut) {
+            // **Monotone.** A frame numbered inside a stretch the record has
+            // already covered - a replay, a repair, a re-delivery after a
+            // rewind - must not walk the count back: the next catch-up would
+            // then read as stale to a page that has drawn further.
+            let held = header.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            header.insert("seq".to_owned(), Value::from(next.max(held)));
+        }
     }
 }
 
@@ -434,7 +486,36 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
             if payload.is_null() {
                 return false;
             }
-            set(record, "mcp", payload.clone())
+            // **A read landing ends the failure the section was drawing**,
+            // as the page's own fold says: the stale failure must not
+            // outlive the read that superseded it.
+            let mut moved = set(record, "mcp", payload.clone());
+            moved |= set(record, "mcp_operation_error", Value::Null);
+            moved
+        }
+        // **A refresh that failed is drawn beside the servers the last good
+        // read gave**, so the section never goes on as if nothing failed.
+        // The payload is `{error: {server_name, operation, message}}`, and a
+        // frame with no message is no failure at all.
+        "mcp_operation_error" => {
+            let Some(error) = payload.get("error") else { return false };
+            let Some(message) = error.get("message").and_then(Value::as_str) else { return false };
+            if message.is_empty() {
+                return false;
+            }
+            let text = |field: &str| match error.get(field).and_then(Value::as_str) {
+                Some(value) => Value::String(value.to_owned()),
+                None => Value::Null,
+            };
+            let block = json!({
+                "server_name": text("server_name"),
+                "operation": error
+                    .get("operation")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                "message": message,
+            });
+            set(record, "mcp_operation_error", block)
         }
         "work_changed" => {
             let mut moved = false;
@@ -463,6 +544,15 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
         "question_request" => parked(record, "question", payload.get("request")),
         "slack_post_pending" => parked(record, "slack_draft", payload.get("draft")),
         "browser_hand_off_pending" => parked(record, "browser_hand_off", payload.get("handoff")),
+        "terminal_hand_off_pending" => parked(record, "terminal_hand_off", payload.get("handoff")),
+        // **A document hand-off's draft is the whole payload**, as the page's
+        // fold has it; every other hand-off names its draft under `handoff`.
+        "document_hand_off_pending" => parked(record, "document_hand_off", Some(payload)),
+        // The seat's terminal opened, changed or closed: the record's own
+        // field is what the strip and the surface's bar read.
+        "terminal_changed" => {
+            set(record, "terminal", payload.get("terminal").cloned().unwrap_or(Value::Null))
+        }
         "settings_write_pending" => parked(record, "settings_write", payload.get("ask")),
         "vault_ask_pending" => parked(record, "vault", payload.get("draft")),
         "prompt_queued" => {
@@ -601,6 +691,8 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
         }
         "slack_draft_resolved" => clear_ask(record, payload.get("id"), "slack"),
         "browser_hand_off_resolved" => clear_ask(record, payload.get("id"), "handoff"),
+        "terminal_hand_off_resolved" => clear_ask(record, payload.get("id"), "terminal"),
+        "document_hand_off_resolved" => clear_ask(record, payload.get("id"), "doc"),
         "settings_write_resolved" => clear_ask(record, payload.get("id"), "settings"),
         "vault_ask_resolved" => clear_ask(record, payload.get("id"), "vault"),
         // **A take is never folded here.** It belongs to the connection that
@@ -906,6 +998,12 @@ fn ask_key(ask: &Value) -> Option<String> {
     }
     if kind == "browser_hand_off" {
         return request.get("id").and_then(Value::as_str).map(|id| format!("handoff:{id}"));
+    }
+    if kind == "terminal_hand_off" {
+        return request.get("id").and_then(Value::as_str).map(|id| format!("terminal:{id}"));
+    }
+    if kind == "document_hand_off" {
+        return request.get("id").and_then(Value::as_str).map(|id| format!("doc:{id}"));
     }
     if kind == "settings_write" {
         return request.get("id").and_then(Value::as_str).map(|id| format!("settings:{id}"));
@@ -1454,5 +1552,156 @@ mod tests {
         let refresh = records.apply(&seated("session_replaced", json!({})));
         assert_eq!(refresh, vec![key().to_owned()], "the seat is re-read");
         assert!(held(&records).is_object(), "the record stands until the snapshot lands");
+    }
+
+    /// **The fold records how far it has reached.** A returning page takes a
+    /// catch-up copy only if its `header.seq` agrees with the stream it has
+    /// drawn, so every folded frame advances it; a span advances by its whole
+    /// run, and a REPLACES frame advances nothing because the read that
+    /// answers it restarts the count.
+    #[test]
+    fn a_folded_frame_advances_the_number_the_record_carries() {
+        let mut records = Records::new();
+        records.snapshot(
+            &seat(),
+            json!({
+                "header": { "turn_in_flight": false, "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+            }),
+        );
+        let frame = update(json!({ "msg": words("hi"), "key": seat()["session"] }));
+        records.apply(&frame);
+        records.reached(&frame, 2, 1);
+        assert_eq!(
+            held(&records)["header"]["seq"],
+            json!(3),
+            "the copy says the next number the stream will bear",
+        );
+
+        let run = update(json!({ "msg": words("run"), "key": seat()["session"] }));
+        records.reached(&run, 3, 4);
+        assert_eq!(held(&records)["header"]["seq"], json!(7), "a span advances by its own length");
+
+        let seal = seated("session_replaced", json!({}));
+        records.reached(&seal, 9, 1);
+        assert_eq!(
+            held(&records)["header"]["seq"],
+            json!(7),
+            "a seal's number is the run it ends, not this record's",
+        );
+    }
+
+    /// **The fold's number never walks back.** A replay, a repair or a
+    /// re-delivery numbered inside a stretch the record already covered must
+    /// leave the count where it was; stepping back would make the next
+    /// catch-up read as stale to a page that has drawn further.
+    #[test]
+    fn the_folds_number_is_monotone() {
+        let mut records = Records::new();
+        records.snapshot(
+            &seat(),
+            json!({
+                "header": { "turn_in_flight": false, "seq": 5 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+            }),
+        );
+        let frame = update(json!({ "msg": words("hi"), "key": seat()["session"] }));
+        records.reached(&frame, 3, 1);
+        assert_eq!(held(&records)["header"]["seq"], json!(5), "a replay below the count holds");
+
+        records.reached(&frame, 7, 2);
+        assert_eq!(
+            held(&records)["header"]["seq"],
+            json!(9),
+            "and one above it advances by its span"
+        );
+    }
+
+    /// **An MCP refresh that failed is drawn beside the servers the last
+    /// good read gave**, and the next read landing is the staleness ending.
+    #[test]
+    fn an_mcp_operation_error_lands_and_a_read_clears_it() {
+        let mut records = open();
+        assert!(records.apply(&seated(
+            "mcp_operation_error",
+            json!({
+                "error": { "server_name": "srv", "operation": "status", "message": "timed out" },
+            }),
+        ))
+        .is_empty());
+        assert_eq!(
+            held(&records)["mcp_operation_error"],
+            json!({ "server_name": "srv", "operation": "status", "message": "timed out" }),
+            "the failure is on the record",
+        );
+
+        records.apply(&seated("mcp_snapshot", json!({ "servers": [] })));
+        assert_eq!(
+            held(&records)["mcp_operation_error"],
+            Value::Null,
+            "the read that landed ended the failure",
+        );
+    }
+
+    /// **The seat's terminal replaces the record's own field**, whatever the
+    /// frame says it is now, closed included.
+    #[test]
+    fn a_terminal_frame_replaces_the_records_terminal() {
+        let mut records = open();
+        let opened =
+            seated("terminal_changed", json!({ "terminal": { "id": 4, "state": "open" } }));
+        records.apply(&opened);
+        assert_eq!(held(&records)["terminal"], json!({ "id": 4, "state": "open" }));
+
+        records.apply(&seated("terminal_changed", json!({ "terminal": null })));
+        assert_eq!(held(&records)["terminal"], Value::Null, "a close clears the field");
+    }
+
+    /// **A terminal hand-off parks and clears by its own id**, through the
+    /// key the page keys it on.
+    #[test]
+    fn a_terminal_hand_off_parks_and_clears() {
+        let mut records = open();
+        records.apply(&seated(
+            "terminal_hand_off_pending",
+            json!({ "handoff": { "id": "t1", "command": "htop" } }),
+        ));
+        assert_eq!(
+            held(&records)["pending_asks"],
+            json!([{ "kind": "terminal_hand_off", "request": { "id": "t1", "command": "htop" } }]),
+            "the ask is parked",
+        );
+
+        records.apply(&seated("terminal_hand_off_resolved", json!({ "id": "t1" })));
+        assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
+    }
+
+    /// **A document hand-off's draft is the whole payload**, and it clears
+    /// on `doc:<id>` as the page's own fold keys it.
+    #[test]
+    fn a_document_hand_off_parks_and_clears() {
+        let mut records = open();
+        records.apply(&seated(
+            "document_hand_off_pending",
+            json!({ "id": "d1", "path": "/tmp/spec.md", "reviewable": true }),
+        ));
+        assert_eq!(
+            held(&records)["pending_asks"],
+            json!([{
+                "kind": "document_hand_off",
+                "request": {
+                    "id": "d1",
+                    "path": "/tmp/spec.md",
+                    "reviewable": true,
+                    // The draft is the whole frame payload, `key` included,
+                    // exactly as the page's own fold parks it.
+                    "key": seat()["session"],
+                },
+            }]),
+            "the draft is parked whole",
+        );
+
+        records.apply(&seated("document_hand_off_resolved", json!({ "id": "d1" })));
+        assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
     }
 }

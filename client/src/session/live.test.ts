@@ -43,7 +43,6 @@ import { Stores, type Store, type StoreState, type StoreValue } from '../stores'
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { REPLACES } from './apply';
 import { clearReview, releaseSeat, rereadSeat, watchSession, type SessionRead } from './live';
-import { takeReturn } from './returns';
 import Session from './Session.svelte';
 import Routes from './testing/Routes.svelte';
 
@@ -1848,7 +1847,11 @@ interface Driveable extends Omit<Connection, 'status'> {
 /** A seat the server holds no session for, worded as it words the refusal. */
 const NO_SESSION = 'forge holds no session for this seat';
 
-function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
+function drivable(
+  refusedAtFirst = false,
+  rangeAskFails = false,
+  answersReplacements = false,
+): Driveable {
   const listeners = new Set<(message: ServerMessage) => void>();
   const watchers = new Set<(status: ConnectionStatus) => void>();
   const snapshot = new Map<string, unknown>();
@@ -1973,6 +1976,9 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
     serverProtocol: () => PROTOCOL_VERSION,
     lastHeard: () => null,
     onHeard: () => () => {},
+    // Whether this transport answers a replacement itself, as the shell does:
+    // a case about the shell's own read turns it on.
+    answersReplacements,
     // The state the case last drove it to, as both connections report theirs:
     // a seat asks before it takes its page listeners.
     status: () => status,
@@ -2678,6 +2684,193 @@ describe('the record a page holds over an update stream', () => {
       expect(page.reads(), `${name} was never re-read`).toBe(asked + 1);
       page.stop();
     }
+  });
+
+  /**
+   * **One replacement is one read, and the shell owns it.**
+   *
+   * The desktop's shell folds every seat's record itself, so it answers a
+   * REPLACES frame with its own read and forwards the answer here as the
+   * ordinary snapshot frame. A page reading too spends a second whole encode
+   * of the same seat on every swap - measured at 2-6 re-subscribes for one
+   * replacement on the client's own perf log.
+   */
+  it('asks nothing for a replacement the transport answers itself', () => {
+    for (const name of ['spawning', 'connected', 'session_replaced']) {
+      const connection = drivable(false, false, true);
+      const page = watch(connection);
+      page.land(snapshotOf(LEAD));
+      const asked = page.reads();
+
+      page.land(updateOf(occupantAs(name)));
+
+      expect(page.reads(), `${name} asked a read the shell already owns`).toBe(asked);
+      page.stop();
+    }
+  });
+
+  /**
+   * **The shell's answer is the replacement, all the same.** The forwarded
+   * snapshot lands on this page exactly as if it had asked: the record is
+   * taken, and the adopter is the store's listener, not a read of this page's
+   * own.
+   */
+  it("takes the shell's own replacement answer", () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD, { conversation: { turns: [], compaction_count: 0 } }));
+    const asked = page.reads();
+
+    page.land(updateOf(occupant('a-new-occupant')));
+    page.land(
+      snapshotOf(
+        LEAD,
+        {
+          header: { engine: 'default' },
+          conversation: { turns: [], compaction_count: 0 },
+        },
+        { epoch: 'a-new-occupant' },
+      ),
+    );
+
+    expect(page.reads(), 'the shell answered and the page read too').toBe(asked);
+    expect(page.read().wire?.header.session_id, 'the shell answer did not become the record').toBe(
+      'a-new-occupant',
+    );
+    page.stop();
+  });
+
+  /**
+   * **A spawning then connected pair is one replacement, and one read.** The
+   * first frame asks; the second names the occupant that pair was starting,
+   * and joins the read already in flight rather than queueing a second whole
+   * encode behind it.
+   */
+  it('asks one read for a spawning-then-connected pair', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD));
+    const asked = page.reads();
+
+    page.land(
+      updateOf({
+        spawning: { key: LEAD, project_name: 'proj', cwd: '/tmp', display_name: 'lead' },
+      }),
+    );
+    expect(page.reads(), 'the pair asked one read').toBe(asked + 1);
+    page.land(updateOf(occupant('an-occupant')));
+
+    // The answer lands and nothing more is served: the second frame joined.
+    page.land(
+      snapshotOf(
+        LEAD,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'an-occupant' },
+      ),
+    );
+    expect(page.reads(), 'the pair bought a second read').toBe(asked + 1);
+    page.stop();
+  });
+
+  /**
+   * **A burst naming a different occupant asks anew.** The join is for one
+   * replacement, not for any frame that follows one: the answer in flight was
+   * encoded for the occupant that left.
+   */
+  it('asks again when the burst names a different occupant', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(LEAD));
+    const asked = page.reads();
+
+    page.land(updateOf(occupant('first-occupant')));
+    expect(page.reads(), 'the first occupant asked').toBe(asked + 1);
+    page.land(updateOf(occupant('second-occupant')));
+
+    // The first read's answer lands, and the want it latched goes out.
+    page.land(
+      snapshotOf(
+        LEAD,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'first-occupant' },
+      ),
+    );
+    expect(page.reads(), 'the second occupant was folded into the first read').toBe(asked + 2);
+    page.stop();
+  });
+
+  /**
+   * **The shell's catch-up is taken even when frames moved.**
+   *
+   * The page drops an answer the frames have outrun. The shell's copy carries
+   * the number its own fold has reached (`records::reached`), so a park's
+   * repair lands: a turn ending and a queued prompt the ring dropped both
+   * arrive on it. The copy at the last read's own number is the control - it
+   * is the answer an unadvanced fold would hand over, and it is refused.
+   */
+  it("takes the shell's catch-up record after frames moved", () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        LEAD,
+        {
+          header: { turn_in_flight: true },
+          conversation: { turns: [], compaction_count: 0 },
+          state: { queue: [] },
+        },
+        { epoch: 'e1', seq: 1 },
+      ),
+    );
+    // A frame the page folds on its own: its stream now stands at 1.
+    page.land({
+      kind: 'update',
+      seq: 1,
+      span: 1,
+      update: { chat_appended: { key: LEAD, msg: spoke('live') } },
+    });
+    paint();
+    expect(page.read().wire?.header.turn_in_flight, 'precondition: the turn still runs').toBe(true);
+
+    // **The unadvanced copy is outrun and refused.** This is what the shell
+    // handed over before its fold carried a number, and it loses the repair.
+    page.land(
+      snapshotOf(
+        LEAD,
+        {
+          header: { turn_in_flight: false },
+          conversation: { turns: [], compaction_count: 0 },
+          state: { queue: [{ uuid: 'p1', source: 'you', text: 'returned words' }] },
+        },
+        { epoch: 'e1', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.turn_in_flight, 'an outrun answer settled the turn').toBe(true);
+    expect(page.read().wire?.queue, 'an outrun answer queued a prompt').toEqual([]);
+
+    // **The fold's number covers what the page missed**: the catch-up's turn
+    // ending and its queued prompt are taken.
+    page.land(
+      snapshotOf(
+        LEAD,
+        {
+          header: { turn_in_flight: false },
+          conversation: { turns: [], compaction_count: 0 },
+          state: { queue: [{ uuid: 'p1', source: 'you', text: 'returned words' }] },
+        },
+        { epoch: 'e1', seq: 3 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.turn_in_flight, 'the catch-up did not settle the turn').toBe(
+      false,
+    );
+    expect(
+      page.read().wire?.queue.map((row) => row.uuid),
+      'the ring-dropped queued prompt did not come back',
+    ).toEqual(['p1']);
+    page.stop();
   });
 
   /**
@@ -4987,75 +5180,6 @@ describe('the review read', () => {
     expect(connection.refreshes.at(-1), 'a released intent asks an ordinary read').toEqual({
       review: false,
     });
-    stop();
-  });
-
-  /**
-   * **A return's read is marked when the refresh actually goes out.** The
-   * chat decides whether a snapshot's queue listing is the returner's only
-   * word from this mark, so a call that asks nothing must not leave one: a
-   * seat never opened has no ask, and a seat with one in flight defers the
-   * return's ask behind it - where the mark has to wait for the deferred
-   * refresh, or the earlier read's answer would spend it.
-   */
-  it('marks the read a return asked, when it actually goes out', async () => {
-    // A seat with no subscription asks nothing and leaves no mark.
-    const idle = drivable();
-    watchSession(idle, LEAD, true, {});
-    rereadSeat(idle, LEAD, { returned: true });
-    expect(idle.refreshes, 'a seat never opened asks nothing').toEqual([]);
-    expect(takeReturn(idle, LEAD), 'and leaves no return mark').toBe(false);
-
-    const connection = drivable();
-    const view = watchSession(connection, LEAD, true, {});
-    const stop = view.subscribe(() => {});
-    connection.land(snapshotOf(LEAD, {}, { epoch: 'e1', seq: 1 }));
-
-    // An ordinary reread asks, and marks nothing.
-    rereadSeat(connection, LEAD);
-    const asked = connection.refreshes.length;
-    expect(takeReturn(connection, LEAD), 'an ordinary reread is no return').toBe(false);
-
-    // A return's reread meets that ask in flight: the want waits, unmarked.
-    rereadSeat(connection, LEAD, { returned: true });
-    expect(takeReturn(connection, LEAD), 'a deferred ask marks nothing yet').toBe(false);
-
-    // The answer lands and the deferred read goes out as the return's. Its
-    // mark is set after that answer's dispatch, so the answer cannot spend it.
-    connection.land(snapshotOf(LEAD, {}, { epoch: 'e1', seq: 2 }));
-    expect(connection.refreshes.length, 'the return asks once the answer lands').toBe(asked + 1);
-    expect(takeReturn(connection, LEAD), 'the answer that triggered the read spent the mark').toBe(
-      false,
-    );
-    await Promise.resolve();
-    expect(takeReturn(connection, LEAD), "the return's ask is marked when it goes").toBe(true);
-    expect(takeReturn(connection, LEAD), 'and the mark is spent once').toBe(false);
-    stop();
-  });
-
-  /**
-   * **The answer that serves a deferred want cannot spend the mark the want
-   * is about to set.** Listeners run in registration order with the seat's
-   * before the chat's, so the mark must be set after the dispatch: a listener
-   * registered behind the seat sees the triggering answer unmarked, and the
-   * deferred read's own answer is the first one to meet it.
-   */
-  it('sets a deferred return mark after the triggering answer is dispatched', async () => {
-    const connection = drivable();
-    const view = watchSession(connection, LEAD, true, {});
-    const stop = view.subscribe(() => {});
-    connection.land(snapshotOf(LEAD, {}, { epoch: 'e1', seq: 1 }));
-    rereadSeat(connection, LEAD);
-    rereadSeat(connection, LEAD, { returned: true });
-
-    const seen: boolean[] = [];
-    connection.onMessage((message) => {
-      if (message.kind === 'snapshot') seen.push(takeReturn(connection, LEAD));
-    });
-    connection.land(snapshotOf(LEAD, {}, { epoch: 'e1', seq: 2 }));
-    expect(seen, 'the triggering answer is seen before the mark exists').toEqual([false]);
-    await Promise.resolve();
-    expect(takeReturn(connection, LEAD), 'the deferred read is marked afterwards').toBe(true);
     stop();
   });
 

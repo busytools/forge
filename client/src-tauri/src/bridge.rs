@@ -34,17 +34,16 @@
 //! a reconcile that folded all of them at once is what froze a page holding
 //! fourteen seats nobody was looking at (#2944). Only `chat_appended`
 //! updates are left out of the ring, because the record's conversation
-//! rebuilds those. A subject that is not a seat is re-read on the reconcile
-//! rather than handed back - the home and the board excepted, since the
-//! page's own return read is the one read they are owed. The home roster is
-//! still copied here for the ask rule's own fold, not as a record to
-//! restore. **A hidden page gets the ring
+//! rebuilds those. **Nothing is re-read on a return**: every subject's
+//! changes arrived as frames while the socket stayed open, so the ring and
+//! the drawn seat's own record are the whole of what a park held back (rule
+//! 32). The home roster is still copied here for the ask rule's own fold,
+//! not as a record to restore. **A hidden page gets the ring
 //! and nothing more**: the held frames go back on each hidden beat, which is
-//! the page's proof that it runs, while the record hand-off and the
-//! whole-subject re-reads wait for the return. The ring is capped, so a long
-//! hidden spell can drop the oldest of them - a voice frame's playback and a
-//! released seat are best-effort behind a hidden window, and the record is
-//! what the return guarantees.
+//! the page's proof that it runs, while the record hand-off waits for the
+//! return. The ring is capped, so a long hidden spell can drop the oldest of
+//! them - a voice frame's playback and a released seat are best-effort
+//! behind a hidden window, and the record is what the return guarantees.
 
 #![allow(
     clippy::unused_async,
@@ -203,6 +202,22 @@ struct State {
     /// rather than asking again. Cleared by the answer, a refusal, or a new
     /// connection.
     refreshing: HashSet<String>,
+    /// The occupant a seat's in-flight replacement read was asked for.
+    ///
+    /// `Some(None)` is a read asked for a frame that named no occupant
+    /// (`spawning`), `Some(Some(id))` one asked for that occupant. **It is
+    /// read only while `refreshing` holds the seat**: a frame arriving after
+    /// the answer asks its own read, because the shell cannot tell the
+    /// server's replay of a held frame from a genuine same-occupant seal (a
+    /// heal that resumes the same id) without a wire epoch, and treating a
+    /// seal as a replay is the silent row-loss path. The cost is one extra
+    /// seat read on a held replay; the trade is chosen in row ff93e126.
+    replace_for: HashMap<String, Option<String>>,
+    /// A replacement a seat's in-flight read could not answer: a later
+    /// REPLACES naming a different occupant while that read ran. The answer
+    /// on its way was encoded for the occupant that left, so this one is
+    /// asked when the answer lands.
+    deferred_replace: HashMap<String, Option<String>>,
     /// The held seats whose page copy a stale beat proved untrustworthy.
     ///
     /// **A seat is marked when a reconcile proves the page was not current**,
@@ -212,34 +227,6 @@ struct State {
     /// when `showing` names it (#2944). Fourteen of fifteen seats a park
     /// replayed were seats nobody was drawing.
     behind: HashSet<String>,
-    /// When a subject was last asked for whole, so a second whole read inside
-    /// the heartbeat window is left to the first.
-    ///
-    /// **One return can name two reads.** The page's own return re-read asks
-    /// for the home and the board while a spell around it holds the same two;
-    /// the stamp is how that hold learns the page already read. The
-    /// reconcile's re-ask of any other non-seat subject reads it too, and
-    /// `flush_deferred` stamps its own ask, so a spell landing straight after
-    /// is answered by the window rather than a second encode.
-    refreshed: HashMap<String, Instant>,
-    /// The home and the board a spell left for the page's return re-read,
-    /// while it is still unknown whether that read is coming.
-    ///
-    /// **A beat can arrive before the page's return re-read names itself.**
-    /// A beat queued while the page was suspended is stale and says visible,
-    /// and nothing told this half the page hid, so it cannot tell a return
-    /// the page will re-read from a sleep that moves no visibility at all.
-    /// The home and the board - the two whole encodes the return re-read
-    /// asks for - are held here rather than read on that beat; the page's
-    /// own refresh spends its mark, a returned beat spends all of them, and
-    /// the first settled beat with any still held reads them, at the cost of
-    /// one more whole read if the page's own read is later still. **The
-    /// fallback is bounded by that beat**: a page that never produces one -
-    /// visible, but every beat stale - leaves the mark unspent, and the
-    /// frame stream carries it while that state lasts. The shown seat is not
-    /// held here: the shell's own half of it is the record replay, which
-    /// spends no server encode.
-    deferred: HashSet<String>,
     /// The takeover's live viewer, re-attached on every reconnect while it
     /// is set; a lower clears it.
     attach: Option<Attach>,
@@ -366,9 +353,9 @@ impl Bridge {
                 suppressed: 0,
                 parked: VecDeque::new(),
                 refreshing: HashSet::new(),
+                replace_for: HashMap::new(),
+                deferred_replace: HashMap::new(),
                 behind: HashSet::new(),
-                refreshed: HashMap::new(),
-                deferred: HashSet::new(),
                 attach: None,
                 attach_generation: 0,
                 view_profile: None,
@@ -850,9 +837,10 @@ impl Bridge {
             state.last_beat = Some(Instant::now());
             state.suppressed = 0;
             state.refreshing.clear();
-            // A reconnect re-subscribes every held subject, so whatever a
-            // spell left for the page's return read is answered by that.
-            state.deferred.clear();
+            // A new socket re-subscribes every held subject, so no
+            // replacement mark survives it: the record it reads is current.
+            state.replace_for.clear();
+            state.deferred_replace.clear();
             let mut wanted = Vec::with_capacity(state.order.len());
             // The order is copied out so each watch can be marked carried:
             // `&state.order` and `state.held.get_mut` are one borrow apart.
@@ -905,10 +893,6 @@ impl Bridge {
             return;
         }
         let mut state = self.lock();
-        // **A subscribe is a whole read too**: the server answers every one
-        // with a snapshot, so a store remount spends what a spell left the
-        // subject the way a page refresh does.
-        state.deferred.remove(&key);
         // **A subscribe with no socket has nowhere to go**, and the next
         // connect is the only thing that will carry it: the watch says so, so
         // that a seat is not skipped by the rule that leaves seats to the page
@@ -952,7 +936,6 @@ impl Bridge {
             // The marks were about the record that just went; a later
             // subscribe answers a whole one of its own.
             state.behind.remove(&key);
-            state.deferred.remove(&key);
         }
         if let Some(socket) = &state.socket {
             socket.unsubscribe(what.clone());
@@ -1016,9 +999,6 @@ impl Bridge {
         if key.is_empty() {
             return;
         }
-        // **A relist asks whole too**, so it spends what a spell left the
-        // subject the way a subscribe does.
-        state.deferred.remove(&key);
         // **A relist is an accepted ask, not a bare frame.** The page's
         // recovery for a watch the shell never took is a relist (#3002), and a
         // subscription made only on the wire - or nowhere, with no socket -
@@ -1076,9 +1056,6 @@ impl Bridge {
         state.order.retain(|held| *held != key);
         state.records.release(&key);
         state.behind.remove(&key);
-        // A later subscribe answers the subject whole, so a spell's mark for
-        // the record that just went goes with it.
-        state.deferred.remove(&key);
         // **The socket gives back the wire's count.** A relist raises it
         // above this side's readers, so looping the readers would leave a
         // subscription and its work-watch hold standing.
@@ -1094,13 +1071,6 @@ impl Bridge {
     pub fn refresh(&self, what: &Value, review: Option<bool>) {
         let mut state = self.lock();
         let key = records::subject_key(what);
-        // **The page's own read spends what a spell left it.** Whatever
-        // prompted the refresh, it is a whole read of this subject, so the
-        // shell's fallback for it has nothing left to do. The mark is spent
-        // even when the ask never went - there is no socket to carry it -
-        // because the next `connect` re-subscribes every held subject
-        // itself.
-        state.deferred.remove(&key);
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store
         // still loading says nothing, and turning it into an ordinary record
@@ -1114,17 +1084,8 @@ impl Bridge {
             .held
             .get(&key)
             .map_or((false, review.unwrap_or(false)), |watch| (watch.answering, watch.review));
-        let sent = match &state.socket {
-            Some(socket) => {
-                records::refresh(socket, what, answering, held_review);
-                true
-            }
-            None => false,
-        };
-        // Stamped only when the ask really went: a reconcile over this same
-        // return must not answer for a read that never left.
-        if sent {
-            state.refreshed.insert(key, Instant::now());
+        if let Some(socket) = &state.socket {
+            records::refresh(socket, what, answering, held_review);
         }
     }
 
@@ -1340,7 +1301,7 @@ impl Bridge {
         socket.dispatch(command, reply).await
     }
 
-    /// The page's pulse, and where a parked spell is answered. One heartbeat
+    /// The page's beat, and where a parked spell is answered. One heartbeat
     /// older than `FRESH_MS` past its predecessor means the page did not run
     /// for that long - **whatever was counted**. A spell with no frames at
     /// all still needs its reconcile (the webview may have dropped clauses
@@ -1354,48 +1315,29 @@ impl Bridge {
     /// conversation - to a page nobody was drawing, once per throttled beat
     /// (2026-11-27, 21:21, measured by system-monitor). A hidden beat does
     /// not refresh the pulse either, so the page stays parked: frames are
-    /// counted and held, and the beat that carries the return is the one
+    /// counted and held, and the beat that finds it visible again is the one
     /// reconciled.
     ///
-    /// **`returned` names the beat that carries a return, and the reconcile
-    /// leaves the page's own re-read alone.** The page's return asks its home,
-    /// its board and its shown seat (`connect/resync.ts`) through their own
-    /// guards; a reconcile that also read them paid two whole home encodes and
-    /// two whole board encodes on one return, each pair 0.25 s apart. The flag
-    /// is the page's statement, so the two halves do not depend on which ask
-    /// the shell happens to execute first.
-    /// It also takes the ring back whether or not the pulse is stale, because
-    /// a socket opening stamps the pulse and would otherwise strand a park's
-    /// frames behind a fresh one.
+    /// **A return is answered from what this half already holds, never by a
+    /// whole read.** A page coming back asks the link one question - the
+    /// probe (`connect/resync.ts`) - and reads nothing: one socket connection
+    /// multiplexes every subscription as a stream, so the deltas kept flowing
+    /// while the page was away, the ring holds back what the park held, and
+    /// the drawn seat's catch-up is the record this half folded. The home and
+    /// the board are never re-encoded here (rule 32).
     ///
-    /// **A wake is the other return, and it has no re-read to lean on.** A
-    /// hide shorter than `RETURN_HIDE_MS` sends no return re-read, so nothing
-    /// asks for the seat the hide cost and no pulse follows; the page's next
-    /// beats stay fresh, so no spell would ever answer it either. The first
-    /// visible beat after a hidden one is therefore answered here when the
-    /// hide counted a frame: the ring goes back, and the shown seat is caught
-    /// up, because the chat frames among those counted ones are dropped (the
-    /// record rebuilds them) and nothing else would rebuild them.
+    /// **A wake is the other return.** A hide shorter than `RETURN_HIDE_MS`
+    /// sends no return probe, and a page that keeps drawing keeps its pulse
+    /// fresh, so no spell would ever answer it either. The first visible beat
+    /// after a hidden one is therefore answered here when the hide counted a
+    /// frame: the ring goes back, and the shown seat is caught up, because
+    /// the chat frames among those counted ones are dropped (the record
+    /// rebuilds them) and nothing else would rebuild them.
     ///
-    /// **A spell that never said it hid may be a return whose re-read is on
-    /// its way, or a sleep that moves no visibility.** The beat is stale and
-    /// visible, and nothing distinguishes the two from here, so the home and
-    /// the board are left to the page's return re-read rather than read
-    /// twice; what it did not ask for by the first settled beat after it is
-    /// read then (`deferred`). The returned flag is the page's own word on
-    /// which it was, and while the page's read lands before the first settled
-    /// beat both orderings - the beat first, or the asks first - spend one
-    /// whole read of each; a page read later than that beat is the accepted
-    /// second read.
-    ///
-    /// `None` is a page older than the flag: it reads as visible and not a
-    /// return, exactly as an explicit `false` does, so an older page's beats
-    /// take the same path as a newer page's ordinary beat.
-    pub fn heartbeat(&self, visible: Option<bool>, returned: Option<bool>) {
+    /// `None` is a page older than the flag: it reads as visible, exactly as
+    /// an explicit `true` does.
+    pub fn heartbeat(&self, visible: Option<bool>) {
         let visible = visible.unwrap_or(true);
-        // The shell is deciding whether to spend a whole encode, so a caller
-        // that contradicts itself - a hidden return - is read as hidden.
-        let returned = returned.unwrap_or(false) && visible;
         let (spell, woke, suppressed) = {
             let mut state = self.lock();
             let idle =
@@ -1418,112 +1360,26 @@ impl Bridge {
         };
         if !visible {
             // **The ring and no more.** A hidden page is not drawing, so the
-            // seat's record and the whole-subject re-reads are owed to the
-            // beat that carries its return, not to this one; the frames the
-            // ring holds still go back to a page that is running - a released
-            // seat, a dock's ending, a voice frame - because no record
-            // rebuilds them.
+            // seat's record hand-off is owed to the beat that finds it
+            // visible again, not to this one; the frames the ring holds still
+            // go back to a page that is running - a released seat, a dock's
+            // ending, a voice frame - because no record rebuilds them.
             if spell {
                 self.flush_parked();
             }
             return;
         }
-        // **What a spell deferred is settled before this beat's own work.**
-        // A returned beat names the page's three reads, so it spends every
-        // mark outright. Any other beat settles only once it cannot be a
-        // return's first half: a spell or a wake may have the page's own
-        // re-read a few milliseconds behind it, and reading here would pay
-        // the second encode this cut removes. The first settled beat -
-        // visible, fresh, and already visible at the last one - is where the
-        // shell stops waiting: what is still marked is read, and a page read
-        // that is later still costs one more whole read of each.
-        if returned {
-            // **A page that does not ask is covered elsewhere.** Its read may
-            // still be in flight, its store refused, or its page believe the
-            // socket closed; each of those asks again on its own retry or
-            // reconnect, and the next return reads again - the marks are not
-            // what recovers it.
-            self.lock().deferred.clear();
-        } else if !spell && !woke {
-            self.flush_deferred();
-        }
         // **A wake is a return even when it is not a spell.** A hide under
-        // `RETURN_HIDE_MS` sends no return re-read, so nothing asks for the
+        // `RETURN_HIDE_MS` sends no return probe, so nothing asks for the
         // seat the hide may have cost, and a page that keeps drawing keeps
         // its pulse fresh - the frames the park took would wait for a spell
         // that never comes. Any frame counted during the hide is answered
         // here instead.
         let owed = spell || (woke && suppressed > 0);
         if !owed {
-            // **A return the page answered itself owes the ring.** Opening a
-            // socket stamps the pulse, so a reconnect inside the freshness
-            // window would otherwise strand the frames a hidden page parked.
-            if returned {
-                self.flush_parked();
-            }
             return;
         }
-        // **The page's own return re-read covers the home and the board**,
-        // and a wake's are in the ring; the shown seat is the page's to read
-        // only when its re-read actually ran (`returned`), because a wake's
-        // does not.
-        //
-        // **A spell nobody attributed is held for that read.** A beat the
-        // page never said was hidden cannot tell a return whose re-read is
-        // on its way from a sleep that moves no visibility, so the home and
-        // the board are left to the page and marked instead of read; a page
-        // refresh spends the mark, and `flush_deferred` reads whatever is
-        // still marked on a settled beat - the sleep that had no page read.
-        let hold = spell && !woke && !returned;
-        if hold {
-            let mut state = self.lock();
-            for key in ["home", "board"] {
-                if state.held.contains_key(key) {
-                    state.deferred.insert(key.to_owned());
-                }
-            }
-        }
-        self.reconcile(returned);
-    }
-
-    /// Read what an unattributed spell left for the page's own return read.
-    ///
-    /// **The page's return re-read is the one whole read a return is owed**
-    /// (`connect/resync.ts`): it asks the home, the board and the shown seat
-    /// through their own guards. A beat that arrives before it cannot know
-    /// whether it is coming, so it leaves the home and the board to it and
-    /// marks them. A page refresh or a returned beat spends the mark, and
-    /// this runs only on a SETTLED beat - visible, fresh, and already
-    /// visible at the last beat - because anything else may have that read a
-    /// few milliseconds behind it. What is still marked here is the spell no
-    /// page read has answered yet, read now at the cost of one more whole
-    /// read if the page's own read is later still. A subject read inside the
-    /// freshness window is left alone, the same rule the reconcile applies.
-    fn flush_deferred(&self) {
-        let mut state = self.lock();
-        if state.deferred.is_empty() {
-            return;
-        }
-        for key in std::mem::take(&mut state.deferred) {
-            let Some(watch) = state.held.get(&key) else { continue };
-            let (what, answering, review) = (watch.what.clone(), watch.answering, watch.review);
-            let fresh = state
-                .refreshed
-                .get(&key)
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
-            if fresh {
-                continue;
-            }
-            // **The arm with no socket is defensive.** This process never
-            // clears `State::socket` once a connection has been asked for,
-            // and the page tears its beat down before a close, so a mark
-            // held here always has a socket to go out on today.
-            if let Some(socket) = &state.socket {
-                records::refresh(socket, &what, answering, review);
-                // Stamped only when the ask really went, as `refresh` does.
-                state.refreshed.insert(key, Instant::now());
-            }
-        }
+        self.reconcile();
     }
 
     /// Hand the page every frame the ring held, in the order it held them.
@@ -1540,7 +1396,7 @@ impl Bridge {
     /// hidden window plays at the beat's cadence rather than live - and the
     /// ring's cap drops the oldest on overflow, so a long hidden spell can
     /// lose its first frames. What waits for the return is the record
-    /// hand-off and the whole-subject refreshes.
+    /// hand-off.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
@@ -1563,23 +1419,13 @@ impl Bridge {
     /// names them: replaying fifteen records at once folded 34 MB on the
     /// page's main thread while fourteen of those seats were not on screen.
     ///
-    /// **A subject that is not a seat is ASKED FOR ANEW**, `dictate` among
-    /// them: the copy here is a record, and only the server's answer is the
-    /// world. **The home and the board are the exception**: they are the two
-    /// subjects the page's return re-read covers, and asking either again
-    /// would pay a second whole encode of each on one return - measured as
-    /// two home encodes and two board encodes, each pair 0.25 s apart. A
-    /// beat that cannot tell whether that read is coming marks them in
-    /// `deferred` instead, and `flush_deferred` is where they are read if no
-    /// page read answers it.
-    ///
-    /// **`skip_shown_seat` is the page reading the seat itself.** The return
-    /// re-read asks the shown seat through its own guard, so the copy here would
-    /// be a second whole record of the same conversation on the page's main
-    /// thread. A wake has no such read - its hide was too short for the re-read -
-    /// so the seat is caught up, and the frames the hide lost to the record come
-    /// back with it.
-    fn reconcile(&self, skip_shown_seat: bool) {
+    /// **A return reads nothing at all.** Every change to every subject this
+    /// half holds arrived as a frame while the socket stayed open - the home
+    /// and the board included - so the ring is the whole of what a park held
+    /// back, and the drawn seat's own record is the whole of its catch-up.
+    /// Nothing here asks the server for a subject (rule 32), for a seat or
+    /// for anything else.
+    fn reconcile(&self) {
         self.flush_parked();
         let mut state = self.lock();
         let shown = state.shown.as_ref().map(records::slot_key);
@@ -1590,30 +1436,9 @@ impl Bridge {
             .map(|(key, _)| key.clone())
             .collect();
         for key in seats {
-            if skip_shown_seat && Some(&key) == shown.as_ref() {
-                continue;
-            }
             state.behind.insert(key.clone());
             if Some(&key) == shown.as_ref() {
                 self.catch_up(&mut state, &key);
-            }
-        }
-        for (key, watch) in &state.held {
-            if watch.what.get("session").is_some() {
-                continue;
-            }
-            // **The page's own return read covers the home and the board**,
-            // and one it re-read inside the window (the stamp) is left alone
-            // too.
-            if matches!(watch.what.as_str(), Some("home" | "board")) {
-                continue;
-            }
-            let fresh = state
-                .refreshed
-                .get(key)
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
-            if !fresh && let Some(socket) = &state.socket {
-                records::refresh(socket, &watch.what, watch.answering, watch.review);
             }
         }
     }
@@ -1684,8 +1509,12 @@ impl Bridge {
                     // The refusal IS the answer that read was asked for, so
                     // the coalescing mark comes off with it: left on, a
                     // later REPLACES for the same seat would be skipped as
-                    // "already being read" forever.
+                    // "already being read" forever. The replacement mark goes
+                    // too - the refusal answered nothing, so the next frame
+                    // naming that occupant asks again.
                     state.refreshing.remove(&key);
+                    state.replace_for.remove(&key);
+                    state.deferred_replace.remove(&key);
                 }
                 self.emit(ClientEvent::Refused { key, why });
             }
@@ -1742,17 +1571,10 @@ impl Bridge {
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
                 state.refreshing.clear();
-                // **The socket's own retry re-subscribes every held string
-                // subject** (`socket.rs`) without passing through `connect`,
-                // so a spell's marks are answered here the way they are
-                // there: the next beat must not read them again.
-                //
-                // **The clear assumes every mark predates this handshake.**
-                // A mark set in the sub-second between the socket opening and
-                // this event would be spent on an ask that went out before
-                // it; that window is narrower than a beat, and the next
-                // settled beat or the page's own read covers it.
-                state.deferred.clear();
+                // The reopen re-subscribed every held subject, so a
+                // replacement mark from before it is spent.
+                state.replace_for.clear();
+                state.deferred_replace.clear();
             }
             // A drop keeps the records: the reconnect's snapshots replace
             // them whole, and nothing else on this side has to move (a take
@@ -1844,7 +1666,14 @@ impl Bridge {
                 let mut state = self.lock();
                 state.refreshing.remove(&key);
                 state.records.snapshot(subject, data);
+                // **A replacement the answer could not carry is asked now.**
+                // It was latched while the read ran, for an occupant that
+                // read's answer predates.
+                let deferred = state.deferred_replace.remove(&key);
                 drop(state);
+                if let Some(occupant) = deferred {
+                    self.replacement_read(&key, occupant.as_deref());
+                }
                 // **A forwarded snapshot's own frame facts (#2513).** The
                 // page cannot see the raw length - this half parsed it - so
                 // the size and the parse travel beside the frame.
@@ -1903,9 +1732,49 @@ impl Bridge {
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
-                let refresh = self.lock().records.apply(update);
+                let refresh = {
+                    let mut state = self.lock();
+                    let refresh = state.records.apply(update);
+                    // **The number rides the frame's envelope, not the
+                    // update**: the record this half folds must know how far
+                    // its copy reaches, or a page that drew frames while the
+                    // record sat still would discard the catch-up.
+                    if let Some(seq) = message.get("seq").and_then(Value::as_u64) {
+                        let span = message.get("span").and_then(Value::as_u64).unwrap_or(1);
+                        state.records.reached(update, seq, span);
+                    }
+                    refresh
+                };
                 self.forward(message, None);
-                self.acted(refresh);
+                let occupant = occupant_of(update);
+                self.acted(refresh, occupant.as_deref());
+            }
+            // **A repaired stretch is folded into the copy too.** The server
+            // answers a range ask with frames the page missed; the page folds
+            // them through its own stream, and this half's record must fold
+            // them as well - otherwise the catch-up a later park hands back
+            // would drop the repaired rows the page now draws (rule 25).
+            "seat_frames" => {
+                if let Some(frames) = message.get("frames").and_then(Value::as_array) {
+                    let mut state = self.lock();
+                    for frame in frames {
+                        let Some(update) = frame.get("update") else { continue };
+                        let seq = frame.get("seq").and_then(Value::as_u64);
+                        // **A repair the copy already covers is not re-applied**
+                        // (the page's #2564 rule): folding it again would undo
+                        // what later frames settled.
+                        if let Some(seq) = seq
+                            && state.records.covers(update, seq)
+                        {
+                            continue;
+                        }
+                        state.records.apply(update);
+                        if let Some(seq) = seq {
+                            state.records.reached(update, seq, 1);
+                        }
+                    }
+                }
+                self.forward(message, None);
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -2153,22 +2022,66 @@ impl Bridge {
     /// Do what a record fold asked of this half: re-read what a REPLACES frame
     /// took a new occupant for. The page is told nothing here - the frames
     /// are its notices, exactly as they were when it held the socket.
-    fn acted(&self, refresh: Vec<String>) {
-        if refresh.is_empty() {
+    ///
+    /// **This is the desktop's one read for a replacement.** The page skips
+    /// its own on this transport (`answersReplacements`), and the answer this
+    /// asks for is forwarded to it as the ordinary snapshot frame; a burst of
+    /// REPLACES frames for one swap joins the read already out.
+    fn acted(&self, refresh: Vec<String>, occupant: Option<&str>) {
+        for key in refresh {
+            self.replacement_read(&key, occupant);
+        }
+    }
+
+    /// Ask one seat for the replacement's record, unless the read already
+    /// made for that replacement answers it.
+    ///
+    /// **The join outlives the read's answer.** The server holds every frame
+    /// a seat emits while a read runs and hands them over after its
+    /// snapshot, so the second frame of a `spawning` then `connected` pair
+    /// arrives again after the answer that cleared `refreshing`; the
+    /// occupant the read was asked for is what tells that replay apart from
+    /// a genuinely new replacement (which asks anew) and from the same
+    /// replacement (which joins).
+    fn replacement_read(&self, key: &str, occupant: Option<&str>) {
+        let mut state = self.lock();
+        if !state.held.contains_key(key) {
             return;
         }
-        let mut state = self.lock();
-        for key in refresh {
-            // A read already out for this seat answers everything a second
-            // ask would (the page's own store coalesces the same way).
-            if !state.refreshing.insert(key.clone()) {
-                continue;
+        if state.refreshing.contains(key) {
+            // **The join lives only while the read is in flight.** A
+            // `spawning` read (no occupant) joins the `connected` of its own
+            // swap; a read for occupant X joins only X.
+            let joins = state
+                .replace_for
+                .get(key)
+                .is_some_and(|asked| asked.is_none() || asked.as_deref() == occupant);
+            if joins {
+                // **A `spawning` read takes the occupant its `connected`
+                // names**, so any later frame of the same swap joins too.
+                let upgrade =
+                    state.replace_for.get(key).is_some_and(Option::is_none) && occupant.is_some();
+                if upgrade {
+                    state.replace_for.insert(key.to_owned(), occupant.map(str::to_owned));
+                }
+                return;
             }
-            let Some(watch) = state.held.get(&key) else { continue };
-            let (what, answering, review) = (watch.what.clone(), watch.answering, watch.review);
-            if let Some(socket) = &state.socket {
-                records::refresh(socket, &what, answering, review);
-            }
+            // **A different occupant while a read runs is asked after it.**
+            // The answer on its way was encoded for the occupant that left;
+            // latched here, this one goes out when that answer lands.
+            state.deferred_replace.insert(key.to_owned(), occupant.map(str::to_owned));
+            return;
+        }
+        // **A frame after the answer asks its own read.** A held replay and a
+        // same-occupant seal look identical here, and joining the seal is the
+        // silent row-loss path (row ff93e126); the extra read on a replay is
+        // the chosen trade.
+        let Some(watch) = state.held.get(key) else { return };
+        let (what, answering, review) = (watch.what.clone(), watch.answering, watch.review);
+        state.refreshing.insert(key.to_owned());
+        state.replace_for.insert(key.to_owned(), occupant.map(str::to_owned));
+        if let Some(socket) = &state.socket {
+            records::refresh(socket, &what, answering, review);
         }
     }
 
@@ -2197,6 +2110,14 @@ impl Bridge {
 /// the obvious marks: a `prompt_queued` row is folded by the PAGE (the
 /// record's `state.queue` is only the snapshot's copy), so a park that ate
 /// it would lose the row from the pile a reader is looking at.
+/// The occupant a REPLACES frame names, or `None` for one that names none
+/// (`spawning`). Only the payload's own `session_id` counts: the frame's
+/// `key` is the seat, and the occupant is what the record belongs to.
+fn occupant_of(update: &Value) -> Option<String> {
+    let payload = update.as_object()?.values().next()?;
+    payload.get("session_id").and_then(Value::as_str).map(str::to_owned)
+}
+
 fn rebuilt_by_records(message: &Value) -> bool {
     message.get("kind").and_then(Value::as_str) == Some("update")
         && message
@@ -2903,7 +2824,7 @@ mod tests {
         let id = bridge.lock().socket_id;
         // An awake page is a freshly beating one; the beat only speaks while
         // the page's own pulse is fresh.
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         bridge.socket_event(id, SocketEvent::Alive);
         assert!(
             matches!(
@@ -2921,7 +2842,7 @@ mod tests {
         // **A hidden page is parked too**, even with a pulse a reconnect just
         // stamped: the beat is a draw-path word, and a page that draws none
         // has nothing to read it.
-        bridge.heartbeat(Some(false), None);
+        bridge.heartbeat(Some(false));
         bridge.socket_event(id, SocketEvent::Alive);
         assert!(rx.try_recv().is_err(), "a hidden page was told the link was alive");
     }
@@ -3007,7 +2928,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing was emitted while the page was away");
         // The page comes back: the heartbeat hands the park's stream-only
         // frames over first, then the records.
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let caught = event(&mut rx, is_inbound_kind("snapshot")).await;
         let ClientEvent::Inbound(caught) = caught else { unreachable!("filtered to inbound") };
         assert_eq!(caught["subject"], seat(), "the record goes back under its own subject");
@@ -3037,6 +2958,117 @@ mod tests {
         assert_eq!(bridge.lock().suppressed, 0, "the spell is spent");
     }
 
+    /// **The catch-up says how far the fold reached.** The page discards an
+    /// answer the frames have outrun, judged by `header.seq`; a copy left at
+    /// the last whole read's number would be thrown away after any frame, so
+    /// the record's folded count is what makes a parked ring's repair land.
+    #[tokio::test]
+    async fn the_catch_up_carries_the_number_the_fold_reached() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "turn_in_flight": true, "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        // The seat streams a run of three numbers while the page is parked
+        // (the snapshot said the next number is 1): the fold takes them even
+        // though the ring holds the frame, and the copy says so.
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 1,
+                "span": 3,
+                "update": { "turn_complete": { "key": seat()["session"] } },
+            }),
+        );
+        drain(&mut rx);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["data"]["header"]["seq"],
+            json!(4),
+            "a run of three advances the copy by three: {caught}",
+        );
+        assert_eq!(
+            caught["data"]["header"]["turn_in_flight"],
+            json!(false),
+            "and it carries the frame's own effect",
+        );
+    }
+
+    /// **An update with no number leaves the fold's count alone.** A frame
+    /// the server minted unnumbered has no place in the seat's stream, so it
+    /// is folded but not counted; advancing by it would make the next
+    /// catch-up read as current on a number nothing covers.
+    #[tokio::test]
+    async fn an_unnumbered_update_does_not_advance_the_fold() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "turn_in_flight": false, "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": {
+                    "prompt_queued": {
+                        "key": seat()["session"],
+                        "uuid": "p9",
+                        "text": "no number",
+                        "source": "you",
+                    },
+                },
+            }),
+        );
+        drain(&mut rx);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["data"]["state"]["queue"][0]["uuid"],
+            json!("p9"),
+            "the unnumbered frame is still folded: {caught}",
+        );
+        assert_eq!(
+            caught["data"]["header"]["seq"],
+            json!(1),
+            "and the count did not move: {caught}",
+        );
+    }
+
     /// **The stream-only set crosses a park.** A released seat and a dock's
     /// ending are frames no record rebuilds, so the park holds them and the
     /// reconcile flushes them first; the chat's own bulk is rebuilt from the
@@ -3062,7 +3094,7 @@ mod tests {
         sent(&bridge, releasing.clone());
         sent(&bridge, chat);
         assert_eq!(bridge.lock().parked.len(), 1, "the chat is rebuilt; only the release is held");
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -3091,7 +3123,7 @@ mod tests {
         bridge.unsubscribe(&seat());
         park(&bridge);
         sent(&bridge, context_usage(0.2));
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
@@ -3106,7 +3138,7 @@ mod tests {
         );
         park(&bridge);
         sent(&bridge, context_usage(0.3));
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         while let Ok(event) = rx.try_recv() {
             if let ClientEvent::Inbound(message) = event {
                 assert_ne!(
@@ -3155,7 +3187,7 @@ mod tests {
         bridge.showing(Some(slot()));
         drain(&mut rx);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert_eq!(bridge.lock().suppressed, 0, "no frame arrived in the spell");
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
@@ -3199,19 +3231,19 @@ mod tests {
                 "update": { "service_status": { "severity": "warning", "message": "a line" } },
             }),
         );
-        bridge.heartbeat(Some(false), None);
+        bridge.heartbeat(Some(false));
         assert!(
             replayed(&mut rx).is_empty(),
             "a hidden page is owed no record, whatever landed while it was away"
         );
         // The return is the beat that answers the spell, once.
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert_eq!(
             replayed(&mut rx),
             vec![seat()],
             "the return is handed the drawn seat's record once"
         );
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(replayed(&mut rx).is_empty(), "and a fresh beat is not a second hand-off");
     }
 
@@ -3238,7 +3270,7 @@ mod tests {
                 "update": { "releasing": { "key": seat()["session"] } },
             }),
         );
-        bridge.heartbeat(Some(false), None);
+        bridge.heartbeat(Some(false));
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -3264,7 +3296,7 @@ mod tests {
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         park(&bridge);
-        bridge.heartbeat(None, None);
+        bridge.heartbeat(None);
         assert_eq!(
             replayed(&mut rx),
             vec![seat()],
@@ -3298,7 +3330,7 @@ mod tests {
         bridge.showing(Some(slot()));
         drain(&mut rx);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert_eq!(
             replayed(&mut rx),
             vec![seat()],
@@ -3333,7 +3365,7 @@ mod tests {
         bridge.showing(None);
         drain(&mut rx);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(replayed(&mut rx).is_empty(), "no seat is being drawn, so no record comes back");
     }
 
@@ -3353,7 +3385,7 @@ mod tests {
         bridge.showing(Some(slot()));
         drain(&mut rx);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(
             bridge.lock().behind.contains(&key),
             "the drawn seat with no record keeps its mark"
@@ -3378,14 +3410,14 @@ mod tests {
         // when the release lands.
         bridge.showing(None);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(bridge.lock().behind.contains(&key));
         bridge.release(&seat());
         assert!(!bridge.lock().behind.contains(&key), "a release takes the mark with the record");
 
         bridge.subscribe(seat(), true, false);
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(bridge.lock().behind.contains(&key));
         bridge.unsubscribe(&seat());
         assert!(!bridge.lock().behind.contains(&key), "so does the last reader letting go");
@@ -3451,7 +3483,7 @@ mod tests {
                 },
             }),
         );
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         assert!(
             !replayed(&mut rx).contains(&other),
             "the drawn seat's reconcile does not carry the background seat's record"
@@ -3523,7 +3555,7 @@ mod tests {
                 },
             }),
         );
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
@@ -3577,7 +3609,7 @@ mod tests {
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
         // A beat this instant is what the page's timer wrote before the
         // display slept - and the page is already frozen behind it.
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
 
         // The launch's own read seeds and announces nothing.
         sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
@@ -3701,7 +3733,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
 
         sent(&bridge, home_snapshot(waiting_home(&json!([]))));
         assert!(recorded.waits().is_empty(), "launch is not news");
@@ -4321,13 +4353,12 @@ mod tests {
         );
     }
 
-    /// A subject that is not a seat is re-read on the reconcile rather than
-    /// handed back: the copy here is a record, and only the server's answer
-    /// is the world. `dictate` is one of those, and it is not a subject the
-    /// page's return re-read covers - so a parked spell re-asks it on the
-    /// spot rather than holding it the way the home and the board are held.
+    /// **A subject that is not a seat is not re-read on a return either.**
+    /// Its changes arrive as frames like every other subject's, so the ring
+    /// is the whole of what a park owed it: a reconcile asks the server for
+    /// nothing at all (rule 32). `dictate` is the one every desktop holds.
     #[tokio::test]
-    async fn a_reconcile_re_asks_a_subject_that_is_not_a_seat() {
+    async fn a_return_does_not_re_read_a_subject_that_is_not_a_seat() {
         let mut server = stub().await;
         let (bridge, _rx) = bridge();
         bridge.connect(server.url.clone());
@@ -4335,10 +4366,9 @@ mod tests {
         bridge.subscribe(json!("dictate"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = server.heard_until(|v| v["kind"] == "unsubscribe").await;
-        let again = server.heard_until(|v| v["kind"] == "subscribe").await;
-        assert_eq!(again["what"], json!("dictate"), "the subject is re-read, not copied");
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert!(heard.is_empty(), "the reconcile re-read dictate: {heard:?}");
     }
 
     /// A fresh heartbeat reconciles NOTHING: the reconcile answers a spell,
@@ -4352,7 +4382,7 @@ mod tests {
         bridge.subscribe(seat(), true, false);
         sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
         event(&mut rx, is_inbound()).await;
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
         while tokio::time::Instant::now() < deadline {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -4682,45 +4712,13 @@ mod tests {
         assert_eq!(heard["files"][0]["data"], "aGVsbG8=", "the bytes cross base64");
     }
 
-    /// **One return reads home once.** The page's own return re-read asks
-    /// first (`connect/resync.ts`); the first heartbeat after a lock is always
-    /// stale, and the reconcile must not ask for the same subject again - the
-    /// home encode walks every project's working tree.
+    /// **A return reads no whole subject.** One socket connection multiplexes
+    /// every subscription as a stream, so the home, the board and the seat all
+    /// kept moving while the page was away: the beat that finds it back
+    /// reconciles from what this half already holds, and nothing on this path
+    /// asks the server for a whole subject (rule 32).
     #[tokio::test]
-    async fn a_return_does_not_read_home_twice() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        let first = server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        assert_eq!(first["what"], json!("home"), "the page holds home");
-
-        // The page's return re-read, as resync sends it.
-        bridge.refresh(&json!("home"), None);
-        let again = server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        assert_eq!(again["what"], json!("home"), "the return asks for home");
-
-        // The first beat after the park is stale, and reconciles.
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), server.heard.recv()).await.is_err(),
-            "the reconcile read home again on the same return",
-        );
-    }
-
-    /// **One return reads each subject once, whichever half asks first.**
-    ///
-    /// A beat queued while the page was suspended is handled before the
-    /// page's return re-read arrives (`connect/resync.ts`). It is stale and
-    /// says visible, and nothing told the shell the page hid, so the shell
-    /// cannot know whether that page's own read is about to follow. What it
-    /// must not do is spend a whole home, board and seat encode of its own
-    /// on top of them: measured on two returns, one return bought two whole
-    /// board encodes 0.248 s apart and two home encodes 0.257 s apart.
-    #[tokio::test]
-    async fn a_beat_before_the_page_s_refresh_reads_each_subject_once() {
+    async fn a_return_reads_no_whole_subject() {
         let (bridge, _rx) = bridge();
         let mut server = stub().await;
         bridge.connect(server.url.clone());
@@ -4729,83 +4727,520 @@ mod tests {
         bridge.subscribe(json!("board"), true, false);
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
+        // Drain what the setup wrote: the three subscribes and the showing.
+        let _ = heard_quiet(&mut server).await;
+
+        // A long background: the first beat back is a spell, and every beat
+        // after it is ordinary. None of them touches the wire.
+        park(&bridge);
+        for _ in 0..3 {
+            bridge.heartbeat(Some(true));
+            let heard = heard_quiet(&mut server).await;
+            assert!(heard.is_empty(), "a return spoke to the server: {heard:?}");
+        }
+    }
+
+    /// **A return catches the drawn seat up from the record this half
+    /// folded.** The copy, never an ask: the chat frames a park drops are
+    /// rebuilt by the record, and nothing else rebuilds them.
+    #[tokio::test]
+    async fn a_return_hands_the_drawn_seat_its_record_without_asking() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+
+        // The page goes away: the chat frame the park counted is the one only
+        // the record rebuilds.
+        bridge.heartbeat(Some(false));
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": {
+                    "chat_appended": {
+                        "msg": { "type": "user", "message": { "content": [] } },
+                        "key": seat()["session"],
+                    },
+                },
+            }),
+        );
+        assert_eq!(bridge.lock().suppressed, 1, "the frame was counted");
+
+        // A wake is the same return: the record goes back, and the server is
+        // asked for nothing.
+        bridge.heartbeat(Some(true));
+        assert_eq!(replayed(&mut rx), vec![seat()], "the seat is caught up");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "the catch-up asked the server: {heard:?}");
+    }
+
+    /// **A replacement is one whole read of the seat it names, and nothing
+    /// else.** The frame carries the new occupant's session facts and no
+    /// transcript, so the seat's record is owed one read; the home and the
+    /// board moved by their own patches and are not the occupant's to read.
+    #[tokio::test]
+    async fn a_replacement_reads_the_seat_once_and_no_home_or_board() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(json!("board"), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
         for _ in 0..3 {
             server.heard_until(|frame| frame["kind"] == "subscribe").await;
         }
 
-        // **The beat queued while the page was suspended lands first**: stale,
-        // visible, and not named as a return.
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        // The page's own return re-read follows, then the pulse naming it.
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        bridge.refresh(&seat(), None);
-        bridge.heartbeat(Some(true), Some(true));
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "connected": { "key": seat()["session"], "session_id": "a-new-occupant" } },
+            }),
+        );
 
         let heard = heard_quiet(&mut server).await;
-        for what in [json!("home"), json!("board"), seat()] {
-            assert_eq!(
-                reads_of(&heard, &what),
-                1,
-                "one return read {what} more than once: {heard:?}",
-            );
-        }
+        assert_eq!(reads_of(&heard, &seat()), 1, "one replacement is one seat read: {heard:?}");
+        assert_eq!(reads_of(&heard, &json!("home")), 0, "and no home read: {heard:?}");
+        assert_eq!(reads_of(&heard, &json!("board")), 0, "and no board read: {heard:?}");
     }
 
-    /// **The hold is not a drop.** A spell whose page never reported itself
-    /// hidden may run no return re-read at all - a machine sleep that moves
-    /// no visibility leaves the page with nothing to react to - so the home
-    /// and the board are read by the shell on the next settled beat when no
-    /// page read answered the first. The shown seat is not in the fallback
-    /// set: the shell's half of it is the record replay, which spends no
-    /// server encode.
+    /// **A burst of replacement frames for one swap is one read.**
+    /// `connected` and `session_replaced` can land together for the same
+    /// seat; while the first read is in flight the second joins it rather
+    /// than buying a second whole encode.
     #[tokio::test]
-    async fn a_spell_no_page_read_answers_reads_home_and_board_on_the_next_beat() {
-        let (bridge, _rx) = bridge();
+    async fn a_replacement_burst_before_the_answer_is_one_read() {
+        let (bridge, mut rx) = bridge();
         let mut server = stub().await;
         bridge.connect(server.url.clone());
         connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        for _ in 0..3 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+
+        for name in ["connected", "session_replaced"] {
+            sent(
+                &bridge,
+                json!({
+                    "kind": "update",
+                    "update": { name: { "key": seat()["session"], "session_id": "a-new-occupant" } },
+                }),
+            );
         }
 
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let held = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&held, &json!("home")),
-            0,
-            "the page's own return read gets its chance first: {held:?}",
-        );
-        assert_eq!(reads_of(&held, &json!("board")), 0, "and the same for the board: {held:?}");
-
-        // **A second spell still does not flush**: the marks may have the
-        // page's return read behind them at that beat too.
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let again = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&again, &json!("home")), 0, "a spell beat is no fallback: {again:?}");
-        assert_eq!(reads_of(&again, &json!("board")), 0, "and its board: {again:?}");
-
-        // The next settled beat: no page read arrived, so the fallback runs.
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&next, &json!("home")), 1, "the fallback read: {next:?}");
-        assert_eq!(reads_of(&next, &json!("board")), 1, "and its board: {next:?}");
-        assert_eq!(reads_of(&next, &seat()), 0, "the seat is never in the fallback set: {next:?}");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "one swap is one seat read: {heard:?}");
     }
 
-    /// **A returned beat spends what a spell deferred.** The beat that names
-    /// itself as a return promises the page's own three reads, so nothing in
-    /// the shell asks again behind it - not even on the next beat, when no
-    /// page refresh reached this half in between.
+    /// **A held replay after the answer costs one extra read, and that is
+    /// the chosen trade** (row ff93e126). A read holds every frame the seat
+    /// emits while it runs and hands them over after its snapshot (`Reading`
+    /// and `finish_read` in the transport); the join does not outlive the
+    /// answer, because the shell cannot tell that replay from a genuine
+    /// same-occupant seal - and joining a seal is the silent row-loss path.
     #[tokio::test]
-    async fn a_returned_beat_spends_what_a_spell_deferred() {
+    async fn a_held_replay_after_the_answer_asks_its_own_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 4,
+                "update": {
+                    "spawning": {
+                        "key": seat()["session"],
+                        "project_name": "proj",
+                        "cwd": "/tmp",
+                        "display_name": "lead",
+                    },
+                },
+            }),
+        );
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "spawning asks one read: {first:?}");
+
+        // The pair's second frame arrives while the read runs (one swap, one
+        // read so far), and its answer lands before the server's replay of it.
+        let connected_frame = json!({
+            "kind": "update",
+            "seq": 5,
+            "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+        });
+        sent(&bridge, connected_frame.clone());
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        sent(&bridge, connected_frame);
+        let replay = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&replay, &seat()),
+            1,
+            "the replay after the answer asks its own read: {replay:?}",
+        );
+    }
+
+    /// **A same-occupant seal after the answer asks again.** This is the
+    /// round-3 Critical made a test: a heal or respawn that resumes the same
+    /// id arrives `Spawning` then `Connected` under that id, and the
+    /// `Connected` must not join the pre-seal read - the record would keep
+    /// the run the seal ended and its stale count would drop new rows.
+    #[tokio::test]
+    async fn a_same_occupant_seal_after_the_answer_asks_again() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        let connected_frame = json!({
+            "kind": "update",
+            "seq": 4,
+            "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+        });
+        sent(&bridge, connected_frame.clone());
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "connected asks one read: {first:?}");
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        // The heal resumes the same id: this is a new run, not a replay.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+            }),
+        );
+        let second = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&second, &seat()),
+            1,
+            "a same-occupant seal after the answer asks its own read: {second:?}",
+        );
+    }
+
+    /// **A replacement after its read's answer asks again.** The join is for
+    /// one occupant: a frame naming another occupant is a new replacement and
+    /// gets its own whole read.
+    #[tokio::test]
+    async fn a_new_occupant_after_the_answer_asks_again() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 4,
+                "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
+            }),
+        );
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "the first occupant asks: {first:?}");
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "update": { "connected": { "key": seat()["session"], "session_id": "occ-2" } },
+            }),
+        );
+        let second = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&second, &seat()), 1, "a new occupant asks anew: {second:?}");
+    }
+
+    /// **A repaired stretch is folded into the copy.** The page folds the
+    /// frames a range ask returns; without the same fold here, the catch-up
+    /// a later park hands back would drop the repaired rows the page draws
+    /// (rule 25).
+    #[tokio::test]
+    async fn a_repaired_stretch_is_folded_into_the_copy() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "turn_in_flight": false, "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": seat()["session"],
+                "epoch": null,
+                "frames": [{
+                    "seq": 5,
+                    "update": {
+                        "prompt_queued": {
+                            "key": seat()["session"],
+                            "uuid": "p1",
+                            "text": "the repaired row",
+                            "source": "you",
+                        },
+                    },
+                }],
+            }),
+        );
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["data"]["state"]["queue"][0]["uuid"],
+            json!("p1"),
+            "the repaired row is in the copy the return hands back: {caught}",
+        );
+        assert_eq!(
+            caught["data"]["header"]["seq"],
+            json!(6),
+            "and the repair's number is the fold's: {caught}",
+        );
+    }
+
+    /// **A repair the copy already covers is not applied twice.** The page's
+    /// #2564 rule mirrors here: a replayed repair must not double a row the
+    /// copy already carries.
+    #[tokio::test]
+    async fn a_repaired_frame_the_copy_covers_is_not_applied_twice() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        let repair = json!({
+            "kind": "seat_frames",
+            "slot": seat()["session"],
+            "epoch": null,
+            "frames": [{
+                "seq": 1,
+                "update": {
+                    "chat_appended": {
+                        "key": seat()["session"],
+                        "msg": { "type": "user", "message": { "content": [] } },
+                    },
+                },
+            }],
+        });
+        // The first delivery fills the gap; the second is a replay of the
+        // same number and must be a no-op.
+        sent(&bridge, repair.clone());
+        sent(&bridge, repair);
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        let turns = caught["data"]["conversation"]["turns"].as_array().expect("the turns");
+        assert_eq!(turns.len(), 1, "the replayed repair opened a second turn: {caught}");
+    }
+
+    /// **A repaired failure does not clear a queue that moved on.** Without
+    /// the covered-number guard, a replayed `connection_failed` empties rows
+    /// queued after it - a silent loss on a repair.
+    #[tokio::test]
+    async fn a_repaired_failure_does_not_clear_a_newer_queue() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "seq": 1 },
+                "conversation": { "turns": [], "compaction_count": 0 },
+                "state": { "queue": [] },
+            })),
+        );
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+
+        let live = |seq: u64, update: Value| json!({ "kind": "update", "seq": seq, "span": 1, "update": update });
+        sent(
+            &bridge,
+            live(
+                1,
+                json!({ "prompt_queued": {
+                    "key": seat()["session"], "uuid": "p1", "text": "one", "source": "you",
+                }}),
+            ),
+        );
+        sent(&bridge, live(2, json!({ "connection_failed": { "key": seat()["session"] } })));
+        sent(
+            &bridge,
+            live(
+                3,
+                json!({ "prompt_queued": {
+                    "key": seat()["session"], "uuid": "p2", "text": "two", "source": "you",
+                }}),
+            ),
+        );
+        drain(&mut rx);
+
+        // The page asks for its gap: the answer replays the failure at 2.
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": seat()["session"],
+                "epoch": null,
+                "frames": [{
+                    "seq": 2,
+                    "update": { "connection_failed": { "key": seat()["session"] } },
+                }],
+            }),
+        );
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["data"]["state"]["queue"][0]["uuid"],
+            json!("p2"),
+            "the replayed failure cleared a queue that moved on: {caught}",
+        );
+        assert_eq!(
+            caught["data"]["header"]["seq"],
+            json!(4),
+            "and the covered replay did not move the count: {caught}",
+        );
+    }
+
+    /// **A seal behind a review answer is owed one replacement read.**
+    ///
+    /// The server runs a review read off its loop and holds every frame the
+    /// seat emits while it runs, handing them over after the snapshot
+    /// (`Reading` and `finish_read` in the transport). The snapshot was
+    /// encoded before the seal, so the seal announces an occupant that record
+    /// predates - and the read that follows is the replacement's, not a
+    /// duplicate of the review answer. It keeps the review declaration the
+    /// page holds, because the review page's base must be the new occupant's.
+    #[tokio::test]
+    async fn a_seal_behind_a_review_answer_asks_one_replacement_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, true);
+        server.heard_until(|frame| frame["kind"] == "subscribe").await;
+        drain(&mut rx);
+
+        // The review read's answer lands, and the seal the transport held
+        // behind it follows.
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        event(&mut rx, is_inbound()).await;
+        let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
+        drain(&mut rx);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 4,
+                "update": {
+                    "session_replaced": {
+                        "key": seat()["session"],
+                        "session_id": "a-new-occupant",
+                    },
+                },
+            }),
+        );
+
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "the seal is one read: {heard:?}");
+        let read = heard
+            .iter()
+            .rev()
+            .find(|frame| frame["kind"] == "subscribe" && frame["what"] == seat())
+            .cloned()
+            .expect("the replacement read went out");
+        assert_eq!(
+            read["review"],
+            json!(true),
+            "and it keeps the review declaration the page holds: {heard:?}",
+        );
+    }
+
+    /// **A reconnect re-asks every held subject, and the beats after it read
+    /// nothing.** The reconnect is the one whole read rule 32 allows there;
+    /// the beat that follows it must not buy another.
+    #[tokio::test]
+    async fn a_reconnect_reasks_held_subjects_once() {
         let (bridge, _rx) = bridge();
         let mut server = stub().await;
         bridge.connect(server.url.clone());
@@ -4817,48 +5252,7 @@ mod tests {
         }
 
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        // **The returned beat itself reads nothing.** The page's own three
-        // reads are on their way behind it; a flush here would spend the
-        // marks and leave the next-beat assertion clean while paying the
-        // double encode this cut removes.
-        bridge.heartbeat(Some(true), Some(true));
-        let returned = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&returned, &json!("home")),
-            0,
-            "the return named the page's own read: {returned:?}",
-        );
-        assert_eq!(reads_of(&returned, &json!("board")), 0, "and its board: {returned:?}");
-        // The first settled beat is the fallback's, and the marks are gone.
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&next, &json!("home")),
-            0,
-            "the return named the page's own read: {next:?}",
-        );
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and its board: {next:?}");
-    }
-
-    /// **A reconnect spends the deferral, because it asks again itself.** A
-    /// replaced socket re-subscribes every held subject, so a spell's marks
-    /// are answered by those asks and the next beat must not read again.
-    #[tokio::test]
-    async fn a_reconnect_spends_what_a_spell_deferred() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
         let _ = bridge.connect(server.url.clone());
@@ -4867,457 +5261,18 @@ mod tests {
         connected(&bridge).await;
         let mut opens = vec![server.heard_until(|frame| frame["kind"] == "subscribe").await];
         opens.extend(heard_quiet(&mut server).await);
-        assert!(reads_of(&opens, &json!("home")) >= 1, "the reconnect re-asks home: {opens:?}");
-        assert!(reads_of(&opens, &json!("board")) >= 1, "and the board: {opens:?}");
+        assert_eq!(reads_of(&opens, &json!("home")), 1, "the reconnect re-asks home: {opens:?}");
+        assert_eq!(reads_of(&opens, &json!("board")), 1, "and the board: {opens:?}");
 
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&next, &json!("home")),
-            0,
-            "the reconnect's own read covers it: {next:?}",
-        );
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and its board: {next:?}");
-    }
-
-    /// **The socket's own reconnect spends the deferral too.** A retry that
-    /// never passes through `Bridge::connect` still re-subscribes every held
-    /// string subject (`socket.rs`), so the marks a spell left go with the
-    /// new socket's asks rather than with the next beat's fallback.
-    #[tokio::test]
-    async fn a_socket_reconnect_spends_what_a_spell_deferred() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-
-        // The retry opened a fresh connection behind the bridge's back; the
-        // status move is its only word on it.
-        let id = bridge.lock().socket_id;
-        bridge.socket_event(id, SocketEvent::Status(Status::Open));
-        let _ = heard_quiet(&mut server).await;
-
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&next, &json!("home")), 0, "the new socket asked home: {next:?}");
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and the board: {next:?}");
-    }
-
-    /// **A mark survives a hide, and the return beat does not spend it as a
-    /// fallback.** The return beat may have the page's own re-read a few
-    /// milliseconds behind it, so the fallback waits for a settled beat -
-    /// the first beat that is neither a spell nor a wake - and reads there
-    /// when nothing else has.
-    #[tokio::test]
-    async fn a_return_beat_does_not_flush_what_an_earlier_spell_deferred() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-
-        // The page goes away and comes back: the return beat is a wake, and
-        // the marks from the spell before the hide are still held.
-        bridge.heartbeat(Some(false), None);
-        bridge.heartbeat(Some(true), None);
-        let returned = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&returned, &json!("home")),
-            0,
-            "the return's own read gets its chance first: {returned:?}",
-        );
-        assert_eq!(reads_of(&returned, &json!("board")), 0, "and the board: {returned:?}");
-
-        // **The first settled beat is where the fallback lands**: the mark
-        // crossed a hide and a wake, so only the beat after the wake is the
-        // shell's to read them on.
-        bridge.heartbeat(Some(true), None);
-        let settled = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&settled, &json!("home")), 1, "the fallback read: {settled:?}");
-        assert_eq!(reads_of(&settled, &json!("board")), 1, "and its board: {settled:?}");
-
-        // The page's own return read follows and is a second read now: the
-        // accepted residual, and it still asks only once.
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        let page = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&page, &json!("home")), 1, "the page's own read: {page:?}");
-        assert_eq!(reads_of(&page, &json!("board")), 1, "and its board: {page:?}");
-    }
-
-    /// **A page refresh spends the mark even after the freshness window.**
-    /// The fallback is about who read, not when: a later settled beat must
-    /// not read a subject the page asked for itself, however long ago.
-    #[tokio::test]
-    async fn a_page_refresh_spends_what_a_spell_deferred_even_after_the_window() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        let page = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&page, &json!("home")), 1, "the page's read: {page:?}");
-        assert_eq!(reads_of(&page, &json!("board")), 1, "and its board: {page:?}");
-
-        // **Age the stamps deliberately**: the freshness guard would hide a
-        // mark the refresh failed to spend, and the point is that the mark
-        // holds outside the window too.
-        let stale = Instant::now()
-            .checked_sub(Duration::from_millis(FRESH_MS + 1_000))
-            .expect("the clock has run");
-        for key in ["home", "board"] {
-            bridge.lock().refreshed.insert(key.to_owned(), stale);
-        }
-
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&next, &json!("home")), 0, "the page already read home: {next:?}");
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and the board: {next:?}");
-    }
-
-    /// **A settled beat leaves a subject the page read inside the window
-    /// alone**, even when a later spell re-marked it: the asks-first
-    /// ordering the heartbeat's doc claims. The page refreshed, then
-    /// stalled; the stall's beat deferred the pair, and the settled beat
-    /// passes on the stamps.
-    #[tokio::test]
-    async fn a_settled_beat_leaves_a_subject_the_page_read_inside_the_window() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        let _ = heard_quiet(&mut server).await;
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&next, &json!("home")),
-            0,
-            "the page read home inside the window: {next:?}",
-        );
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and the board: {next:?}");
-
-        // **And the marks are the spell's to set**: aged past the window, the
-        // same spell and settled beat read the pair once, which a spell that
-        // stopped marking could not produce.
-        let stale = Instant::now()
-            .checked_sub(Duration::from_millis(FRESH_MS + 1_000))
-            .expect("the clock has run");
-        for key in ["home", "board"] {
-            bridge.lock().refreshed.insert(key.to_owned(), stale);
-        }
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let read = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&read, &json!("home")), 1, "the spell's mark is read: {read:?}");
-        assert_eq!(reads_of(&read, &json!("board")), 1, "and the board: {read:?}");
-    }
-
-    /// **The fallback lands on the first settled beat, and a page read after
-    /// that is a second read.** Nothing in the shell can know a re-read is
-    /// still coming once a beat settles; a page whose read is later than
-    /// that beat beats at the same cadence it read at. This pins the
-    /// deadline the code chooses, and the one extra read it can cost.
-    #[tokio::test]
-    async fn a_page_read_after_the_fallback_beat_is_a_second_read() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let fallback = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&fallback, &json!("home")), 1, "the fallback read: {fallback:?}");
-        assert_eq!(reads_of(&fallback, &json!("board")), 1, "and its board: {fallback:?}");
-
-        // A page read this late is its own ask, and the shell cannot know it
-        // was coming: the accepted residual, one whole read of each.
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        let late = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&late, &json!("home")), 1, "the page's own read lands too: {late:?}");
-        assert_eq!(reads_of(&late, &json!("board")), 1, "and its board: {late:?}");
-    }
-
-    /// **A second page reader asks whole, so it spends the mark.** A store
-    /// remount between a spell and the settled beat is answered by the
-    /// server with a snapshot, the same as a refresh; without the spend the
-    /// fallback would pay a second encode of that subject.
-    #[tokio::test]
-    async fn a_second_page_reader_spends_what_a_spell_deferred() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-
-        // The page mounts a second reader on home: the server answers it
-        // with a whole read, which spends home's mark and not the board's.
-        bridge.subscribe(json!("home"), true, false);
-        let reopened = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&reopened, &json!("home")), 1, "the remount's read: {reopened:?}");
-        assert_eq!(
-            reads_of(&reopened, &json!("board")),
-            0,
-            "nothing re-read the board: {reopened:?}"
-        );
-
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&next, &json!("home")),
-            0,
-            "the remount's read spent home's mark: {next:?}",
-        );
-        assert_eq!(
-            reads_of(&next, &json!("board")),
-            1,
-            "and the board's mark was still unspent: {next:?}",
-        );
-    }
-
-    /// **A relist asks whole too, so it spends the mark.** The page's
-    /// recovery for a watch the shell never took is an ask the server answers
-    /// with a snapshot; without the spend the settled beat would read the
-    /// same subject again.
-    #[tokio::test]
-    async fn a_relist_spends_what_a_spell_deferred() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-
-        // The relist asks for home afresh, which spends home's mark and not
-        // the board's.
-        bridge.relist(json!("home"), true, false);
-        let relisted = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&relisted, &json!("home")), 1, "the relist's read: {relisted:?}");
-        assert_eq!(
-            reads_of(&relisted, &json!("board")),
-            0,
-            "nothing re-read the board: {relisted:?}",
-        );
-
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&next, &json!("home")),
-            0,
-            "the relist's read spent home's mark: {next:?}",
-        );
-        assert_eq!(
-            reads_of(&next, &json!("board")),
-            1,
-            "and the board's mark was still unspent: {next:?}",
-        );
-    }
-
-    /// **The fallback reads only outside the freshness window**, on both
-    /// sides of `FRESH_MS`: the page's read a second inside it stands, one a
-    /// second outside it is read again.
-    #[tokio::test]
-    async fn the_fallback_reads_only_outside_the_freshness_window() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        let _ = heard_quiet(&mut server).await;
-
-        // **A second inside the window**: the page's stale read answers the
-        // spell's mark.
-        let inside = Instant::now()
-            .checked_sub(Duration::from_millis(FRESH_MS - 1_000))
-            .expect("the clock has run");
-        for key in ["home", "board"] {
-            bridge.lock().refreshed.insert(key.to_owned(), inside);
-        }
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let kept = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&kept, &json!("home")),
-            0,
-            "a read inside the window is left alone: {kept:?}",
-        );
-        assert_eq!(reads_of(&kept, &json!("board")), 0, "and the board: {kept:?}");
-
-        // **A second outside it**: the same mark, aged past the window, is
-        // read.
-        let outside = Instant::now()
-            .checked_sub(Duration::from_millis(FRESH_MS + 1_000))
-            .expect("the clock has run");
-        for key in ["home", "board"] {
-            bridge.lock().refreshed.insert(key.to_owned(), outside);
-        }
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let read = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&read, &json!("home")), 1, "outside it is read: {read:?}");
-        assert_eq!(reads_of(&read, &json!("board")), 1, "and the board: {read:?}");
-    }
-
-    /// **The fallback stamps the read it makes.** A spell landing straight
-    /// after it is answered by the freshness window rather than a second
-    /// whole read, the same as a page refresh's own stamp.
-    #[tokio::test]
-    async fn the_fallback_read_stamps_its_subject() {
-        let (bridge, _rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        for _ in 0..2 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let fallback = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&fallback, &json!("home")), 1, "the fallback read: {fallback:?}");
-        assert_eq!(reads_of(&fallback, &json!("board")), 1, "and its board: {fallback:?}");
-
-        // A spell at once re-marks the pair; the settled beat after it stays
-        // inside the fallback's own stamp and reads nothing.
-        park(&bridge);
-        bridge.heartbeat(Some(true), None);
-        let _ = heard_quiet(&mut server).await;
-        bridge.heartbeat(Some(true), None);
-        let next = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&next, &json!("home")), 0, "the fallback's stamp holds: {next:?}");
-        assert_eq!(reads_of(&next, &json!("board")), 0, "and the board: {next:?}");
-    }
-
-    /// **A return beat does not read what the page's return already asks
-    /// for.** The page's own re-read covers the home, the board and the
-    /// shown seat through their guards; a reconcile that also read them paid
-    /// a second whole encode of each on every return (measured in review: two
-    /// home and two board encodes on one return). The beat names itself, so
-    /// the two halves do not depend on which ask the shell runs first.
-    ///
-    /// **The beat goes first, before the page's asks on the wire.** A
-    /// reconcile that ran after them could hide behind their `refreshed`
-    /// stamps; sent first, it passes on the flag alone, so removing either
-    /// skip turns this test red.
-    #[tokio::test]
-    async fn a_return_leaves_the_page_s_own_three_reads_alone() {
-        let (bridge, mut rx) = bridge();
-        let mut server = stub().await;
-        bridge.connect(server.url.clone());
-        connected(&bridge).await;
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
-        bridge.showing(Some(slot()));
-        bridge.subscribe(seat(), true, false);
-        bridge.subscribe(json!("home"), true, false);
-        bridge.subscribe(json!("board"), true, false);
-        // Drain what the asks put on the stub: the showing assertion and the
-        // three subscribes.
         for _ in 0..3 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        }
-        drain(&mut rx);
-
-        park(&bridge);
-        // The return's beat says so, and it is the first thing on the wire.
-        bridge.heartbeat(Some(true), Some(true));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), server.heard.recv()).await.is_err(),
-            "the return's beat read a subject the page's own re-read covers",
-        );
-        assert!(
-            replayed(&mut rx).is_empty(),
-            "and the shown seat is left to the return's own read, not handed back twice"
-        );
-
-        // The page's return re-read is on its way, and the stub sees the
-        // three asks exactly as it would in the app.
-        bridge.refresh(&seat(), None);
-        bridge.refresh(&json!("home"), None);
-        bridge.refresh(&json!("board"), None);
-        for _ in 0..3 {
-            server.heard_until(|frame| frame["kind"] == "subscribe").await;
+            bridge.heartbeat(Some(true));
+            let next = heard_quiet(&mut server).await;
+            assert!(next.is_empty(), "a beat after the reconnect read again: {next:?}");
         }
     }
 
-    /// **A hide too short for a return re-read is still a wake.** Under
-    /// `RETURN_HIDE_MS` the page sends no `pulse`, so nothing asks for the
+    /// **A hide too short for the return probe is still a wake.** Under
+    /// `RETURN_HIDE_MS` the page sends no probe, and nothing asks for the
     /// seat the hide cost; the beats that follow stay fresh, so no spell
     /// answers it either. The frames the hide parked go back on the first
     /// visible beat, and the shown seat is caught up for the chat frames the
@@ -5336,7 +5291,7 @@ mod tests {
 
         // The page goes hidden for a moment: its beat says so, and two frames
         // land - one the ring holds, one only the record rebuilds.
-        bridge.heartbeat(Some(false), None);
+        bridge.heartbeat(Some(false));
         sent(
             &bridge,
             json!({
@@ -5359,9 +5314,9 @@ mod tests {
         assert_eq!(bridge.lock().suppressed, 2, "both frames were counted");
         drain(&mut rx);
 
-        // The wake: a visible beat with no return flag, well inside the pulse
-        // window, so no spell and no return re-read.
-        bridge.heartbeat(Some(true), None);
+        // The wake: a visible beat, well inside the spell window, so no
+        // record hand-off from the spell path either.
+        bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -5392,8 +5347,8 @@ mod tests {
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
-        bridge.heartbeat(Some(false), None);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(false));
+        bridge.heartbeat(Some(true));
         assert_eq!(bridge.lock().suppressed, 0, "nothing landed in the hide");
         assert!(replayed(&mut rx).is_empty(), "a quiet wake hands nothing back");
     }
@@ -5404,9 +5359,9 @@ mod tests {
     /// hidden page parked through it - the re-subscribe answers are held and
     /// flushed on the return, not emitted into a page that draws none.
     ///
-    /// **The reopen spends a spell's marks even while the page is hidden.**
-    /// The new socket re-subscribed every held subject, so the first settled
-    /// beat after the return must not read the pair again.
+    /// **No beat after the return reads anything.** The reopen re-subscribed
+    /// every held subject itself, and the home and the board are current from
+    /// the frames this half forwards (rule 32).
     #[tokio::test]
     async fn a_reconnect_while_hidden_stays_parked() {
         let (bridge, mut rx) = bridge();
@@ -5424,15 +5379,15 @@ mod tests {
             server.heard_until(|frame| frame["kind"] == "subscribe").await;
         }
 
-        // A spell while the page still draws defers the home and the board.
+        // A spell while the page still draws reads nothing.
         park(&bridge);
-        bridge.heartbeat(Some(true), None);
+        bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
         // The page says it is hidden, and the socket reconnects (which stamps
         // the pulse), and a frame lands behind both. The status move's own
         // connection notice is not the frame this test is about.
-        bridge.heartbeat(Some(false), None);
+        bridge.heartbeat(Some(false));
         let id = bridge.lock().socket_id;
         bridge.socket_event(id, SocketEvent::Status(Status::Open));
         drain(&mut rx);
@@ -5445,22 +5400,15 @@ mod tests {
         );
         assert!(rx.try_recv().is_err(), "a hidden page is not handed a frame live");
 
-        // The wake flushes the ring, and the settled beat after it reads
-        // nothing: the reopen's re-subscribes already asked. The wake is not
-        // named as a return, which is the ordering that leaves the marks to
-        // spend - the reopen is the only thing that spent them.
-        bridge.heartbeat(Some(true), None);
-        let woke = heard_quiet(&mut server).await;
-        assert_eq!(reads_of(&woke, &json!("home")), 0, "the reopen asked home: {woke:?}");
-        assert_eq!(reads_of(&woke, &json!("board")), 0, "and the board: {woke:?}");
-        bridge.heartbeat(Some(true), None);
-        let settled = heard_quiet(&mut server).await;
-        assert_eq!(
-            reads_of(&settled, &json!("home")),
-            0,
-            "the reopen's read covers it: {settled:?}"
-        );
-        assert_eq!(reads_of(&settled, &json!("board")), 0, "and its board: {settled:?}");
+        // The wake flushes the ring, and no beat after it reads anything: the
+        // reopen's re-subscribes already asked.
+        for _ in 0..2 {
+            bridge.heartbeat(Some(true));
+            let heard = heard_quiet(&mut server).await;
+            for what in [json!("home"), json!("board"), seat()] {
+                assert_eq!(reads_of(&heard, &what), 0, "a beat read {what}: {heard:?}");
+            }
+        }
 
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");

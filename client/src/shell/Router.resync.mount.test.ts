@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 /**
- * The return re-read through the real Router.
+ * The return probe through the real Router.
  *
  * **The watcher's only install site is an effect on this component**, and a
  * test at `resync.test.ts` cannot see whether anything calls it: deleting the
  * effect there leaves every test green and the feature gone. This mounts the
- * page, hides it, and comes back - one probe, one refresh of what the page
- * holds, and one reread of the seat on screen.
+ * page, hides it, and comes back - one probe, and no read of anything: one
+ * socket connection carries every subscription as a stream, so a return is
+ * owed the probe that finds a dead link and nothing else (rule 32).
  */
 
 import { flushSync, mount, unmount } from 'svelte';
@@ -30,7 +31,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('the return re-read, mounted', () => {
+describe('the return probe, mounted', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
@@ -41,7 +42,7 @@ describe('the return re-read, mounted', () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
   });
 
-  it('probes, refreshes what the page holds, and re-reads the shown seat', async () => {
+  it('probes the link and reads nothing', async () => {
     const stores = new Stores();
     /** The subjects the page has actually subscribed: a store alone is not one. */
     const wants = new Set<string>();
@@ -126,11 +127,7 @@ describe('the return re-read, mounted', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     flushSync();
 
-    expect(calls, 'one probe first, then the board and the shown seat').toEqual([
-      'probe',
-      'refresh:board',
-      'refresh:seat',
-    ]);
+    expect(calls, 'a return probes the link and reads nothing').toEqual(['probe']);
   });
 });
 
