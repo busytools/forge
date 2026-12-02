@@ -3741,6 +3741,27 @@ fix the parser, then the client row.";
         );
     }
 
+    /// **The narrowed matcher can be shown to fire, and the compound
+    /// allowance to hold.** A rule whose positive case no test can reach is a
+    /// rule a later edit deletes with every test still green.
+    #[test]
+    fn an_ordinary_word_skill_reference_is_caught_and_a_compound_is_not() {
+        for text in ["see skills/logs", "the `observability` skill"] {
+            let caught = shipped_surface_violations(text);
+            assert!(
+                !caught.is_empty(),
+                "a skill reference made of an ordinary word is still a reference: {text:?}",
+            );
+        }
+        for compound in ["forge-sdk", "forge-driven", "forge-reserved", "forge-specific"] {
+            let caught = shipped_surface_violations(compound);
+            assert!(
+                caught.is_empty(),
+                "an allowlisted forge compound is not a plugin: {compound:?} -> {caught:?}",
+            );
+        }
+    }
+
     /// **The memory roots are wired into the brief's own build.** Passing `&[]`
     /// in `ground_truth` would leave every other test green; this seeds a
     /// real transcript and reads the set that build produces.
