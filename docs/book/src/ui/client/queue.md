@@ -29,9 +29,11 @@ is the settled state rather than every instant of the crossing.
 **The card's state is one vocabulary.** `sending` is this client's word for
 a press the core has not answered; `queued` is the core's, drawn by the
 row's place in the pile rather than as a chip; `sent` is where the row
-leaves for the chat. **An accepted send that hears nothing for thirty
-seconds says `no word yet`** - uncertainty, never failure: nothing is
-auto-failed by the clock, and the next authoritative read settles it.
+leaves for the chat. **A card that hears nothing for thirty seconds says
+`no word yet`** - whether the transport accepted the frame and the core
+stayed quiet, or the frame never crossed at all - uncertainty, never
+failure: nothing is auto-failed by the clock, and the next authoritative
+read settles it.
 
 **One mechanism makes the depth.** Every row sits at the pile's foot,
 lifted one step per queued prompt, so the rows behind the face show as
@@ -56,11 +58,12 @@ word. Forge's own machinery - a worker kick, an auto-continue - carries
 The line is `not sent · <reason>: <words>`, one shape for every path - a
 session that ended with the row waiting, a hook that refused it, a CLI that
 discarded it, and a connection that went down under a press. The reason is
-the core's own sentence. **A retry is offered where re-sending is safe** -
-the reader's own send and a cron fire - and not for a peer's or the board's
-words, which are not this view's to send again. The retry dispatches the
-same words under a fresh id: the first attempt is dead, so the retry is a
-new prompt that happens to say the same thing.
+whoever refused the send: the core's own sentence, or the desktop shell's
+when the write never reached the wire. **A retry is offered where re-sending
+is safe** - the reader's own send and a cron fire - and not for a peer's or
+the board's words, which are not this view's to send again. The retry
+dispatches the same words under a fresh id: the first attempt is dead, so
+the retry is a new prompt that happens to say the same thing.
 
 ## The walk
 
