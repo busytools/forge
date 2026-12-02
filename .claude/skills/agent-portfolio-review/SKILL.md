@@ -1,6 +1,6 @@
 ---
 name: agent-portfolio-review
-description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 24.
+description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 26.
 ---
 
 # Agent portfolio review
