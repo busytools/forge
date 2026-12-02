@@ -14,14 +14,16 @@
 //! can only confirm they ran, and **prose in a captured tool result is
 //! not redacted at all**. Read a new capture before committing it.
 //!
-//! Four rules are instead value-blind, replacing a field wholesale
+//! Five rules are instead value-blind, replacing a field wholesale
 //! rather than rewriting spellings inside it: everything non-categorical
 //! under `account`, the body of a `hook_response` frame, the command /
-//! skill inventory, and an `mcpServers[].config` blob. Each is a field
-//! where no spelling rule could ever be enough - a hook is an arbitrary
-//! local program, and its output on this repo's own captures was the
-//! author's entire cross-project memory index, in prose, which every
-//! spelling rule passed through untouched.
+//! skill inventory, an `mcpServers[].config` blob, and a loaded skill's
+//! body. Each is a field where no spelling rule could ever be enough - a
+//! hook is an arbitrary local program, and its output on this repo's own
+//! captures was the author's entire cross-project memory index, in prose,
+//! which every spelling rule passed through untouched; a skill is a file
+//! on the capture machine and its body carried the machine owner's own
+//! wording the same way.
 //!
 //! Prefer that shape when adding a rule. A fixed-point gate over this
 //! module can only ever check that a capture agrees with these rules, so
@@ -211,6 +213,34 @@ fn redact_hook_body_recursive(v: &mut Value) {
             }
             for val in o.values_mut() {
                 redact_hook_body_recursive(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The header the CLI prints at the top of a skill's injected text. A
+/// skill is a file on the capture machine, so its body is the machine
+/// owner's own prose - the same class as a hook body - and this repo's own
+/// captures carried personal wording from the machine's own skills.
+const SKILL_LOAD_PREFIX: &str = "Base directory for this skill: ";
+
+/// Stub the body of every text block that begins with the CLI's skill-load
+/// header, keeping every other field so the fixture still records the
+/// frame's shape and the loaded skill's identity is not what it records.
+fn redact_skill_bodies_recursive(v: &mut Value) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(redact_skill_bodies_recursive),
+        Value::Object(o) => {
+            if o.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(Value::String(text)) = o.get_mut("text")
+                && text.starts_with(SKILL_LOAD_PREFIX)
+            {
+                let bytes = text.len();
+                *text = format!("<redacted-skill-body {bytes}b>");
+            }
+            for val in o.values_mut() {
+                redact_skill_bodies_recursive(val);
             }
         }
         _ => {}
@@ -519,6 +549,7 @@ impl WireRedactor {
             redact_hook_body_recursive(&mut probe);
             redact_command_inventory_recursive(&mut probe);
             redact_mcp_config_recursive(&mut probe);
+            redact_skill_bodies_recursive(&mut probe);
             if probe != parsed {
                 // With `preserve_order` a re-encode can only differ
                 // from the original in number spelling - including a
@@ -533,9 +564,9 @@ impl WireRedactor {
                 }
                 let ty = parsed.get("type").and_then(Value::as_str).unwrap_or("<no type>");
                 return Err(format!(
-                    "a {ty} frame carries account, hook-body, command-inventory or \
-                     mcp-config fields but does not survive a value-faithful re-encode, so \
-                     they cannot be redacted structurally"
+                    "a {ty} frame carries account, hook-body, command-inventory, \
+                     mcp-config or skill-body fields but does not survive a \
+                     value-faithful re-encode, so they cannot be redacted structurally"
                 ));
             }
             return Ok(self.scrub_raw(line));
@@ -550,6 +581,7 @@ impl WireRedactor {
         redact_hook_body_recursive(&mut v);
         redact_command_inventory_recursive(&mut v);
         redact_mcp_config_recursive(&mut v);
+        redact_skill_bodies_recursive(&mut v);
         scrub_paths_recursive(&mut v);
         scrub_owner_tokens_recursive(&mut v, &self.owners);
         serde_json::to_string(&v).map_err(|e| format!("serialise: {e}"))
@@ -1111,6 +1143,53 @@ mod tests {
         assert_eq!(v["bare"]["account"], json!("<redacted-account>"));
         assert_eq!(v["nested"]["account"]["profile"]["email"], json!("<redacted-email>"));
         assert_eq!(v["listed"]["accounts"][0]["email"], json!("<redacted-email>"));
+    }
+
+    /// A skill the capture machine had installed is local prose, and the
+    /// frame's own text carried the machine owner's wording. The body goes
+    /// whole; the frame keeps its shape and the header is not what is kept.
+    #[test]
+    fn a_loaded_skills_body_is_stubbed_whole() {
+        let body = "Base directory for this skill: /Users/alexandra/.claude/skills/example\n\n\
+                    # Example\n\nuntil Alex says stop";
+        let line = json!({
+            "type": "user",
+            "isSynthetic": true,
+            "message": {"role": "user", "content": [{"type": "text", "text": body}]},
+            "uuid": "u-skill",
+        })
+        .to_string();
+        let v = redact_one(&line);
+        let text = v["message"]["content"][0]["text"].as_str().expect("text");
+        assert_eq!(text, format!("<redacted-skill-body {}b>", body.len()));
+        assert!(!v.to_string().contains("until Alex"), "the body's prose survived: {v}");
+        assert_eq!(v["isSynthetic"], json!(true), "the frame's own marks stay: {v}");
+
+        // The rule is a fixed point: the stub no longer carries the header.
+        let again = WireRedactor::for_trace([v.to_string().as_str()])
+            .expect("discovers")
+            .redact_line(&v.to_string())
+            .expect("redacts");
+        assert_eq!(serde_json::from_str::<Value>(&again).expect("valid JSON"), v);
+    }
+
+    /// The header is the whole marker: a sentence that merely starts with
+    /// the same words is a user's own text and is left alone.
+    #[test]
+    fn ordinary_user_text_is_not_taken_for_a_skill_body() {
+        let line = json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{
+                "type": "text",
+                "text": "Base directory for this skill is not how a sentence starts.",
+            }]},
+            "uuid": "u-typed",
+        })
+        .to_string();
+        assert_eq!(
+            redact_one(&line)["message"]["content"][0]["text"],
+            json!("Base directory for this skill is not how a sentence starts.")
+        );
     }
 
     #[test]
