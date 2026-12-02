@@ -76,7 +76,7 @@ Dispatch one family's axes in parallel, each as its own dispatch with no context
 
 A round is clean only when every dispatched axis has filed a report.
 
-An axis that times out, errors, or comes back empty has not reviewed. Send it the same brief once more. If the second attempt also yields no report, the round records that axis as **not run**: a missing report is not an empty finding list, and no round with an axis absent can close clean.
+An axis that times out, errors, or returns no report has not reviewed. Send it the same brief once more. If the second attempt also yields no report, the round records that axis as **not run**: a missing report is not an empty finding list, and no round with an axis absent can close clean.
 
 Round two starts at the previous round's fixes: every axis re-reads the hunks it flagged before it reviews anything else.
 
