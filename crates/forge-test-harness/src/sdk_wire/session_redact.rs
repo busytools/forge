@@ -223,7 +223,7 @@ fn redact_hook_body_recursive(v: &mut Value) {
 /// skill is a file on the capture machine, so its body is the machine
 /// owner's own prose - the same class as a hook body - and this repo's own
 /// captures carried personal wording from the machine's own skills.
-const SKILL_LOAD_PREFIX: &str = "Base directory for this skill: ";
+const SKILL_LOAD_PREFIX: &str = "Base directory for this skill:";
 
 /// Stub the body of every text block that begins with the CLI's skill-load
 /// header, keeping every other field so the fixture still records the
