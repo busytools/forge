@@ -1707,6 +1707,21 @@ describe('the box', () => {
     expect(document.querySelector('.b1 .ring'), 'a ring joined the lead wake').toBeNull();
   });
 
+  /**
+   * **A question raised while the turn is still running is drawn.**
+   *
+   * A render pin, not a reproduction of the 2026-12-02 stall: every ask is
+   * raised mid-turn (the asking tool runs inside the turn), so a dock gated
+   * on an idle seat would hide all of them until the turn ended, and this
+   * pins the state the composer draws when the record carries one.
+   */
+  it('draws a question raised while the turn is still running', () => {
+    open({ record: record({ header: { turn_in_flight: true }, pending_asks: [questionAsk()] }) });
+    expect(drawn(), 'the question is the body while the turn runs').toContain(
+      'Pick the environments to deploy to.',
+    );
+  });
+
   it('takes the mark off a send the core has started, and keeps the words', async () => {
     const harness = open();
     type('push it once CI is green');
@@ -13111,9 +13126,12 @@ describe('a send the transport could not carry', () => {
       shared.dead = false;
     }
 
+    // **The transport's own words, not the page's fallback.** A write the
+    // shell refused on an open socket is not the closed-connection sentence
+    // the throw path draws; the row names what actually happened.
     expect(echoAt(SLOT), 'the row keeps the words and names the reason').toMatchObject({
       words: WORDS,
-      reason: DOWN,
+      reason: 'the socket is closed',
     });
   });
 

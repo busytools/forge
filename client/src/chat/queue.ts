@@ -17,6 +17,13 @@ export interface DrawnRow {
   state: RowState;
   /** When the transport accepted the frame, for the 30 s bound; null for the core's own rows. */
   acceptedAt: number | null;
+  /**
+   * When the press posted the row, for the bound a crossing never spent.
+   *
+   * Null for the core's own rows: the core already holds those, so there is
+   * no crossing of this client's to bound.
+   */
+  postedAt: number | null;
 }
 
 /**
@@ -44,6 +51,7 @@ export function drawnRows(queued: QueuedPromptRow[], pending: PendingSend[]): Dr
     text: row.text,
     state: 'queued',
     acceptedAt: null,
+    postedAt: null,
   }));
   for (const held of pending) {
     if (listed.has(held.uuid) || held.state !== 'sending') continue;
@@ -53,6 +61,7 @@ export function drawnRows(queued: QueuedPromptRow[], pending: PendingSend[]): Dr
       text: held.words,
       state: 'sending',
       acceptedAt: held.acceptedAt,
+      postedAt: held.postedAt,
     });
   }
   return out;
@@ -69,10 +78,18 @@ export function endingRows(queued: QueuedPromptRow[], pending: PendingSend[]): Q
   return out;
 }
 
-/** Whether a card has been accepted but heard nothing for the bound's length. */
+/**
+ * Whether a card has gone quiet for the bound's length.
+ *
+ * **The bound counts from the press until the transport answers, then from
+ * the transport's answer.** A crossing that never resolves is the shape with
+ * no bound at all otherwise: the card would read `sending` for as long as the
+ * page lives, and the reader would be told nothing about the silence.
+ */
 export function noWordYet(row: DrawnRow, now: number): boolean {
-  if (row.state !== 'sending' || row.acceptedAt === null) return false;
-  return now - row.acceptedAt >= NO_WORD_AFTER_MS;
+  if (row.state !== 'sending') return false;
+  const since = row.acceptedAt ?? row.postedAt;
+  return since !== null && now - since >= NO_WORD_AFTER_MS;
 }
 
 /**

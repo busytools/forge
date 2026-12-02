@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -63,6 +63,25 @@ const LIVENESS_DEAD: Duration = Duration::from_secs(10);
 /// returns.
 const DIAL_BOUND: Duration = Duration::from_secs(10);
 
+/// The bound one write is given.
+///
+/// **The same bound the server keeps for its own writes**
+/// (`WRITE_BOUND` in `crates/forge-server/src/transport.rs`): the server may
+/// spend that long on a single frame, so this half must not call a peer dead
+/// sooner. A write is awaited inside the one task that also reads frames,
+/// runs the liveness beat and answers the page's dispatches, so a peer that
+/// stops reading holds the whole link open with it - the page keeps painting
+/// and every send says `sending`, with nothing to reconnect.
+const WRITE_BOUND: Duration = Duration::from_secs(60);
+
+/// The scheduling slack a caller's crossing wait carries over the write's own
+/// bound.
+///
+/// **The write's failure must answer before the caller gives up**, or the
+/// caller can refuse a frame that is still flushing and poison a write that
+/// would have succeeded. One second is far more than a task turnaround.
+const WRITE_SLACK: Duration = Duration::from_secs(1);
+
 /// The protocol that added `ping` and `pong`.
 ///
 /// **An older server answers a probe with `client_message`**, and this half
@@ -88,6 +107,16 @@ const ATTACH_BOUND: Duration = Duration::from_secs(30);
 /// before the bound. Shared so a caller can tell it from a connection that is
 /// down, which is not the same problem.
 pub(crate) const NO_REPLY: &str = "the server did not answer the command";
+
+/// The refusal for a frame the writer could not put on the wire: the socket
+/// was open, the write did not land, and the connection is leaving so the
+/// frame cannot land later. Shared between the writer's callers and a
+/// dispatch whose crossing outlived its bound.
+const FRAME_DID_NOT_GO: &str = "the socket is open but the frame did not go";
+
+/// The reason a poisoned link gives: the write failed and the connection is
+/// leaving, which is not the same as a socket that was never open.
+const GONE_CLOSING: &str = "the connection is closing: a write did not complete";
 
 /// The largest frame this side will read. A seat's whole conversation
 /// snapshot crosses as ONE frame and the window it carries is frame-capped
@@ -514,6 +543,15 @@ enum Outbound {
         command: Value,
         reply: Option<u64>,
         sent: oneshot::Sender<Result<(), String>>,
+        /// Answered when this frame's own write begins.
+        ///
+        /// **The caller's bound is the write's, never the queue's.** A frame
+        /// can wait behind a slow write; timing it from the post would let
+        /// the caller give up on a frame whose write has not started, refuse
+        /// a prompt that can still be written, and leave the page to retry
+        /// what the peer may then receive twice. Signalling the dequeue is
+        /// what lets a queued caller wait without a deadline it cannot meet.
+        started: Option<oneshot::Sender<()>>,
         replied: Option<oneshot::Sender<Result<Value, String>>>,
     },
     /// A reply its caller has stopped waiting for: the entry goes, so a late
@@ -638,6 +676,18 @@ pub struct Socket {
     tx: mpsc::UnboundedSender<Outbound>,
     next_reply: Arc<AtomicU64>,
     reply_bound: Duration,
+    /// How long one write may take before the link is called dead. The
+    /// shipping figure is [`WRITE_BOUND`]; tests inject a short one.
+    write_bound: Duration,
+    /// How much longer a caller waits than the write it is waiting on, so the
+    /// writer's own failure always answers first.
+    crossing_slack: Duration,
+    /// Set by the first write that cannot land, and by a dispatch whose
+    /// crossing outlives the write bound. The connection loop reads it
+    /// before every frame and leaves: **a frame still buffered in the sink
+    /// must die with the socket**, or a retry the page was told about could
+    /// flush the original and deliver the prompt twice.
+    poisoned: Arc<AtomicBool>,
 }
 
 impl Socket {
@@ -677,10 +727,42 @@ impl Socket {
         terminal: TerminalSink,
         reply_bound: Duration,
     ) -> Self {
+        Self::open_with_bounds(
+            url,
+            events,
+            frames,
+            audio,
+            terminal,
+            reply_bound,
+            WRITE_BOUND,
+            WRITE_SLACK,
+        )
+    }
+
+    /// Every bound stated, which is what a test needs: minutes-long bounds
+    /// would park the suite behind a stalled peer.
+    fn open_with_bounds(
+        url: String,
+        events: mpsc::UnboundedSender<SocketEvent>,
+        frames: FrameSink,
+        audio: AudioSink,
+        terminal: TerminalSink,
+        reply_bound: Duration,
+        write_bound: Duration,
+        crossing_slack: Duration,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let next_reply = Arc::new(AtomicU64::new(1));
-        let socket = Self { tx: tx.clone(), next_reply: Arc::clone(&next_reply), reply_bound };
-        tokio::spawn(run(url, events, rx, frames, audio, terminal));
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Self {
+            tx: tx.clone(),
+            next_reply: Arc::clone(&next_reply),
+            reply_bound,
+            write_bound,
+            crossing_slack,
+            poisoned: Arc::clone(&poisoned),
+        };
+        tokio::spawn(run(url, events, rx, frames, audio, terminal, poisoned, write_bound));
         socket
     }
 
@@ -782,17 +864,28 @@ impl Socket {
     /// run a command that already executed.
     pub async fn dispatch(&self, command: Value, reply: bool) -> Result<Option<Value>, String> {
         let (sent, sent_rx) = oneshot::channel();
+        let (started, started_rx) = oneshot::channel();
         if reply {
             let id = self.next_reply.fetch_add(1, Ordering::Relaxed);
             let bound = reply_bound_for(&command, self.reply_bound);
             let (tx, rx) = oneshot::channel();
             self.tx
-                .send(Outbound::Dispatch { command, reply: Some(id), sent, replied: Some(tx) })
-                .map_err(|_| "the socket is closed".to_owned())?;
-            // **The write and the reply share one bound**: a wedged writer
-            // parks the caller exactly as a reply that never comes does.
+                .send(Outbound::Dispatch {
+                    command,
+                    reply: Some(id),
+                    sent,
+                    started: Some(started),
+                    replied: Some(tx),
+                })
+                .map_err(|_| self.gone())?;
+            // **A reply command's bound covers its whole crossing, the queue
+            // wait included.** Only the no-reply dispatch waits for `started`
+            // with no deadline and bounds its own write alone; a reply answer
+            // begins with the same wait inside this timeout, so a reply bound
+            // spent on the queue is still spent on the queue.
             let answer = async {
-                sent_rx.await.map_err(|_| "the socket is closed".to_owned())??;
+                started_rx.await.map_err(|_| self.gone())?;
+                sent_rx.await.map_err(|_| self.gone())??;
                 rx.await.map_err(|_| "the socket dropped before answering".to_owned())?
             };
             let Some(bound) = bound else { return answer.await.map(Some) };
@@ -802,15 +895,53 @@ impl Socket {
             let _ = self.tx.send(Outbound::ForgetReply { id });
             return Err(NO_REPLY.to_owned());
         }
-        // **Unbounded on purpose.** A bound can say no answer came; it cannot
-        // say the frame did not cross, and the crossing is this path's whole
-        // answer - so a wedged writer parks the page's promise rather than
-        // reporting a failure it cannot name.
+        // **The crossing is the write's own answer, timed from the write's
+        // start.** A frame that waited in the queue is not late: the caller
+        // first waits for the writer to dequeue it, without a deadline, and
+        // only then gives its write the writer's own bound - so a caller
+        // timeout means the write itself exceeded that bound and the writer
+        // has already failed and poisoned the link. `did not go` is then
+        // true, because the connection leaves instead of flushing the frame
+        // later.
         self.tx
-            .send(Outbound::Dispatch { command, reply: None, sent, replied: None })
-            .map_err(|_| "the socket is closed".to_owned())?;
-        sent_rx.await.map_err(|_| "the socket is closed".to_owned())??;
-        Ok(None)
+            .send(Outbound::Dispatch {
+                command,
+                reply: None,
+                sent,
+                started: Some(started),
+                replied: None,
+            })
+            .map_err(|_| self.gone())?;
+        if started_rx.await.is_err() {
+            return Err(self.gone());
+        }
+        let crossing_bound = self.write_bound.saturating_add(self.crossing_slack);
+        match tokio::time::timeout(crossing_bound, sent_rx).await {
+            Ok(Ok(Ok(()))) => Ok(None),
+            Ok(Ok(Err(why))) => Err(why),
+            Ok(Err(_)) => Err(self.gone()),
+            Err(_) => {
+                // **The write itself ran out its bound.** The writer is
+                // failing it in the same instant; poisoning here is what
+                // guarantees the connection leaves, so the buffered frame
+                // cannot land after the refusal and run the prompt twice.
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(FRAME_DID_NOT_GO.to_owned())
+            }
+        }
+    }
+
+    /// Why this link cannot carry a frame or an answer, in its own terms.
+    ///
+    /// **A poisoned link is not a closed socket.** The writer failed a write
+    /// and the connection is leaving; telling the page "the socket is closed"
+    /// names a state the page never saw and a cause it cannot act on.
+    fn gone(&self) -> String {
+        if self.poisoned.load(Ordering::Relaxed) {
+            GONE_CLOSING.to_owned()
+        } else {
+            "the socket is closed".to_owned()
+        }
     }
 
     /// One dictation frame: a take's audio, best-effort.
@@ -1147,6 +1278,143 @@ pub type AudioSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// socket's kind tag.
 pub type TerminalSink = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
+/// The connection's write half, with every frame bounded.
+///
+/// **One write held open is the whole link, held with it.** Every write in
+/// the run loop is awaited inside the same task that reads frames, runs the
+/// liveness beat, and answers the page's dispatches - so a peer that stops
+/// reading would leave the page painting a dead link, every send on
+/// `sending`, and nothing reconnecting. A failure poisons the connection and
+/// the loop leaves at its next frame, so the drop path redials; the bound is
+/// the server's own `WRITE_BOUND` figure.
+struct BoundedWriter<S> {
+    sink: S,
+    /// Shared with the connection loop and every handle: the first write
+    /// that cannot land closes the link for good, instead of a poisoned
+    /// socket answering "on its way" while nothing moves.
+    poisoned: Arc<AtomicBool>,
+    /// How long one frame may take before the link is called dead.
+    bound: Duration,
+}
+
+/// Why a write did not land, in the words its callers report.
+#[derive(Debug)]
+enum WriteFailed {
+    /// The socket itself refused the frame.
+    Failed(tokio_tungstenite::tungstenite::Error),
+    /// The peer stopped reading, so the frame never left this half.
+    Stalled,
+    /// An earlier write failed; the connection is on its way out.
+    Closed,
+}
+
+impl std::fmt::Display for WriteFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(why) => write!(f, "{why}"),
+            Self::Stalled => f.write_str("the write did not complete"),
+            Self::Closed => f.write_str("the connection is closing"),
+        }
+    }
+}
+
+impl<S> BoundedWriter<S>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    fn new(sink: S, poisoned: Arc<AtomicBool>, bound: Duration) -> Self {
+        Self { sink, poisoned, bound }
+    }
+
+    /// One frame, fed and flushed within the writer's bound.
+    ///
+    /// **A failure closes the link.** tokio-tungstenite buffers a frame in
+    /// `start_send` before the flush can fail, so a socket told "did not go"
+    /// that kept running could still flush it - a retry would then deliver
+    /// the same prompt twice. Marking the connection poisoned is what makes
+    /// the refusal true: the loop drops the rest of its outbound queue and
+    /// the redial carries the retry.
+    async fn send(&mut self, frame: Message) -> Result<(), WriteFailed> {
+        if self.poisoned.load(Ordering::Relaxed) {
+            return Err(WriteFailed::Closed);
+        }
+        match tokio::time::timeout(self.bound, self.sink.send(frame)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => {
+                write_failed_line(&why.to_string());
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(WriteFailed::Failed(why))
+            }
+            Err(_) => {
+                write_stalled_line(self.bound);
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(WriteFailed::Stalled)
+            }
+        }
+    }
+}
+
+/// **Info, not debug**: this module is not one of the default directives'
+/// named targets, so a debug line here never reaches `forge.log` - and a link
+/// that stopped taking writes is the one fact the page cannot show. The
+/// event-name form is the client log's own (see `mic`).
+fn write_stalled_line(bound: Duration) {
+    tauri_plugin_log::log::info!(
+        "no socket write completed in {}ms (event_name client_socket_write_stalled)",
+        bound.as_millis(),
+    );
+}
+
+/// A write the socket itself refused, said where the shipping log keeps it.
+fn write_failed_line(why: &str) {
+    tauri_plugin_log::log::info!(
+        "a socket write failed (event_name client_socket_write_failed, {why})"
+    );
+}
+
+/// A probe no byte answered: the link this half is about to leave.
+///
+/// **Info, not debug**, for the same reason the write lines are: a link
+/// called dead is forge's own problem, and the shipping filter keeps only
+/// Info for this module - the line a reader needs to see a drop as it
+/// happens rather than from the page's silence.
+fn liveness_dead_line(waited: Duration) {
+    tauri_plugin_log::log::info!(
+        "no byte answered a probe in {}ms (event_name client_socket_liveness_dead)",
+        waited.as_millis(),
+    );
+}
+
+/// Why one arm's frame never went: the writer's refusal, or the link leaving
+/// after a write that failed.
+fn frame_refusal(poisoned: &AtomicBool) -> String {
+    if poisoned.load(Ordering::Relaxed) {
+        GONE_CLOSING.to_owned()
+    } else {
+        FRAME_DID_NOT_GO.to_owned()
+    }
+}
+
+/// A fire-and-forget frame the writer could not carry, named at info.
+///
+/// **The frame is named where it failed.** Nothing retries these - the page
+/// waits out its own timer for a settings save or an older page - so the line
+/// is the only thing that says which frame never reached the server. The
+/// writer's own line is the other half: it names the cause, once.
+fn frame_not_sent_line(what: &str) {
+    tauri_plugin_log::log::info!(
+        "a frame did not go (event_name client_socket_frame_not_sent, what {what})"
+    );
+}
+
+/// What a connection leaves behind when it ends: the subscribes it was
+/// waiting on are nobody's answer, and a seat is the page's own to re-open
+/// on its next click.
+fn dropped(held: &mut Vec<Held>, awaiting: &mut Vec<String>) {
+    awaiting.clear();
+    held.retain(|h| h.what.is_string());
+}
+
 /// The owning task: connect, read, retry - for the life of the handle.
 async fn run(
     url: String,
@@ -1155,6 +1423,8 @@ async fn run(
     frames: FrameSink,
     audio: AudioSink,
     terminal: TerminalSink,
+    poisoned: Arc<AtomicBool>,
+    write_bound: Duration,
 ) {
     // Declared once, on the address: every dial and every retry after it
     // carries the capability this half can read back.
@@ -1226,7 +1496,11 @@ async fn run(
         };
         say(&events, SocketEvent::Status(Status::Open));
         wait = RETRY_MS;
-        let (mut writer, mut reader) = ws.split();
+        let (writer, mut reader) = ws.split();
+        // A fresh link is not the one the last failure was about.
+        poisoned.store(false, Ordering::Relaxed);
+        // Every frame this connection sends is bounded; see `BoundedWriter`.
+        let mut writer = BoundedWriter::new(writer, Arc::clone(&poisoned), write_bound);
         // **How many subscriptions the server holds for each subject on this
         // connection**, so an unsubscribe for a subject the new socket never
         // heard of is not sent and one the server holds twice is given back
@@ -1242,14 +1516,17 @@ async fn run(
         // the seats the old connection carried out of this list, so a visited
         // seat is never re-asked by a resume; what is left is a seat the page
         // opened during the drop, whose first answer is still owed.
-        for h in &held {
+        'reask: for h in &held {
             for _ in 0..h.count {
                 *live.entry(h.key.clone()).or_default() += 1;
                 // Each frame's own wait, so the first one's send is not
                 // reported again as every later frame's (#2513).
                 let queued = tokio::time::Instant::now();
                 if writer.send(h.subscribe_frame()).await.is_err() {
-                    break;
+                    // **A re-ask that cannot be written leaves the link.**
+                    // The writer has poisoned it; the rest of the list is
+                    // the next dial's to ask, not this dead socket's.
+                    break 'reask;
                 }
                 // **One outstanding key per frame sent.** The server answers
                 // per subscription, and one splice per answer is what keeps
@@ -1265,6 +1542,11 @@ async fn run(
                     },
                 );
             }
+        }
+        if poisoned.load(Ordering::Relaxed) {
+            dropped(&mut held, &mut awaiting);
+            say(&events, SocketEvent::Status(Status::Connecting));
+            continue;
         }
         let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
         // Attaches waiting on their answer, kept apart from a dispatch's:
@@ -1288,6 +1570,13 @@ async fn run(
         // read, so it waits for one.
         let mut greeted = false;
         loop {
+            // **A write that could not land ends the connection.** Checked
+            // before the select, because a busy outbound queue wins every
+            // race below it: without this, a dictation take keeps feeding
+            // frames, the beat never gets a turn, and a dead link draws on.
+            if poisoned.load(Ordering::Relaxed) {
+                break;
+            }
             // The next moment the link owes something: the probe's deadline
             // when one is out, else the quiet that earns a probe.
             let due = probe.map_or(heard_at + LIVENESS_EVERY, |sent| sent + LIVENESS_DEAD);
@@ -1447,14 +1736,18 @@ async fn run(
                             }
                         }
                         Outbound::Showing { seat } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "showing", "seat": seat }).to_string().into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("showing");
+                            }
                         }
                         Outbound::VaultEnrolmentClaim { enrolment, purpose } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({
                                         "kind": "vault_enrolment_claim",
@@ -1464,29 +1757,49 @@ async fn run(
                                     .to_string()
                                     .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("vault_enrolment_claim");
+                            }
                         }
                         Outbound::Unsubscribe { what } => {
                             let key = subject_key(&what);
-                            unhold(&mut held, &mut awaiting, &what);
                             // **Only what this connection is holding is
                             // given back, one entry per call**: a drop took
                             // the server's entries with it, so a seat
                             // released after a resume - before its click
                             // re-attached it - has nothing to stop, and a
                             // seat the server holds twice needs both.
+                            //
+                            // **The wire goes before the books.** A send
+                            // that fails leaves this connection, so a
+                            // count given back locally for a frame that
+                            // never went would be this half lying about a
+                            // subscription the server still holds.
+                            let sent = live.get(&key).copied().unwrap_or(0) == 0
+                                || writer
+                                    .send(Message::Text(
+                                        json!({ "kind": "unsubscribe", "what": &what })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .is_ok();
+                            // **The books follow the page either way.** A
+                            // failed send means the link is leaving, and the
+                            // next dial must not re-ask a subject this page
+                            // gave back: `dropped()` keeps the string
+                            // subjects for a resume, so an un-removed entry
+                            // here is a subscription the person cancelled.
+                            unhold(&mut held, &mut awaiting, &what);
+                            if !sent {
+                                continue;
+                            }
                             match live.get_mut(&key) {
-                                Some(count) if *count > 1 => {
-                                    *count -= 1;
-                                    let _ = writer
-                                        .send(Message::Text(json!({ "kind": "unsubscribe", "what": what }).to_string().into()))
-                                        .await;
-                                }
+                                Some(count) if *count > 1 => *count -= 1,
                                 Some(_) => {
                                     live.remove(&key);
-                                    let _ = writer
-                                        .send(Message::Text(json!({ "kind": "unsubscribe", "what": what }).to_string().into()))
-                                        .await;
                                 }
                                 None => {}
                             }
@@ -1498,70 +1811,119 @@ async fn run(
                             // subscription and its work-watch hold standing.
                             // The awaiting key stays: the server answers in
                             // order, so its refusal is this ask's, not the
-                            // next store's.
+                            // next store's. **The wire goes first** (see
+                            // Unsubscribe).
                             let key = subject_key(&what);
-                            held.retain(|h| h.key != key);
-                            for _ in 0..live.remove(&key).unwrap_or(0) {
-                                let _ = writer
-                                    .send(Message::Text(json!({ "kind": "unsubscribe", "what": what.clone() }).to_string().into()))
-                                    .await;
+                            let on_wire = live.get(&key).copied().unwrap_or(0);
+                            let mut sent = 0;
+                            for _ in 0..on_wire {
+                                if writer
+                                    .send(Message::Text(
+                                        json!({ "kind": "unsubscribe", "what": &what })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                sent += 1;
                             }
+                            if sent < on_wire {
+                                // The link is leaving with the frames it
+                                // could not write; the books go with it.
+                                continue;
+                            }
+                            live.remove(&key);
+                            held.retain(|h| h.key != key);
                         }
                         Outbound::SettingsEdit { fingerprint, edits, id } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "settings_edit", "fingerprint": fingerprint, "edits": edits, "id": id })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("settings_edit");
+                            }
                         }
                         Outbound::More { conversation, before, turns } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "more", "conversation": conversation, "before": before, "turns": turns })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("more");
+                            }
                         }
                         Outbound::SeatRange { slot, epoch, from, to } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "seat_range", "slot": slot, "epoch": epoch, "from": from, "to": to })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("seat_range");
+                            }
                         }
                         Outbound::CommitDiff { session, sha } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "commit_diff", "session": session, "sha": sha })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("commit_diff");
+                            }
                         }
                         Outbound::FileContent { session, path, sha } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "file_content", "session": session, "path": path, "sha": sha })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("file_content");
+                            }
                         }
                         Outbound::DocumentRead { session, path, reviewable } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "document_read", "session": session, "path": path, "reviewable": reviewable })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("document_read");
+                            }
                         }
-                        Outbound::Dispatch { command, reply, sent, replied } => {
+                        Outbound::Dispatch { command, reply, sent, started, replied } => {
+                            // **The caller's clock starts here, not at the
+                            // post**: this frame's bound is its write's, and
+                            // a frame that waited in the queue owes nothing
+                            // for the wait.
+                            if let Some(started) = started {
+                                let _ = started.send(());
+                            }
                             let ok = writer
                                 .send(Message::Text(
                                     json!({ "kind": "command", "command": command, "reply_to": reply })
@@ -1573,7 +1935,7 @@ async fn run(
                             let _ = sent.send(if ok {
                                 Ok(())
                             } else {
-                                Err("the socket is open but the frame did not go".to_owned())
+                                Err(FRAME_DID_NOT_GO.to_owned())
                             });
                             if ok
                                 && let (Some(id), Some(tx)) = (reply, replied)
@@ -1606,9 +1968,7 @@ async fn run(
                                     attaches.insert(id, (AttachKind::Browser, tx));
                                 }
                                 (_, _, Some(tx)) => {
-                                    let _ = tx.send(Err(
-                                        "the socket is open but the frame did not go".to_owned()
-                                    ));
+                                    let _ = tx.send(Err(frame_refusal(&poisoned)));
                                 }
                                 (_, _, None) => {}
                             }
@@ -1632,58 +1992,76 @@ async fn run(
                                     attaches.insert(id, (AttachKind::Browser, tx));
                                 }
                                 (_, _, Some(tx)) => {
-                                    let _ = tx.send(Err(
-                                        "the socket is open but the frame did not go".to_owned()
-                                    ));
+                                    let _ = tx.send(Err(frame_refusal(&poisoned)));
                                 }
                                 (_, _, None) => {}
                             }
                         }
                         Outbound::BrowserDetach => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "browser_detach" }).to_string().into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_detach");
+                            }
                         }
                         Outbound::BrowserInput { seq, event } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "browser_input", "seq": seq, "event": event })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_input");
+                            }
                         }
                         Outbound::BrowserControl { take } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "browser_control", "take": take })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_control");
+                            }
                         }
                         Outbound::BrowserNav { back } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "browser_nav", "back": back })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_nav");
+                            }
                         }
                         Outbound::BrowserFileAnswer { id, files } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "browser_file_answer", "id": id, "files": files })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_file_answer");
+                            }
                         }
                         Outbound::BrowserResize { width, height, scale } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({
                                         "kind": "browser_resize",
@@ -1694,7 +2072,11 @@ async fn run(
                                     .to_string()
                                     .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("browser_resize");
+                            }
                         }
                         Outbound::TerminalView { seat, id, cols, rows, reply, answered } => {
                             let ok = writer
@@ -1717,22 +2099,24 @@ async fn run(
                                     attaches.insert(id, (AttachKind::Terminal, tx));
                                 }
                                 (_, _, Some(tx)) => {
-                                    let _ = tx.send(Err(
-                                        "the socket is open but the frame did not go".to_owned()
-                                    ));
+                                    let _ = tx.send(Err(frame_refusal(&poisoned)));
                                 }
                                 (_, _, None) => {}
                             }
                         }
                         Outbound::TerminalDetach => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "terminal_detach" }).to_string().into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("terminal_detach");
+                            }
                         }
                         Outbound::TerminalResize { seat, id, cols, rows } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({
                                         "kind": "terminal_resize",
@@ -1744,19 +2128,27 @@ async fn run(
                                     .to_string()
                                     .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("terminal_resize");
+                            }
                         }
                         Outbound::TerminalPause { paused } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({ "kind": "terminal_pause", "paused": paused })
                                         .to_string()
                                         .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("terminal_pause");
+                            }
                         }
                         Outbound::TerminalControl { seat, id, take } => {
-                            let _ = writer
+                            if writer
                                 .send(Message::Text(
                                     json!({
                                         "kind": "terminal_control",
@@ -1767,7 +2159,11 @@ async fn run(
                                     .to_string()
                                     .into(),
                                 ))
-                                .await;
+                                .await
+                                .is_err()
+                            {
+                                frame_not_sent_line("terminal_control");
+                            }
                         }
                         Outbound::TerminalInput { id, bytes } => {
                             // **The keystrokes cross as their own binary kind**:
@@ -1777,10 +2173,8 @@ async fn run(
                             frame.push(forge_primitives::terminal::TERMINAL_INPUT_TAG);
                             frame.extend_from_slice(&id.to_le_bytes());
                             frame.extend_from_slice(&bytes);
-                            if let Err(why) = writer.send(Message::Binary(frame.into())).await {
-                                tauri_plugin_log::log::debug!(
-                                    "terminal_input_not_sent: {why}"
-                                );
+                            if writer.send(Message::Binary(frame.into())).await.is_err() {
+                                frame_not_sent_line("terminal_input");
                             }
                         }
                         Outbound::StripAsk { mut body, reply, replied } => {
@@ -1789,22 +2183,26 @@ async fn run(
                             }
                             let ok =
                                 writer.send(Message::Text(body.to_string().into())).await.is_ok();
-                            if ok
-                                && let (Some(id), Some(tx)) = (reply, replied)
-                            {
-                                pending.insert(id, tx);
+                            match (ok, reply, replied) {
+                                (true, Some(id), Some(tx)) => {
+                                    pending.insert(id, tx);
+                                }
+                                (_, _, Some(tx)) => {
+                                    // The strip is waiting on an answer this
+                                    // frame will never earn: the real reason
+                                    // is the write's, not a dropped socket's.
+                                    let _ = tx.send(Err(frame_refusal(&poisoned)));
+                                }
+                                (_, _, None) => {}
                             }
                         }
                         Outbound::Binary(bytes) => {
                             // Best-effort by contract - the take's own ring
-                            // holds what did not go - but not silent: a frame
-                            // that could not be sent is a fact about the
-                            // connection (debug: it repeats with the take's
-                            // own flush cadence).
-                            if let Err(why) = writer.send(Message::Binary(bytes.into())).await {
-                                tauri_plugin_log::log::debug!(
-                                    "socket_frame_not_sent: {why}"
-                                );
+                            // holds what did not go - but named, because a
+                            // take the link could not carry is the kind of
+                            // silence the page otherwise draws as its own.
+                            if writer.send(Message::Binary(bytes.into())).await.is_err() {
+                                frame_not_sent_line("dictate_frame");
                             }
                         }
                         Outbound::BinaryAck { bytes, sent } => {
@@ -1812,7 +2210,7 @@ async fn run(
                             let _ = sent.send(if ok {
                                 Ok(())
                             } else {
-                                Err("the socket is open but the frame did not go".to_owned())
+                                Err(frame_refusal(&poisoned))
                             });
                         }
                         // **A probe the page asked for**, on a return from
@@ -1870,10 +2268,7 @@ async fn run(
                         continue;
                     }
                     if let Some(sent) = probe {
-                        tauri_plugin_log::log::debug!(
-                            "socket_liveness_dead: no byte answered a probe in {}ms",
-                            sent.elapsed().as_millis(),
-                        );
+                        liveness_dead_line(sent.elapsed());
                         break;
                     }
                     // **A pre-liveness server is not asked.** Its refusal
@@ -1887,11 +2282,10 @@ async fn run(
                     // answered**: a probe queued behind a busy write owes
                     // nothing until it reaches the peer.
                     //
-                    // **The send itself is unbounded**, like every write on
-                    // this half: a peer that stopped reading can hold it
-                    // open, and the beat is then as stuck as the link.
-                    // Binding it is the server's `write_within` shape and its
-                    // own change.
+                    // **The send is bounded like every write on this half**
+                    // (`BoundedWriter`, the server's `WRITE_BOUND` figure): a
+                    // peer that stopped reading fails the write rather than
+                    // holding the beat open with it.
                     if writer.send(ping_frame()).await.is_err() {
                         break;
                     }
@@ -1903,31 +2297,35 @@ async fn run(
         // role goes back, and the asks a drop killed are forgotten so a later
         // refusal finds its own. A close this side asked for says so, the way
         // `socket.ts` tells its own close from a drop.
+        // **A poisoned link is neither closed nor a plain drop.** A write
+        // failed and the connection is leaving; every reply command still in
+        // flight answers with that cause, not with a state the page never
+        // saw.
         let why = if closing {
-            "the connection was closed"
+            "the connection was closed".to_owned()
+        } else if poisoned.load(Ordering::Relaxed) {
+            GONE_CLOSING.to_owned()
         } else {
-            "the socket dropped before answering"
+            "the socket dropped before answering".to_owned()
         };
         for (_, tx) in pending.drain() {
-            let _ = tx.send(Err(why.to_owned()));
+            let _ = tx.send(Err(why.clone()));
         }
         for (_, (_, tx)) in attaches.drain() {
-            let _ = tx.send(Err(why.to_owned()));
+            let _ = tx.send(Err(why.clone()));
         }
-        awaiting.clear();
         // **A seat is the page's own to re-open.** The seats this connection
         // carried leave the list with it, exactly as `socket.ts` clears them
         // on close: a visited seat is not re-asked by a resume, and only the
         // shown one re-attaches (the page's `relist`). What a subscribe or
         // relist ADDS while the socket is down stays, because its first ask
         // never went.
-        if !closing {
-            held.retain(|h| h.what.is_string());
-        }
         if closing {
+            awaiting.clear();
             say(&events, SocketEvent::Status(Status::Closed));
             return;
         }
+        dropped(&mut held, &mut awaiting);
         say(&events, SocketEvent::Status(Status::Connecting));
     }
 }
@@ -2108,6 +2506,14 @@ pub(crate) mod tests {
     /// load 66. A test's own wait covers this one plus slack, because the
     /// peer's deadline starts later.
     const FRAME_STARTED_WAIT: Duration = Duration::from_secs(5);
+
+    /// The write bound a test injects: short enough to wait out, long enough
+    /// that a frame on this machine finishes inside it.
+    const TEST_WRITE_BOUND: Duration = Duration::from_millis(200);
+
+    /// The scheduling slack a test injects, in the same proportion a real one
+    /// would not fit: what the test measures is where the clock STARTS.
+    const TEST_SLACK: Duration = Duration::from_millis(50);
 
     /// **An unknown binary frame is said at a level the client keeps.** This
     /// module is not a target the default directives name, so the line at
@@ -2372,7 +2778,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn stub() -> Stub {
-        stub_mode(false).await
+        stub_mode(false, None).await
     }
 
     /// A stub that reads nothing and resets on kill.
@@ -2384,10 +2790,20 @@ pub(crate) mod tests {
     /// frame's first bytes, which is what tells the test the write is in
     /// flight.
     pub(crate) async fn stalled_stub() -> Stub {
-        stub_mode(true).await
+        stub_mode(true, None).await
     }
 
-    async fn stub_mode(stalled: bool) -> Stub {
+    /// A stub that reads, but only after `pace` between messages.
+    ///
+    /// **A write against it is slow but succeeds**: a frame larger than the
+    /// buffers in between waits for the peer's next read, so a test can give
+    /// a write a duration without ever failing it - which is what tells a
+    /// bound measured from the write apart from one measured from the queue.
+    pub(crate) async fn paced_stub(pace: Duration) -> Stub {
+        stub_mode(false, Some(pace)).await
+    }
+
+    async fn stub_mode(stalled: bool, pace: Option<Duration>) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let addr = listener.local_addr().expect("the bound address");
         let (heard_tx, heard) = mpsc::unbounded_channel();
@@ -2434,7 +2850,17 @@ pub(crate) mod tests {
                             .expect("a handle to peek the peer's socket with")
                     });
                     let tee = Tee { inner: stream, head: std::sync::Arc::clone(&request_bytes) };
-                    let Ok(ws) = tokio_tungstenite::accept_async(tee).await else {
+                    // **The stub takes the frames the client takes.** A
+                    // default-config peer refuses anything over 16 MiB, so a
+                    // test frame sized past the client's buffer ceiling read
+                    // as "message too long" and reset the connection instead
+                    // of exercising the write.
+                    let config = WebSocketConfig::default()
+                        .max_message_size(Some(MAX_FRAME_BYTES))
+                        .max_frame_size(Some(MAX_FRAME_BYTES));
+                    let Ok(ws) =
+                        tokio_tungstenite::accept_async_with_config(tee, Some(config)).await
+                    else {
                         return;
                     };
                     let request =
@@ -2458,6 +2884,12 @@ pub(crate) mod tests {
                         return;
                     }
                     loop {
+                        // **The pace is a read delay, so a write against
+                        // this peer waits for it**: the frame's duration is
+                        // the peer's, not the client's.
+                        if let Some(pace) = pace {
+                            tokio::time::sleep(pace).await;
+                        }
                         tokio::select! {
                             _ = killed.recv() => break,
                             frame = reader.next() => match frame {
@@ -2646,6 +3078,32 @@ pub(crate) mod tests {
         tokio::task::spawn_blocking(move || std::thread::sleep(Duration::from_millis(millis)))
             .await
             .expect("the wait runs");
+    }
+
+    /// [`connected`] with short bounds injected, for the tests that wait a
+    /// write out.
+    async fn connected_with_bound(
+        stub: &Stub,
+        write_bound: Duration,
+        crossing_slack: Duration,
+    ) -> (Socket, mpsc::UnboundedReceiver<SocketEvent>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let socket = Socket::open_with_bounds(
+            stub.url.clone(),
+            tx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            REPLY_BOUND,
+            write_bound,
+            crossing_slack,
+        );
+        loop {
+            if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {
+                break;
+            }
+        }
+        (socket, rx)
     }
 
     /// [`connected`] for a paused clock: see [`next_event_paused`].
@@ -3126,7 +3584,13 @@ pub(crate) mod tests {
         let mut awaiting = Vec::new();
         assert!(
             !apply_offline(
-                Outbound::Dispatch { command: json!({}), reply: None, sent, replied: None },
+                Outbound::Dispatch {
+                    command: json!({}),
+                    reply: None,
+                    sent,
+                    started: None,
+                    replied: None,
+                },
                 &mut held,
                 &mut awaiting,
             ),
@@ -3202,6 +3666,229 @@ pub(crate) mod tests {
             .expect("the call task")
             .expect_err("a command the writer could not send is refused");
         assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
+    }
+
+    /// **A peer that stops reading cannot hold a write, the link, or the
+    /// next take's frames for ever.** The stalled stub reads nothing and
+    /// never resets, so the write stays open: unbounded, this dispatch waited
+    /// indefinitely, and with it every read, probe and dispatch answer of the
+    /// connection. The bound answers the caller with the refusal a failed
+    /// write gives, **and the poisoned writer leaves the connection**, so the
+    /// retry redials instead of a dead link drawing on behind a busy outbound
+    /// queue (Ved's live report, 2026-12-02).
+    #[tokio::test]
+    async fn a_write_the_peer_never_reads_leaves_the_link_at_the_bound() {
+        let mut stub = stalled_stub().await;
+        let (socket, mut rx) = connected_with_bound(&stub, TEST_WRITE_BOUND, TEST_SLACK).await;
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move {
+                socket
+                    .dispatch(
+                        json!({ "cancel": { "blob": "x".repeat(UNWRITABLE_FRAME_BYTES) } }),
+                        false,
+                    )
+                    .await
+            }
+        });
+        // The write is open at the peer before the bound can land, so the
+        // refusal below is the BOUND's and not a frame the buffers swallowed.
+        let began =
+            tokio::time::timeout(FRAME_STARTED_WAIT + Duration::from_secs(1), stub.primed.recv())
+                .await
+                .expect("the peer answers within its own bound plus slack")
+                .expect("the stub still feeding");
+        assert_eq!(
+            began,
+            WriteBegan::Yes,
+            "the peer's socket never queued the frame's first bytes"
+        );
+
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
+            .await
+            .expect("the refusal lands at the bound")
+            .expect("the call task")
+            .expect_err("a write the peer never read is refused");
+        assert!(why.contains("did not go"), "the write's own failure is the answer: {why}");
+
+        // **And the link leaves.** The writer poisoned the connection, so the
+        // loop breaks before its next frame and the retry redials; a page's
+        // send behind this one is refused by name rather than queued for
+        // ever.
+        loop {
+            match next_event(&mut rx).await {
+                SocketEvent::Status(Status::Connecting) => break,
+                SocketEvent::Status(Status::Open) => panic!("the poisoned link stayed open"),
+                _ => {}
+            }
+        }
+        loop {
+            if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {
+                break;
+            }
+        }
+    }
+
+    /// **Both link-failure lines are said at a level the client keeps.**
+    ///
+    /// The shipped filter keeps Info for this module, so a record the capture
+    /// drops is a record `forge.log` never holds - which is how the 2026-12-02
+    /// stall went unseen. A drop to debug reds this test.
+    #[test]
+    fn a_dead_link_and_a_stalled_write_are_said_at_info() {
+        let _held = crate::log_capture::capture();
+        liveness_dead_line(Duration::from_millis(10_000));
+        write_stalled_line(Duration::from_millis(10));
+        write_failed_line("the connection was reset");
+        let lines = crate::log_capture::lines();
+        for expected in [
+            "client_socket_liveness_dead",
+            "client_socket_write_stalled",
+            "client_socket_write_failed",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(expected)),
+                "the {expected} line is not kept by the shipping filter: {lines:?}",
+            );
+        }
+    }
+
+    /// **A slow write that finishes inside its bound is a success.** The
+    /// bound is about the write, so a peer that reads late is slow, not dead.
+    #[tokio::test]
+    async fn a_slow_but_succeeding_write_is_not_refused() {
+        let mut stub = paced_stub(Duration::from_millis(300)).await;
+        // The bound is generous on purpose: a 16 MB frame's serialisation is
+        // the measured 1.25 s at load, so what the test pins is that a write
+        // the peer reads late still SUCCEEDS, not a tight deadline.
+        let (socket, _rx) = connected_with_bound(&stub, Duration::from_secs(20), TEST_SLACK).await;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            socket
+                .dispatch(
+                    json!({ "cancel": { "blob": "x".repeat(UNWRITABLE_FRAME_BYTES) } }),
+                    false,
+                )
+                .await
+        })
+        .await
+        .expect("the write finishes inside its bound");
+        assert!(outcome.is_ok(), "a slow write inside its bound succeeds: {outcome:?}");
+
+        // And the frame reached the peer as the command it was.
+        let heard = stub.heard_until(|v| v["kind"] == "command").await;
+        assert_eq!(heard["kind"], "command");
+    }
+
+    /// **A frame still queued is not late.** Slow writes in front of it take
+    /// longer than its own write bound; timed from the post, the caller would
+    /// be refused as `did not go` before its write began, and the page's
+    /// retry could then deliver the prompt twice once the queue drained.
+    /// Timed from its own write, it waits and goes.
+    #[tokio::test]
+    async fn a_dispatch_queued_behind_slow_writes_is_not_refused_for_the_wait() {
+        let stub = paced_stub(Duration::from_millis(400)).await;
+        let (socket, _rx) = connected_with_bound(&stub, Duration::from_secs(1), TEST_SLACK).await;
+
+        // Slow writes queued ahead of the caller, and together longer than
+        // the caller's whole from-post bound: six paced 400 ms writes are
+        // 2.4 s against the pre-fix `write_bound + 1 s`, so a from-post clock
+        // would refuse this dispatch before its own write began.
+        for _ in 0..6 {
+            let _ = socket.tx.send(Outbound::Binary(vec![0; UNWRITABLE_FRAME_BYTES]));
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+            socket.dispatch(json!({ "cancel": {} }), false).await
+        })
+        .await
+        .expect("the queued dispatch answers");
+        assert!(outcome.is_ok(), "a frame queued is not a frame late: {outcome:?}");
+    }
+
+    /// A sink that takes anything and forgets it, for the writer's own rules.
+    struct Discard;
+
+    impl futures_util::Sink<Message> for Discard {
+        type Error = tokio_tungstenite::tungstenite::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// **An already-poisoned writer writes nothing.** The guard is what keeps
+    /// a failing link from answering "on its way" while the loop is leaving.
+    #[tokio::test]
+    async fn a_poisoned_writer_refuses_without_touching_the_sink() {
+        let poisoned = Arc::new(AtomicBool::new(true));
+        let mut writer = BoundedWriter::new(Discard, Arc::clone(&poisoned), Duration::from_secs(1));
+        assert!(matches!(
+            writer.send(Message::Text("a frame".to_owned().into())).await,
+            Err(WriteFailed::Closed),
+        ));
+    }
+
+    /// **The client's write bound is the server's own figure.** A shorter one
+    /// would call a server mid-frame dead; a longer one would wait on a link
+    /// the server has already abandoned.
+    #[test]
+    fn the_write_bound_is_the_servers() {
+        assert_eq!(WRITE_BOUND, Duration::from_secs(60));
+    }
+
+    /// **The arm helpers name what failed, at a level the client keeps.**
+    #[test]
+    fn an_arm_failure_is_named_at_info() {
+        let _held = crate::log_capture::capture();
+        frame_not_sent_line("settings_edit");
+        let lines = crate::log_capture::lines();
+        assert!(
+            lines.iter().any(|line| line.contains("client_socket_frame_not_sent")
+                && line.contains("settings_edit")),
+            "the frame is not named by the shipping filter: {lines:?}",
+        );
+        assert_eq!(frame_refusal(&AtomicBool::new(false)), FRAME_DID_NOT_GO);
+        assert_eq!(frame_refusal(&AtomicBool::new(true)), GONE_CLOSING);
+    }
+
+    /// **An arm whose write fails says which frame it was.** The dictation
+    /// frame stands for the family: the writer's line names the cause, and
+    /// this one names the frame that never went.
+    ///
+    /// A multi-thread runtime on purpose: the capture's gate is held for the
+    /// whole test (it serialises captures), so this thread waits with a
+    /// blocking sleep while the connection's own task runs on another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_frame_an_arm_cannot_send_is_named_in_the_log() {
+        let stub = stalled_stub().await;
+        let (socket, _rx) = connected_with_bound(&stub, TEST_WRITE_BOUND, TEST_SLACK).await;
+
+        let _held = crate::log_capture::capture();
+        let _ = socket.tx.send(Outbound::Binary(vec![0; UNWRITABLE_FRAME_BYTES]));
+        let real = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let lines = crate::log_capture::lines();
+            if lines.iter().any(|line| {
+                line.contains("client_socket_frame_not_sent") && line.contains("dictate_frame")
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < real, "the arm's line never came: {lines:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A reconnect re-asks every held subscription once, with the flags it

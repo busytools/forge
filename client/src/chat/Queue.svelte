@@ -233,7 +233,7 @@
     const dispatch = echoes.mint();
     echoes.post(seat, uuid, words, runningAt(connection, slot, false), dispatch, source);
     try {
-      void connection.dispatch(
+      const crossing = connection.dispatch(
         {
           prompt_under: {
             key: slot,
@@ -246,7 +246,19 @@
         },
         slot,
       );
+      // **The crossing settles the card, exactly as the composer's send
+      // does.** A desktop shell answers a reply-less dispatch only once the
+      // frame is on the wire, and refuses it by name when the write or the
+      // link fails; a retry that dropped that answer left its card on
+      // `no word yet` for the page's life, with the words gone.
+      void crossing.then(
+        () => echoes.accept(seat, uuid, Date.now()),
+        (why: unknown) =>
+          echoes.refuse(seat, uuid, why instanceof Error ? why.message : String(why)),
+      );
     } catch {
+      // A closed socket throws rather than answering: the page's own copy is
+      // the reason here.
       echoes.refuse(seat, uuid, CONNECTION_DOWN);
     }
   }

@@ -1406,13 +1406,16 @@
         // it draws no card to carry them.
         if (answered && at.draft.trim() === text) at.draft = '';
       },
-      () => {
+      (why: unknown) => {
         // A failure that is not the newest press has nothing left to say.
         if (at.crossing !== dispatch) return;
         // The frame did not cross, so this send did not happen: its row says
-        // so, with the words kept where the retry can find them.
+        // so, with the words kept where the retry can find them. **The
+        // shell's own words are the reason** - a write that failed on an
+        // open socket is not the closed connection the page's copy names,
+        // and the row should say which one it was.
         at.crossing = null;
-        echoes.refuse(atKey, uuid, CONNECTION_DOWN);
+        echoes.refuse(atKey, uuid, why instanceof Error ? why.message : String(why));
       },
     );
   }
