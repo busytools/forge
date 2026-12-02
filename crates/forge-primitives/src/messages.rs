@@ -3227,7 +3227,7 @@ mod tests_message_extras {
             "hookCount": 1,
             "hookInfos": [{"command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh", "durationMs": 0}],
             "hookErrors": [
-                "Failed to run: Plugin directory does not exist: /Users/vedhavyas/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
+                "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
             ],
             "hookAdditionalContext": [],
             "preventedContinuation": false,
@@ -3246,7 +3246,7 @@ mod tests_message_extras {
         assert_eq!(
             encoded["hookErrors"],
             json!([
-                "Failed to run: Plugin directory does not exist: /Users/vedhavyas/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
+                "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
             ]),
             "the key a client reads is on the wire, not only on the CLI's bytes"
         );

@@ -166,8 +166,8 @@ describe('the provisional notice, mounted', () => {
           mark: 'memory_recall',
           text: 'Recalled 2 memories',
           fields: [
-            { label: 'path', value: '/home/ved/.claude/memory/one.md' },
-            { label: 'path', value: '/home/ved/.claude/memory/two.md' },
+            { label: 'path', value: '/home/you/.claude/memory/one.md' },
+            { label: 'path', value: '/home/you/.claude/memory/two.md' },
           ],
         }),
       },
@@ -182,10 +182,10 @@ describe('the provisional notice, mounted', () => {
 
       expect(row.querySelectorAll('.nfact').length, 'each memory draws its own fact line').toBe(2);
       expect(row.textContent, 'the first path is drawn').toContain(
-        '/home/ved/.claude/memory/one.md',
+        '/home/you/.claude/memory/one.md',
       );
       expect(row.textContent, 'and the second beside it').toContain(
-        '/home/ved/.claude/memory/two.md',
+        '/home/you/.claude/memory/two.md',
       );
     } finally {
       void unmount(app);

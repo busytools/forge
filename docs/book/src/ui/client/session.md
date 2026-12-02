@@ -67,7 +67,7 @@ read as one system.
   web, lsp, skill, tool search, config, worktree, tool, and the one
   mutation row every edit draws whatever tool it was. An lsp call names
   its operation and its subject - the file it ran on
-  (`hover · /Users/vedhavyas/Projects/forge/client/src/chat/families.ts`,
+  (`hover · /Users/you/Projects/forge/client/src/chat/families.ts`,
   with the line it asked about when it named one), or the query a symbol
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
@@ -111,7 +111,7 @@ read as one system.
   `declined` if the reader turns it down. A slack call whose answer the card
   does not dress - the token's identity, a conversation's history, a thread,
   a user search, a transferred file - says what it read (`read the history
-  of C1`, `searched users for 'ved'`) rather than the family's own noun, and
+  of C1`, `searched users for 'alex'`) rather than the family's own noun, and
   an attachment carries its direction and its tense: `uploading
   'brief.pdf'` while the dock still holds it, `downloaded attachment F1`
   once the fetch answered.

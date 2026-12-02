@@ -1518,19 +1518,19 @@ mod tests {
         };
 
         let rendered =
-            settled(&[prompt(), call("unslop"), body("/Users/ved/.claude/skills/unslop")]);
+            settled(&[prompt(), call("unslop"), body("/Users/you/.claude/skills/unslop")]);
         assert_eq!(rendered.turns.len(), 1, "the body opens no turn of its own");
 
         // The plugin spelling: the call says `a:b` where the path ends `b`.
         let cached = settled(&[
             prompt(),
             call("ui-ux-pro-max:ui-ux-pro-max"),
-            body("/Users/ved/.claude/plugins/cache/x/ui-ux-pro-max/2.13.0"),
+            body("/Users/you/.claude/plugins/cache/x/ui-ux-pro-max/2.13.0"),
         ]);
         assert_eq!(cached.turns.len(), 1, "a versioned plugin path still matches its call");
 
         // The control: a body no call claimed opens a turn, so nothing is lost.
-        let orphan = settled(&[prompt(), body("/Users/ved/.claude/skills/other")]);
+        let orphan = settled(&[prompt(), body("/Users/you/.claude/skills/other")]);
         assert_eq!(orphan.turns.len(), 2, "an unclaimed body opens a turn as it always did");
 
         // The carrier a tool-invoked skill uses: the skill's own markdown,

@@ -647,12 +647,12 @@ describe('one turn folded into the units a view draws', () => {
     const load = (skill: string): unknown => said([use(`toolu_${skill}`, 'Skill', { skill })]);
     const body = heard([
       text(
-        'Base directory for this skill: /Users/ved/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
+        'Base directory for this skill: /Users/you/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
       ),
     ]);
     const cached = heard([
       text(
-        'Base directory for this skill: /Users/ved/.claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.13.0\n\n# Ux\n\nDo it.',
+        'Base directory for this skill: /Users/you/.claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.13.0\n\n# Ux\n\nDo it.',
       ),
     ]);
 
@@ -926,7 +926,7 @@ describe('one turn folded into the units a view draws', () => {
     // The image rides the Read call's own result; the note arrives right after
     // as a user frame. On that call's row it is the picture's caption; as the
     // reader's turn it wears an attribution nobody earned.
-    const read = said([use('toolu_shot', 'Read', { file_path: '/Users/ved/shot.png' })]);
+    const read = said([use('toolu_shot', 'Read', { file_path: '/Users/you/shot.png' })]);
     const picture = heard([
       {
         type: 'tool_result',
@@ -991,8 +991,8 @@ describe('one turn folded into the units a view draws', () => {
     // notes arrive in the order the pictures were read. A scan that took the
     // nearest owed picture instead of the first would swap the captions.
     const reads = said([
-      use('toolu_first', 'Read', { file_path: '/Users/ved/first.png' }),
-      use('toolu_second', 'Read', { file_path: '/Users/ved/second.png' }),
+      use('toolu_first', 'Read', { file_path: '/Users/you/first.png' }),
+      use('toolu_second', 'Read', { file_path: '/Users/you/second.png' }),
     ]);
     const pictures = heard([
       {
@@ -1061,12 +1061,12 @@ describe('one turn folded into the units a view draws', () => {
     // the wire carries, and that line is dropped from the body.
     const skills = heard([
       text(
-        'Base directory for this skill: /Users/ved/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
+        'Base directory for this skill: /Users/you/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
       ),
     ]);
     const plugin = heard([
       text(
-        'Base directory for this skill: /Users/ved/.claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.13.0\n\n# Ux\n\nDo it.',
+        'Base directory for this skill: /Users/you/.claude/plugins/cache/ui-ux-pro-max-skill/ui-ux-pro-max/2.13.0\n\n# Ux\n\nDo it.',
       ),
     ]);
 
@@ -2341,7 +2341,7 @@ describe('one turn folded into the units a view draws', () => {
     // look paired would hide the fact that decides the shape. The em-dash is
     // the captured string's own, escaped for the source gate.
     const error =
-      'Failed to run: Plugin directory does not exist: /Users/vedhavyas/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)';
+      'Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)';
     const failed: Record<string, unknown> = {
       session_id: '3dc2afa8-fdd1-40ff-bc7d-ffaace19246a',
       type: 'system',
@@ -5151,8 +5151,8 @@ describe('the frames the fold had no row for', () => {
 
   it('draws a memory recall as one line naming how many and which', () => {
     const paths = [
-      '/home/ved/.claude/projects/forge/memory/the-base-fetch-budget.md',
-      '/home/ved/.claude/projects/forge/memory/the-switch-watch.md',
+      '/home/you/.claude/projects/forge/memory/the-base-fetch-budget.md',
+      '/home/you/.claude/projects/forge/memory/the-switch-watch.md',
     ];
     const units = fold([
       {

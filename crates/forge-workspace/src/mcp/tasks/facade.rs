@@ -1748,7 +1748,7 @@ mod prod_facade_tests {
     fn a_stated_evidence_repo_lands_on_the_row() {
         let (ws, facade, lead, _worker) = fixture();
         let row = facade.create_task(&lead, draft("port row", None, None)).expect("lead creates");
-        let repo = "/Users/vedhavyas/Projects/claude-headless-rs";
+        let repo = "/Users/you/Projects/example-repo";
         facade
             .update_task(
                 &lead,

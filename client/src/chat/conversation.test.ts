@@ -3542,7 +3542,7 @@ describe('the conversation the chat draws', () => {
             content: [
               {
                 type: 'text',
-                text: 'Base directory for this skill: /Users/ved/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
+                text: 'Base directory for this skill: /Users/you/.claude/skills/unslop\n\n# Unslop\n\nEdit text.',
               },
             ],
           },
@@ -3588,7 +3588,7 @@ describe('the conversation the chat draws', () => {
                       type: 'tool_use',
                       id: 'toolu_shot',
                       name: 'Read',
-                      input: { file_path: '/Users/ved/shot.png' },
+                      input: { file_path: '/Users/you/shot.png' },
                     },
                   ],
                 },

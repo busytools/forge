@@ -238,7 +238,7 @@ describe('the row one call draws', () => {
           id: 'toolu_shot',
           row: { kind: 'family', family: 'read' },
           name: 'Read',
-          title: '/Users/ved/shot.png',
+          title: '/Users/you/shot.png',
           command: null,
           status: 'completed',
           backgrounded: false,
