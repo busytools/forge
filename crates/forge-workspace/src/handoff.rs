@@ -3562,38 +3562,76 @@ fix the parser, then the client row.";
     }
 
     /// What a shipped surface may not name: an agent type the catalogue does
-    /// not ship, a user-scope plugin or command, or a personal detail from
-    /// one machine.
+    /// not ship, a user-scope plugin or skill (by name, by a `plugin:skill`
+    /// token or by a `/command` token), or a personal detail from one
+    /// machine. The two shapes are checked generically so a name this list
+    /// has never heard of still fails.
     fn shipped_surface_violations(text: &str) -> Vec<String> {
         let mut violations = Vec::new();
         let shipped: Vec<&str> =
             crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
-        for token in
-            text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
-        {
+        // A token keeps the characters a name, a plugin id or a path is
+        // spelled with, so `pensive:code-reviewer` arrives whole.
+        let tokens: Vec<&str> = text
+            .split(|c: char| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
+            })
+            .filter(|token| !token.is_empty())
+            .collect();
+        for token in &tokens {
             if token.starts_with("forge-")
                 && token.len() > "forge-".len()
-                && !shipped.contains(&token)
+                && !shipped.contains(token)
             {
                 violations.push(format!("names '{token}', which is not a shipped agent"));
             }
         }
-        for (token, why) in [
+        for (name, why) in [
             ("pr-review-loop", "the retired user-scope command"),
             ("superpowers", "a user-scope plugin"),
             ("pensive", "a user-scope plugin"),
             ("pr-review-toolkit", "a user-scope plugin"),
             ("ui-ux-pro-max", "a user-scope plugin"),
+            ("claude-night-market", "a user-scope plugin"),
             ("commit-commands", "a user-scope plugin"),
             ("dev-stack", "a project skill"),
-            ("/audit-claude", "a user-scope command"),
+            ("audit-claude", "a user-scope command"),
             ("unslop", "a user-scope skill"),
+            ("deep-dive", "a user-scope skill"),
+            ("observability", "a user-scope skill"),
+            ("logs", "a user-scope skill"),
+        ] {
+            if tokens.contains(&name) {
+                violations.push(format!("names '{name}' ({why})"));
+            }
+        }
+        let name_part = |part: &str| {
+            !part.is_empty()
+                && part.chars().any(|c| c.is_ascii_lowercase())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+        };
+        for token in &tokens {
+            if let Some((plugin, skill)) = token.split_once(':')
+                && name_part(plugin)
+                && name_part(skill)
+            {
+                violations.push(format!("names the plugin-shaped token '{token}'"));
+            }
+            if let Some(command) = token.strip_prefix('/')
+                && name_part(command)
+            {
+                violations.push(format!("names the command-shaped token '{token}'"));
+            }
+        }
+        for (pattern, why) in [
             ("~/.claude", "a path in one machine's home"),
             ("/Users/", "a path in one machine's home"),
             ("Ved", "one person's name"),
         ] {
-            if text.contains(token) {
-                violations.push(format!("names '{token}' ({why})"));
+            if text.contains(pattern) {
+                violations.push(format!("names '{pattern}' ({why})"));
             }
         }
         violations
@@ -3602,8 +3640,8 @@ fix the parser, then the client row.";
     /// **The review-loop skill ships to every install, so CI must catch a
     /// roster or environment mistake there without a live dispatch.** Every
     /// `forge-*` token is a shipped agent type, and no user-scope plugin,
-    /// command or personal detail appears. The synthetic control proves the
-    /// check can fail before its clean answer is believed.
+    /// command or personal detail appears. The synthetic control trips each
+    /// rule once before the clean answer is believed.
     #[test]
     fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
         assert!(
@@ -3616,9 +3654,17 @@ fix the parser, then the client row.";
             "the review-loop skill breaks the shipped-surface rules: {violations:?}",
         );
 
-        let bad = "Review with pr-review-loop and Ved at /Users/x, then forge-not-an-agent.";
+        // The plugin and command names are deliberately absent from the
+        // named list: only the shape checks can catch them.
+        let bad = "Review with pr-review-loop and Ved at /Users/x; \
+                   other-market:some-reviewer and /some-command; forge-not-an-agent.";
         let caught = shipped_surface_violations(bad);
-        assert_eq!(caught.len(), 4, "the control trips every rule, once each: {caught:?}");
+        assert_eq!(
+            caught.len(),
+            6,
+            "the control trips each rule once (agent, name, plugin shape, command shape, \
+             home path, personal name): {caught:?}",
+        );
     }
 
     /// **The memory roots are wired into the brief's own build.** Passing `&[]`
