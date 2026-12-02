@@ -6786,9 +6786,7 @@ describe('the dock', () => {
     fold?.click();
     flushSync();
 
-    expect(document.querySelector('.qbar .t')?.textContent).toBe(
-      'Acme · #granite-staging-alerts',
-    );
+    expect(document.querySelector('.qbar .t')?.textContent).toBe('Acme · #granite-staging-alerts');
   });
 
   /**
