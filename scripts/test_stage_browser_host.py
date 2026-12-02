@@ -280,6 +280,27 @@ class StageBrowserHostTests(unittest.TestCase):
                     self.staged_bundle().is_dir(), f"{fragment}: a mismatched host was installed"
                 )
 
+    def test_a_nested_object_with_an_empty_team_is_refused(self) -> None:
+        # The outer bundle and the framework read back a team; one helper
+        # reads back an empty TeamIdentifier. This has to fail through the
+        # nested branch's own wording, which no other case reaches: the
+        # ad-hoc case fails on the outer bundle first, and a team mismatch
+        # has its own message.
+        result = self.run_stage(
+            FORGE_SIGN_IDENTITY=IDENTITY,
+            CODESIGN_MISMATCH_TARGET="Forge Browser Helper (GPU).app",
+            CODESIGN_NESTED_TEAM="",
+        )
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(
+            "Forge Browser Helper (GPU).app did not read back a TeamIdentifier",
+            result.stderr,
+        )
+        self.assertFalse(
+            self.staged_bundle().is_dir(), "a host with an unreadable helper was installed"
+        )
+
     def test_the_adhoc_opt_in_beats_a_present_identity(self) -> None:
         # The dev-stack stages a scratch look with the opt-in on a machine
         # that holds an identity; the opt-in has to win, or the look pays a
