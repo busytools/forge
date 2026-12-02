@@ -21,10 +21,14 @@ import {
 } from './vault-enrolment';
 
 vi.mock('./index', () => ({
-  // The real one is the module's own words; a refusal in these tests is a
-  // string, which is what it returns for one.
-  reasonOf: (why: unknown) =>
-    typeof why === 'string' ? why : 'the platform authenticator did not answer',
+  // The real one reads a refusal's own words; a string is the shell gates'
+  // rejection, an Error the browser gate's.
+  reasonOf: (why: unknown) => {
+    if (typeof why === 'string' && why !== '') return why;
+    if (why instanceof Error && why.message !== '') return why.message;
+    return 'the platform authenticator did not answer';
+  },
+  isFocusRefusal: (why: unknown) => why instanceof Error && why.name === 'FocusRefused',
   release: vi.fn(),
   store: vi.fn(),
   // A promise, like the real one: the enrol's cleanup chains `.catch`.
@@ -175,10 +179,30 @@ describe('enrolling this device', () => {
     expect(enrolmentId(), 'and no new id is minted').toBe(legacy);
   });
 
+  /// **The ceremony runs in the press's own turn.** A server round-trip first
+  /// spends the page's activation and focus, and Chromium refuses a passkey
+  /// ceremony without focus; so the gate is asked before the core is.
+  it('runs the passkey ceremony before the core is asked for material', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+    let callsWhenStored = -1;
+    gateStore.mockImplementation(() => {
+      callsWhenStored = connection.calls.length;
+      return Promise.resolve();
+    });
+
+    await enrolVault(connection);
+
+    expect(callsWhenStored, 'the ceremony opens before the core is asked').toBe(0);
+    expect(connection.calls.length).toBeGreaterThan(0);
+  });
+
   /// **A session that answers no material is not necessarily locked.** An
   /// unlocked session with no refresh token answers the same null; the card
-  /// says what the state is rather than claiming a lock.
-  it('reports a session that answered no material as having none', async () => {
+  /// says what the state is rather than claiming a lock. The press's ceremony
+  /// has already run, so its record goes: nothing names a row.
+  it('reports a session that answered no material as having none, leaving no record', async () => {
     const connection = aConnection((command) =>
       commandName(command) === 'vault_enrolment_material' ? null : true,
     );
@@ -186,7 +210,79 @@ describe('enrolling this device', () => {
     const answer = await enrolVault(connection);
 
     expect(answer).toEqual({ outcome: 'no_material' });
-    expect(gateStore, 'nothing was sealed from a missing material').not.toHaveBeenCalled();
+    expect(gateStore, 'the press ceremony ran').toHaveBeenCalledOnce();
+    expect(gateRemove, 'a record no core row will use goes').toHaveBeenCalledWith('vault');
+    expect(
+      connection.calls.some((command) => commandName(command) === 'biometric_enrol'),
+      'the core never sees a row',
+    ).toBe(false);
+  });
+
+  /// **A material read that throws leaves no record either.** The ceremony
+  /// has already run, so the record it wrote would be an orphan no row names.
+  it('drops the record when the material read throws', async () => {
+    const connection = aConnection((command) => {
+      if (commandName(command) === 'vault_enrolment_material') throw new Error('the socket closed');
+      return true;
+    });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'failed', reason: 'the socket closed' });
+    expect(gateRemove, 'the ceremony record goes with the failed read').toHaveBeenCalledWith(
+      'vault',
+    );
+    expect(
+      connection.calls.some((command) => commandName(command) === 'biometric_enrol'),
+      'the core never sees a row',
+    ).toBe(false);
+  });
+
+  /// **Material that cannot be sealed leaves no record.** The gate key was
+  /// stored, but no blob can be registered under it, so the record would name
+  /// a row that never lands.
+  it('drops the record when the material cannot be sealed', async () => {
+    const connection = aConnection((command) =>
+      commandName(command) === 'vault_enrolment_material' ? MATERIAL : true,
+    );
+    const real = globalThis.crypto;
+    // A random source without WebCrypto: the key is made, the seal is not.
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'failed', reason: 'the material could not be sealed' });
+    expect(gateRemove, 'the ceremony record goes with the unsealed material').toHaveBeenCalledWith(
+      'vault',
+    );
+    expect(
+      connection.calls.some((command) => commandName(command) === 'biometric_enrol'),
+      'the core never sees a row',
+    ).toBe(false);
+  });
+
+  /// **A gate refusal on the press costs the core nothing.** The ceremony is
+  /// first now, so a focus refusal there is answered without a server call.
+  /// **And it is a no-op on the record**: the held passkey still opens
+  /// releases, so the record the press was about to replace must stay.
+  it('draws a page-focus refusal from the gate without asking the core or dropping the record', async () => {
+    const refused = new Error(
+      'the page was not focused when the passkey prompt opened; click again with this page focused',
+    );
+    refused.name = 'FocusRefused';
+    gateStore.mockRejectedValue(refused);
+    const connection = aConnection(() => {
+      throw new Error('the core must not be asked');
+    });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer.outcome, 'a refusal that changed nothing is not a failure').toBe('unchanged');
+    expect(answer.outcome === 'unchanged' ? answer.reason : '').toContain(
+      'click again with this page focused',
+    );
+    expect(connection.calls, 'a refused ceremony asks nothing of the core').toHaveLength(0);
+    expect(gateRemove, 'a focus refusal is a no-op on the record').not.toHaveBeenCalled();
   });
 
   /// **A refused passkey prompt stops the core write.** A gate that cannot
@@ -254,12 +350,19 @@ describe('enrolling this device', () => {
     expect(gateRemove, 'the record goes with the failed write').toHaveBeenCalledWith('vault');
   });
 
-  it('enrols nothing while the session is locked', async () => {
+  /// **A locked session costs the press its ceremony, not a row.** The card
+  /// offers the enrol press while locked too, and the page opens the unlock
+  /// dialog in front of it; if the press itself reaches a locked core - a
+  /// relock after the dialog - the ceremony has run and the answer is no
+  /// material, with no local record left naming a row the core never wrote.
+  it('answers no material while the session is locked, after the press ceremony', async () => {
     const connection = aConnection(() => null);
 
-    await enrolVault(connection);
+    const answer = await enrolVault(connection);
 
-    expect(gateStore).not.toHaveBeenCalled();
+    expect(answer).toEqual({ outcome: 'no_material' });
+    expect(gateStore, 'the ceremony runs at the press').toHaveBeenCalledOnce();
+    expect(gateRemove, 'and its record goes').toHaveBeenCalledWith('vault');
     expect(connection.calls.some((command) => commandName(command) === 'biometric_enrol')).toBe(
       false,
     );

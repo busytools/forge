@@ -23,7 +23,11 @@ type Answering = { biometric: boolean };
 
 export type DeviceGate =
   | { outcome: 'reading' }
-  | ({ outcome: 'enrolled' } & Answering)
+  /// **`note` is a transient refusal the card draws beside the state.** A press
+  /// that touched neither the record nor the marker keeps the enrolled state
+  /// and carries the gate's own sentence here, so the retry is explained and
+  /// the client's own line stays.
+  | ({ outcome: 'enrolled'; note?: string } & Answering)
   | ({ outcome: 'ready' } & Answering)
   | { outcome: 'enrolling' }
   | { outcome: 'unavailable'; reason: string }

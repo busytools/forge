@@ -34,8 +34,8 @@ use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
 use super::wire::{
     FileContentWire, OpenTimings, ReviewedThreadWire, StreamVersion, cap_message_record,
-    cap_tool_records, conversation_for, encode_subject, encode_subject_timed, floor_cursor,
-    page_within, patch_for_record, patch_projection, placement_wire,
+    cap_tool_records, carry_checked_base, conversation_for, encode_subject, encode_subject_timed,
+    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -114,6 +114,79 @@ struct StreamRecord {
     /// base is the handful of fields its patch can name rather than the
     /// conversation and the file index no patch ever carries.
     projection: serde_json::Value,
+    /// The tree a seat's `diff` and review slices were last drawn against.
+    ///
+    /// **`WorkChanged` is the frame that moves a seat's working row.** The
+    /// branch layer (which branch, what it is ahead of, what the last base
+    /// check measured) and the uncommitted tree both decide what the record's
+    /// slices say, so a move in either re-reads the seat; the PR row and the
+    /// issues a PR closes do not, and cross as the frame they already are.
+    /// Held beside the base so a mark can tell the two apart without a read:
+    /// the price is one seat encode per announced tree move, bounded by the
+    /// patch coalesce. `None` for a subject whose record is not a seat's, and
+    /// for a seat whose read is still in flight.
+    stamp: Option<BranchStamp>,
+}
+
+/// The tree identity a seat's record states: what its `diff` and review
+/// slices are drawn against.
+///
+/// **The uncommitted tree is part of it** because the tree half's threads are
+/// placed against the working files on every record read: a file moving above
+/// an anchor moves the placement, and nothing but a re-read would say so. The
+/// cost of that is a seat encode per announced tree move, coalesced by
+/// [`PATCH_COALESCE`]; the PR row and the issues a PR closes stay out, because
+/// no slice is drawn from either.
+#[derive(Clone, PartialEq)]
+struct BranchStamp {
+    branch: Option<String>,
+    default_branch: Option<String>,
+    ahead: Option<forge_primitives::git_diff::GitBranchAhead>,
+    worktree: Option<forge_primitives::git_diff::GitDiffStats>,
+    base: Option<forge_primitives::git_diff::BaseState>,
+    base_error: Option<String>,
+}
+
+impl BranchStamp {
+    /// The stamp a `WorkChanged` states.
+    fn of(work: &crate::work::WorkState, git: &forge_primitives::git_diff::GitWorkView) -> Self {
+        Self {
+            branch: work.branch.clone(),
+            default_branch: git.default_branch.clone(),
+            ahead: git.ahead.clone(),
+            worktree: git.worktree.clone(),
+            base: git.base,
+            base_error: git.base_error.clone(),
+        }
+    }
+
+    /// The stamp a seat's whole record states, as the subscribe answer holds
+    /// it: `work.branch` beside the `git` row the record carries.
+    fn of_record(record: &serde_json::Value) -> Self {
+        let str_at = |value: Option<&serde_json::Value>, path: &[&str]| -> Option<String> {
+            let mut held = value?;
+            for step in path {
+                held = held.get(*step)?;
+            }
+            held.as_str().map(str::to_owned)
+        };
+        let json_at = |path: &[&str]| -> Option<serde_json::Value> {
+            let mut held = record;
+            for step in path {
+                held = held.get(*step)?;
+            }
+            Some(held.clone())
+        };
+        Self {
+            branch: str_at(Some(record), &["work", "branch"]),
+            default_branch: str_at(Some(record), &["git", "default_branch"]),
+            ahead: json_at(&["git", "ahead"]).and_then(|held| serde_json::from_value(held).ok()),
+            worktree: json_at(&["git", "worktree"])
+                .and_then(|held| serde_json::from_value(held).ok()),
+            base: json_at(&["git", "base"]).and_then(|held| serde_json::from_value(held).ok()),
+            base_error: str_at(Some(record), &["git", "base_error"]),
+        }
+    }
 }
 
 /// How long a dirty subject waits for the burst behind it.
@@ -151,7 +224,8 @@ impl Watching {
             self.streams.get(subject).map_or(1, |held| held.version.0.saturating_add(1)),
         );
         let projection = patch_projection(subject, data);
-        self.streams.insert(subject.clone(), StreamRecord { version, projection });
+        let stamp = matches!(subject, Subject::Session(_)).then(|| BranchStamp::of_record(data));
+        self.streams.insert(subject.clone(), StreamRecord { version, projection, stamp });
         version
     }
 }
@@ -1699,7 +1773,7 @@ where
                 // **Which watched records this frame can have moved**, marked
                 // before the frame is consumed by the write path below. A
                 // frame nothing watches marks nothing.
-                mark_patches(watching, &update, Instant::now());
+                mark_patches(&state.surface, watching, &update, Instant::now());
                 // A take of this connection's that ends takes its seat back
                 // out: with the take gone, the seat has no stream a frame
                 // could belong to. Only the claim that take NAMES is retired
@@ -4277,12 +4351,19 @@ fn forward_queued(
 
 /// Which of this connection's watched records the frame can have moved.
 ///
-/// **A seat is dirtied only by the two notices whose fields no frame
-/// carries**: its own frames already reach the client and are applied there,
-/// and re-encoding the seat record per token append would be the read this
-/// cut deletes. Dictation has no record to patch - its take frames are its
-/// deltas - so it is never dirty.
-fn mark_patches(watching: &mut Watching, update: &SessionUpdate, at: Instant) {
+/// **A seat is dirtied only by what its own frames do not carry**: its
+/// conversation, asks and working row reach the client as frames and are
+/// applied there, and re-encoding the seat record per token append would be
+/// the read this cut deletes. Its record's four slices have no frame at all
+/// (`SEAT_PATCH_FIELDS`), so those are what [`seat_slices_moved`] watches.
+/// Dictation has no record to patch - its take frames are its deltas - so it
+/// is never dirty.
+fn mark_patches(
+    surface: &ViewSurface,
+    watching: &mut Watching,
+    update: &SessionUpdate,
+    at: Instant,
+) {
     // **A read in flight counts as watched here.** The first subscribe of a
     // subject pushes it onto `subjects` only when its answer is written, so a
     // subject being read for the first time is invisible to a mark that only
@@ -4297,17 +4378,113 @@ fn mark_patches(watching: &mut Watching, update: &SessionUpdate, at: Instant) {
     for subject in watching_now {
         let dirty = match &subject {
             Subject::Dictate => false,
-            Subject::Session(_) => {
-                matches!(
-                    update,
-                    SessionUpdate::MachineTurn { .. } | SessionUpdate::ReviewActivityNotice { .. }
-                ) && subject.covers(update)
+            Subject::Session(seat) => {
+                let held = watching.streams.get_mut(&subject);
+                seat_slices_moved(surface, seat, held, update)
             }
             subject => subject.covers(update),
         };
         if dirty {
             watching.mark_dirty(subject, at);
         }
+    }
+}
+
+/// Whether `update` can have moved one of `seat`'s record slices that no
+/// frame carries.
+///
+/// **The four slices have their own movers, and one of them is the seat's
+/// own frame.** `diff` and the review placements ride `WorkChanged`; the
+/// review rows ride a review turn's tally (`ReviewActivityNotice`) and a
+/// review store write (`ReviewsChanged`); `/resume`'s list rides another
+/// non-worker session's occupant and the boot catalog; `composer` rides
+/// `MachineTurn`, the resolved machine the handoff and a compaction both
+/// feed. A variant that carries none of them leaves the seat alone, which is
+/// what keeps a token append from buying a seat encode.
+fn seat_slices_moved(
+    surface: &ViewSurface,
+    seat: &SessionSlot,
+    held: Option<&mut StreamRecord>,
+    update: &SessionUpdate,
+) -> bool {
+    match update {
+        // The seat's own resolved composer, which no frame states.
+        SessionUpdate::MachineTurn { key, .. } if key == seat => true,
+        // The review rows: a turn's tally lands on the seat that owns the
+        // reviewed scope - its branch or its own tree - and the notice is
+        // its only announcement.
+        SessionUpdate::ReviewActivityNotice { key, .. } if key == seat => true,
+        // **A client's own review write, which answers only its writer.**
+        // The scope names the seats that draw it: a tree scope spells one
+        // seat's tree outright, and a branch scope is every seat whose
+        // record reads that branch's rows.
+        SessionUpdate::ReviewsChanged { project, branch } => {
+            if seat.project() != project {
+                false
+            } else if forge_primitives::review::is_tree_scope(branch) {
+                forge_primitives::review::tree_scope_ref(seat) == *branch
+            } else {
+                match held {
+                    // The record's review rows live under its branch, and a
+                    // seat with no branch reads the empty scope - the same
+                    // key its rows are written under.
+                    Some(held) => held
+                        .stamp
+                        .as_ref()
+                        .is_some_and(|stamp| stamp.branch.as_deref().unwrap_or("") == branch),
+                    // A read in flight holds no stamp yet, and its answer was
+                    // encoded before this write: the mark is kept and the
+                    // patch diffs against the answer once it seeds.
+                    None => true,
+                }
+            }
+        }
+        // **The branch layer and the uncommitted tree are what make the
+        // diff and the tree placements stale, and no frame carries either as
+        // the record states it.** A branch move, a landed base fetch, a
+        // checkout and a file moving under an anchor all ride this frame, so
+        // each one re-reads the seat; the PR row and the issues a PR closes
+        // ride it too and are drawn from the frame, so they alone leave the
+        // seat alone.
+        SessionUpdate::WorkChanged { key, work, git, .. } if key == seat => {
+            let moved_stamp = BranchStamp::of(work, git);
+            // No base to compare against - the subject's first read is still
+            // in flight - so the frame is treated as a move and the patch the
+            // seed owes is diffed against the answer instead.
+            let Some(held) = held else { return true };
+            let moved = held.stamp.as_ref() != Some(&moved_stamp);
+            held.stamp = Some(moved_stamp);
+            moved
+        }
+        // **A lead's `/resume` list is the project's catalog group.** The
+        // mirror that fills it runs for a non-worker session's occupant
+        // change, so another seat's connect moves this seat's list - and so
+        // does the boot scan landing, which switches the list from a
+        // directory scan to the catalog.
+        SessionUpdate::CatalogLoaded => seat.is_lead(),
+        SessionUpdate::Connected { key, cwd, .. }
+        | SessionUpdate::SessionReplaced { key, cwd, .. } => {
+            key != seat
+                && seat.is_lead()
+                && surface.workers().lookup(key).is_none()
+                && surface.cwd_for_session(seat).is_some_and(|tree| tree == Path::new(cwd))
+        }
+        // **A fresh session becomes a jump at its first transcript, not at
+        // its connect.** The catalog's row is filtered out until the file
+        // exists, so the list gains a row when the other session first
+        // writes a turn - the one frame a new occupant cannot supply, since
+        // a connected-but-silent session is not resumable.
+        SessionUpdate::TurnComplete { key, .. }
+        | SessionUpdate::TurnCancelled { key }
+        | SessionUpdate::TurnError { key, .. } => {
+            key != seat
+                && seat.is_lead()
+                && surface.workers().lookup(key).is_none()
+                && surface.cwd_for_session(seat).is_some_and(|cwd| {
+                    surface.cwd_for_session(key).as_deref() == Some(cwd.as_path())
+                })
+        }
+        _ => false,
     }
 }
 
@@ -4355,7 +4532,10 @@ where
         // and the fresh record is one too. A field outside the projection can
         // never be patched, so diffing it would only produce a frame the
         // client could not use.
-        let projected = patch_projection(&subject, &new);
+        let mut projected = patch_projection(&subject, &new);
+        // **The re-read did not check the base**, so it may not restate one:
+        // the pair the connection already holds came from a read that did.
+        carry_checked_base(&subject, &held.projection, &mut projected);
         let Some(patch) = patch_for_record(&subject, &held.projection, &projected) else {
             watching.streams.insert(subject, held);
             continue;
@@ -4365,7 +4545,13 @@ where
         // own frames, and this is a whole-field replacement applied as it
         // arrives rather than a place in that sequence.
         let seat = matches!(subject, Subject::Session(_));
-        watching.streams.insert(subject.clone(), StreamRecord { version, projection: projected });
+        // The stamp rides through: it is the frame's own statement about a
+        // branch, which a record re-read may predate, and dropping it would
+        // make the next `WorkChanged` read as a move it is not.
+        let stamp = held.stamp;
+        watching
+            .streams
+            .insert(subject.clone(), StreamRecord { version, projection: projected, stamp });
         send(
             socket,
             ServerMessage::Patch { subject, version: (!seat).then_some(version), data: patch },
@@ -12165,30 +12351,79 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **Only the two notices whose fields no frame carries dirty a seat.**
-    /// Its own frames are its deltas, and re-encoding the record per frame
-    /// would be the read this cut deletes.
+    /// **A seat's record is dirtied only by what its frames do not carry.**
+    /// A `WorkChanged` that moves the branch layer, the uncommitted tree or
+    /// a base measurement leaves the `diff` and review slices stale; one
+    /// that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
         let slot = lead();
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
         watching.subjects.push(Subject::Session(slot.clone()));
+        let ahead = |count| {
+            Some(forge_primitives::git_diff::GitBranchAhead {
+                commit_count: count,
+                stats: forge_primitives::git_diff::GitDiffStats::default(),
+                commits: Vec::new(),
+            })
+        };
+        let stats = |files: usize| {
+            Some(forge_primitives::git_diff::GitDiffStats {
+                files: Vec::new(),
+                total_files: files,
+                total_added: 0,
+                total_removed: 0,
+            })
+        };
+        let stamp = BranchStamp {
+            branch: Some("feat".to_owned()),
+            default_branch: Some("origin/main".to_owned()),
+            ahead: ahead(2),
+            worktree: stats(1),
+            base: Some(forge_primitives::git_diff::BaseState::Current),
+            base_error: None,
+        };
+        let work = |changed: usize| crate::work::WorkState {
+            branch: Some("feat".to_owned()),
+            changed: Some(changed),
+            ..Default::default()
+        };
+        let git = |count: u32, worktree| forge_primitives::git_diff::GitWorkView {
+            default_branch: Some("origin/main".to_owned()),
+            worktree,
+            ahead: ahead(count),
+            base: Some(forge_primitives::git_diff::BaseState::Current),
+            base_error: None,
+        };
         watching.streams.insert(
             Subject::Session(slot.clone()),
-            StreamRecord { version: StreamVersion(1), projection: serde_json::Value::Null },
+            StreamRecord {
+                version: StreamVersion(1),
+                projection: serde_json::Value::Null,
+                stamp: Some(stamp),
+            },
         );
 
+        // The row's PR changed and nothing a slice is drawn from did: the
+        // frame carries that change itself. A turn ending on the seat moves
+        // none of its slices either.
         for quiet in [
             SessionUpdate::TurnCancelled { key: slot.clone() },
             SessionUpdate::WorkChanged {
                 key: slot.clone(),
-                work: crate::work::WorkState::default(),
-                git: forge_primitives::git_diff::GitWorkView::default(),
-                pr: None,
+                work: work(1),
+                git: git(2, stats(1)),
+                pr: Some(forge_primitives::git::GitPrInfo {
+                    number: 7,
+                    url: "https://example.test/pr/7".to_owned(),
+                    draft: false,
+                }),
                 closes: Vec::new(),
             },
         ] {
-            mark_patches(&mut watching, &quiet, Instant::now());
+            mark_patches(&surface, &mut watching, &quiet, Instant::now());
             assert!(
                 !watching.dirty.contains(&Subject::Session(slot.clone())),
                 "{quiet:?} dirtied the seat, but its frame already carries the change",
@@ -12197,6 +12432,34 @@ mod tests {
         assert!(watching.patches_due.is_none(), "and nothing was scheduled");
 
         for noticed in [
+            // The uncommitted tree moved: the tree placements are read
+            // against the working files, so this re-reads the seat.
+            SessionUpdate::WorkChanged {
+                key: slot.clone(),
+                work: work(2),
+                git: git(2, stats(2)),
+                pr: None,
+                closes: Vec::new(),
+            },
+            // The branch's chain moved.
+            SessionUpdate::WorkChanged {
+                key: slot.clone(),
+                work: work(1),
+                git: git(3, stats(1)),
+                pr: None,
+                closes: Vec::new(),
+            },
+            // **The base alone moved**, which no count and no chain would say.
+            SessionUpdate::WorkChanged {
+                key: slot.clone(),
+                work: work(1),
+                git: forge_primitives::git_diff::GitWorkView {
+                    base: Some(forge_primitives::git_diff::BaseState::Behind { behind: 1 }),
+                    ..git(2, stats(1))
+                },
+                pr: None,
+                closes: Vec::new(),
+            },
             SessionUpdate::MachineTurn { key: slot.clone(), machine: None },
             SessionUpdate::ReviewActivityNotice {
                 key: slot.clone(),
@@ -12205,13 +12468,121 @@ mod tests {
                 message: "a review".to_owned(),
             },
         ] {
-            mark_patches(&mut watching, &noticed, Instant::now());
+            mark_patches(&surface, &mut watching, &noticed, Instant::now());
             assert!(
                 watching.dirty.contains(&Subject::Session(slot.clone())),
                 "{noticed:?} left the seat's record stale",
             );
+            watching.dirty.clear();
         }
         assert!(watching.patches_due.is_some(), "the re-read is scheduled");
+    }
+
+    /// **`/resume`'s list moves on the boot scan landing, for a lead only.**
+    /// A lead's list is the project's catalog group; a worker's is its own
+    /// directory, which no catalog fills.
+    #[tokio::test]
+    async fn the_boot_catalogs_landing_dirts_a_lead_seat_and_not_a_worker() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let surface = fleet.surface();
+        let mut watching = Watching::default();
+        let worker = SessionSlot::worker("TestOrg", "proj", "w");
+        for seat in [&lead(), &worker] {
+            watching.subjects.push(Subject::Session(seat.clone()));
+            watching.streams.insert(
+                Subject::Session(seat.clone()),
+                StreamRecord {
+                    version: StreamVersion(1),
+                    projection: serde_json::Value::Null,
+                    stamp: None,
+                },
+            );
+        }
+
+        mark_patches(&surface, &mut watching, &SessionUpdate::CatalogLoaded, Instant::now());
+
+        assert!(
+            watching.dirty.contains(&Subject::Session(lead())),
+            "the boot catalog's landing left the lead's resume list stale",
+        );
+        assert!(
+            !watching.dirty.contains(&Subject::Session(worker)),
+            "a worker's resume list is its own directory, which no catalog fills",
+        );
+    }
+
+    /// **Another session's turn moves a lead's `/resume` list.** A fresh
+    /// session's catalog row is filtered out until its transcript is on disk,
+    /// so the row appears at its first turn - and a turn on the seat itself
+    /// moves none of the four slices.
+    #[tokio::test]
+    async fn another_sessions_turn_dirts_the_lead_in_the_same_tree() {
+        // Two projects declared on ONE directory: the second seat stands in
+        // for another client's session in the same tree, which is what the
+        // resume catalogue groups by.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tree = dir.path().join("tree");
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge).expect("the config dir");
+        std::fs::write(
+            forge.join("forge.toml"),
+            format!(
+                "[[orgs]]\nname = \"TestOrg\"\naccounts = [\"Acct\"]\n\n\
+                 [[orgs.projects]]\nname = \"proj\"\npath = \"{tree}\"\n\n\
+                 [[orgs]]\nname = \"OtherOrg\"\naccounts = [\"Acct\"]\n\n\
+                 [[orgs.projects]]\nname = \"other\"\npath = \"{tree}\"\n\n\
+                 [[accounts]]\ndisplay_name = \"Acct\"\ntoken = \"t\"\n\
+                 models = [\"claude-sonnet-5\"]\nprovider = \"anthropic\"\n",
+                tree = tree.display(),
+            ),
+        )
+        .expect("the config");
+        let workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(dir.path().to_owned()).expect("the workspace"),
+        );
+        let surface = crate::surface::ViewSurface::new(workspace);
+        let mut watching = Watching::default();
+        watching.subjects.push(Subject::Session(lead()));
+        watching.streams.insert(
+            Subject::Session(lead()),
+            StreamRecord {
+                version: StreamVersion(1),
+                projection: serde_json::Value::Null,
+                stamp: None,
+            },
+        );
+
+        // The other project's lead finishing a turn: the same tree, so the
+        // list gains its session's row.
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::TurnComplete {
+                key: SessionSlot::lead("OtherOrg", "other"),
+                terminal_reason: None,
+            },
+            Instant::now(),
+        );
+        assert!(
+            watching.dirty.contains(&Subject::Session(lead())),
+            "another session's first turn left the lead's resume list stale",
+        );
+        watching.dirty.clear();
+
+        // A turn on the seat itself moves none of its own slices: its own
+        // occupant is the one its `/resume` list excludes.
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::TurnComplete { key: lead(), terminal_reason: None },
+            Instant::now(),
+        );
+        assert!(
+            !watching.dirty.contains(&Subject::Session(lead())),
+            "a turn on the seat itself dirtied it",
+        );
     }
 
     /// **A mark taken while a read is in flight is kept, and a mark with

@@ -123,9 +123,10 @@ cwd, is carried with no landing and parks.
 worker; `resolve` marks it read; `reopen` returns it and nudges the seat.
 A worker's answer is pushed back: the reviews ride the seat's record, and a
 move in them crosses as a patch of the record's review fields, which the page
-applies in place. **This page's own writes still re-read**: a review command
-writes the store and nothing announces it on the wire, so the page asks for
-the record once its write returns.
+applies in place. **This page's own writes arrive the same way**: a review
+command announces `reviews_changed`, so the record's review fields are
+patched to the seat whose record draws that scope - this page's own tree
+scope names this seat - and the page does not re-read after its own write.
 The Conversation tab answers over the same calls a diff review does - reply,
 resolve, reopen - and a rail row opens its file at its line in the reader.
 

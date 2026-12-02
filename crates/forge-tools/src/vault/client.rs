@@ -123,9 +123,16 @@ impl VaultClient {
     ) -> Result<zeroize::Zeroizing<String>, VaultError> {
         let status = resp.status();
         let retry_after = retry_after(&resp);
-        let body = zeroize::Zeroizing::new(
-            resp.text().await.map_err(|error| VaultError::Http(error.without_url()))?,
-        );
+        let body = match resp.text().await {
+            Ok(body) => zeroize::Zeroizing::new(body),
+            // **A success status with an unreadable body may have landed.**
+            // Its own class, so a held write can say to check before a retry
+            // instead of claiming nothing ran.
+            Err(error) if status.is_success() => {
+                return Err(VaultError::UnreadableReply(error.without_url()));
+            }
+            Err(error) => return Err(VaultError::Http(error.without_url())),
+        };
         if !status.is_success() {
             return Err(api_error(status.as_u16(), retry_after, safe_error(&body, fields)));
         }
@@ -862,9 +869,11 @@ mod tests {
         server.await.unwrap();
     }
 
-    /// A body that fails mid-read carries the failure class and not the URL.
+    /// **A success status whose body fails mid-read is its own class**: the
+    /// request may have landed, which a write reports as "check before
+    /// retrying". The class carries no URL.
     #[tokio::test]
-    async fn a_body_error_does_not_carry_the_url() {
+    async fn a_success_body_error_is_unreadable_and_carries_no_url() {
         let response =
             b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: application/json\r\n\r\n{\"a\":"
                 .to_vec();
@@ -874,7 +883,7 @@ mod tests {
         let error = client.sync("token").await.unwrap_err();
         let text = error.to_string();
 
-        assert!(matches!(&error, VaultError::Http(_)), "{error}");
+        assert!(matches!(&error, VaultError::UnreadableReply(_)), "{error}");
         assert!(!text.contains("127.0.0.1"), "the URL reached the error: {text}");
         server.await.unwrap();
     }

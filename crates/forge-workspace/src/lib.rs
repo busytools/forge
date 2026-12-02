@@ -83,6 +83,7 @@ pub(crate) mod mcp;
 pub mod output_tail;
 mod parked;
 mod plugins;
+pub mod progress;
 pub mod prompt;
 pub mod protocol;
 mod provider_probe;
