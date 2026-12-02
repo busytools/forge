@@ -216,8 +216,10 @@ history is the record.
      forge-browser --bin forge-browser` and stage it into the stack's own
      HOME - `FORGE_BROWSER_BIN=<worktree>/target/release/forge-browser
      FORGE_BROWSER_HOST_DIR="$STACK/home/Library/Application Support/forge/browser-host"
-     scripts/stage-browser-host.sh` - because the stack's server resolves the
-     bundle under its redirected HOME, not the live one. When the look runs
+     FORGE_BROWSER_ADHOC=1 scripts/stage-browser-host.sh` - because the
+     stack's server resolves the bundle under its redirected HOME, not the
+     live one. The look stages ad-hoc so it stays offline and does not spend
+     a timestamp round-trip on every stage. When the look runs
      in the app shell, build that shell as a release bundle too (`tauri
      build`, the same `--config` override; never `tauri dev`). Then restart
      the scratch server so its host processes are replaced: a running debug

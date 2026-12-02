@@ -1286,7 +1286,7 @@ function imageNoteOf(text: string): string | null {
  * injects when the Skill tool loads one.
  *
  * That carrier has no plumbing line: the frame IS the skill, opening on its
- * title heading (`# PR Review Loop` for `pr-review-loop`). The name is the
+ * title heading (`# Review Loop` for `review-loop`). The name is the
  * heading, so the pairing is by that - normalized, because the two spellings
  * differ in case and separator - and the whole text is the body.
  */
@@ -1296,7 +1296,7 @@ export function headingNameOf(text: string): string | null {
   return match?.[1] ?? null;
 }
 
-/** A skill name as its words, so `pr-review-loop` and `Pr Review Loop` agree. */
+/** A skill name as its words, so `review-loop` and `Review Loop` agree. */
 function normalizedSkill(name: string): string {
   return name.toLowerCase().replaceAll(/[-_:]/g, ' ').replaceAll(/\s+/g, ' ').trim();
 }
@@ -1306,7 +1306,7 @@ function normalizedSkill(name: string): string {
  *
  * The spellings differ two ways: a plugin skill is `ui-ux-pro-max:ui-ux-pro-max`
  * where the path ends `ui-ux-pro-max`, and a tool-invoked body's heading is
- * `Pr Review Loop` where the call says `pr-review-loop`.
+ * `Review Loop` where the call says `review-loop`.
  */
 export function namesSkill(want: string, name: string): boolean {
   if (want === name || want.endsWith(`:${name}`) || want.startsWith(`${name}:`)) return true;

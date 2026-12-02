@@ -45,6 +45,10 @@ fn stage_bundle(scratch: &Path) -> PathBuf {
         .env("CEF_DIR", cef_distribution())
         .env("FORGE_BROWSER_BIN", env!("CARGO_BIN_EXE_forge-browser"))
         .env("FORGE_BROWSER_HOST_DIR", scratch)
+        // **The test proves the layout, not the signature.** A runner with no
+        // Developer ID would otherwise fail to stage at all, and a real
+        // identity here would spend a timestamp round-trip per test.
+        .env("FORGE_BROWSER_ADHOC", "1")
         .output()
         .expect("the staging script runs");
     assert!(

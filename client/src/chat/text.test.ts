@@ -175,8 +175,8 @@ describe('the text a command produced, as a page draws it', () => {
     // which the view this client replaced nested under its own `skill` row) is
     // the argument the call carries and the thing the row has to show.
     expect(headline('Skill', { skill: 'unslop' })).toBe('unslop');
-    expect(headline('Skill', { skill: 'pr-review-loop', args: 'Retrospective gate' })).toBe(
-      'pr-review-loop Retrospective gate',
+    expect(headline('Skill', { skill: 'review-loop', args: 'Retrospective gate' })).toBe(
+      'review-loop Retrospective gate',
     );
     expect(headline('Skill', {})).toBe('Skill');
     // `advisor` shares the family but carries `query`, not `skill`: in this

@@ -375,6 +375,7 @@ fn agent_failure_consequence() -> &'static str {
 fn skill_failure_consequence(name: &str) -> &'static str {
     match name {
         "handoff" => "a handoff turn falls back to the prompt's own steps",
+        "review-loop" => "a review falls back to the charter's merge-gate rules",
         _ => "the skill may be missing or partly updated until a later boot writes it",
     }
 }
@@ -386,6 +387,7 @@ fn skill_installed_event(name: &str) -> &'static str {
     match name {
         "handoff" => "handoff_skill_installed",
         "wizard" => "wizard_skill_installed",
+        "review-loop" => "review_loop_skill_installed",
         _ => "skill_installed",
     }
 }
@@ -394,6 +396,7 @@ fn skill_install_failed_event(name: &str) -> &'static str {
     match name {
         "handoff" => "handoff_skill_install_failed",
         "wizard" => "wizard_skill_install_failed",
+        "review-loop" => "review_loop_skill_install_failed",
         _ => "skill_install_failed",
     }
 }
@@ -1181,9 +1184,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
 
-        for (skill, event) in
-            [("handoff", "handoff_skill_installed"), ("wizard", "wizard_skill_installed")]
-        {
+        for (skill, event) in [
+            ("handoff", "handoff_skill_installed"),
+            ("wizard", "wizard_skill_installed"),
+            ("review-loop", "review_loop_skill_installed"),
+        ] {
             assert!(
                 events.iter().any(|(level, fields)| {
                     *level == tracing::Level::INFO
@@ -1196,6 +1201,10 @@ mod tests {
         }
         assert_eq!(super::skill_install_failed_event("handoff"), "handoff_skill_install_failed");
         assert_eq!(super::skill_install_failed_event("wizard"), "wizard_skill_install_failed");
+        assert_eq!(
+            super::skill_install_failed_event("review-loop"),
+            "review_loop_skill_install_failed"
+        );
 
         let second = crate::test_support::logged(|| install_shipped_skills(dir.path()));
         assert!(

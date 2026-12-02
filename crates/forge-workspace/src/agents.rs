@@ -45,6 +45,16 @@ const AGENTS: &[ShippedAgent] = &[
         contents: include_str!("agents/forge-claims-auditor.md"),
     },
     ShippedAgent {
+        name: "forge-comprehension-reviewer",
+        file: "forge-comprehension-reviewer.md",
+        contents: include_str!("agents/forge-comprehension-reviewer.md"),
+    },
+    ShippedAgent {
+        name: "forge-readiness-reviewer",
+        file: "forge-readiness-reviewer.md",
+        contents: include_str!("agents/forge-readiness-reviewer.md"),
+    },
+    ShippedAgent {
         name: "forge-rust-soundness-reviewer",
         file: "forge-rust-soundness-reviewer.md",
         contents: include_str!("agents/forge-rust-soundness-reviewer.md"),
@@ -252,9 +262,10 @@ mod tests {
 
     /// The catalogue this release ships. A change here is a decision about
     /// the portfolio, not a typo fix.
-    const EXPECTED: [&str; 24] = [
+    const EXPECTED: [&str; 26] = [
         "forge-claims-auditor",
         "forge-ci-reviewer",
+        "forge-comprehension-reviewer",
         "forge-code-reviewer",
         "forge-data-reviewer",
         "forge-design-reviewer",
@@ -263,6 +274,7 @@ mod tests {
         "forge-go-concurrency-reviewer",
         "forge-go-errors-reviewer",
         "forge-incident-diagnoser",
+        "forge-readiness-reviewer",
         "forge-release-auditor",
         "forge-requirements-writer",
         "forge-review-judge",
@@ -283,7 +295,7 @@ mod tests {
     /// table must fail the checks below rather than pass them vacuously.
     fn agents() -> &'static [ShippedAgent] {
         let agents = shipped_agents();
-        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 24-agent set");
+        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 26-agent set");
         agents
     }
 
@@ -317,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_ships_the_twenty_four_agent_types() {
+    fn the_catalogue_ships_the_twenty_six_agent_types() {
         let mut names: Vec<&str> = agents().iter().map(|agent| agent.name).collect();
         names.sort_unstable();
         let mut expected = EXPECTED.to_vec();

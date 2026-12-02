@@ -168,8 +168,10 @@ forge-ts-logic-reviewer and forge-ts-ui-reviewer; forge-shell-reviewer \
 - with forge-review-judge to adjudicate their reports. The cross-cutting \
 reviewers: forge-code-reviewer, forge-test-reviewer, \
 forge-security-reviewer, forge-data-reviewer, forge-sre-reviewer and \
-forge-design-reviewer. The planning agents: forge-requirements-writer, \
-forge-system-designer, forge-source-researcher and forge-claims-auditor. \
+forge-design-reviewer. The planning and readiness agents: \
+forge-requirements-writer, forge-system-designer, forge-source-researcher, \
+forge-claims-auditor, forge-comprehension-reviewer and \
+forge-readiness-reviewer. \
 The delivery agents: forge-ci-reviewer, forge-release-auditor, \
 forge-incident-diagnoser and forge-frontend-builder. Dispatch a family's \
 axes in parallel, then pass their reports to the judge. A plugin reviewer \
