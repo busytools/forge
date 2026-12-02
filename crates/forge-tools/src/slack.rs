@@ -750,10 +750,10 @@ fn is_thread_parent(message: &SlackHistoryMessage) -> bool {
     message.reply_count > 0 && message.thread_ts.as_deref() == Some(message.ts.as_str())
 }
 
-/// Whether a thread is one the user is in, read from its replies: his own
-/// message, or one that names him.
+/// Whether a thread is one the user is in, read from its replies: their own
+/// message, or one that names them.
 ///
-/// He replies from the Slack app rather than through forge, so this is
+/// They reply from the Slack app rather than through forge, so this is
 /// detected from the wire rather than remembered from forge's own record.
 /// A mention counts, because being named in a thread is the other half of
 /// the spec's rule.
@@ -807,7 +807,7 @@ impl OwnIdentity<'_> {
 /// clause rather than printing a raw id.
 ///
 /// The conversation owns the memo so the same author costs one lookup however
-/// many messages he sent; the host owns the longer memory, because a name is
+/// many messages they sent; the host owns the longer memory, because a name is
 /// worth keeping across sweeps. What the host keeps is only what Slack
 /// settled: that a user has no name, or none worth showing. A lookup that
 /// failed for any other reason - a dead socket, a 5xx, a throttled call -
@@ -862,7 +862,7 @@ async fn resolve_author(
 ) -> Result<Option<String>, SlackError> {
     let Some(user) = message.user.as_deref() else { return Ok(None) };
     // A message the user posts through the Slack app carries the app's
-    // `bot_profile`; his own id is recognised before that name is read.
+    // `bot_profile`; their own id is recognised before that name is read.
     if user == own.id
         && let Some(name) = own_name(host, api, workspace, own).await?
     {
@@ -1816,7 +1816,7 @@ pub(crate) async fn sweep_scope(
                 }
             };
             // The same rule the walk applies: a thread the user is not in is
-            // not his to read, however recently its parent landed.
+            // not theirs to read, however recently its parent landed.
             if !participating(&replies, &user_id) {
                 continue;
             }
@@ -2010,7 +2010,7 @@ pub(crate) async fn sweep_scope(
             // once per `FULL_THREAD_READ_INTERVAL` and at most
             // `MAX_FULL_THREAD_READS_PER_SWEEP` times a sweep. Whether the
             // user is in a thread is read off the replies, so a first walk
-            // and a thread he is not in still read whole.
+            // and a thread they are not in still read whole.
             let full_due = thread.participating
                 && !first_walk
                 && full_reads < MAX_FULL_THREAD_READS_PER_SWEEP
@@ -2096,8 +2096,8 @@ pub(crate) async fn sweep_scope(
                     is_news(reply, cursor.as_deref())
                 }
             };
-            // Everything this walk saw, whether or not it went anywhere: his
-            // own reply is never delivered, and a thread he is not in is not
+            // Everything this walk saw, whether or not it went anywhere:
+            // their own reply is never delivered, and a thread they are not in is not
             // read again until it moves. Advancing over what was read is what
             // lets the window's `latest_reply` say a thread has not moved and
             // cost no call at all - held back only by a failed hand-off.
@@ -2153,7 +2153,7 @@ pub(crate) async fn sweep_scope(
                 // ledger row, still arrive.
                 // Resolved the same way the conversation batch's are: a
                 // reply usually comes from someone who posted nothing in
-                // the channel this tick, so the map may not hold him yet.
+                // the channel this tick, so the map may not hold them yet.
                 match author_of(host, api, workspace, reply, &mut names, &mut own).await {
                     Ok(author) => deliverable.push((reply, author)),
                     Err(SlackError::RateLimited { retry_after, .. }) => {
@@ -3750,7 +3750,7 @@ mod tests {
     }
 
     /// forge posts as the user, so refusing by author refuses the messages
-    /// he types himself - the bug this test reproduces. Only a ts in the
+    /// they type themselves - the bug this test reproduces. Only a ts in the
     /// outbound ledger is forge's own post.
     #[test]
     fn a_self_authored_message_with_an_unledgered_ts_is_delivered() {
@@ -3861,8 +3861,8 @@ mod tests {
     }
 
     /// `search.messages` carries the author's id beside the handle, and the
-    /// mention sweep tells his own post from the app's name by that id. A
-    /// decode that dropped it would silently put `Forge` back on his words.
+    /// mention sweep tells their own post from the app's name by that id. A
+    /// decode that dropped it would silently put `Forge` back on their words.
     #[test]
     fn search_decodes_the_user_id_beside_the_username() {
         let body = r#"{
@@ -6490,7 +6490,7 @@ mod tests {
         host.seed_replies(
             "C1",
             "100.0",
-            vec![parent, history_message("105.0", "U1", "his own reply"), corrected],
+            vec![parent, history_message("105.0", "U1", "their own reply"), corrected],
         );
         // A re-created row, seeded at the thread's newest reply.
         host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "200.0");
@@ -7149,7 +7149,7 @@ mod tests {
         assert_eq!(
             host.thread_cursor("acme", "C1", "100.0"),
             Some("105.0".to_owned()),
-            "and the walk has read his own reply, so the cursor is past it",
+            "and the walk has read their own reply, so the cursor is past it",
         );
 
         // The reply arrives afterwards, already carrying an edit: a
@@ -7323,7 +7323,7 @@ mod tests {
         assert_eq!(batches.last().map(Vec::len), Some(3), "holding every reply the walk had");
     }
 
-    /// Being named in a thread puts the user in it, without a reply of his
+    /// Being named in a thread puts the user in it, without a reply of theirs
     /// own: that is the other half of the spec's rule, and the half a later
     /// reader is likeliest to simplify away.
     #[tokio::test]
@@ -7351,7 +7351,7 @@ mod tests {
 
         assert!(
             host.delivered().iter().any(|message| message.ts == "150.0"),
-            "a thread he is named in delivers what follows: {:?}",
+            "a thread they are named in delivers what follows: {:?}",
             host.delivered(),
         );
     }
@@ -7536,8 +7536,8 @@ mod tests {
         );
     }
 
-    /// His own reply is usually BEHIND the thread's cursor by the time
-    /// anyone answers him, which is why the walk reads the whole thread
+    /// Their own reply is usually BEHIND the thread's cursor by the time
+    /// anyone answers them, which is why the walk reads the whole thread
     /// rather than only the page after the cursor.
     #[tokio::test]
     async fn a_user_reply_behind_the_thread_cursor_still_marks_the_thread() {
@@ -7552,7 +7552,7 @@ mod tests {
         host.seed_history("C1", vec![parent.clone()]);
         sweep(&host, &host, "acme").await.expect("trigger sweep");
 
-        // The thread has moved on since, so the cursor is past his reply.
+        // The thread has moved on since, so the cursor is past their reply.
         host.set_thread_watermark("acme", "C1", "100.0", "140.0");
         host.seed_history("C1", vec![]);
         host.seed_replies(
@@ -7568,16 +7568,16 @@ mod tests {
 
         assert!(
             host.delivered().iter().any(|message| message.ts == "150.0"),
-            "his reply behind the cursor still puts him in the thread: {:?}",
+            "their reply behind the cursor still puts them in the thread: {:?}",
             host.delivered(),
         );
     }
 
     /// The sequence that actually happens: a root lands, the user replies in
-    /// it from the Slack app minutes later, and someone answers him.
+    /// it from the Slack app minutes later, and someone answers them.
     ///
     /// Nothing anchors the thread on the tick that delivers the root - it has
-    /// no replies yet - and history never returns a reply, so by the time he
+    /// no replies yet - and history never returns a reply, so by the time they
     /// replies the root is behind the cursor for good. The only place the
     /// thread is visible again is its parent reappearing in the window with
     /// `latest_reply` set, which is what the sweep now reads.
@@ -7596,14 +7596,14 @@ mod tests {
         assert_eq!(
             host.delivered().first().map(|message| message.ts.as_str()),
             Some("100.0"),
-            "his own message is delivered: it is his side of the thread",
+            "their own message is delivered: it is their side of the thread",
         );
         assert!(
             host.followed_threads("acme", "C1").is_empty(),
             "a message with no replies anchors nothing",
         );
 
-        // He replies, and someone answers him.
+        // They reply, and someone answers them.
         let parent = parent_with_latest_reply("100.0", 2, "150.0");
         host.seed_history("C1", vec![parent.clone()]);
         host.seed_replies(
@@ -7619,20 +7619,20 @@ mod tests {
 
         assert!(
             host.delivered().iter().any(|message| message.ts == "150.0"),
-            "the answer to his own reply is delivered: {:?}",
+            "the answer to their own reply is delivered: {:?}",
             host.delivered(),
         );
 
         // A thread the user is in is read on every tick, even when the
         // window says it has not moved: an edit moves nothing, so the read
-        // is the only way a correction reaches him. The window's skip still
-        // spares a thread he is NOT in, which its own test pins.
+        // is the only way a correction reaches them. The window's skip still
+        // spares a thread they are NOT in, which its own test pins.
         let calls = host.replies_calls();
         sweep(&host, &host, "acme").await.expect("a quiet sweep");
         assert_eq!(host.replies_calls(), calls + 1, "a participating thread is read every tick");
 
-        // A later reply still arrives. The whole thread comes back, his own
-        // reply included - the thread is known to be one he is in, and that
+        // A later reply still arrives. The whole thread comes back, their own
+        // reply included - the thread is known to be one they are in, and that
         // has to be what decides.
         let parent = parent_with_latest_reply("100.0", 3, "170.0");
         host.seed_history("C1", vec![parent.clone()]);
@@ -7650,8 +7650,8 @@ mod tests {
         );
     }
 
-    /// A thread the user started is one he is in, and Slack subscribes him
-    /// to its replies. His own message is delivered now, and the colleague
+    /// A thread the user started is one they are in, and Slack subscribes them
+    /// to its replies. Their own message is delivered now, and the colleague
     /// answering it must arrive too.
     #[tokio::test]
     async fn a_colleagues_reply_under_the_users_own_message_is_delivered() {
@@ -7669,7 +7669,7 @@ mod tests {
         assert_eq!(
             host.delivered().first().map(|message| message.ts.as_str()),
             Some("100.0"),
-            "his own message is delivered",
+            "their own message is delivered",
         );
 
         host.seed_history("C1", vec![]);
@@ -7678,7 +7678,7 @@ mod tests {
 
         assert!(
             host.delivered().iter().any(|message| message.ts == "150.0"),
-            "the answer to his own message arrives: {:?}",
+            "the answer to their own message arrives: {:?}",
             host.delivered(),
         );
     }
@@ -7699,7 +7699,7 @@ mod tests {
         assert_eq!(
             host.user_info_calls(),
             1,
-            "and the settled answer is kept, or every message from him costs a call",
+            "and the settled answer is kept, or every message from them costs a call",
         );
     }
 
@@ -7717,7 +7717,7 @@ mod tests {
         assert_eq!(host.user_info_calls(), 1, "the author is asked about");
         assert!(
             host.resolved_names().is_empty(),
-            "and nothing about him is remembered: {:?}",
+            "and nothing about them is remembered: {:?}",
             host.resolved_names(),
         );
 
@@ -7884,7 +7884,7 @@ mod tests {
         assert_eq!(host.delivered().len(), 1, "the parent itself is delivered");
 
         // Nobody was in the thread when it was delivered. The user replies
-        // afterwards, and someone answers him.
+        // afterwards, and someone answers them.
         host.seed_history("C1", vec![]);
         host.seed_replies(
             "C1",
@@ -7933,13 +7933,13 @@ mod tests {
         );
     }
 
-    /// The user writes to himself from the Slack app, so the search hit's
+    /// The user writes to themselves from the Slack app, so the search hit's
     /// `username` can be the app's name - the same `Forge: ...` label the
-    /// conversation path already refuses for that id. His own id is
+    /// conversation path already refuses for that id. Their own id is
     /// recognised before the wire's handle is believed, and the sweep asks
-    /// `auth.test` once however many of his own mentions it carries.
+    /// `auth.test` once however many of their own mentions it carries.
     #[tokio::test]
-    async fn the_users_own_mention_takes_his_name_over_the_apps() {
+    async fn the_users_own_mention_takes_their_name_over_the_apps() {
         let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
         let mut first = search_match("300.2", "C1", "note to self <@U1>");
         first.user = Some("U1".to_owned());
@@ -7952,10 +7952,10 @@ mod tests {
         sweep_mentions(&host, &host, "acme").await.expect("sweep");
 
         let delivered = host.delivered();
-        assert_eq!(delivered.len(), 2, "both of his own mentions arrive");
+        assert_eq!(delivered.len(), 2, "both of their own mentions arrive");
         assert!(
             delivered.iter().all(|message| message.author.as_deref() == Some("tester")),
-            "his own mentions carry his handle, not the app's name: {delivered:?}",
+            "their own mentions carry their handle, not the app's name: {delivered:?}",
         );
         assert_eq!(host.auth_test_calls(), 1, "one identity for the sweep, not one per hit");
     }
@@ -8004,11 +8004,11 @@ mod tests {
         assert_eq!(host.user_info_calls(), 0, "a bot's name is free");
     }
 
-    /// The user posts from the Slack app, so his message carries the app's
-    /// `bot_profile`. Believing it labels his words with the app's name, so
-    /// his own id is recognised first and the name comes from `auth.test`.
+    /// The user posts from the Slack app, so their message carries the app's
+    /// `bot_profile`. Believing it labels their words with the app's name, so
+    /// their own id is recognised first and the name comes from `auth.test`.
     #[tokio::test]
-    async fn the_users_own_message_takes_his_name_over_the_apps() {
+    async fn the_users_own_message_takes_their_name_over_the_apps() {
         let host = FakeHost::with_subscriptions(vec![
             sub_channel("acme", "C1", SlackWatchMode::All),
             sub_channel("acme", "C2", SlackWatchMode::All),
@@ -8028,18 +8028,18 @@ mod tests {
         assert_eq!(delivered.len(), 2, "both conversations are delivered");
         assert!(
             delivered.iter().all(|message| message.author.as_deref() == Some("tester")),
-            "his own messages carry his handle, not the app's name: {delivered:?}",
+            "their own messages carry their handle, not the app's name: {delivered:?}",
         );
         assert_eq!(
             host.auth_test_calls(),
             1,
             "one identity for the sweep, not one per message or per conversation",
         );
-        assert_eq!(host.user_info_calls(), 0, "his own handle costs no users.info call");
+        assert_eq!(host.user_info_calls(), 0, "their own handle costs no users.info call");
     }
 
     /// The name a good `auth.test` gave is kept on the host, so a later
-    /// sweep whose call blips still shows his handle rather than the app's.
+    /// sweep whose call blips still shows their handle rather than the app's.
     #[tokio::test]
     async fn a_later_failed_auth_test_keeps_the_name_already_learned() {
         let host =
@@ -8052,7 +8052,7 @@ mod tests {
         assert_eq!(
             host.delivered().last().and_then(|message| message.author.as_deref()),
             Some("tester"),
-            "the first sweep learns his handle",
+            "the first sweep learns their handle",
         );
 
         host.fail_auth_test_transiently();
@@ -8063,7 +8063,7 @@ mod tests {
         assert_eq!(
             host.delivered().last().and_then(|message| message.author.as_deref()),
             Some("tester"),
-            "a failed auth.test does not bring the app's name back; the host remembers his",
+            "a failed auth.test does not bring the app's name back; the host remembers theirs",
         );
     }
 

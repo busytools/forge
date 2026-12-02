@@ -904,7 +904,7 @@
            card's own.** What a server wrote arrives as markdown - headings,
            lists, fences - and drew raw as itself until this branch (the maintainer,
            live round 2026-10-07); forced line breaks stayed until the next
-           one, where he asked the browser's body to follow peer messaging
+           one, where they asked the browser's body to follow peer messaging
            (the maintainer: the peer pattern is "showing the style when it is expanded" -
            the lane a peer message's body sits in). Soft breaks flow; a fence
            is where literal lines live. A local command's OUTPUT is not prose -

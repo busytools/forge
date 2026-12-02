@@ -1527,7 +1527,7 @@ describe('whether the column follows the newest end', () => {
     // up-capable token - wheel-up, ArrowUp, PageUp, Home and shift-space are
     // what do - so the return is read from the event's own direction: it
     // moved the reader toward the foot. Without this the fix covered only
-    // the clamp shape and his own gesture still stuck the arrow.
+    // the clamp shape and their own gesture still stuck the arrow.
     const server = stub();
     await draw(server);
     machineAt(0);

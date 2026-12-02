@@ -1375,7 +1375,7 @@
    *  **Answering also lowers the takeover**: Open covers the chat, Done or
    *  Not now gives it back, and the browser keeps running with its page and
    *  tabs intact (the maintainer, 2026-10-07: "I said done, but the browser is still
-   *  open" - he stops seeing it, and the next call drives it).
+   *  open" - they stop seeing it, and the next call drives it).
    *
    *  **The source rides the answer** so the core's log names the door the
    *  ending came through, not just its meaning. */

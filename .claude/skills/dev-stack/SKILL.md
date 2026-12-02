@@ -78,7 +78,7 @@ history is the record.
    the loop as usual. **If the re-look finds anything**: visual-only → a small
    commit and CI, then merge; substantive → back through step 5, where the
    three-round cap applies as everywhere else. The stack is rebuilt from the
-   branch before every look, so what he sees is always the head.
+   branch before every look, so what they see is always the head.
 7. **Merge, then teardown** (invariants below). One unit, nothing left behind.
 
 ## The recipe (measured end to end, 2026-10-06)
@@ -203,7 +203,7 @@ history is the record.
      `createUpdaterArtifacts: false` keeps the build off the updater signing
      key. A fresh identifier also holds no microphone grant, so a
      capture feature's first take raises its own TCC prompt; say so before
-     the look rather than letting him read it as a bug.
+     the look rather than letting them read it as a bug.
      **Launch the bundle with `open -n <app>`, never by executing
      `Contents/MacOS/<binary>` from the shell.** A directly executed process
      creates a window whose green full-screen button does nothing - AppKit

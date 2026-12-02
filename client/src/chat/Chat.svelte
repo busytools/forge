@@ -2756,7 +2756,7 @@
         // distinguish it from a no-op. The class it leaves open is the
         // landing's exactness under post-mount movement; the acceptance is
         // the maintainer clicking a cold row on the live page (it did, and the fix is
-        // what he signed off), and the reintroduction would read exactly as
+        // what they signed off), and the reintroduction would read exactly as
         // "first click random, second click right" did. The unit-level half
         // IS pinned: reveal's instant, nearest argument in subagents.test.
         const settle = () => {
@@ -3318,7 +3318,7 @@
       // things make such an event theirs: a hand heard just before it either
       // way - an up gesture, a touch or a bar press, or a down gesture, which
       // aims at the foot and arms no up-token - or the event's own direction,
-      // the offset moving TOWARD the foot, which is his gesture ("scroll up
+      // the offset moving TOWARD the foot, which is their gesture ("scroll up
       // and come back down", a down-scroll that can fire after the window has
       // closed). A clamp that moved them nowhere or away stays the layout's,
       // and the away-from-foot branch is untouched.
