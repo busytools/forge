@@ -233,8 +233,28 @@ export function waitOnUser(task: Task): boolean {
   return wait.verification ? task.verify === 'user' : wait.kind === 'user';
 }
 
+/** The instant a row's wait began: the wait's own stamp, else the row's touch. */
+export function waitAt(task: Task): number {
+  return task.waiting_on?.since?.secs_since_epoch ?? task.updated_at.secs_since_epoch;
+}
+
+/**
+ * A row's wait age in the page's own terms: the server's anchored
+ * `wait_secs`, advanced from the row's landing (`clock.ts`). Every surface -
+ * the strip, the chip and the NEEDS YOU card - reads it through here, so one
+ * ask cannot carry two ages on one page.
+ *
+ * A row from a server older than the field falls back to the page's clock
+ * against the wait's own start. That path is NOT skew-proof, so the one-age
+ * invariant holds on a current server only; it is still the same expression
+ * on every surface, and the wait's start is the age the figure means.
+ */
+export function waitAgeSecs(row: BoardRow, nowSecs: number): number {
+  return row.wait_secs ?? Math.max(0, nowSecs - waitAt(row.task));
+}
+
 /** The chips a row's marks and its wait imply, in reading order. */
-function chipsOf(row: BoardRow): BoardCardView['chips'] {
+function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
   const task = row.task;
   const marks = row.marks;
   const chips: BoardCardView['chips'] = [];
@@ -258,7 +278,7 @@ function chipsOf(row: BoardRow): BoardCardView['chips'] {
       // The wait's own age, from the server: an edit on a waiting row moves
       // its last touch, and the wait did not restart.
       chips.push({
-        label: `waiting ${fmtSecs(row.wait_secs ?? row.updated_secs_ago)}`,
+        label: `waiting ${fmtSecs(waitAgeSecs(row, nowSecs))}`,
         tone: 'bad',
       });
     }
@@ -364,6 +384,7 @@ function shortTarget(target: string): string {
 /** One card, resolved. */
 function cardView(
   row: BoardRow,
+  nowSecs: number,
   epic: string | null,
   children: { id: string; label: string }[],
 ): BoardCardView {
@@ -401,7 +422,7 @@ function cardView(
     estimate: estimate === null ? null : estimate.words,
     ratio,
     tone,
-    chips: chipsOf(row),
+    chips: chipsOf(row, nowSecs),
     links: linksOf(task),
     rollup: row.rollup === null ? null : `${row.rollup[0]}/${row.rollup[1]}`,
     updatedAt: task.updated_at.secs_since_epoch,
@@ -474,7 +495,9 @@ export function boardView(
   for (const entry of ordered) {
     const target = lanes.find((lane) => lane.key === entry.task.status);
     if (target === undefined) continue;
-    target.cards.push(cardView(entry, subjectOf(entry.task.parent), childrenOf(entry.task.id)));
+    target.cards.push(
+      cardView(entry, nowSecs, subjectOf(entry.task.parent), childrenOf(entry.task.id)),
+    );
   }
   for (const lane of lanes) lane.count = lane.cards.length;
   const waiting = ordered
@@ -506,12 +529,10 @@ export function boardView(
         ),
         artifact,
         // The wait's own age, never the row's last edit: a wait that gained a
-        // link or a park is no younger a wait.
-        age: fmtSecs(
-          entry.task.waiting_on?.since === null || entry.task.waiting_on?.since === undefined
-            ? entry.updated_secs_ago
-            : Math.max(0, nowSecs - entry.task.waiting_on.since.secs_since_epoch),
-        ),
+        // link or a park is no younger a wait. The figure is the same
+        // anchored one the card and the chip draw, so one ask cannot carry
+        // two ages on one page.
+        age: fmtSecs(waitAgeSecs(entry, nowSecs)),
         root: entry.task.parent === null,
         // Counted from the rows themselves, NOT from the rollup: the rollup's
         // first number counts completed children, and a failed or canceled

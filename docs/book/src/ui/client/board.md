@@ -37,7 +37,8 @@ row and running counts are the board's own.
 draw time from the row's own timestamps and the landing of the write that
 carried it (`client/src/board/clock.ts`), so a watched board ticks every five seconds
 without a read: the `wrote ... ago` line, the card's worked time, and the
-chip and waiting-card ages all move together. A page nobody is watching asks
+strip's, the chip's and the waiting-card ages all move together from the
+same anchored wait figure. A page nobody is watching asks
 nothing; the record and its frames were kept while it was away, and a return
 draws them and then asks once for what the hide made stale, through the same
 page guards every read uses.
@@ -209,7 +210,7 @@ The lanes face, under the `full board` toggle.
 |---|---|---|
 | Top bar | `back` and the project's name on the breadcrumb line with the seat chips and `done`, and the counts (`N waiting on you`, `N rows`, `N running`) as their own quiet line under it | the route and the snapshot |
 | The switch | `window`, `full board`, `archived` | the page's own state |
-| Waiting on you | the rows whose wait is on the person - a look, or one of the four asks - each card leading with the wait's ask, with the row's links and a look's artifact beside it; the verify gate (`approve`, a words box, `send back`), or the ask's own door: the option pills, a free-text answer, the four disposals, or the lesson box; a root whose children are not all done draws the count and the send-back instead of `approve` | `waiting_on`, the request's kind and options, the wait's own start for the age, the row's links, and the row's `rollup` |
+| Waiting on you | the rows whose wait is on the person - a look, or one of the four asks - each card leading with the wait's ask, with the row's links and a look's artifact beside it; the verify gate (`approve`, a words box, `send back`), or the ask's own door: the option pills, a free-text answer, the four disposals, or the lesson box; a root whose children are not all done draws the count and the send-back instead of `approve` | `waiting_on`, the request's kind and options, the row's anchored wait age, the row's links, and the row's `rollup` |
 | Lanes | every LIVE card, in its state's lane, with the Backlog folded to its ten | the board's `projects[].rows` |
 | Create | a subject box, an epic picker and `+ add`, which files the row at the queue's end | `task_create` |
 
