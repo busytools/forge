@@ -18,7 +18,7 @@ Carry the previous round's findings as context, never as a checklist. A reviewer
 
 ## Roster
 
-Dispatch only `forge-*` agents. If an agent type named here is absent from the session's catalogue, stop and report that the release's agents and skill are not installed. Never substitute a general-purpose agent: a review in the author's own context is not a review.
+Dispatch only `forge-*` agents. If an agent type named here is absent from the session's catalogue, stop and report that the release's agents and skill are not installed. Never substitute a general-purpose agent: one that already holds the author's context repeats the author's blind spots.
 
 Each agent's own definition carries its contract. Dispatch it by name and give it that contract's required inputs; do not send every reviewer one template.
 
@@ -70,28 +70,28 @@ The agents stop or assume when their input is missing, so supply it:
 
 ## Dispatch
 
-Dispatch one family's axes in parallel, each in a fresh context. When they all return, pass their reports to that family's `forge-review-judge`; the judge dedups, rules every input finding and assigns final severity. Cross-family dedup is yours.
+Dispatch one family's axes in parallel, each as its own dispatch with no context from this conversation. When they all return, pass their reports to that family's `forge-review-judge`; the judge dedups, rules every input finding and assigns final severity. Cross-family dedup is yours.
 
 ## Rounds and the clean definition
 
-A round is clean only when every dispatched axis has reported.
+A round is clean only when every dispatched axis has filed a report.
 
-A reviewer that times out, fails, or returns no report did not review. Retry it once; if it fails again, record it as **not run**, and the round is not clean. Never count a non-report as zero findings.
+An axis that times out, errors, or comes back empty has not reviewed. Send it the same brief once more. If the second attempt also yields no report, the round records that axis as **not run**: a missing report is not an empty finding list, and no round with an axis absent can close clean.
 
-Round two reviews the previous round's fixes first, before the rest of the change.
+Round two starts at the previous round's fixes: every axis re-reads the hunks it flagged before it reviews anything else.
 
-Cap the loop at three rounds. There is no fourth round: at the cap, stop and escalate with the structural read - what is still failing, why the fixes are not converging, and what needs a decision.
+The loop stops at three rounds. There is no fourth: escalate instead, with the structural read - what still fails, why the fixes are not converging, and what decision the change needs.
 
 ## Ledger
 
-Keep two lists across rounds.
+Carry two lists from round to round.
 
-- **Settled**: a finding contested with checkable evidence, or accepted as a risk, stays settled. If a later reviewer raises the same issue at the same scope, do not re-open it.
-- **Fixed**: an applied fix does not settle a finding. If a later reviewer raises the same issue at the same scope, the fix failed or a later edit reintroduced the issue: re-open it.
+- **Settled**: once a finding is answered with a source the reviewer can open, or taken as a risk the caller writes down, it stays answered. A later report that repeats it in the same place does not get reopened.
+- **Fixed**: a fix is not an answer of that kind. When a later report repeats the finding, either the fix did not hold or the defect came back with a later edit; reopen it.
 
-**Churn**: a new finding sits at the scope of an applied fix, and reverting that fix would resolve it. Churn means the fix was wrong, not the code. Escalate rather than loop.
+**Churn**: a fresh finding lands in the same place an applied fix touched, and undoing that fix would clear it. The fix was wrong, not the code: escalate rather than iterate.
 
-**Anchors move.** Each round, re-resolve a finding's location from its quoted context in the current tree, not from its old line number. A fixed file has shifted lines.
+**Anchors move.** Locate a finding each round by the context it quoted, read again in the current tree. Line numbers drift once edits land.
 
 ## Severity and the skip list
 

@@ -35,7 +35,7 @@
       "kind": "smoke",
       "read_only": true,
       "prompt": "Read this plan as a reader with no prior context: 'Add a retry policy. Update the worker. When a call fails, retry.' First paraphrase what it proposes, then report every place a reader cannot understand it without context.",
-      "sections": ["What this proposes", "Findings", "What I checked", "Verdict"]
+      "sections": ["The artifact in my words", "Findings", "What I checked", "Verdict"]
     },
     {
       "agent": "forge-readiness-reviewer",

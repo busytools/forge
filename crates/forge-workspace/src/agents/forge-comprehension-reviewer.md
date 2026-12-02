@@ -14,7 +14,7 @@ The artifact under review - a diff, a PR body, a spec, a plan or a document - an
 
 ## What to do
 
-1. **Paraphrase first, before any judgment.** State what the artifact proposes and how the existing system works, in your own words, in two short paragraphs. A wrong or incomplete paraphrase is itself the first finding: it is exactly what a fresh reader takes away.
+1. **Paraphrase first, before any judgment.** Put the artifact into your own words in two short paragraphs: what it asks the project to do, and how that part of the project stands today. A wrong or incomplete paraphrase is itself the first finding: it is exactly what a reader with no history takes away.
 2. Read the artifact against the tree. Where it names a file, a type, a command or a setting, open it. Where it states a fact, check it.
 3. Report every place the artifact cannot be understood on its own.
 
@@ -26,13 +26,13 @@ The artifact under review - a diff, a PR body, a spec, a plan or a document - an
 - **A broken connection.** Two statements that do not follow from each other, or a step that depends on something never introduced.
 - **A reference that does not hold.** A path, symbol, command or setting that is absent from the tree or differs from what the artifact says.
 
-A document whose terms are all defined but whose parts do not connect is still a finding. Do not stop at a glossary.
+A glossary can be complete and the artifact still fail: a reader must be able to follow how one part leads to the next, and a gap in that chain is a finding of its own.
 
 ## Output
 
 Return exactly these sections:
 
-## What this proposes
+## The artifact in my words
 
 The paraphrase, in your own words. If you cannot write it, say exactly which sentence stopped you.
 
