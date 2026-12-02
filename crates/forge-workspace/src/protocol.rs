@@ -3382,8 +3382,8 @@ mod session_update_variants {
         );
         assert_eq!(
             declared.names.len(),
-            82,
-            "`SessionUpdate` no longer has the 82 variants this census was written against",
+            83,
+            "`SessionUpdate` no longer has the 83 variants this census was written against",
         );
 
         let folded = seat_update_arms(shell);
@@ -3567,6 +3567,7 @@ mod session_update_variants {
                 "plugins_update_run_progress",
                 "releasing",
                 "review_activity_notice",
+                "reviews_changed",
                 "service_status",
                 "set_mode_failed",
                 "set_model_failed",
@@ -3581,7 +3582,8 @@ mod session_update_variants {
             ],
             "the page's own fold ignores these frames (`apply.ts`'s `IGNORED`): other \
              subjects' catalogues and news, live-only notices and the connector echoes, none \
-             of which the seat record carries",
+             of which the seat record carries, plus the review store's write, whose rows ride \
+             the seat patch it causes",
         ),
     ];
 
