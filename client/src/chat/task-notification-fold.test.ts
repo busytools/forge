@@ -123,9 +123,9 @@ describe('a foreground call ending with its task notification', () => {
     // and the call row already draws it - the repro was a Bash call exiting 1
     // whose title landed twice.
     const units = fold([
-      call('t1', 'Merge 3169 and verify content on main'),
-      started('t1', 'Merge 3169 and verify content on main'),
-      notified('t1', 'Merge 3169 and verify content on main', 'failed'),
+      call('t1', 'Preview the release without publishing'),
+      started('t1', 'Preview the release without publishing'),
+      notified('t1', 'Preview the release without publishing', 'failed'),
     ]);
     expect(noticesOf(units)).toEqual([]);
     expect(callsOf(units)[0]?.leaf.status).toBe('failed');

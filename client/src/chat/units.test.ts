@@ -3387,11 +3387,11 @@ describe('one turn folded into the units a view draws', () => {
     // envelope answer the same way.
     const launch = said([
       use('toolu_fail1', 'Bash', {
-        command: 'gh pr merge 3169',
-        description: 'Merge 3169 and verify content on main',
+        command: 'release.sh --dry-run',
+        description: 'Preview the release without publishing',
       }),
     ]);
-    const summary = 'Merge 3169 and verify content on main';
+    const summary = 'Preview the release without publishing';
     const carried = heard([
       {
         type: 'queued_command',
