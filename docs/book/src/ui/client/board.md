@@ -19,7 +19,10 @@ The page draws from the `board` subject: a project's rows, schedules and
 connector sets ride in that subject's record, and the server patches the
 record when they move. So a seat that claims a row, a row that is cut, or a
 move made in another view arrives as a patch, and the page redraws without
-the reader doing anything. The record carries only the window's fields: a
+the reader doing anything. **A patch carries only the rows whose facts
+moved**: a row's ages are the page's own clock, so a re-encode that only
+advanced them sends nothing, and the row keeps ticking from the write that
+last carried it. The record carries only the window's fields: a
 row's worked time, its ages, whether its owner is live, its marks, its wait,
 its rollup and its epic's subject. The row's `detail` brief and its transition
 history are **not** in that read - they load on demand through the
@@ -31,8 +34,8 @@ the fleet's `waiting on you` count come from the home snapshot beside it; the
 row and running counts are the board's own.
 
 **There is no beat.** A row's ages and time-derived marks are computed at
-draw time from the row's own timestamps and the instant the record landed
-(`client/src/board/clock.ts`), so a watched board ticks every five seconds
+draw time from the row's own timestamps and the landing of the write that
+carried it (`client/src/board/clock.ts`), so a watched board ticks every five seconds
 without a read: the `wrote ... ago` line, the card's worked time, and the
 chip and waiting-card ages all move together. A page nobody is watching asks
 nothing; the record and its frames were kept while it was away, and a return

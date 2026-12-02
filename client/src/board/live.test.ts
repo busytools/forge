@@ -7,6 +7,7 @@ import type { Connection, ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
 import type { BoardRead } from '../wire/board';
 import type { Task } from '../wire/home';
+import { applyPatchFor } from '../wire/patch';
 import type { SessionSlot } from '../wire/types';
 import { rereadBoard, watchBoard } from './live';
 
@@ -178,6 +179,66 @@ describe('the board over a connection', () => {
     const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     expect(seen.at(-1)).toMatchObject({ projects: [{ project: { name: 'proj' } }] });
+    stop();
+  });
+
+  /**
+   * **A row is anchored to the write that carried it.** The server sends a
+   * patch with only the rows that moved (the ages are the page's clock,
+   * `board/clock.ts`), so re-anchoring every row to the newest write would
+   * draw an untouched row's age short by the time since the last whole read.
+   */
+  it('anchors each row to the write that carried it, not to the newest write', () => {
+    const row = (id: string, subject: string) => ({
+      task: { id, subject },
+      worked_secs: 10,
+      updated_secs_ago: 100,
+      owner_live: true,
+      wait_secs: null,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+    });
+    const record = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [row('t1', 'one'), row('t2', 'two')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    };
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    const seededAt = Date.now();
+    store.set(record, 1);
+    const anchors = (): number[] =>
+      (seen.at(-1)?.wire?.projects[0]?.rows ?? []).map((held) => held.read_at ?? -1);
+    expect(anchors(), 'a whole read anchors every row to itself').toEqual([seededAt, seededAt]);
+
+    vi.advanceTimersByTime(10_000);
+    const patch = {
+      projects: [
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'proj' },
+          board: {
+            rows: [{ op: 'set', id: 't1', record: row('t1', 'renamed') }],
+          },
+        },
+      ],
+    };
+    const applied = applyPatchFor('board', store.snapshot(), patch);
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(2, applied);
+    expect(anchors(), 'the untouched row kept the anchor it arrived with').toEqual([
+      seededAt + 10_000,
+      seededAt,
+    ]);
     stop();
   });
 

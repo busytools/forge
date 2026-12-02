@@ -96,6 +96,33 @@ describe('the board clock', () => {
     expect(agedRow(aged, Math.floor(encodedAt / 1000) + 60, encodedAt).updated_secs_ago).toBe(360);
   });
 
+  /**
+   * **A waiting row's age is the server's wait figure plus the elapsed
+   * time.** The server's board patch carries only the rows that moved, and a
+   * wait's age moves only with the clock, so a card whose age froze at the
+   * write that named it would draw one number forever and the wait band's
+   * crossing could never fire on this side.
+   */
+  it('ticks a carried wait age and crosses the wait band', () => {
+    const encodedAt = 1_700_000_000_000;
+    const nowSecs = Math.floor(encodedAt / 1000);
+    const waiting = row(
+      { wait_secs: 100 },
+      { status: 'waiting', waiting_on: { kind: 'user', parked: false } },
+    );
+    expect(agedRow(waiting, nowSecs + 40, encodedAt).wait_secs).toBe(140);
+
+    const nearly = row(
+      { wait_secs: STALE_SECS - 20 },
+      { status: 'waiting', waiting_on: { kind: 'user', parked: false } },
+    );
+    expect(agedRow(nearly, nowSecs + 10, encodedAt).marks.overdue).toBe(false);
+    expect(agedRow(nearly, nowSecs + 30, encodedAt).marks.overdue).toBe(true);
+
+    // A row that is not waiting has no wait age to move, and it stays absent.
+    expect(agedRow(row(), nowSecs + 10, encodedAt).wait_secs).toBeNull();
+  });
+
   /** `overdue` crosses from the advanced worked time or a wait past the
    * band; `stale` from the age, and a parked wait carries neither. */
   it('crosses the time marks at the server thresholds', () => {
