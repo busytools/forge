@@ -4812,7 +4812,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
    sits in ordinary HTML. The rendered prose carries its own blocks, so
    collapsing the markup's whitespace loses nothing.
 
-   The spacing comes in with it, which is the density he asked the diff's
+   The spacing comes in with it, which is the density they asked the diff's
    card for. */
 .files-reader .rv-thread,
 .files-reader .rv-marker { white-space: normal; }

@@ -2097,10 +2097,11 @@ pub(crate) async fn sweep_scope(
                 }
             };
             // Everything this walk saw, whether or not it went anywhere:
-            // their own reply is never delivered, and a thread they are not in is not
-            // read again until it moves. Advancing over what was read is what
-            // lets the window's `latest_reply` say a thread has not moved and
-            // cost no call at all - held back only by a failed hand-off.
+            // their own reply is never delivered, and a thread they are not
+            // in is not read again until it moves. Advancing over what was
+            // read is what lets the window's `latest_reply` say a thread
+            // has not moved and cost no call at all - held back only by a
+            // failed hand-off.
             let newest_seen: Option<String> = replies
                 .iter()
                 .filter(|reply| reply.ts != thread.parent_ts && news(reply))
@@ -7323,7 +7324,7 @@ mod tests {
         assert_eq!(batches.last().map(Vec::len), Some(3), "holding every reply the walk had");
     }
 
-    /// Being named in a thread puts the user in it, without a reply of theirs
+    /// Being named in a thread puts the user in it, without a reply of their
     /// own: that is the other half of the spec's rule, and the half a later
     /// reader is likeliest to simplify away.
     #[tokio::test]
