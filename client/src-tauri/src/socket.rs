@@ -878,10 +878,11 @@ impl Socket {
                     replied: Some(tx),
                 })
                 .map_err(|_| self.gone())?;
-            // **The bound covers the write and the answer, never the queue.**
-            // A command still queued behind a slow write is not late, and a
-            // reply bound spent on the queue is a refusal for something the
-            // server never received.
+            // **A reply command's bound covers its whole crossing, the queue
+            // wait included.** Only the no-reply dispatch waits for `started`
+            // with no deadline and bounds its own write alone; a reply answer
+            // begins with the same wait inside this timeout, so a reply bound
+            // spent on the queue is still spent on the queue.
             let answer = async {
                 started_rx.await.map_err(|_| self.gone())?;
                 sent_rx.await.map_err(|_| self.gone())??;
@@ -3791,8 +3792,10 @@ pub(crate) mod tests {
         let (socket, _rx) = connected_with_bound(&stub, Duration::from_secs(1), TEST_SLACK).await;
 
         // Slow writes queued ahead of the caller, and together longer than
-        // the caller's whole from-post bound: the queue alone outlasts it.
-        for _ in 0..3 {
+        // the caller's whole from-post bound: six paced 400 ms writes are
+        // 2.4 s against the pre-fix `write_bound + 1 s`, so a from-post clock
+        // would refuse this dispatch before its own write began.
+        for _ in 0..6 {
             let _ = socket.tx.send(Outbound::Binary(vec![0; UNWRITABLE_FRAME_BYTES]));
         }
         let outcome = tokio::time::timeout(Duration::from_secs(20), async {
