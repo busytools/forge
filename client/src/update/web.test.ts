@@ -22,9 +22,9 @@ describe('latestPublished', () => {
     // resolve under the session's path, where the app's own fallback answers
     // 200 with the page - a silent null rather than an answer.
     const called: unknown = mockFetch.mock.calls[0]?.[0];
-    expect(new URL(String(called), 'https://forge.example.com/session/Org/Project/lead').pathname).toBe(
-      '/latest.json',
-    );
+    expect(
+      new URL(String(called), 'https://forge.example.com/session/Org/Project/lead').pathname,
+    ).toBe('/latest.json');
   });
 
   it('answers null when nothing serves a manifest', async () => {

@@ -692,8 +692,10 @@ mod tests {
                 .await;
         let client = VaultClient::new(&format!("http://{address}")).unwrap();
 
-        let error =
-            client.login_password("vault@example.com", "the-password-hash", None).await.unwrap_err();
+        let error = client
+            .login_password("vault@example.com", "the-password-hash", None)
+            .await
+            .unwrap_err();
         let text = error.to_string();
 
         assert!(text.contains("invalid_grant"), "{text}");
@@ -751,8 +753,10 @@ mod tests {
         let (address, server) = serve_once("400 Bad Request", body, "").await;
         let client = VaultClient::new(&format!("http://{address}")).unwrap();
 
-        let error =
-            client.login_password("vault@example.com", "the-password-hash", None).await.unwrap_err();
+        let error = client
+            .login_password("vault@example.com", "the-password-hash", None)
+            .await
+            .unwrap_err();
         let text = error.to_string();
 
         assert!(
