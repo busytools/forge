@@ -1710,11 +1710,10 @@ describe('the box', () => {
   /**
    * **A question raised while the turn is still running is drawn.**
    *
-   * Every ask is raised mid-turn - the asking tool runs inside the turn -
-   * so a dock gated on an idle seat would hide all of them until the turn
-   * ended. Ved's live report read a 2026-12-02 silence as this; the ask there
-   * did not exist yet (one model call was still running), and this pins the
-   * state the client draws the moment one does.
+   * A render pin, not a reproduction of the 2026-12-02 stall: every ask is
+   * raised mid-turn (the asking tool runs inside the turn), so a dock gated
+   * on an idle seat would hide all of them until the turn ended, and this
+   * pins the state the composer draws when the record carries one.
    */
   it('draws a question raised while the turn is still running', () => {
     open({ record: record({ header: { turn_in_flight: true }, pending_asks: [questionAsk()] }) });
@@ -13129,9 +13128,12 @@ describe('a send the transport could not carry', () => {
       shared.dead = false;
     }
 
+    // **The transport's own words, not the page's fallback.** A write the
+    // shell refused on an open socket is not the closed-connection sentence
+    // the throw path draws; the row names what actually happened.
     expect(echoAt(SLOT), 'the row keeps the words and names the reason').toMatchObject({
       words: WORDS,
-      reason: DOWN,
+      reason: 'the socket is closed',
     });
   });
 

@@ -39,12 +39,24 @@ const row = (uuid: string): QueuedPromptRow => ({ uuid, source: 'you', text: uui
 const rows = (...texts: string[]): QueuedPromptRow[] =>
   texts.map((text, at) => ({ uuid: `u${at}`, source: 'you', text }));
 
-/** A connection that records what the component dispatched. */
-function recording(): { sent: unknown[]; connection: Connection } {
+/**
+ * A connection that records what the component dispatched.
+ *
+ * `crossing` is the promise the transport answers with: a retry settles its
+ * card on it, so the fake answers like the real transports - resolved once
+ * the frame is on the wire, rejected with the shell's reason when it is not.
+ */
+function recording(crossing: 'settles' | 'refused' = 'settles'): {
+  sent: unknown[];
+  connection: Connection;
+} {
   const sent: unknown[] = [];
   const connection = {
-    dispatch: (command: unknown) => {
+    dispatch: (command: unknown): Promise<unknown> => {
       sent.push({ command });
+      return crossing === 'refused'
+        ? Promise.reject(new Error('the socket is open but the frame did not go'))
+        : Promise.resolve(null);
     },
     // No store: a retry's running check falls back to what the caller read.
     store: () => undefined,
@@ -128,7 +140,7 @@ describe('the reader own words in the pile', () => {
     }
   });
 
-  it('gives a refused send its reason and a retry, under a fresh id', () => {
+  it('gives a refused send its reason and a retry, under a fresh id', async () => {
     const { connection, sent } = recording();
     echoes.post(seat, 'p-dead', 'the words that did not go', false, echoes.mint());
     echoes.refuse(seat, 'p-dead', 'the connection is down');
@@ -152,6 +164,39 @@ describe('the reader own words in the pile', () => {
       resent.command?.prompt_under?.uuid,
       'under a fresh id, which is what the pile settles by',
     ).not.toBe('p-dead');
+
+    // **The crossing settles the card.** A retry that dropped it left the
+    // card on `sending`/`no word yet` for ever, because nothing else takes a
+    // pending row this view posted.
+    await vi.waitFor(() =>
+      expect(echoes.of(seat).at(-1)?.acceptedAt, 'the crossing is taken').not.toBeNull(),
+    );
+  });
+
+  /**
+   * **A retry the transport refuses is refused on its own card.** The shell
+   * answers a reply-less dispatch only when the frame is on the wire, so a
+   * write that failed raises a rejection the card has to name - the composer
+   * already did, and this is the pile's half.
+   */
+  it('refuses the retried card when the transport rejects the crossing', async () => {
+    const { connection } = recording('refused');
+    echoes.post(seat, 'p-dead', 'the words that did not go', false, echoes.mint());
+    echoes.refuse(seat, 'p-dead', 'the connection is down');
+    draw([], connection);
+
+    const retry = host.querySelector<HTMLButtonElement>('.ended .retry');
+    if (retry === null) throw new Error('the refusal drew no way to send it again');
+    retry.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      const sent = echoes.of(seat).at(-1);
+      expect(sent?.state, 'the refused crossing is not left sending').toBe('not_sent');
+      expect(sent?.reason, "and the row names the shell's own reason").toBe(
+        'the socket is open but the frame did not go',
+      );
+    });
   });
 });
 
