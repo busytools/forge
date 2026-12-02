@@ -180,7 +180,7 @@ read as one system.
   second line appears - the ending's status does not change that, so a
   failed foreground call folds the same way. The id the frame names finds the
   row, not its position, so two calls sharing a description never take each
-  other's ending. A completion whose call row has left the run keeps its
+  other's ending. An ending whose call row has left the run keeps its
   notice, because the ending is then the news, and any ending - a failure's,
   a stopped run's, a background command's - draws whenever its words say
   something the row does not.
