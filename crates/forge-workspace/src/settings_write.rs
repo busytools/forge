@@ -737,22 +737,36 @@ fn to_toml(
     }
 }
 
-/// The refusal for a value where a whole JSON number is required, naming what
-/// the caller sent so the retry has something to change: a caller that sent
-/// `"13"` otherwise has nothing to correct. One sentence serves key edits and
-/// entry fields alike, so the same field does not teach two vocabularies.
+/// The refusal for a value where a whole JSON number is required, naming the
+/// JSON kind the caller sent and a fixed example to send instead: a caller
+/// that sent `"13"` otherwise has nothing to correct. One sentence serves key
+/// edits and entry fields alike, so the same field does not teach two
+/// vocabularies.
 fn wants_whole_number(path: &str, sent: &serde_json::Value) -> WriteError {
+    /// Two to the sixty-third: `i64::MAX` is one below it, so a cast at or
+    /// above it is out of range, while `i64::MIN` at the negative one is in.
+    const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
     let instead = match sent {
         serde_json::Value::String(_) => "not as a string such as `\"13\"`",
-        serde_json::Value::Number(number)
-            if number.as_f64().is_some_and(|value| value.fract() == 0.0) =>
-        {
-            "not in the decimal form `13.0`; write it as `13`"
+        serde_json::Value::Number(number) => {
+            // serde_json parses an integer outside u64/i64 as an f64, so a
+            // float with no fraction is either the decimal spelling of a whole
+            // number or one too large for the field; only the former is a
+            // shape problem, and the range failure names its bound instead.
+            let Some(value) = number.as_f64() else {
+                return wants_whole_number_range(path);
+            };
+            if value.fract() != 0.0 {
+                "not as a decimal such as `13.5`"
+            } else if value >= I64_LIMIT || value < -I64_LIMIT {
+                return wants_whole_number_range(path);
+            } else {
+                "not in the decimal form `13.0`; write it as `13`"
+            }
         }
-        serde_json::Value::Number(_) => "not as a decimal such as `13.5`",
         serde_json::Value::Bool(_) => "not as `true` or `false`",
         serde_json::Value::Array(_) => "not as a list",
-        serde_json::Value::Object(_) => "not as a table",
+        serde_json::Value::Object(_) => "not as an object",
         serde_json::Value::Null => "not as null",
     };
     invalid(
@@ -1310,6 +1324,25 @@ token = "xoxp-example"
             "`server.port` wants a whole number no larger than 9223372036854775807: the value \
              sent is out of that range",
         );
+    }
+
+    /// An integer beyond i64 either way is parsed by serde_json as an f64; it
+    /// must name the bound, not call the caller's integer a decimal.
+    #[test]
+    fn an_integer_beyond_i64_in_float_form_names_the_bound() {
+        let document = document(FIXTURE);
+        for literal in ["20000000000000000000", "-20000000000000000000"] {
+            let value: serde_json::Value =
+                serde_json::from_str(literal).expect("a JSON integer literal");
+            let edit = set_edit(&document, "server.port", value);
+            let error = apply(FIXTURE, &[edit], &document).expect_err("out of range is no port");
+            assert_eq!(
+                error.message,
+                "`server.port` wants a whole number no larger than 9223372036854775807: the \
+                 value sent is out of that range",
+                "{literal}",
+            );
+        }
     }
 
     /// An entry field holding a decimal is refused the same way a key is: the
