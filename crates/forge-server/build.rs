@@ -55,7 +55,7 @@ fn main() {
     let provenance = std::env::var("FORGE_BUILD_PROVENANCE").unwrap_or_default();
     println!("cargo:rustc-env=FORGE_BUILD_PROVENANCE={provenance}");
 
-    // The install ships transcribe's shared libraries beside the binary (0.4's
+    // The install ships transcribe's shared libraries beside the binary (a
     // static ggml duplicates llama-cpp-sys-2's symbols on Linux), and the
     // loader does not search the executable's own directory. Every bin here
     // links the workspace, so every one of them needs the path.

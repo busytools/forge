@@ -34,7 +34,7 @@ pub use bitwarden_crypto::SymmetricCryptoKey;
 /// for locking them; this type is the plain hand-off from the unlock path.
 pub struct Unlocked {
     pub user_key: SymmetricCryptoKey,
-    pub private_key: Option<rsa::RsaPrivateKey>,
+    pub private_key: Option<rsa::PrivateKey>,
     pub org_keys: HashMap<String, SymmetricCryptoKey>,
     /// Organizations whose key the profile carries but this unlock could not
     /// unwrap. A cipher in one of them fails with [`VaultError::MissingKey`]
@@ -265,7 +265,7 @@ fn with_user_key(
 /// failed. A failed org is not fatal to the unlock - the account is still
 /// usable - but its ciphers must not be touched with another key.
 fn org_keys(
-    private_key: Option<&rsa::RsaPrivateKey>,
+    private_key: Option<&rsa::PrivateKey>,
     profile: &Profile,
 ) -> (HashMap<String, SymmetricCryptoKey>, Vec<String>) {
     let mut keys = HashMap::new();
@@ -300,7 +300,7 @@ fn org_keys(
 
 /// Unwrap an organization key: EncString type 4, RSA-2048-OAEP-SHA1 with the
 /// user's private key. Type 6 is named rather than guessed at.
-pub fn unwrap_org_key(enc: &str, private: &rsa::RsaPrivateKey) -> Result<SymmetricCryptoKey> {
+pub fn unwrap_org_key(enc: &str, private: &rsa::PrivateKey) -> Result<SymmetricCryptoKey> {
     let (kind, rest) = enc.split_once('.').context("org key has no EncString header")?;
     match kind {
         "4" => {}
@@ -314,7 +314,7 @@ pub fn unwrap_org_key(enc: &str, private: &rsa::RsaPrivateKey) -> Result<Symmetr
 
 fn rsa_oaep_unwrap(
     data_b64: &str,
-    private: &rsa::RsaPrivateKey,
+    private: &rsa::PrivateKey,
     what: &str,
 ) -> Result<SymmetricCryptoKey> {
     let ciphertext = base64::engine::general_purpose::STANDARD
@@ -347,7 +347,7 @@ pub fn enc_string_type(enc: &str) -> Option<u8> {
 pub fn unwrap_attachment_key(
     enc: &str,
     item_key: &SymmetricCryptoKey,
-    private_key: Option<&rsa::RsaPrivateKey>,
+    private_key: Option<&rsa::PrivateKey>,
 ) -> Result<SymmetricCryptoKey, VaultError> {
     let (kind, rest) = enc.split_once('.').context("attachment key has no EncString header")?;
     match kind {
@@ -418,19 +418,18 @@ pub fn decrypt_bytes(enc: &str, key: &SymmetricCryptoKey) -> Result<Vec<u8>> {
 /// The account private key is stored as raw PKCS#8 DER by the Bitwarden
 /// clients; older exports and other clients may hold PEM or base64 DER, so
 /// every shape is tried.
-fn parse_private_key(bytes: &[u8]) -> Result<rsa::RsaPrivateKey> {
+fn parse_private_key(bytes: &[u8]) -> Result<rsa::PrivateKey> {
     if let Ok(text) = std::str::from_utf8(bytes) {
         if text.trim_start().starts_with("-----BEGIN") {
-            return rsa::RsaPrivateKey::from_pkcs8_pem(text)
-                .context("parsing the private key as PEM");
+            return rsa::PrivateKey::from_pkcs8_pem(text).context("parsing the private key as PEM");
         }
         if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(text.trim())
-            && let Ok(key) = rsa::RsaPrivateKey::from_pkcs8_der(&Zeroizing::new(der))
+            && let Ok(key) = rsa::PrivateKey::from_pkcs8_der(&Zeroizing::new(der))
         {
             return Ok(key);
         }
     }
-    rsa::RsaPrivateKey::from_pkcs8_der(bytes).context("parsing the private key as PKCS#8 DER")
+    rsa::PrivateKey::from_pkcs8_der(bytes).context("parsing the private key as PKCS#8 DER")
 }
 
 /// A cipher's own key, when the item carries one, else the user/org key it
@@ -844,7 +843,7 @@ mod tests {
         let (user_key, wrapped_user_key) = master_key.make_user_key().unwrap();
         let user_key = user_key.0;
 
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let der = rsa_key.to_pkcs8_der().unwrap();
         let der_bytes = BitwardenLegacyKeyBytes::from(der.as_bytes().to_vec());
         let wrapped_private_key = (&der_bytes).encrypt_with_key(&user_key).unwrap().to_string();
@@ -870,7 +869,7 @@ mod tests {
         let (user_key, wrapped_user_key) = master_key.make_user_key().unwrap();
         let user_key = user_key.0;
 
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let der = rsa_key.to_pkcs8_der().unwrap();
         let der_bytes = BitwardenLegacyKeyBytes::from(der.as_bytes().to_vec());
         let wrapped_private_key = (&der_bytes).encrypt_with_key(&user_key).unwrap().to_string();
@@ -918,7 +917,7 @@ mod tests {
             Prelogin { kdf: 0, kdf_iterations: 100_000, kdf_memory: None, kdf_parallelism: None };
         let account = derive_master_key("asdfasdf", "test@bitwarden.com", &pre).unwrap();
         let (user_key, wrapped_user_key) = account.make_user_key().unwrap();
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let der = rsa_key.to_pkcs8_der().unwrap();
         let der_bytes = BitwardenLegacyKeyBytes::from(der.as_bytes().to_vec());
         let wrapped_private_key = (&der_bytes).encrypt_with_key(&user_key.0).unwrap().to_string();
@@ -947,7 +946,7 @@ mod tests {
         let (user_key, wrapped_user_key) = master_key.make_user_key().unwrap();
         let user_key = user_key.0;
 
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let der = rsa_key.to_pkcs8_der().unwrap();
         let der_bytes = BitwardenLegacyKeyBytes::from(der.as_bytes().to_vec());
         let wrapped_private_key = (&der_bytes).encrypt_with_key(&user_key).unwrap().to_string();
@@ -969,7 +968,7 @@ mod tests {
     /// way Vaultwarden stores `profile.organizations[].key` (EncString type 4).
     #[test]
     fn org_key_unwrap_round_trips_a_type_4_wrap() {
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
         let public_key = rsa_key.to_public_key();
         let key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
         let encoded = key.to_encoded();
@@ -985,7 +984,7 @@ mod tests {
 
     #[test]
     fn org_key_of_a_non_rsa_type_is_refused() {
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let err = unwrap_org_key("2.abc|def|ghi", &rsa_key).unwrap_err().to_string();
         assert!(err.contains("type 2"), "unexpected error: {err}");
     }
@@ -1093,7 +1092,7 @@ mod tests {
     /// its ciphers fail closed.
     #[test]
     fn a_failed_org_key_is_recorded_by_id() {
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 1024).unwrap();
         let profile = Profile {
             organizations: vec![crate::vault::models::Organization {
                 id: "org-1".to_owned(),
@@ -1239,7 +1238,7 @@ mod tests {
         use base64::Engine;
         let item_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
         let attachment_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
         let public = rsa_key.to_public_key();
         let encoded = attachment_key.to_encoded();
         let ciphertext = public
@@ -1261,7 +1260,7 @@ mod tests {
 
         let item_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
         let attachment_key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
-        let rsa_key = rsa::RsaPrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
+        let rsa_key = rsa::PrivateKey::new(&mut bitwarden_random::rng(), 2048).unwrap();
         let public = rsa_key.to_public_key();
         let encoded = attachment_key.to_encoded();
         let ciphertext = public

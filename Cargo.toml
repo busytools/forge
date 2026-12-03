@@ -63,7 +63,7 @@ flate2 = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 futures = "0.3.31"
 which = "8.0.2"
-rlimit = "0.11"
+rlimit = "0.12"
 # Default features carry openmp, which has no system library to link
 # against on a stock macOS toolchain.
 llama-cpp-2 = { version = "0.1.160", default-features = false }
@@ -82,7 +82,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 # 5-field cron-expression parsing + next-fire computation. chrono is
 # croner's datetime dep; forge keeps it walled off inside the cron
 # schedule module's next-fire fn (SystemTime everywhere else).
-croner = "4"
+croner = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # Gotify inbound integration: redb is the machine-local embedded store
@@ -98,10 +98,10 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 rustls = "0.23"
 
 # Local speech recognition (ggml-backed) and microphone capture for
-# forge-dictate. `metal` is opted into per-target by the crate. 0.4's static
+# forge-dictate. `metal` is opted into per-target by the crate. A static
 # ggml duplicates llama-cpp-sys-2's symbols in one Linux binary, so
 # forge-dictate turns transcribe's ggml into a dylib and the install ships it.
-transcribe-cpp = "0.4.1"
+transcribe-cpp = "0.5.2"
 cpal = "0.18"
 
 # Workspace-internal crates
