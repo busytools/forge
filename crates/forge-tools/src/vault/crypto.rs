@@ -421,8 +421,7 @@ pub fn decrypt_bytes(enc: &str, key: &SymmetricCryptoKey) -> Result<Vec<u8>> {
 fn parse_private_key(bytes: &[u8]) -> Result<rsa::PrivateKey> {
     if let Ok(text) = std::str::from_utf8(bytes) {
         if text.trim_start().starts_with("-----BEGIN") {
-            return rsa::PrivateKey::from_pkcs8_pem(text)
-                .context("parsing the private key as PEM");
+            return rsa::PrivateKey::from_pkcs8_pem(text).context("parsing the private key as PEM");
         }
         if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(text.trim())
             && let Ok(key) = rsa::PrivateKey::from_pkcs8_der(&Zeroizing::new(der))
