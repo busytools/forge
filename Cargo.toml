@@ -98,10 +98,10 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 rustls = "0.23"
 
 # Local speech recognition (ggml-backed) and microphone capture for
-# forge-dictate. `metal` is opted into per-target by the crate. 0.4's static
+# forge-dictate. `metal` is opted into per-target by the crate. A static
 # ggml duplicates llama-cpp-sys-2's symbols in one Linux binary, so
 # forge-dictate turns transcribe's ggml into a dylib and the install ships it.
-transcribe-cpp = "0.4.1"
+transcribe-cpp = "0.5.2"
 cpal = "0.18"
 
 # Workspace-internal crates
