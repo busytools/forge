@@ -48,6 +48,11 @@ unnecessary_wraps = "allow"
 struct_field_names = "allow"
 struct_excessive_bools = "allow"
 assert_is_empty = "allow"
+# `tauri::generate_context!` expands to a closure that builds the context,
+# embedded client included, in one frame over the 512 KB unoptimized
+# threshold. The expansion is Tauri's, so there is no frame here to
+# restructure.
+large_unopt_stack_frames = "allow"
 print_stdout = "allow"
 print_stderr = "allow"
 
