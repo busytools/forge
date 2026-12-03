@@ -758,8 +758,12 @@ fn wants_whole_number(path: &str, sent: &serde_json::Value) -> WriteError {
             };
             if value.fract() != 0.0 {
                 "not as a decimal such as `13.5`"
-            } else if value >= I64_LIMIT || value < -I64_LIMIT {
-                return wants_whole_number_range(path);
+            } else if value >= I64_LIMIT || value <= -I64_LIMIT {
+                // A float at (or rounded onto) either bound cannot be told
+                // apart from the out-of-range literal that rounds to it, so
+                // the interval is named without claiming the sent value is
+                // outside it.
+                return wants_whole_number_interval(path);
             } else {
                 "not in the decimal form `13.0`; write it as `13`"
             }
@@ -776,13 +780,26 @@ fn wants_whole_number(path: &str, sent: &serde_json::Value) -> WriteError {
 }
 
 /// The refusal for an integer too large for the field: the JSON type is right
-/// and only the range is not, so the sentence names the bound instead of
+/// and only the range is not, so the sentence names the interval instead of
 /// misdescribing the caller's value.
 fn wants_whole_number_range(path: &str) -> WriteError {
     invalid(
         format!(
-            "`{path}` wants a whole number no larger than 9223372036854775807: the value sent \
-             is out of that range"
+            "`{path}` wants a whole number between -9223372036854775808 and 9223372036854775807: \
+             the value sent is out of that range"
+        ),
+        Some(path.to_owned()),
+    )
+}
+
+/// The same interval for a float-form value at a bound, where the sent value
+/// may itself be legal (the float spelling of `i64::MIN`), so the sentence
+/// asks for an integer in the interval without calling the value out of range.
+fn wants_whole_number_interval(path: &str) -> WriteError {
+    invalid(
+        format!(
+            "`{path}` wants a whole number between -9223372036854775808 and 9223372036854775807: \
+             write it as an integer in that range"
         ),
         Some(path.to_owned()),
     )
@@ -1321,15 +1338,15 @@ token = "xoxp-example"
         let error = apply(FIXTURE, &[edit], &document).expect_err("u64::MAX is not a port");
         assert_eq!(
             error.message,
-            "`server.port` wants a whole number no larger than 9223372036854775807: the value \
-             sent is out of that range",
+            "`server.port` wants a whole number between -9223372036854775808 and \
+             9223372036854775807: the value sent is out of that range",
         );
     }
 
     /// An integer beyond i64 either way is parsed by serde_json as an f64; it
-    /// must name the bound, not call the caller's integer a decimal.
+    /// must name the interval, not call the caller's integer a decimal.
     #[test]
-    fn an_integer_beyond_i64_in_float_form_names_the_bound() {
+    fn an_integer_beyond_i64_in_float_form_names_the_interval() {
         let document = document(FIXTURE);
         for literal in ["20000000000000000000", "-20000000000000000000"] {
             let value: serde_json::Value =
@@ -1338,8 +1355,8 @@ token = "xoxp-example"
             let error = apply(FIXTURE, &[edit], &document).expect_err("out of range is no port");
             assert_eq!(
                 error.message,
-                "`server.port` wants a whole number no larger than 9223372036854775807: the \
-                 value sent is out of that range",
+                "`server.port` wants a whole number between -9223372036854775808 and \
+                 9223372036854775807: write it as an integer in that range",
                 "{literal}",
             );
         }
