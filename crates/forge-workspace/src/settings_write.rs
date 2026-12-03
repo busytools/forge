@@ -716,9 +716,9 @@ fn to_toml(
             if let Some(number) = value.as_i64() {
                 Ok(Value::from(number))
             } else if let Some(number) = value.as_u64() {
-                i64::try_from(number).map(Value::from).map_err(|_| bad("a whole number"))
+                i64::try_from(number).map(Value::from).map_err(|_| wants_whole_number_range(path))
             } else {
-                Err(bad("a whole number"))
+                Err(wants_whole_number(path, value))
             }
         }
         EditKind::Bool => {
@@ -737,6 +737,74 @@ fn to_toml(
     }
 }
 
+/// The refusal for a value where a whole JSON number is required, naming the
+/// JSON kind the caller sent and a fixed example to send instead: a caller
+/// that sent `"13"` otherwise has nothing to correct. One sentence serves key
+/// edits and entry fields alike, so the same field does not teach two
+/// vocabularies.
+fn wants_whole_number(path: &str, sent: &serde_json::Value) -> WriteError {
+    /// Two to the sixty-third: `i64::MAX` is one below it, so a cast at or
+    /// above it is out of range, while `i64::MIN` at the negative one is in.
+    const I64_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let instead = match sent {
+        serde_json::Value::String(_) => "not as a string such as `\"13\"`",
+        serde_json::Value::Number(number) => {
+            // serde_json parses an integer outside u64/i64 as an f64, so a
+            // float with no fraction is either the decimal spelling of a whole
+            // number or one too large for the field; only the former is a
+            // shape problem, and the range failure names its bound instead.
+            let Some(value) = number.as_f64() else {
+                return wants_whole_number_range(path);
+            };
+            if value.fract() != 0.0 {
+                "not as a decimal such as `13.5`"
+            } else if value >= I64_LIMIT || value <= -I64_LIMIT {
+                // A float at (or rounded onto) either bound cannot be told
+                // apart from the out-of-range literal that rounds to it, so
+                // the interval is named without claiming the sent value is
+                // outside it.
+                return wants_whole_number_interval(path);
+            } else {
+                "not in the decimal form `13.0`; write it as `13`"
+            }
+        }
+        serde_json::Value::Bool(_) => "not as `true` or `false`",
+        serde_json::Value::Array(_) => "not as a list",
+        serde_json::Value::Object(_) => "not as an object",
+        serde_json::Value::Null => "not as null",
+    };
+    invalid(
+        format!("`{path}` wants a whole number: send it as a JSON number such as `13`, {instead}"),
+        Some(path.to_owned()),
+    )
+}
+
+/// The refusal for an integer too large for the field: the JSON type is right
+/// and only the range is not, so the sentence names the interval instead of
+/// misdescribing the caller's value.
+fn wants_whole_number_range(path: &str) -> WriteError {
+    invalid(
+        format!(
+            "`{path}` wants a whole number between -9223372036854775808 and 9223372036854775807: \
+             the value sent is out of that range"
+        ),
+        Some(path.to_owned()),
+    )
+}
+
+/// The same interval for a float-form value at a bound, where the sent value
+/// may itself be legal (the float spelling of `i64::MIN`), so the sentence
+/// asks for an integer in the interval without calling the value out of range.
+fn wants_whole_number_interval(path: &str) -> WriteError {
+    invalid(
+        format!(
+            "`{path}` wants a whole number between -9223372036854775808 and 9223372036854775807: \
+             write it as an integer in that range"
+        ),
+        Some(path.to_owned()),
+    )
+}
+
 /// Apply an entry's fields to a fresh table.
 fn entry_table(
     value: &serde_json::Value,
@@ -748,7 +816,7 @@ fn entry_table(
         .ok_or_else(|| invalid("an entry is added with its fields", Some(name.to_owned())))?;
     let mut table = Table::new();
     for (key, held) in object {
-        let Some(item) = json_item(held, key)? else { continue };
+        let Some(item) = json_item(held, &format!("{name}.{key}"))? else { continue };
         table.insert(key, item);
     }
     if let Some(field) = name_field
@@ -767,11 +835,11 @@ fn json_item(value: &serde_json::Value, path: &str) -> Result<Option<Item>, Writ
             if let Some(value) = number.as_i64() {
                 Ok(Some(Item::Value(Value::from(value))))
             } else if let Some(value) = number.as_u64() {
-                i64::try_from(value).map(|value| Some(Item::Value(Value::from(value)))).map_err(
-                    |_| invalid(format!("`{path}` wants a whole number"), Some(path.to_owned())),
-                )
+                i64::try_from(value)
+                    .map(|value| Some(Item::Value(Value::from(value))))
+                    .map_err(|_| wants_whole_number_range(path))
             } else {
-                Err(invalid(format!("`{path}` wants a whole number"), Some(path.to_owned())))
+                Err(wants_whole_number(path, value))
             }
         }
         serde_json::Value::String(value) => Ok(Some(Item::Value(Value::from(value.clone())))),
@@ -788,7 +856,7 @@ fn json_item(value: &serde_json::Value, path: &str) -> Result<Option<Item>, Writ
         serde_json::Value::Object(fields) => {
             let mut table = Table::new();
             for (key, held) in fields {
-                if let Some(item) = json_item(held, key)? {
+                if let Some(item) = json_item(held, &format!("{path}.{key}"))? {
                     table.insert(key, item);
                 }
             }
@@ -1213,14 +1281,104 @@ token = "xoxp-example"
         );
     }
 
-    /// A value of the wrong shape is refused before anything else is tried.
+    /// A value of the wrong shape is refused before anything else is tried,
+    /// and the refusal says which JSON type the key expects and the value to
+    /// send instead, so a caller that sent `"13"` has something to change on
+    /// the retry.
     #[test]
     fn a_string_is_refused_for_a_number() {
         let document = document(FIXTURE);
         let edit = set_edit(&document, "server.port", serde_json::json!("not a number"));
         let error = apply(FIXTURE, &[edit], &document).expect_err("a string is not a port");
-        assert!(error.message.contains("want"), "the message names the shape: {error:?}");
+        assert_eq!(
+            error.message,
+            "`server.port` wants a whole number: send it as a JSON number such as `13`, not as \
+             a string such as `\"13\"`",
+        );
         assert_eq!(error.key_path.as_deref(), Some("server.port"));
+    }
+
+    /// A decimal is refused with a sentence naming the decimal: the caller
+    /// sent a JSON number, so telling it "not as a string" would describe an
+    /// input it did not send.
+    #[test]
+    fn a_decimal_is_refused_for_a_number() {
+        let document = document(FIXTURE);
+        let edit = set_edit(&document, "server.port", serde_json::json!(13.5));
+        let error = apply(FIXTURE, &[edit], &document).expect_err("a decimal is not a port");
+        assert_eq!(
+            error.message,
+            "`server.port` wants a whole number: send it as a JSON number such as `13`, not as \
+             a decimal such as `13.5`",
+        );
+    }
+
+    /// The float spelling of a whole number is refused too, and the sentence
+    /// says to write it without the decimal point rather than calling it a
+    /// string.
+    #[test]
+    fn a_float_form_whole_number_names_the_decimal_form() {
+        let document = document(FIXTURE);
+        let edit = set_edit(&document, "server.port", serde_json::json!(13.0));
+        let error = apply(FIXTURE, &[edit], &document).expect_err("a float is not a port");
+        assert_eq!(
+            error.message,
+            "`server.port` wants a whole number: send it as a JSON number such as `13`, not in \
+             the decimal form `13.0`; write it as `13`",
+        );
+    }
+
+    /// An integer outside the accepted range names the bound: the JSON type
+    /// is right and only the range is not.
+    #[test]
+    fn an_out_of_range_integer_names_the_bound() {
+        let document = document(FIXTURE);
+        let edit =
+            set_edit(&document, "server.port", serde_json::json!(18_446_744_073_709_551_615u64));
+        let error = apply(FIXTURE, &[edit], &document).expect_err("u64::MAX is not a port");
+        assert_eq!(
+            error.message,
+            "`server.port` wants a whole number between -9223372036854775808 and \
+             9223372036854775807: the value sent is out of that range",
+        );
+    }
+
+    /// An integer beyond i64 either way is parsed by serde_json as an f64; it
+    /// must name the interval, not call the caller's integer a decimal.
+    #[test]
+    fn an_integer_beyond_i64_in_float_form_names_the_interval() {
+        let document = document(FIXTURE);
+        for literal in ["20000000000000000000", "-20000000000000000000"] {
+            let value: serde_json::Value =
+                serde_json::from_str(literal).expect("a JSON integer literal");
+            let edit = set_edit(&document, "server.port", value);
+            let error = apply(FIXTURE, &[edit], &document).expect_err("out of range is no port");
+            assert_eq!(
+                error.message,
+                "`server.port` wants a whole number between -9223372036854775808 and \
+                 9223372036854775807: write it as an integer in that range",
+                "{literal}",
+            );
+        }
+    }
+
+    /// An entry field holding a decimal is refused the same way a key is: the
+    /// message names the JSON value to send instead.
+    #[test]
+    fn a_decimal_entry_field_is_refused_naming_what_to_send() {
+        let document = document(FIXTURE);
+        let edit = entry_edit(
+            "models",
+            "models.new-model",
+            SettingsEditOp::Add,
+            Some(serde_json::json!({ "auto_compact_window": 1.5 })),
+        );
+        let error = apply(FIXTURE, &[edit], &document).expect_err("a decimal is not whole");
+        assert_eq!(
+            error.message,
+            "`new-model.auto_compact_window` wants a whole number: send it as a JSON number such \
+             as `13`, not as a decimal such as `13.5`",
+        );
     }
 
     /// **A batch naming one key twice is refused whole.** Two edits for one
