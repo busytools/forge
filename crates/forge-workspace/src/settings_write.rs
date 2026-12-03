@@ -716,9 +716,9 @@ fn to_toml(
             if let Some(number) = value.as_i64() {
                 Ok(Value::from(number))
             } else if let Some(number) = value.as_u64() {
-                i64::try_from(number).map(Value::from).map_err(|_| bad("a whole number"))
+                i64::try_from(number).map(Value::from).map_err(|_| wants_json_number(path))
             } else {
-                Err(bad("a whole number"))
+                Err(wants_json_number(path))
             }
         }
         EditKind::Bool => {
@@ -735,6 +735,31 @@ fn to_toml(
             Ok(Value::Array(array))
         }
     }
+}
+
+/// The refusal for a value that is not a JSON whole number, naming the type
+/// the key expects and the value to send instead: a caller that sent `"13"`
+/// otherwise has nothing to change on the retry.
+fn wants_json_number(path: &str) -> WriteError {
+    invalid(
+        format!(
+            "`{path}` wants a whole number: send it as a JSON number such as `13`, not as a \
+             string such as `\"13\"`"
+        ),
+        Some(path.to_owned()),
+    )
+}
+
+/// The same refusal for an entry field, where the value is already a JSON
+/// number: the thing to send instead is a whole one, not a decimal.
+fn wants_json_integer(path: &str) -> WriteError {
+    invalid(
+        format!(
+            "`{path}` wants a whole number: send it as a JSON integer such as `13`, not a \
+             decimal such as `13.5`"
+        ),
+        Some(path.to_owned()),
+    )
 }
 
 /// Apply an entry's fields to a fresh table.
@@ -767,11 +792,11 @@ fn json_item(value: &serde_json::Value, path: &str) -> Result<Option<Item>, Writ
             if let Some(value) = number.as_i64() {
                 Ok(Some(Item::Value(Value::from(value))))
             } else if let Some(value) = number.as_u64() {
-                i64::try_from(value).map(|value| Some(Item::Value(Value::from(value)))).map_err(
-                    |_| invalid(format!("`{path}` wants a whole number"), Some(path.to_owned())),
-                )
+                i64::try_from(value)
+                    .map(|value| Some(Item::Value(Value::from(value))))
+                    .map_err(|_| wants_json_integer(path))
             } else {
-                Err(invalid(format!("`{path}` wants a whole number"), Some(path.to_owned())))
+                Err(wants_json_integer(path))
             }
         }
         serde_json::Value::String(value) => Ok(Some(Item::Value(Value::from(value.clone())))),
@@ -1213,14 +1238,40 @@ token = "xoxp-example"
         );
     }
 
-    /// A value of the wrong shape is refused before anything else is tried.
+    /// A value of the wrong shape is refused before anything else is tried,
+    /// and the refusal says which JSON type the key expects and the value to
+    /// send instead, so a caller that sent `"13"` has something to change on
+    /// the retry.
     #[test]
     fn a_string_is_refused_for_a_number() {
         let document = document(FIXTURE);
         let edit = set_edit(&document, "server.port", serde_json::json!("not a number"));
         let error = apply(FIXTURE, &[edit], &document).expect_err("a string is not a port");
-        assert!(error.message.contains("want"), "the message names the shape: {error:?}");
+        assert_eq!(
+            error.message,
+            "`server.port` wants a whole number: send it as a JSON number such as `13`, not as \
+             a string such as `\"13\"`",
+        );
         assert_eq!(error.key_path.as_deref(), Some("server.port"));
+    }
+
+    /// An entry field holding a decimal is refused the same way a key is: the
+    /// message names the JSON value to send instead.
+    #[test]
+    fn a_decimal_entry_field_is_refused_naming_what_to_send() {
+        let document = document(FIXTURE);
+        let edit = entry_edit(
+            "models",
+            "models.new-model",
+            SettingsEditOp::Add,
+            Some(serde_json::json!({ "auto_compact_window": 1.5 })),
+        );
+        let error = apply(FIXTURE, &[edit], &document).expect_err("a decimal is not whole");
+        assert_eq!(
+            error.message,
+            "`auto_compact_window` wants a whole number: send it as a JSON integer such as `13`, \
+             not a decimal such as `13.5`",
+        );
     }
 
     /// **A batch naming one key twice is refused whole.** Two edits for one

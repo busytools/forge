@@ -778,7 +778,11 @@ provider = "anthropic"
             .await
             .expect_err("a wrong type is refused");
         assert!(wrong.message().contains("max_workers"), "{}", wrong.message());
-        assert!(wrong.message().contains("whole number"), "{}", wrong.message());
+        assert!(
+            wrong.message().contains("send it as a JSON number such as `13`"),
+            "the refusal says what to send instead: {}",
+            wrong.message(),
+        );
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
     }
 
