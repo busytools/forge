@@ -7464,6 +7464,18 @@ mod tests {
             } else {
                 assert!(
                     said.contains(
+                        "this row names no evidence for its completion: the move stated no \
+                         `evidence` object"
+                    ),
+                    "the lead's missing refusal names the absent object on {id}: {said}",
+                );
+                assert!(
+                    said.contains("If this session's catalogue does not offer `evidence` at all")
+                        && said.contains("then state it and move the row again"),
+                    "the catalogue condition and its follow-through are pinned on {id}: {said}",
+                );
+                assert!(
+                    said.contains(
                         "it was resumed across the field's addition and resends the tool list \
                          its transcript recorded: have the user restart the session"
                     ),
