@@ -1252,6 +1252,9 @@ struct SweepCalls {
     history: usize,
     replies: usize,
     search: usize,
+    /// The probe's one `auth.test` a pass, which resolves the handle
+    /// `from:` takes. Zero for the sweeps.
+    auth_test: usize,
     /// Followed threads the window proved quiet, which cost no call.
     window_skips: usize,
     /// Set when the replies slice ran out before the followed set did, so
@@ -1278,6 +1281,7 @@ impl SweepCalls {
             users_conversations = self.conversations,
             conversations_history = self.history,
             conversations_replies = self.replies,
+            auth_test = self.auth_test,
             replies_share_per_min = self.replies_share_per_min,
             thread_slice_budget = self.thread_slice_budget,
             history_slice_budget = self.history_slice_budget,
@@ -1297,6 +1301,26 @@ impl SweepCalls {
             workspace,
             scope = "mentions",
             search_messages = self.search,
+            auth_test = self.auth_test,
+            retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
+            "slack sweep spent its calls",
+        );
+    }
+
+    fn report_probe(
+        &self,
+        workspace: &str,
+        rate_limited: Option<Duration>,
+        threads_followed: usize,
+    ) {
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_budget",
+            workspace,
+            scope = "threads-probe",
+            search_messages = self.search,
+            auth_test = self.auth_test,
+            threads_followed,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
             "slack sweep spent its calls",
         );
@@ -3139,6 +3163,134 @@ async fn sweep_mentions_pass(
     Ok(SweepOutcome { delivered, ..Default::default() })
 }
 
+/// How often the threads probe runs. It is the polling approximation of
+/// push: one `search.messages` for the threads the user started in channels
+/// forge does not watch, on its own clock so it never competes with the
+/// mention sweep's Tier 2 allowance.
+pub(crate) const THREAD_PROBE_SECONDS: u64 = 60;
+
+/// Search pages one probe may read: the same guard the mention walk carries,
+/// so a cursor that keeps handing itself back cannot spin the probe.
+const MAX_PROBE_PAGES: usize = 20;
+
+/// **The polling approximation of push for a thread the user started in an
+/// unwatched channel.** No window read reaches it, and no mention names him,
+/// so the only polling signal is a `from:@me is:thread` search: each hit's
+/// parent is followed for the sessions that asked to be told, and the thread
+/// walk delivers the replies after the user's own message.
+///
+/// The hit -> follow -> delivery path is measured against the fake. The
+/// live half - whether Slack's search index returns a thread started in a
+/// channel the user is in but forge does not watch - is not measured here:
+/// this project carries no `[[slack]]` token, so the doc-level query shape
+/// is the audit's cited search page, and a token on a scratch config is
+/// what would settle it.
+async fn probe_threads(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+) -> Result<SweepOutcome, SlackError> {
+    // A probe with no destination is a search call for nothing: the mention
+    // targets are the sessions that asked to be told, and none means no one
+    // to hand a thread to.
+    let owners: Vec<SlackThreadOwner> = host
+        .subscriptions(workspace)
+        .iter()
+        .filter(|subscription| matches!(subscription.target, SlackSubscriptionTarget::Mentions))
+        .map(|subscription| SlackThreadOwner {
+            project: subscription.project.clone(),
+            team_role: subscription.team_role.clone(),
+        })
+        .collect();
+    if owners.is_empty() {
+        return Ok(SweepOutcome { delivered: 0, ..Default::default() });
+    }
+    let user_id = host.user_id(workspace).unwrap_or_default();
+    if user_id.is_empty() {
+        tracing::warn!(
+            target: "forge_tools::slack",
+            workspace,
+            "slack user id unresolved; the threads probe is skipped this tick",
+        );
+        return Ok(SweepOutcome { delivered: 0, ..Default::default() });
+    }
+    // `from:` takes the handle, not the id, and `auth.test` is the one call
+    // that answers it.
+    let handle = match api.auth_test().await {
+        Ok(auth) => auth.user,
+        Err(SlackError::RateLimited { retry_after, .. }) => {
+            return Ok(SweepOutcome {
+                delivered: 0,
+                rate_limited: Some(retry_after),
+                ..Default::default()
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let mut calls = SweepCalls { auth_test: 1, ..Default::default() };
+    let query = format!("from:@{handle} is:thread");
+
+    let mut followed = 0;
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        if pages >= MAX_PROBE_PAGES {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                workspace,
+                pages,
+                "threads probe kept handing back a cursor; stopping the probe",
+            );
+            break;
+        }
+        calls.search += 1;
+        let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, cursor.as_deref()).await
+        {
+            Ok(page) => page,
+            Err(SlackError::RateLimited { retry_after, .. }) => {
+                calls.report_probe(workspace, Some(retry_after), followed);
+                return Ok(SweepOutcome {
+                    delivered: followed,
+                    rate_limited: Some(retry_after),
+                    ..Default::default()
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        pages += 1;
+        for hit in &page.matches {
+            // The probe's own posts are the user's words only because forge
+            // posts as him; a hit ledgered there must not put the thread back
+            // on the walk it came from.
+            if host.own_post_any(workspace, &hit.conversation_id, &hit.ts) {
+                continue;
+            }
+            let Some(parent_ts) = hit.thread_ts.clone() else {
+                // `is:thread` should only return thread rows; a hit with no
+                // parent names no thread to follow.
+                continue;
+            };
+            for owner in &owners {
+                host.follow_thread(
+                    workspace,
+                    &hit.conversation_id,
+                    &parent_ts,
+                    owner.clone(),
+                    &hit.ts,
+                );
+            }
+            followed += 1;
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+
+    calls.report_probe(workspace, None, followed);
+    Ok(SweepOutcome { delivered: followed, ..Default::default() })
+}
+
 /// The wait before the next sweep: never shorter than the configured
 /// interval, and at least the clamped Retry-After when one was reported.
 pub(crate) fn next_interval(configured: Duration, rate_limited: Option<Duration>) -> Duration {
@@ -3280,6 +3432,17 @@ pub async fn run_workspace_pump(
         Duration::from_secs(mention_poll_seconds),
         mention_shutdown_rx,
     ));
+    // The threads probe is the polling approximation of push: a thread Ved
+    // starts in a channel forge does not watch is only reachable by a search
+    // for his own threads, on its own 60 s clock beside the mention sweep.
+    let (probe_shutdown_tx, probe_shutdown_rx) = oneshot::channel();
+    let thread_probe = tokio::spawn(run_thread_probe(
+        Arc::clone(&host),
+        Arc::clone(&client),
+        workspace.clone(),
+        Duration::from_secs(THREAD_PROBE_SECONDS),
+        probe_shutdown_rx,
+    ));
 
     let mut throttle = ThrottleEpisode::default();
     let mut wait = interval;
@@ -3329,8 +3492,10 @@ pub async fn run_workspace_pump(
     // receiver, so the pump's own exit reaches both.
     drop(dm_shutdown_tx);
     drop(mention_shutdown_tx);
+    drop(probe_shutdown_tx);
     let _ = dm_pump.await;
     let _ = mention_pump.await;
+    let _ = thread_probe.await;
     host.set_connected(&workspace, false);
 }
 
@@ -3434,6 +3599,57 @@ async fn run_mention_pump(
                     workspace = %workspace,
                     %error,
                     "slack mention sweep failed",
+                );
+                wait = interval;
+            }
+        }
+    }
+}
+
+/// Sweep the threads probe on its own task and its own clock, until
+/// `shutdown` fires. The first pass runs at once - a restart has a gap to
+/// catch up on - and every one after it waits the interval.
+async fn run_thread_probe(
+    host: Arc<dyn SlackHost>,
+    api: Arc<dyn SlackApi>,
+    workspace: String,
+    interval: Duration,
+    mut shutdown: oneshot::Receiver<()>,
+) {
+    let mut throttle = ThrottleEpisode::default();
+    let mut wait = Duration::ZERO;
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            () = tokio::time::sleep(wait) => {}
+        }
+        match probe_threads(host.as_ref(), api.as_ref(), &workspace).await {
+            Ok(outcome) => {
+                tracing::debug!(
+                    target: "forge_tools::slack",
+                    workspace = %workspace,
+                    followed = outcome.delivered,
+                    "slack threads probe finished",
+                );
+                throttle.note_pass(&workspace, "threads", interval, outcome.rate_limited);
+                wait = next_interval(interval, outcome.rate_limited);
+            }
+            Err(error) => {
+                // The conversation pass owns raising the glyph, so a probe
+                // failing every tick only lowers it when someone subscribes
+                // to mentions - which is the condition the row is for.
+                if host
+                    .subscriptions(&workspace)
+                    .iter()
+                    .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
+                {
+                    host.set_connected(&workspace, false);
+                }
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    workspace = %workspace,
+                    %error,
+                    "slack threads probe failed",
                 );
                 wait = interval;
             }
@@ -7178,6 +7394,52 @@ mod tests {
             host.count_for("search.messages"),
             0,
             "an unsubscribed workspace must not spend a call",
+        );
+    }
+
+    /// **A thread the user started in an unwatched channel is probed and
+    /// followed.** No window read reaches it and no mention names him; the
+    /// `from:@me is:thread` search is the polling approximation of push.
+    /// The hit -> follow -> delivery path is measured here; the live half of
+    /// the query is not, since this project carries no `[[slack]]` token.
+    #[tokio::test]
+    async fn a_thread_the_user_started_in_an_unwatched_channel_is_probed_and_followed() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        let mut hit = search_match("1700000150.000000", "C9", "my own thread");
+        hit.thread_ts = Some("1700000100.000000".to_owned());
+        hit.user = Some("U1".to_owned());
+        host.seed_search(vec![hit]);
+
+        let (outcome, log) = captured(probe_threads(&host, &host, "acme")).await;
+        outcome.expect("the probe");
+
+        assert!(log.contains("scope=\"threads-probe\""), "the probe records its pass: {log}");
+        assert!(log.contains("search_messages=1"), "the probe counts its one search: {log}");
+        assert_eq!(
+            host.thread_cursor("acme", "C9", "1700000100.000000").as_deref(),
+            Some("1700000150.000000"),
+            "the probe follows the thread at the user's own message",
+        );
+
+        // A reply after the user's own message reaches the sessions that
+        // asked to be told.
+        host.seed_replies(
+            "C9",
+            "1700000100.000000",
+            vec![
+                parent_with_replies("1700000100.000000", 2),
+                reply("1700000150.000000", "1700000100.000000", "U1", "my own reply"),
+                reply("1700000200.000000", "1700000100.000000", "U8", "the answer"),
+            ],
+        );
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the sweep");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "1700000200.000000"),
+            "the thread's answer arrives on the walk: {:?}",
+            host.delivered(),
         );
     }
 
