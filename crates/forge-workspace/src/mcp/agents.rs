@@ -695,8 +695,10 @@ impl Tool for Spawn {
          look before merge; a fix merges after the review loop as usual. \
          So spawn one per distinct piece of work, and despawn once the \
          worker has handed over what you spawned it to produce: a \
-         merged PR, or equally a written report, an answered question, a \
-         finished sweep - a worker whose output is not a PR has no merge \
+         merged PR, or equally a reviewed local head that lives until its \
+         reviewed push and PR (or the user's word where the project carries \
+         no override), a written report, an answered question, a finished \
+         sweep - a worker whose output is not a PR has no merge \
          to wait for and still needs closing. A forgotten worker keeps \
          coming back on every restart. At most one live worker per \
          label - if one already exists, this errors and you should \
@@ -970,9 +972,11 @@ impl Tool for Despawn {
          is what makes it stop coming back. Closing the worker's row in \
          the Projects pane does the same. Despawn once a worker has handed \
          over what it was spawned to produce: a worker whose output is a \
-         PR lives until that PR merges; a worker whose output is not a PR \
-         - a written report, an answered question - has no merge to wait \
-         for and is done when it hands over. Errors if called from \
+         PR lives until that PR merges; one whose output is a reviewed \
+         local head lives until the reviewed push and its PR merges, or \
+         the user's word where the project carries no override; one whose \
+         output is not a PR - a written report, an answered question - has \
+         no merge to wait for and is done when it hands over. Errors if called from \
          a worker session; only the project lead may despawn."
     }
 
@@ -1478,6 +1482,14 @@ mod tests {
         );
         assert!(
             tool.description().contains(
+                "a merged PR, or equally a reviewed local head that lives until its reviewed \
+                 push and PR (or the user's word where the project carries no override)"
+            ),
+            "the local-head hand-over waits for its reviewed push and PR: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
                 "A work cut - one feature, one issue, one fix - lands whole: one branch, one \
                  review, one look, one merge. Never slice it into pieces that land one after \
                  another, and never show or merge an intermediate step on the way."
@@ -1769,6 +1781,14 @@ mod tests {
         assert!(
             tool.description().contains("lives until that PR merges"),
             "the PR case waits for the merge: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "one whose output is a reviewed local head lives until the reviewed push and \
+                 its PR merges, or the user's word where the project carries no override"
+            ),
+            "a reviewed local head waits for its push and PR, or the user's word: {}",
             tool.description()
         );
         assert!(
