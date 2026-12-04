@@ -550,19 +550,30 @@
   );
 
   /**
-   * The same notice, for a session page: it draws the line in its rail
+   * Whether the session page is on screen to take the line: the route is a
+   * seat's, and both the connection and the home read it draws with are
+   * there. **A deep link before the home read lands, or after it was refused
+   * or failed, leaves no Session mounted** - so the line must stay with the
+   * strip rather than be handed to a page that will not draw it.
+   */
+  const sessionDrawn = $derived(
+    route.name === 'session' && connection !== null && home.wire !== null,
+  );
+
+  /**
+   * The same notice, for a drawn session page: it draws the line in its rail
    * footer - where the build facts live - rather than take the strip. The
    * strip is an in-flow row, and an in-flow row above a page declared
    * `100dvh` is a page that scrolls: the stray window scrollbar the maintainer saw over
    * the chat's own. The door's copy stands down the same way.
    */
   const sessionNotice = $derived(
-    route.name !== 'session' ? null : (topLine ?? (stale ? staleLine : null)),
+    sessionDrawn ? (topLine ?? (stale ? staleLine : null)) : null,
   );
 
   /** The same line with its age kept out of the announcement. */
   const sessionNoticeSpoken = $derived(
-    route.name !== 'session' || topLine !== null || !stale ? null : quietSpoken,
+    !sessionDrawn || topLine !== null || !stale ? null : quietSpoken,
   );
 
   /** The notice the door draws for itself. */
