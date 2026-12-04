@@ -704,6 +704,7 @@ impl Slack {
         if durable && let Err(error) = self.store.insert_subscription(&sub) {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_subscription_persist_failed",
                 %error,
                 "persisting a Slack subscription failed",
             );
@@ -1235,6 +1236,7 @@ impl Slack {
             if let Err(error) = self.store.update_subscription(sub.id, &mut update) {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_conversation_name_write_failed",
                     %error,
                     "writing a Slack conversation name failed",
                 );
@@ -1300,6 +1302,7 @@ impl Slack {
         {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_follow_thread_write_failed",
                 %error,
                 "reading or writing a Slack thread failed; the thread stays unfollowed",
             );
@@ -1470,9 +1473,14 @@ impl Slack {
         if !self.store.available() {
             return;
         }
-        if let Err(error) = self.store.mark_mention_delivered(workspace, conversation, ts) {
+        if let Err(error) = self.store.mark_mention_delivered(workspace, conversation, ts)
+            // Once per episode: this runs once per delivered hit, so a store
+            // that cannot write would otherwise say so per mention.
+            && self.first_sweep_mark_failure(workspace, "mentions", "delivery-write")
+        {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_mention_delivery_write_failed",
                 workspace,
                 conversation,
                 %error,
@@ -1581,6 +1589,7 @@ impl Slack {
             Err(error) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_threads_read_failed",
                     %error,
                     "reading Slack threads failed",
                 );
@@ -1648,6 +1657,7 @@ impl Slack {
             {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_thread_prune_failed",
                     %error,
                     "pruning a Slack thread failed",
                 );
@@ -1758,9 +1768,13 @@ impl Slack {
         }
         if let Err(error) =
             self.store.set_thread_delivery(workspace, conversation, parent_ts, owner, ts)
+            // Once per episode: this runs once per destination per thread
+            // walked, so a dead store would otherwise say so per hand-off.
+            && self.first_sweep_mark_failure(workspace, "thread-delivery", "write")
         {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_thread_delivery_write_failed",
                 %error,
                 "writing a Slack thread delivery high-water failed; a revisit may re-deliver",
             );
@@ -2284,6 +2298,7 @@ impl Slack {
         let Ok(rows) = self.store.threads_for_workspace(workspace) else {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_threads_for_prune_unreadable",
                 workspace,
                 "reading Slack threads for pruning failed",
             );
@@ -2323,6 +2338,7 @@ impl Slack {
             {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_thread_prune_failed",
                     %error,
                     "pruning a Slack thread failed",
                 );
@@ -2364,6 +2380,7 @@ impl Slack {
                     }
                     Err(error) => tracing::warn!(
                         target: "forge_tools::slack",
+                        event_name = "slack_boot_auth_test_failed",
                         workspace = %label,
                         %error,
                         "slack auth.test failed; the mention stream stays down until it succeeds",
@@ -2412,6 +2429,7 @@ impl Slack {
                 }
                 Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_user_id_retry_failed",
                     workspace = %label,
                     %error,
                     "slack user-id retry failed; the mention stream stays down",

@@ -2352,6 +2352,7 @@ async fn sweep_pass(
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_window_read_failed",
                     workspace,
                     conversation = %conversation.id,
                     %error,
@@ -2554,6 +2555,7 @@ async fn sweep_pass(
                 Err(error) => {
                     tracing::warn!(
                         target: "forge_tools::slack",
+                        event_name = "slack_cursor_read_failed",
                         workspace,
                         conversation = %conversation.id,
                         %error,
@@ -2706,6 +2708,7 @@ async fn sweep_pass(
                 Err(error) => {
                     tracing::warn!(
                         target: "forge_tools::slack",
+                        event_name = "slack_batch_replies_read_failed",
                         workspace,
                         conversation = %conversation.id,
                         parent = %parent,
@@ -3670,6 +3673,7 @@ async fn sweep_mentions_pass(
         Err(error) => {
             tracing::warn!(
                 target: "forge_tools::slack",
+                event_name = "slack_mention_cursor_read_failed",
                 workspace,
                 %error,
                 "reading the mention cursor failed; skipping the mention sweep this tick",
@@ -4150,6 +4154,7 @@ pub async fn run_workspace_pump(
     let Ok(client) = host.client(&workspace, REQUEST_TIMEOUT) else {
         tracing::warn!(
             target: "forge_tools::slack",
+            event_name = "slack_pump_without_client",
             workspace = %workspace,
             "no client for this workspace; its pump stays down",
         );
@@ -4229,6 +4234,7 @@ pub async fn run_workspace_pump(
                 host.set_connected(&workspace, false);
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_sweep_failed",
                     workspace = %workspace,
                     %error,
                     "slack sweep failed",
@@ -4670,6 +4676,7 @@ async fn walk_users(pages: &dyn UsersPages) -> Result<Vec<SlackUser>, SlackError
     }
     tracing::warn!(
         target: "forge_tools::slack",
+        event_name = "slack_users_list_cursor_stuck",
         pages = MAX_USER_PAGES,
         users = out.len(),
         "users.list kept handing back a cursor; stopping the walk",
@@ -5120,6 +5127,7 @@ impl SlackClient {
                 Some(_) if pages >= MAX_CONVERSATION_PAGES => {
                     tracing::warn!(
                         target: "forge_tools::slack",
+                        event_name = "slack_conversations_cursor_stuck",
                         pages,
                         conversations = out.len(),
                         "users.conversations kept handing back a cursor; stopping the walk",
