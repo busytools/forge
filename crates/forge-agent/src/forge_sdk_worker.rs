@@ -248,9 +248,9 @@ substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
 push policy decides - where the project carries a push-and-merge \
 override recorded in its CLAUDE.md or its project memory (forge does), \
-the reviewed SHA is pushed exactly (`git -C <repo> push origin \
-<sha>:refs/heads/<branch>`), the PR opened with its body from a file \
-recording that SHA (`gh -R`/cwd accordingly), and CI watched at it; \
+the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
+<sha>:refs/heads/<branch>`), opens the PR with its body from a file \
+recording that SHA (`gh -R`/cwd accordingly), and watches CI at it; \
 where it carries none, the cut stays local and the push waits for the \
 user's review or word. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
@@ -4604,6 +4604,15 @@ mod tests {
             !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("a public repo with outside maintainers is the clear case"),
             "public is an example, never the criterion",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("the lead pushes exactly the reviewed SHA"),
+            "the actor is named: the lead pushes, not the worker",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("the reviewed SHA is pushed exactly"),
+            "the passive push reads as the worker's own post-clean action",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
