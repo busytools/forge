@@ -117,6 +117,12 @@ pub(crate) enum MoveError {
     /// A completion claim carries no evidence at all: absence is never
     /// success, so there is nothing for forge to check.
     EvidenceMissing,
+    /// The same absence on a move no session authored - the board's own
+    /// drag or a system pass. There is no session and no tool catalogue
+    /// behind it, so the refusal names the row's owner to move it with a
+    /// claim instead of talking about a catalogue to restart. The label
+    /// is the owner's, absent when the row has none.
+    EvidenceMissingBoard(Option<String>),
     /// The move carried an `evidence` object that named no claim: no
     /// commit and no path, so there is nothing for the gate to read. The
     /// block arrived, which is why this is its own refusal rather than
@@ -567,6 +573,21 @@ impl std::fmt::Display for MoveError {
                  transcript recorded: the lead can complete the row with the claim, or the \
                  user can restart the session to bring the current schema"
             ),
+            Self::EvidenceMissingBoard(owner) => {
+                let mover = match owner {
+                    Some(owner) => format!("its owner `{owner}` moves it again with a claim"),
+                    None => {
+                        "the project lead moves it again, since the row has no owner".to_owned()
+                    }
+                };
+                write!(
+                    f,
+                    "this row names no evidence for its completion: the move stated no \
+                     `evidence` object, so there is nothing for forge to check, and a board \
+                     move cannot state one. {mover}: a `commit` the repository holds, a `path` \
+                     at that commit, or, from the project lead, `lead_verified`"
+                )
+            }
             Self::EvidenceClaimless => write!(
                 f,
                 "this row's `evidence` object named no claim: it carried no `commit` and no \
@@ -1167,14 +1188,19 @@ impl Workspace {
     ) -> Result<(), MoveError> {
         let lead = moved_by_project_lead(by, project_name);
         let Some(evidence) = task.evidence.as_mut() else {
-            // No block at all: nothing arrived for the gate to read. The
-            // refusal shows the shape to send; a resumed session whose
-            // transcript recorded the older tool list is the one case
-            // where the field was never offered.
+            // No block at all: nothing arrived for the gate to read. Only
+            // a seat-authored move has a session behind it, so only that
+            // refusal talks about the tool catalogue (and the resumed
+            // session whose recorded list predates the field); a board or
+            // system move names the row's owner instead.
             return Err(if lead {
                 MoveError::EvidenceMissingLead
-            } else {
+            } else if matches!(by, By::Seat(_)) {
                 MoveError::EvidenceMissing
+            } else {
+                MoveError::EvidenceMissingBoard(
+                    task.owner.as_ref().map(|owner| owner.label().to_owned()),
+                )
             });
         };
         // A blank quote is no claim at all: the write seams drop it, and
@@ -6418,6 +6444,56 @@ mod tests {
             ws.restore_task("proj", &TaskId::from("nope")),
             Ok(None),
             "an id the archive does not hold is absent, not an error",
+        );
+    }
+
+    /// **A board move is the person's own drag.** No session and no tool
+    /// catalogue stands behind it, so its refusal names the row's owner to
+    /// move it with a claim, never a session to restart; the board draws
+    /// this line as a service status, and the seat-authored refusal's
+    /// catalogue paragraph would be nonsense there.
+    #[test]
+    fn a_board_move_without_evidence_names_the_owner_not_a_session() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-gate-board");
+        ws.push_task(Task {
+            owner: Some(SessionSlot::worker("TestOrg", "proj", "w-1")),
+            evidence: None,
+            ..sample_task("t-1", "proj")
+        });
+
+        let refused = ws
+            .update_task("proj", &TaskId::from("t-1"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("a board move carries no claim");
+        assert_eq!(
+            refused,
+            MoveError::EvidenceMissingBoard(Some("w-1".to_owned())),
+            "the board's refusal names the row's owner",
+        );
+        let said = refused.to_string();
+        assert!(
+            said.contains("its owner `w-1` moves it again with a claim"),
+            "the line points the owner at the fix: {said}",
+        );
+        assert!(
+            !said.contains("this session's catalogue") && !said.contains("restart the session"),
+            "a board move has no session to restart: {said}",
+        );
+
+        ws.push_task(Task { evidence: None, ..sample_task("t-2", "proj") });
+        let unowned = ws
+            .update_task("proj", &TaskId::from("t-2"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("still no claim");
+        assert_eq!(unowned, MoveError::EvidenceMissingBoard(None));
+        let unowned_said = unowned.to_string();
+        assert!(
+            unowned_said.contains("the project lead moves it again, since the row has no owner"),
+            "an unowned row names the lead: {unowned_said}",
         );
     }
 
