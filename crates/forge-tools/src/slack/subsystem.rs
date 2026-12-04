@@ -3233,6 +3233,27 @@ mod tests {
         SlackThreadOwner { project: project.to_owned(), team_role: team_role.map(str::to_owned) }
     }
 
+    /// A sink for a test that asserts what a warn line carries.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
     fn draft(workspace: &str, conversation: &str) -> SlackDraft {
         SlackDraft {
             id: Uuid::new_v4(),
@@ -5122,6 +5143,34 @@ mod tests {
             None,
             "and the repeated read answers the same, behind the once-per-process line",
         );
+    }
+
+    /// **A warn line that claims a problem names what it is about.** One of
+    /// the lines this pass gave identity fields is pinned: a reader acting
+    /// on it needs the workspace and the thread, not only the error.
+    #[test]
+    fn a_thread_warn_line_carries_its_identity_fields() {
+        let (_host, slack, store) = host_with_c1_subscriber("forge", None);
+        store.fail_thread_writes.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        // The seed must be recent, or the idle window refuses the row before
+        // any write is attempted.
+        let since = recent_ts();
+        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("slack_follow_thread_write_failed"), "the line fires: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "the line names the thread: {log}");
     }
 
     /// **An update that changes nothing is not written.** The probe
