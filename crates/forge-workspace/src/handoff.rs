@@ -3748,10 +3748,11 @@ fix the parser, then the client row.";
                 "reviewers read the local head",
             ),
             (
-                "its base is `git merge-base <head> @{upstream}`, else `git merge-base <head> \
-                 origin/HEAD`, else HEAD~1 - anchored to the reviewed SHA, never the runner's \
-                 HEAD - with the worker's worktree as the fallback",
-                "the base is anchored to the reviewed SHA, the worktree its fallback",
+                "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
+                 @{upstream}`, else HEAD~1, the fallbacks stated as such, and the reviewed diff \
+                 is `git diff <base>...<head>`; the commands run in the worker's worktree on the \
+                 reviewed branch",
+                "the upstream is named explicitly and the fallbacks stated as such",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
@@ -3879,6 +3880,10 @@ fix the parser, then the client row.";
         assert!(
             !REVIEW_LOOP_SKILL.contains("(forge does)"),
             "the skill never asserts a project's override as present",
+        );
+        assert!(
+            !REVIEW_LOOP_SKILL.contains("never the runner's HEAD"),
+            "the base claim drops the contradiction with its own fallback",
         );
     }
 
