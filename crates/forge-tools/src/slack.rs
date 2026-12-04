@@ -5308,7 +5308,8 @@ impl SlackClient {
 mod tests {
     use super::*;
     use forge_primitives::slack::{
-        DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, SlackFileShares, SlackThreadRecord,
+        DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS,
+        SlackFileShares, SlackThreadRecord,
     };
     use std::collections::HashMap;
 
@@ -8641,21 +8642,30 @@ mod tests {
             "the conversation clock is the configured one"
         );
         assert_eq!(clocks.dm, Duration::from_secs(150), "and so is the DM clock");
+        // Literals, not the constants compared to themselves: the pin is the
+        // value, and the mention clock differing from the conversation one is
+        // what says poll_seconds was not passed.
         assert_eq!(
             clocks.mention,
-            Duration::from_secs(MENTION_POLL_SECONDS),
-            "the mention task gets its own constant, not poll_seconds",
+            Duration::from_secs(15),
+            "the mention task runs on its own 15 s constant, not poll_seconds",
         );
-        assert_eq!(
-            clocks.probe,
-            Duration::from_secs(THREAD_PROBE_SECONDS),
-            "and the probe its constant",
-        );
-        assert_ne!(
-            MENTION_POLL_SECONDS, 30,
-            "premise: the mention clock differs from the conversation one, or the pin proves \
-             nothing",
-        );
+        assert_eq!(clocks.probe, Duration::from_secs(60), "and the probe on its 60 s constant",);
+    }
+
+    /// **The shipped Slack clocks, pinned as literals.** Asserting a
+    /// constant against itself proves nothing; the floors are the values not
+    /// to ship without, since a conversation floor of 1 allows 60+60
+    /// history and reply calls a minute.
+    #[test]
+    fn the_shipped_slack_clocks_are_their_literal_values() {
+        assert_eq!(DEFAULT_POLL_SECONDS, 5);
+        assert_eq!(MIN_POLL_SECONDS, 5, "a 1 s floor allows 60+60 calls a minute");
+        assert_eq!(DEFAULT_DM_POLL_SECONDS, 150);
+        assert_eq!(MIN_DM_POLL_SECONDS, 10);
+        assert_eq!(MENTION_POLL_SECONDS, 15);
+        assert_eq!(THREAD_PROBE_SECONDS, 60);
+        assert_eq!(CONVERSATION_TTL, Duration::from_secs(60));
     }
 
     /// **The pump runs the mention and probe tasks on their own fixed
@@ -8886,6 +8896,39 @@ mod tests {
             host.watermark("acme", MENTION_CURSOR).expect("watermark"),
             Some(oldest),
             "nothing is skipped"
+        );
+    }
+
+    /// **A pass that stops early still flushes what it handed over.** The
+    /// seen-set write happens on every exit path: a pass that delivers one
+    /// hit and then holds on an in-flight post must not lose that hit, or
+    /// the next pass re-dispatches it.
+    #[tokio::test]
+    async fn a_stopped_mentions_pass_flushes_what_it_handed_over() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.seed_search(vec![
+            search_match("1700000000.000100", "C1", "one <@U1>"),
+            search_match("1700000000.000200", "C2", "two <@U1>"),
+        ]);
+        // The second hit's conversation has a post in flight, so the pass
+        // stops after the first hand-off.
+        host.set_post_in_flight("acme", "C2", true);
+        let writes = host.mention_writes();
+
+        sweep_mentions(&host, &host, "acme").await.expect("the first pass");
+        assert_eq!(
+            host.mention_writes() - writes,
+            1,
+            "the stopped pass flushed the hit it handed over",
+        );
+        host.set_post_in_flight("acme", "C2", false);
+
+        sweep_mentions(&host, &host, "acme").await.expect("the second pass");
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(
+            texts,
+            vec!["one <@U1>".to_owned(), "two <@U1>".to_owned()],
+            "the flushed hit is not re-dispatched and the held one arrives once: {texts:?}",
         );
     }
 

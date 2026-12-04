@@ -4868,13 +4868,23 @@ mod tests {
     /// failure is worth one line per episode - this drives that arm.
     #[test]
     fn a_failed_thread_delivery_read_answers_none() {
-        let (host, _slack, store) = host_with_c1_subscriber("forge", None);
+        let (host, slack, store) = host_with_c1_subscriber("forge", None);
         store.fail_thread_delivery_reads.store(true, Ordering::SeqCst);
 
         assert_eq!(
             host.thread_delivery("acme", "C1", "100.0", &owner("forge", None)),
             None,
             "a store that cannot answer reads as not delivered",
+        );
+        // The reporting guard is part of the fix: the failure is worth one
+        // line per episode, recorded in the mark-failure set.
+        assert!(
+            slack.slack_sweep_mark_failures.lock().contains(&(
+                "acme".to_owned(),
+                "thread-delivery".to_owned(),
+                "read".to_owned(),
+            )),
+            "the first failed read reports itself once",
         );
         assert_eq!(
             host.thread_delivery("acme", "C1", "100.0", &owner("forge", None)),
