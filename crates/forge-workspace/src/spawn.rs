@@ -11186,6 +11186,15 @@ mod lead_charter_tests {
             "the charter never asserts a project's override as present",
         );
         assert!(
+            DEFAULT_LEAD_CHARTER
+                .contains("every local head, every PR and every working-tree cut substantively"),
+            "the review's subjects name all three cut shapes",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("every reviewed head or PR"),
+            "the circular subject must not come back",
+        );
+        assert!(
             !DEFAULT_LEAD_CHARTER
                 .contains("a public repo with outside maintainers is the clear case"),
             "public is an example, never the criterion",
