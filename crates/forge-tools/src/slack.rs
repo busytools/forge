@@ -2066,24 +2066,53 @@ async fn sweep_pass(
 
         // Thread replies never appear in `conversations.history`, so a
         // parent that reports replies is the only way to reach them.
-        let parents: Vec<String> = batch
+        let parents: Vec<(String, Option<String>)> = batch
             .iter()
             .filter(|message| is_thread_parent(message))
-            .map(|m| m.ts.clone())
+            .map(|message| (message.ts.clone(), message.latest_reply.clone()))
             .collect();
-        for parent in parents {
+        // **A parent the batch could not read is anchored before the
+        // watermark moves past it.** The window anchor above only reaches
+        // parents in the newest 200 - a parent from the cursor walk is
+        // outside it - so without a thread row of its own its replies are
+        // lost for good once the conversation cursor advances. The row's
+        // first walk reads the thread whole, so they arrive on the thread
+        // clock instead.
+        let anchor = |parent: &str, latest: Option<&str>| {
+            for subscription in
+                subscriptions.iter().filter(|subscription| owns_threads(subscription, conversation))
+            {
+                let since = latest.map_or_else(|| parent.to_owned(), just_below);
+                host.follow_thread(
+                    workspace,
+                    &conversation.id,
+                    parent,
+                    SlackThreadOwner {
+                        project: subscription.project.clone(),
+                        team_role: subscription.team_role.clone(),
+                    },
+                    &since,
+                );
+            }
+        };
+        for (index, (parent, latest)) in parents.iter().enumerate() {
             // The batch path's replies reads share the pass's allowance with
             // the followed-thread walk, but only up to its own limit: the
             // walk keeps a floor of the slice, so a busy channel's batch
-            // cannot take the walk's turn and serve its head every pass. A
-            // parent the batch cannot afford is anchored as a followed
-            // thread above, and the walk reaches it on its turn.
+            // cannot take the walk's turn and serve its head every pass.
             if thread_walk.spent >= thread_walk.batch_limit {
+                // **Every parent the batch did not read is anchored**, not
+                // only the one the slice stopped on: the ones behind it were
+                // never reached, and the watermark is about to move past
+                // them all.
+                for (parent, latest) in &parents[index..] {
+                    anchor(parent, latest.as_deref());
+                }
                 calls.deferred = true;
                 break;
             }
             thread_walk.spent += 1;
-            let replies = match fetch_replies(api, workspace, &conversation.id, &parent, None).await
+            let replies = match fetch_replies(api, workspace, &conversation.id, parent, None).await
             {
                 Ok((replies, pages)) => {
                     calls.replies += pages;
@@ -2105,6 +2134,7 @@ async fn sweep_pass(
                         %error,
                         "reading a thread's replies failed; skipping them this tick",
                     );
+                    anchor(parent, latest.as_deref());
                     continue;
                 }
             };
@@ -7926,6 +7956,127 @@ mod tests {
             "the pass stops at the first conversation its slice could not read",
         );
         assert_eq!(outcome.rate_limited, None, "a slice deferral is not a throttle");
+    }
+
+    /// **A reply in a thread the slice cut out arrives on the resumed
+    /// pass.** A thread past the slice is not walked at all on that pass;
+    /// its cursor holds, and the resumed pass reads it whole and delivers
+    /// what it holds.
+    #[tokio::test]
+    async fn a_reply_in_a_sliced_out_thread_arrives_on_the_resumed_pass() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        for parent in ["100.0", "200.0", "300.0", "400.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "050.0",
+            );
+            host.seed_replies(
+                "C1",
+                parent,
+                vec![
+                    parent_with_replies(parent, 2),
+                    history_message("410.0", "U1", "the user's own reply"),
+                    reply("450.0", parent, "U8", "the answer"),
+                ],
+            );
+        }
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first slice");
+        assert!(
+            !host.delivered().iter().any(|message| message.conversation == "C1"
+                && message.thread_ts.as_deref() == Some("400.0")),
+            "the thread past the slice was not walked: {:?}",
+            host.delivered(),
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "450.0"
+                    && message.thread_ts.as_deref() == Some("400.0")),
+            "the resumed pass reads the sliced-out thread and delivers its answer: {:?}",
+            host.delivered(),
+        );
+    }
+
+    /// **A parent the batch could not read is anchored before the watermark
+    /// moves past it.** The window anchor only reaches the newest 200; a
+    /// parent from the cursor walk is outside it, so a deferred history
+    /// parent's replies are lost for good unless the deferral leaves a
+    /// thread row behind.
+    #[tokio::test]
+    async fn a_batch_deferred_history_parents_replies_arrive_on_the_next_pass() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        // The window does not reach back, so the batch also holds a history
+        // parent, which the window anchor above never saw. It sorts after the
+        // window parents, so the deferred pass's walk does not reach it.
+        let window_parent = parent_with_replies("600.0", 2);
+        let deferred = parent_with_latest_reply("900.0", 3, "950.0");
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![window_parent.clone(), parent_with_replies("500.0", 2)],
+                vec![deferred.clone()],
+            ],
+        );
+        host.seed_replies(
+            "C1",
+            "900.0",
+            vec![
+                deferred,
+                history_message("910.0", "U1", "the user's own reply"),
+                reply("950.0", "900.0", "U8", "the answer"),
+            ],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the deferring pass");
+        assert!(
+            host.thread_mark("conversations").is_some(),
+            "the deferred history parent was anchored, and the slice stopped mid-set",
+        );
+        assert!(
+            !host.delivered().iter().any(|message| message.ts == "950.0"),
+            "the deferred pass's slice did not reach the anchored thread: {:?}",
+            host.delivered(),
+        );
+
+        // The window moves on, so only the thread row can reach the reply.
+        host.seed_history("C1", vec![]);
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the next pass");
+
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "950.0"
+                    && message.thread_ts.as_deref() == Some("900.0")),
+            "the deferred parent's answer arrives on the thread clock: {:?}",
+            host.delivered(),
+        );
     }
 
     /// **A busy channel's batch cannot stop the followed walk advancing.**
