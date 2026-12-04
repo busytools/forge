@@ -176,6 +176,13 @@ pub trait SlackHost: Send + Sync {
     /// the line the sweep relies on, and the sweep's does not hide the draft's.
     fn first_draft_user_failure(&self, workspace: &str, user: &str) -> bool;
 
+    /// Whether this is the first time a sweep mark read or write has failed
+    /// for this workspace, scope and kind. The call is retried either way;
+    /// this only decides whether the failure is worth a line a reader sees,
+    /// since a persistent one - a store that cannot open - would otherwise
+    /// report itself every pass.
+    fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool;
+
     /// Track a thread, owned by the matching subscription. A new row's cursor
     /// starts at `since`, which the caller picks to be recent enough to
     /// survive the idle window and below everything still worth delivering.
@@ -1787,7 +1794,31 @@ async fn sweep_pass(
     // prefix every pass and starves the tail, which is what #3191 measured:
     // the mark names the conversation the last pass aborted on, so this pass
     // starts there and the conversations already served wait for the wrap.
-    let resume = host.sweep_resume(workspace, scope.name()).ok().flatten();
+    //
+    // **A mark that cannot be read is not "no mark".** Sweeping from the
+    // head on a failed read is the starvation the mark exists to prevent, so
+    // the pass keeps the mark's place rather than starting over, and the
+    // failure says so once per episode - a store that cannot answer would
+    // otherwise report itself every pass.
+    let mut conversation_mark_read_failed = false;
+    let resume = match host.sweep_resume(workspace, scope.name()) {
+        Ok(mark) => mark,
+        Err(error) => {
+            conversation_mark_read_failed = true;
+            if host.first_sweep_mark_failure(workspace, scope.name(), "conversation-read") {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "conversation-read",
+                    %error,
+                    "reading the sweep marker failed; the pass sweeps the listing it has",
+                );
+            }
+            None
+        }
+    };
     if let Some(resume) = &resume
         && let Some(at) = conversations.iter().position(|conversation| &conversation.id == resume)
     {
@@ -1797,7 +1828,25 @@ async fn sweep_pass(
     // The followed-thread walk's slice: its own clock, resumed where the last
     // pass stopped, spending at most this pass's share of the replies
     // allowance. A mark that is absent means the last pass finished the set.
-    let thread_resume = host.thread_resume(workspace, scope.name()).ok().flatten();
+    let mut thread_mark_read_failed = false;
+    let thread_resume = match host.thread_resume(workspace, scope.name()) {
+        Ok(mark) => mark,
+        Err(error) => {
+            thread_mark_read_failed = true;
+            if host.first_sweep_mark_failure(workspace, scope.name(), "thread-read") {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "thread-read",
+                    %error,
+                    "reading the followed-thread marker failed; the walk sweeps the set it has",
+                );
+            }
+            None
+        }
+    };
     let slice = thread_walk_budget(poll_seconds, scope);
     // Half the slice is the followed walk's floor: the batch parents take
     // the rest, and a busy channel's pass cannot take the walk's turn.
@@ -2650,12 +2699,45 @@ async fn sweep_pass(
     } else {
         None
     };
-    let _ = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref());
+    // **A failed read skips the write, and an unchanged value is no write
+    // at all.** The mark a failed read could not see is not known to be the
+    // one this pass would store, and a quiet pass that rewrote the same
+    // value would pay an fsync per mark per tick for nothing.
+    if !thread_mark_read_failed {
+        if let Err(error) = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref())
+        {
+            if host.first_sweep_mark_failure(workspace, scope.name(), "thread-write") {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "thread-write",
+                    %error,
+                    "writing the followed-thread marker failed; the next pass resumes from its old mark",
+                );
+            }
+        }
+    }
     // **The conversation mark names where the pass stopped** - a throttle or
     // the history slice - or clears on a pass that reached the end, so the
     // next starts at the head of the listing. The arms above all leave here,
     // so no one of them can return without carrying its place.
-    let _ = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref());
+    if !conversation_mark_read_failed {
+        if let Err(error) = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref()) {
+            if host.first_sweep_mark_failure(workspace, scope.name(), "conversation-write") {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "conversation-write",
+                    %error,
+                    "writing the sweep marker failed; the next pass starts at the old mark",
+                );
+            }
+        }
+    }
 
     Ok(SweepOutcome { delivered, rate_limited, conversation_gone })
 }
@@ -4879,6 +4961,15 @@ mod tests {
         /// The per-scope resume marks, keyed `workspace/scope/kind`, and
         /// whether the last thread slice reached the end of the set.
         sweep_marks: std::sync::Mutex<HashMap<String, String>>,
+        /// `(workspace, scope, kind)` whose failed mark read or write has
+        /// already been reported, the once-per-episode line.
+        sweep_mark_failures: std::sync::Mutex<HashSet<String>>,
+        /// Set to make every mark read and write answer an error, the shape
+        /// a store that cannot open takes.
+        fail_sweep_marks: std::sync::atomic::AtomicBool,
+        /// How many mark writes landed, so a test can prove a quiet pass
+        /// writes none.
+        sweep_mark_writes: std::sync::atomic::AtomicUsize,
         /// The directory walk the fake's host hands out, with when it was
         /// taken: the shared-listing TTL the real host keeps.
         conversations_cache: std::sync::Mutex<Option<(std::time::Instant, Vec<SlackConversation>)>>,
@@ -5176,6 +5267,18 @@ mod tests {
             self.thread_edit_watermarks.lock().expect("lock").clear();
         }
 
+        /// Make every sweep-mark read and write answer an error, the shape a
+        /// store that cannot open takes.
+        fn fail_sweep_marks(&self) {
+            self.fail_sweep_marks.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// How many sweep-mark writes landed, so a test can prove a pass that
+        /// changed nothing writes none.
+        fn sweep_mark_writes(&self) -> usize {
+            self.sweep_mark_writes.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
         fn history_calls(&self) -> usize {
             *self.history_calls.lock().expect("lock")
         }
@@ -5427,6 +5530,9 @@ mod tests {
         }
 
         fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             Ok(self
                 .sweep_marks
                 .lock()
@@ -5441,6 +5547,10 @@ mod tests {
             scope: &str,
             conversation: Option<&str>,
         ) -> Result<(), String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
+            self.sweep_mark_writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let key = format!("{workspace}/{scope}/conversation");
             let mut marks = self.sweep_marks.lock().expect("lock");
             match conversation {
@@ -5455,6 +5565,9 @@ mod tests {
         }
 
         fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             Ok(self
                 .sweep_marks
                 .lock()
@@ -5469,6 +5582,10 @@ mod tests {
             scope: &str,
             position: Option<&str>,
         ) -> Result<(), String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
+            self.sweep_mark_writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let key = format!("{workspace}/{scope}/thread");
             let mut marks = self.sweep_marks.lock().expect("lock");
             match position {
@@ -5480,6 +5597,13 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool {
+            self.sweep_mark_failures
+                .lock()
+                .expect("lock")
+                .insert(format!("{workspace}/{scope}/{kind}"))
         }
 
         async fn list_conversations_cached(
@@ -8231,6 +8355,46 @@ mod tests {
             host.thread_mark("conversations"),
             Some(("C1".to_owned(), "900.0".to_owned())),
             "a pass that did not spend the mark does not clear it",
+        );
+    }
+
+    /// **A mark that cannot be read logs once per kind, not once per pass.**
+    /// The store call is retried either way; the line is the operator's read
+    /// of a store that cannot answer.
+    #[tokio::test]
+    async fn a_failed_mark_read_logs_once_per_kind() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "100.0");
+        host.seed_history("C1", vec![history_message("100.0", "U9", "already delivered")]);
+        host.fail_sweep_marks();
+
+        let (outcomes, log) = captured(async {
+            let first =
+                sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                    .await;
+            let second =
+                sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                    .await;
+            (first, second)
+        })
+        .await;
+
+        outcomes.0.expect("the first pass does not fail on a mark");
+        outcomes.1.expect("the second pass does not fail on a mark");
+        assert_eq!(
+            log.matches("slack_sweep_mark_failed").count(),
+            2,
+            "one line per kind across two passes: {log}",
+        );
+        assert!(
+            log.contains("conversation-read") && log.contains("thread-read"),
+            "the line names the kind it could not read: {log}",
+        );
+        assert_eq!(
+            host.sweep_mark_writes(),
+            0,
+            "a mark that could not be read is not written over",
         );
     }
 

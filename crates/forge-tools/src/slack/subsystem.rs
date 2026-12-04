@@ -450,6 +450,10 @@ pub struct Slack {
     /// reported. Kept apart from the author set so a draft's miss does not
     /// spend the once-per-author line the sweep relies on.
     slack_draft_user_failures: Mutex<HashSet<(String, String)>>,
+    /// `(workspace, scope, kind)` triples whose failed sweep-mark read or
+    /// write has been reported, so a store that cannot answer says so once
+    /// rather than on every pass.
+    slack_sweep_mark_failures: Mutex<HashSet<(String, String, String)>>,
     /// `(workspace, conversation, parent ts)` whose failed thread read has
     /// been reported, so a persistent failure says so once rather than on
     /// every park.
@@ -520,6 +524,7 @@ impl Slack {
             slack_conversations: Mutex::new(BTreeMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
+            slack_sweep_mark_failures: Mutex::new(HashSet::new()),
             slack_thread_failures: Mutex::new(HashSet::new()),
             slack_thread_full_reads: Mutex::new(HashMap::new()),
             slack_thread_first_walks: Mutex::new(HashSet::new()),
@@ -2192,6 +2197,18 @@ impl Slack {
         self.slack_draft_user_failures.lock().insert((workspace.to_owned(), user.to_owned()))
     }
 
+    /// The once-per-(workspace, scope, kind) line for a failed sweep-mark
+    /// read or write. The store call is retried either way; this only
+    /// decides whether the failure is worth a line a reader sees, since a
+    /// store that cannot answer would otherwise report itself every pass.
+    pub fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool {
+        self.slack_sweep_mark_failures.lock().insert((
+            workspace.to_owned(),
+            scope.to_owned(),
+            kind.to_owned(),
+        ))
+    }
+
     /// The once-per-thread line for a draft's failed parent read.
     pub fn first_thread_failure(
         &self,
@@ -2492,6 +2509,11 @@ impl SlackHost for SlackSubsystemHost {
     fn first_draft_user_failure(&self, workspace: &str, user: &str) -> bool {
         let Some(slack) = self.0.upgrade() else { return true };
         slack.first_draft_user_failure(workspace, user)
+    }
+
+    fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool {
+        let Some(slack) = self.0.upgrade() else { return true };
+        slack.first_sweep_mark_failure(workspace, scope, kind)
     }
 
     fn follow_thread(
