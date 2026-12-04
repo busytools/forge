@@ -43,7 +43,8 @@ impl VaultTools {
                  updated_at}]}. The `collection` field is always null: this family does not \
                  read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
                  never decrypted by a search. The call is held for the reader's approval, and \
-                 the card shows the query and the hit count."
+                 the card shows the query and the hit count. The card is the approval for this \
+                 call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Get => {
                 "Read one vault item. By default returns metadata only: id, name, type, \
@@ -62,7 +63,8 @@ impl VaultTools {
                  per-process temp directory; the next read replaces them and the vault's lock \
                  removes them. When a page needs the value typed, use vault__fill instead of \
                  revealing and retyping. The call is held; the card names the item, the \
-                 fields and the destination."
+                 fields and the destination. The card is the approval for this call, so never \
+                 pre-ask the same decision in chat first."
             }
             VaultTool::Create => {
                 "Create a login, secure note or card. `type` defaults to login. A login sets \
@@ -77,7 +79,8 @@ impl VaultTools {
                  to create a login. **Never place a secret in an argument, a command line or \
                  your own prose, and never write a secret into a shell command to create the \
                  file - shell arguments are recorded.** The call is held; the card says what \
-                 is being created and masks every secret value."
+                 is being created and masks every secret value. The card is the approval for this \
+                 call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Update => {
                 "Change fields on one item. `patch` accepts name, username, uri, \
@@ -90,14 +93,18 @@ impl VaultTools {
                  in process and never answers it. **Never place a secret in an argument, a \
                  command line or your own prose, and never write a secret into a shell command \
                  to create the file - shell arguments are recorded.** The call is held; the \
-                 card names the item and a masked diff, never the values."
+                 card names the item and a masked diff, never the values. The card is the \
+                 approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
-                 the item. Use vault__restore to bring it back."
+                 the item. Use vault__restore to bring it back. The card is the approval for this \
+                 call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Restore => {
-                "Restore one item from the trash. The call is held; the card names the item."
+                "Restore one item from the trash. The call is held; the card names the item. \
+                 The card is the approval for this call, so never pre-ask the same decision \
+                 in chat first."
             }
             VaultTool::Fill => {
                 "Type one of an item's values into the page the session's browser has open - \
@@ -107,13 +114,15 @@ impl VaultTools {
                  custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
                  two values and is not a fill field. Refused when the tab's origin differs \
                  from the item's URI, naming both. The call is held; the card names the item, \
-                 the field and the origin."
+                 the field and the origin. The card is the approval for this call, so never \
+                 pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
                  file is written mode 0600. The call is held; the card names the item, the \
-                 attachment and its size."
+                 attachment and its size. The card is the approval for this call, so never \
+                 pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentPut => {
                 "Upload one file from `path`, which must resolve inside this session's working \
@@ -121,21 +130,27 @@ impl VaultTools {
                  one held intent naming both files; the delete is never a separate tool. \
                  Returns {id, name, size, sha256, replaced}; `replaced` is the removed \
                  attachment's id, null when none was replaced. The card names the file, its \
-                 size and whether it replaces an attachment."
+                 size and whether it replaces an attachment. The card is the approval for this \
+                 call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderList => {
-                "List the vault's folders as {folders: [{id, name}]}. The call is held."
+                "List the vault's folders as {folders: [{id, name}]}. The call is held. The \
+                 card is the approval for this call, so never pre-ask the same decision in \
+                 chat first."
             }
             VaultTool::FolderCreate => {
-                "Create a folder. The call is held; the card names the folder."
+                "Create a folder. The call is held; the card names the folder. The card is \
+                 the approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderUpdate => {
                 "Rename a folder. The call is held; the card names the folder by its id and \
-                 the new name."
+                 the new name. The card is the approval for this call, so never pre-ask the \
+                 same decision in chat first."
             }
             VaultTool::FolderDelete => {
                 "Delete a folder permanently. Its items are not deleted; they move to No \
-                 Folder. The call is held; the card says so plainly."
+                 Folder. The call is held; the card says so plainly. The card is the \
+                 approval for this call, so never pre-ask the same decision in chat first."
             }
         }
     }
@@ -669,6 +684,27 @@ mod tests {
         assert_eq!(calls, vec!["vault__search"]);
         let text = format!("{output:?}");
         assert!(text.contains("vault__search"), "{text}");
+    }
+
+    /// **Every vault call is held, so every description says the card is
+    /// the approval.** The hold already asks the reader; pre-asking the
+    /// same call in chat buys a second approval for that call, and the
+    /// caller reads only the description of the tool it is reaching for.
+    #[test]
+    fn every_held_description_says_the_card_is_the_approval() {
+        for tool in VaultTool::ALL {
+            let description = VaultTools::describe(tool);
+            assert!(
+                description.contains("never pre-ask the same decision in chat first"),
+                "{} must say the card is the approval: {description}",
+                tool.as_str(),
+            );
+            assert!(
+                description.contains("The card is the approval for this call"),
+                "{} must state what the card approves before the ban: {description}",
+                tool.as_str(),
+            );
+        }
     }
 
     /// The search description says `collection` is always null, so a caller
