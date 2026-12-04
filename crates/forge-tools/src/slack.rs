@@ -2794,6 +2794,13 @@ async fn sweep_pass(
             }
         }
 
+        // **A pass already stopping spends no author lookup.** A 429 in the
+        // batch path means this conversation's block is not going out, and
+        // resolving its authors would spend users.info on a pass that stops
+        // before delivery.
+        if stopped_at.is_some() {
+            break;
+        }
         // What each author in this conversation is called, the walk's
         // replies included; the map is per conversation.
         let mut names: HashMap<String, Option<String>> = HashMap::new();
@@ -11330,6 +11337,32 @@ mod tests {
             0,
             "a mark that could not be read is not written over",
         );
+    }
+
+    /// **A pass that stopped in its batch reads no authors.** The author
+    /// resolution ran after the batch path's 429 arm and spent users.info
+    /// on a pass that stops before delivering anything.
+    #[tokio::test]
+    async fn a_batch_throttle_spends_no_author_lookup() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![parent_with_replies("100.0", 2)]);
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent_with_replies("100.0", 2), reply("150.0", "100.0", "U8", "an answer")],
+        );
+        host.rate_limit_replies_at(0);
+        let before = host.user_info_calls();
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(outcome.rate_limited, Some(Duration::from_secs(5)));
+        assert_eq!(host.user_info_calls(), before, "the stopping pass resolves no authors",);
     }
 
     /// **A throttled pass resumes at the conversation it stopped on.** A
