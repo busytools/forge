@@ -3220,7 +3220,9 @@ describe('one turn folded into the units a view draws', () => {
    * **An empty head with errors is not a dangling separator** (the
    * maintainer, 2026-12-04): the parts filter empty before the join, so
    * 'Turn failed. - boom' reads 'Turn failed: boom', and the default head
-   * stands only when nothing at all is left.
+   * stands only when nothing at all is left. **A whitespace-only head is no
+   * head**: `part !== ''` passed '   ' through and drew 'Turn failed:    -
+   * boom', where `trim()` filters it.
    */
   it('joins a failure with no head and no dangling separator', () => {
     const ended = (uuid: string, errors?: string[]): unknown => ({
@@ -3238,6 +3240,21 @@ describe('one turn folded into the units a view draws', () => {
     expect(bare?.kind === 'notice' ? bare.notice.text : '', 'the default head alone').toBe(
       'Turn failed.',
     );
+    const spaced = {
+      type: 'result',
+      uuid: 'r3',
+      is_error: true,
+      subtype: '   ',
+      errors: ['boom'],
+      duration_ms: 1,
+      duration_api_ms: 1,
+      usage: {},
+    };
+    const [, , withSpaced] = fold([said([text('A turn.')]), spaced]);
+    expect(
+      withSpaced?.kind === 'notice' ? withSpaced.notice.text : '',
+      'a whitespace-only head draws no separator',
+    ).toBe('Turn failed: boom');
   });
 
   it('draws a turn that hit its cap without repeating the reason it gives', () => {
