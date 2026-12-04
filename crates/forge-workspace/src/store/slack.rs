@@ -480,6 +480,29 @@ pub fn set_sweep_instant(
     write_mark(db, &format!("{workspace}\u{0}{scope}\u{0}instant"), Some(instant))
 }
 
+/// The page cursor one conversation's history walk stopped at, keyed under
+/// its own `history` prefix so a conversation id can never read a scope's
+/// mark. Persisted so a backlog wider than a pass's slice progresses instead
+/// of re-reading the same leading page every pass.
+pub fn history_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+) -> anyhow::Result<Option<String>> {
+    read_mark(db, &format!("history\u{0}{workspace}\u{0}{conversation}"))
+}
+
+/// Record a history walk's page cursor, or clear it with `None` when the
+/// walk completed.
+pub fn set_history_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    cursor: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &format!("history\u{0}{workspace}\u{0}{conversation}"), cursor)
+}
+
 fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(SWEEP_MARKS) {

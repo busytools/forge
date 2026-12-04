@@ -254,6 +254,18 @@ pub trait SlackStore: Send + Sync {
     fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
     fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String>;
 
+    /// The page cursor one conversation's history walk stopped at, or `None`
+    /// when the last walk completed. Without it a backlog wider than a pass's
+    /// slice restarts at the same leading page every pass.
+    fn history_resume(&self, workspace: &str, conversation: &str)
+    -> Result<Option<String>, String>;
+    fn set_history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String>;
+
     /// Whether forge posted this message, and whether `owner` is the session
     /// that posted it. A row recorded with no owner refuses every session;
     /// one recorded by a session refuses only that session, so the thread's
@@ -2616,6 +2628,25 @@ impl SlackHost for SlackSubsystemHost {
         slack.store.set_sweep_instant(workspace, scope, instant)
     }
 
+    fn history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+    ) -> Result<Option<String>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.store.history_resume(workspace, conversation)
+    }
+
+    fn set_history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(slack) = self.0.upgrade() else { return Ok(()) };
+        slack.store.set_history_resume(workspace, conversation, cursor)
+    }
+
     fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
         let Some(slack) = self.0.upgrade() else { return 0 };
         slack.note_thread_walk_stalled(workspace, scope)
@@ -3602,6 +3633,38 @@ mod tests {
                 (workspace.to_owned(), scope.to_owned(), "instant".to_owned()),
                 instant.to_owned(),
             );
+            Ok(())
+        }
+
+        fn history_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .sweep_marks
+                .get(&(workspace.to_owned(), conversation.to_owned(), "history".to_owned()))
+                .cloned())
+        }
+
+        fn set_history_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            cursor: Option<&str>,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            let key = (workspace.to_owned(), conversation.to_owned(), "history".to_owned());
+            match cursor {
+                Some(cursor) => {
+                    inner.sweep_marks.insert(key, cursor.to_owned());
+                }
+                None => {
+                    inner.sweep_marks.remove(&key);
+                }
+            }
             Ok(())
         }
 

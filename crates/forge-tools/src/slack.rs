@@ -310,6 +310,19 @@ pub trait SlackHost: Send + Sync {
     fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
     fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String>;
 
+    /// The page cursor a previous pass stopped at inside one conversation's
+    /// history walk, or `None` when the last walk completed. A backlog wider
+    /// than the pass's slice either resumes at this page or restarts at the
+    /// same leading page every pass and never finishes.
+    fn history_resume(&self, workspace: &str, conversation: &str)
+    -> Result<Option<String>, String>;
+    fn set_history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String>;
+
     /// Record one mention hit as handed over. Bounded by the host: only the
     /// newest entries are kept, since anything older than the overlap's
     /// worth of mentions is behind the cursor and cannot be re-offered.
@@ -1603,25 +1616,51 @@ mod is_newer_tests {
     }
 }
 
-/// Every history message after each page boundary, following the cursor.
-/// One page is `SWEEP_LIMIT` messages, and a sweep that read only the first
-/// would advance the watermark past everything it never fetched, losing
-/// those messages silently.
+/// What one paged read of `conversations.history` got through: the
+/// messages, the calls it spent, and the page cursor to resume from when the
+/// pass's budget ran out before the end.
+#[derive(Debug)]
+struct HistoryWalk {
+    messages: Vec<SlackHistoryMessage>,
+    pages: usize,
+    /// Set when the budget stopped the walk with pages left. The caller
+    /// persists it so the next pass resumes at the page the last one could
+    /// not reach, instead of re-reading the same leading pages forever.
+    resume: Option<String>,
+}
+
+/// Every history message after each page boundary, following the cursor, up
+/// to `max_pages` calls this pass. One page is `SWEEP_LIMIT` messages, and a
+/// sweep that read only the first would advance the watermark past
+/// everything it never fetched, losing those messages silently.
+///
+/// **The calls are charged where they happen.** A read that pages nine
+/// times spends nine of the pass's slice, not one: charging per conversation
+/// is what let a backlog spend ~54 calls the meter recorded as 2 and answer
+/// 429. `start` resumes a read a previous pass's budget stopped.
 async fn fetch_history(
     api: &dyn SlackApi,
     workspace: &str,
     channel: &str,
     oldest: Option<&str>,
-) -> Result<(Vec<SlackHistoryMessage>, usize), SlackError> {
+    max_pages: usize,
+    start: Option<&str>,
+) -> Result<HistoryWalk, SlackError> {
     let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
+    let mut cursor: Option<String> = start.map(str::to_owned);
     let mut pages = 0;
     loop {
         let page = api.history(channel, oldest, None, SWEEP_LIMIT, cursor.as_deref()).await?;
         out.extend(page.messages);
         pages += 1;
         match page.next_cursor {
-            Some(next) if pages < MAX_HISTORY_PAGES => cursor = Some(next),
+            Some(next) if pages < MAX_HISTORY_PAGES && pages < max_pages => cursor = Some(next),
+            // Out of this pass's budget with pages left: hand the cursor
+            // back for the next pass rather than a partial read presented as
+            // complete.
+            Some(next) if pages < MAX_HISTORY_PAGES => {
+                return Ok(HistoryWalk { messages: out, pages, resume: Some(next) });
+            }
             Some(_) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -1637,7 +1676,7 @@ async fn fetch_history(
                     pages,
                 });
             }
-            None => return Ok((out, pages)),
+            None => return Ok(HistoryWalk { messages: out, pages, resume: None }),
         }
     }
 }
@@ -1656,16 +1695,34 @@ async fn fetch_recent(
     Ok(api.history(channel, None, None, SWEEP_LIMIT, None).await?.messages)
 }
 
-/// Every reply in a thread, following the cursor. Dedupe is the caller's:
-/// Slack repeats the parent on every page, so the caller takes the newest by
-/// comparing `ts` rather than by taking the last one it read.
+/// What one paged read of a thread's replies got through: the messages, the
+/// calls it spent, and whether the pass's budget cut it short.
+#[derive(Debug)]
+struct ReplyWalk {
+    messages: Vec<SlackHistoryMessage>,
+    pages: usize,
+    /// Whether pages were left when the budget ran out. The caller holds the
+    /// thread's cursor and retries it on a later pass; a partial read is
+    /// never treated as the whole thread.
+    incomplete: bool,
+}
+
+/// Every reply in a thread, following the cursor, up to `max_pages` calls
+/// this pass. Dedupe is the caller's: Slack repeats the parent on every
+/// page, so the caller takes the newest by comparing `ts` rather than by
+/// taking the last one it read.
+///
+/// **Pages are the calls a read spends**, so a long thread's whole read
+/// draws its page count from the slice, not a single unit charged per
+/// thread.
 async fn fetch_replies(
     api: &dyn SlackApi,
     workspace: &str,
     channel: &str,
     ts: &str,
     oldest: Option<&str>,
-) -> Result<(Vec<SlackHistoryMessage>, usize), SlackError> {
+    max_pages: usize,
+) -> Result<ReplyWalk, SlackError> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -1674,7 +1731,10 @@ async fn fetch_replies(
         out.extend(page.messages);
         pages += 1;
         match page.next_cursor {
-            Some(next) if pages < MAX_REPLY_PAGES => cursor = Some(next),
+            Some(next) if pages < MAX_REPLY_PAGES && pages < max_pages => cursor = Some(next),
+            Some(_) if pages < MAX_REPLY_PAGES => {
+                return Ok(ReplyWalk { messages: out, pages, incomplete: true });
+            }
             Some(_) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -1691,7 +1751,7 @@ async fn fetch_replies(
                     pages,
                 });
             }
-            None => return Ok((out, pages)),
+            None => return Ok(ReplyWalk { messages: out, pages, incomplete: false }),
         }
     }
 }
@@ -2323,16 +2383,103 @@ async fn sweep_pass(
         // nothing about them.
         let reaches_back =
             window.last().is_some_and(|oldest| !is_newer(&oldest.ts, watermark.as_deref()));
+        // Set when this conversation's history walk ran out of the pass's
+        // slice with pages left: the partial read is delivered, the cursor
+        // holds, and the pass stops after this conversation.
+        let mut history_incomplete = false;
         let history = if baselined {
             Vec::new()
         } else if reaches_back {
             window.clone()
         } else {
-            match fetch_history(api, workspace, &conversation.id, watermark.as_deref()).await {
-                Ok((history, pages)) => {
-                    history_spent += pages;
-                    calls.history += pages;
-                    history
+            // **A history walk the slice cut short resumes at its page.** The
+            // cursor is persisted per conversation, so the next pass reads
+            // what was behind it instead of re-reading the same leading page
+            // and restarting the backlog every pass. The remaining slice is
+            // passed in as the read's page allowance, and the pages it spends
+            // are charged to that slice.
+            let resume_page = match host.history_resume(workspace, &conversation.id) {
+                Ok(resume) => resume,
+                Err(error) => {
+                    if host.first_sweep_mark_failure(workspace, scope.name(), "history-read") {
+                        tracing::debug!(
+                            target: "forge_tools::slack::budget",
+                            event_name = "slack_sweep_mark_failed",
+                            workspace,
+                            scope = scope.name(),
+                            kind = "history-read",
+                            conversation = %conversation.id,
+                            %error,
+                            "reading a history page cursor failed; the walk starts at the first \
+                             page",
+                        );
+                    }
+                    None
+                }
+            };
+            let remaining = history_slice.saturating_sub(history_spent).max(1);
+            match fetch_history(
+                api,
+                workspace,
+                &conversation.id,
+                watermark.as_deref(),
+                remaining,
+                resume_page.as_deref(),
+            )
+            .await
+            {
+                Ok(walk) => {
+                    history_spent += walk.pages;
+                    calls.history += walk.pages;
+                    if let Some(resume) = walk.resume {
+                        if let Err(error) =
+                            host.set_history_resume(workspace, &conversation.id, Some(&resume))
+                            && host.first_sweep_mark_failure(
+                                workspace,
+                                scope.name(),
+                                "history-write",
+                            )
+                        {
+                            tracing::debug!(
+                                target: "forge_tools::slack::budget",
+                                event_name = "slack_sweep_mark_failed",
+                                workspace,
+                                scope = scope.name(),
+                                kind = "history-write",
+                                conversation = %conversation.id,
+                                %error,
+                                "writing a history page cursor failed; the next pass restarts \
+                                 this conversation's backlog at its first page",
+                            );
+                        }
+                        // **The partial read is still delivered.** Slack
+                        // pages newest-first, so what this pass read is the
+                        // newest of the backlog and the resume page holds
+                        // what is older than it. The watermark must NOT move
+                        // past the unfetched older pages, though, so the
+                        // cursor advance below is skipped this pass; the
+                        // next pass re-reads from the resume page and
+                        // finishes the backlog.
+                        history_incomplete = true;
+                    }
+                    if resume_page.is_some()
+                        && let Err(error) =
+                            host.set_history_resume(workspace, &conversation.id, None)
+                        && host.first_sweep_mark_failure(workspace, scope.name(), "history-write")
+                    {
+                        tracing::debug!(
+                            target: "forge_tools::slack::budget",
+                            event_name = "slack_sweep_mark_failed",
+                            workspace,
+                            scope = scope.name(),
+                            kind = "history-write",
+                            conversation = %conversation.id,
+                            %error,
+                            "clearing a completed history page cursor failed; the next walk \
+                             restarts at it",
+                        );
+                    }
+                    walk.messages
                 }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
                     stopped_at = Some(conversation.id.clone());
@@ -2445,8 +2592,11 @@ async fn sweep_pass(
             // The batch path's replies reads share the pass's allowance with
             // the followed-thread walk, but only up to its own limit: the
             // walk keeps a floor of the slice, so a busy channel's batch
-            // cannot take the walk's turn and serve its head every pass.
-            if thread_walk.spent >= thread_walk.batch_limit {
+            // cannot take the walk's turn and serve its head every pass. The
+            // allowance is in CALLS, so a parent's remaining pages are passed
+            // into the read rather than one unit charged per parent.
+            let remaining = thread_walk.batch_limit.saturating_sub(thread_walk.spent);
+            if remaining == 0 {
                 // **Every parent the batch did not read is anchored**, not
                 // only the one the slice stopped on: the ones behind it were
                 // never reached, and the watermark is about to move past
@@ -2457,12 +2607,20 @@ async fn sweep_pass(
                 calls.deferred = true;
                 break;
             }
-            thread_walk.spent += 1;
-            let replies = match fetch_replies(api, workspace, &conversation.id, parent, None).await
+            let walk = match fetch_replies(
+                api,
+                workspace,
+                &conversation.id,
+                parent,
+                None,
+                remaining,
+            )
+            .await
             {
-                Ok((replies, pages)) => {
-                    calls.replies += pages;
-                    replies
+                Ok(walk) => {
+                    calls.replies += walk.pages;
+                    thread_walk.spent += walk.pages;
+                    walk
                 }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
                     stopped_at = Some(conversation.id.clone());
@@ -2484,6 +2642,17 @@ async fn sweep_pass(
                     continue;
                 }
             };
+            if walk.incomplete {
+                // The slice ran out inside this thread: the partial read is
+                // not handed over, and this parent and every one behind it
+                // are anchored so the thread walk's first read delivers them.
+                for (parent, latest) in &parents[index..] {
+                    anchor(parent, latest.as_deref());
+                }
+                calls.deferred = true;
+                break;
+            }
+            let replies = walk.messages;
             // The same rule the walk applies, and the same DM bypass: a
             // channel thread the user is not in is not theirs to read, but
             // every DM-thread reply is, whoever started it.
@@ -2640,7 +2809,12 @@ async fn sweep_pass(
                     );
                 }
             }
-            if let Some(newest) = batch.iter().map(newest_stamp).max() {
+            // **An incomplete backlog holds the cursor.** What this pass
+            // delivered is the newest of it; the pages the walk has not read
+            // are older than that and sit BELOW any advance, so moving the
+            // cursor now would skip them for good. The next pass resumes at
+            // the saved page and finishes the backlog.
+            if !history_incomplete && let Some(newest) = batch.iter().map(newest_stamp).max() {
                 host.set_watermark(workspace, &conversation.id, newest);
             }
         }
@@ -2741,7 +2915,6 @@ async fn sweep_pass(
                 calls.deferred = true;
                 break;
             }
-            thread_walk.spent += 1;
             // **The mark names only threads this pass completed.** A thread
             // a 429, a failed hand-off or a page cap stopped is not
             // completed, and the resume now starts AFTER the mark: marking it
@@ -2760,18 +2933,23 @@ async fn sweep_pass(
             }
             let read_from: Option<String> =
                 if full_due || first_walk { None } else { cursor.as_deref().map(just_below) };
-            let replies = match fetch_replies(
+            // The slice is in calls: the read gets what the walk has left,
+            // and the pages it pages through are what it spends.
+            let remaining = thread_walk.budget.saturating_sub(thread_walk.spent);
+            let walk = match fetch_replies(
                 api,
                 workspace,
                 &conversation.id,
                 &thread.parent_ts,
                 read_from.as_deref(),
+                remaining,
             )
             .await
             {
-                Ok((replies, pages)) => {
-                    calls.replies += pages;
-                    replies
+                Ok(walk) => {
+                    calls.replies += walk.pages;
+                    thread_walk.spent += walk.pages;
+                    walk
                 }
                 // **The slice stops on its first 429.** The rest of the
                 // slice would spend calls that answer 429 too, and the
@@ -2806,6 +2984,15 @@ async fn sweep_pass(
                     continue;
                 }
             };
+            if walk.incomplete {
+                // The slice ran out inside this thread. The partial read is
+                // not handed over and the cursor holds; the thread is not
+                // marked complete, so the next pass resumes at it.
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
+            }
+            let replies = walk.messages;
             if first_walk {
                 host.clear_thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
             }
@@ -3043,6 +3230,15 @@ async fn sweep_pass(
                 // again until the cycle wraps.
                 thread_walk.last = Some(key);
             }
+        }
+
+        // **An incomplete history backlog stops the pass here.** The
+        // conversation's partial read was delivered above; the pass resumes
+        // at this conversation next time, its page cursor persisted.
+        if history_incomplete {
+            stopped_at = Some(conversation.id.clone());
+            calls.deferred = true;
+            break;
         }
     }
 
@@ -5562,6 +5758,9 @@ mod tests {
         thread_deliveries: std::sync::Mutex<HashMap<String, String>>,
         /// Mention hits already handed over, `(conversation, ts)`.
         mention_delivered: std::sync::Mutex<HashSet<(String, String)>>,
+        /// History page cursors a budget-stopped walk left, keyed
+        /// `workspace/conversation`.
+        history_resumes: std::sync::Mutex<HashMap<String, String>>,
         /// Set to make every mark read and write answer an error, the shape
         /// a store that cannot open takes.
         fail_sweep_marks: std::sync::atomic::AtomicBool,
@@ -6267,6 +6466,38 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .insert((conversation.to_owned(), ts.to_owned()));
+        }
+
+        fn history_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(self
+                .history_resumes
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}"))
+                .cloned())
+        }
+
+        fn set_history_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            cursor: Option<&str>,
+        ) -> Result<(), String> {
+            let key = format!("{workspace}/{conversation}");
+            let mut resumes = self.history_resumes.lock().expect("lock");
+            match cursor {
+                Some(cursor) => {
+                    resumes.insert(key, cursor.to_owned());
+                }
+                None => {
+                    resumes.remove(&key);
+                }
+            }
+            Ok(())
         }
 
         async fn list_conversations_cached(
@@ -8454,7 +8685,7 @@ mod tests {
             .collect();
         host.seed_history_pages("C1", pages);
 
-        let err = fetch_history(&host, "acme", "C1", None)
+        let err = fetch_history(&host, "acme", "C1", None, usize::MAX, None)
             .await
             .expect_err("the walk must not read as complete");
 
@@ -8496,7 +8727,7 @@ mod tests {
             .collect();
         host.seed_replies_pages("C1", "100.0", pages);
 
-        let err = fetch_replies(&host, "acme", "C1", "100.0", None)
+        let err = fetch_replies(&host, "acme", "C1", "100.0", None, usize::MAX)
             .await
             .expect_err("the walk must not read as complete");
 
@@ -9104,6 +9335,70 @@ mod tests {
             "the pass stops at the first conversation its slice could not read",
         );
         assert_eq!(outcome.rate_limited, None, "a slice deferral is not a throttle");
+    }
+
+    /// **A history backlog wider than the slice progresses instead of
+    /// restarting.** The walk pages newest-first; when the slice runs out it
+    /// delivers what it read, persists the page cursor and holds the
+    /// conversation cursor, and the next pass reads the pages behind it. A
+    /// walk that restarted at page one every pass would re-read the same
+    /// leading page forever and never reach the older messages.
+    #[tokio::test]
+    async fn a_history_backlog_wider_than_the_slice_resumes_at_its_page() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "100.0");
+        // Four pages, newest first, all newer than the cursor. The window
+        // read returns the newest page only, which does not reach back, so
+        // the cursor walk is the one that reads the backlog.
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("500.0", "U9", "newest")],
+                vec![history_message("400.0", "U9", "second")],
+                vec![history_message("300.0", "U9", "third")],
+                vec![history_message("200.0", "U9", "oldest of the backlog")],
+            ],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first slice");
+
+        let delivered: Vec<String> =
+            host.delivered().into_iter().map(|message| message.text).collect();
+        assert!(
+            !delivered.contains(&"oldest of the backlog".to_owned()),
+            "the slice stopped before the last page: {delivered:?}",
+        );
+        // The window read spends one of the three-call slice, so the cursor
+        // walk gets two pages and resumes at the third.
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            Some("2".to_owned()),
+            "the pass persisted the page it could not reach",
+        );
+        assert_eq!(
+            host.watermark("acme", "C1").expect("watermark"),
+            Some("100.0".to_owned()),
+            "the cursor holds: advancing it would skip the unfetched older pages",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+
+        let delivered: Vec<String> =
+            host.delivered().into_iter().map(|message| message.text).collect();
+        assert!(
+            delivered.contains(&"oldest of the backlog".to_owned()),
+            "the resumed pass reads the pages behind the first slice: {delivered:?}",
+        );
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            None,
+            "a completed walk clears its page cursor",
+        );
     }
 
     /// **A reply in a thread the slice cut out arrives on the resumed

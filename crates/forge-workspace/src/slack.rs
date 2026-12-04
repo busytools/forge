@@ -309,6 +309,29 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::history_resume(db, workspace, conversation)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_history_resume(db, workspace, conversation, cursor)
+            .map_err(|error| error.to_string())
+    }
+
     fn own_post_by(
         &self,
         workspace: &str,
