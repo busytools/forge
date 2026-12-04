@@ -452,7 +452,7 @@ mod tests {
 
     /// The speaking read's `from` is a bare name: the client compares it
     /// against a list of strings, and a tag object would read as unknown on
-    /// both pages.
+    /// the models page.
     #[test]
     fn the_speaking_source_crosses_as_a_bare_name() {
         let value = serde_json::to_value(super::SpeakingFrom::Installed).expect("it serializes");
