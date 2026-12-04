@@ -3201,32 +3201,20 @@ async fn sweep_pass(
                 continue;
             }
         };
+        // **A partial read is still handed over.** The pages the slice cut
+        // short hold the thread's newest replies; the page cursor names where
+        // the rest begins. Persisting the cursor before the hand-off - or
+        // breaking without handing this read's news over - skipped every
+        // reply these pages carried once the delivery cursor moved past
+        // them.
+        let mut hold_cursor = false;
+        let mut reply_resume_pending: Option<String> = None;
         if walk.incomplete {
-            // The slice ran out inside this thread. The partial read is not
-            // handed over; its page cursor is persisted and the reply cursor
-            // holds, so the next pass reads the pages behind it.
-            if let Some(resume) = walk.resume.as_deref()
-                && let Err(error) =
-                    host.set_reply_resume(workspace, conversation_id, parent_ts, Some(resume))
-                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
-            {
-                tracing::debug!(
-                    target: "forge_tools::slack::budget",
-                    event_name = "slack_sweep_mark_failed",
-                    workspace,
-                    scope = scope.name(),
-                    kind = "reply-write",
-                    conversation = %conversation_id,
-                    parent = %parent_ts,
-                    %error,
-                    "writing a reply page cursor failed; the next pass restarts this thread",
-                );
-            }
-            thread_walk.exhausted = true;
-            calls.deferred = true;
-            break;
+            hold_cursor = true;
+            reply_resume_pending = walk.resume.clone();
         }
-        if reply_page.is_some()
+        if !hold_cursor
+            && reply_page.is_some()
             && let Err(error) = host.set_reply_resume(workspace, conversation_id, parent_ts, None)
             && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
         {
@@ -3244,11 +3232,11 @@ async fn sweep_pass(
         }
         // The whole read completed: the interval starts here, not at the
         // attempt.
-        if whole_read {
+        if whole_read && !hold_cursor {
             host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
         }
         let replies = walk.messages;
-        if first_walk {
+        if first_walk && !hold_cursor {
             host.clear_thread_first_walk(workspace, conversation_id, parent_ts);
         }
         // **Participation is a fact about the USER, delivery is a rule
@@ -3307,6 +3295,33 @@ async fn sweep_pass(
             _ => None,
         };
         if !delivers {
+            if hold_cursor {
+                // Nothing is delivered to a non-participating thread, so the
+                // partial read's page cursor is safe to keep as it is; the
+                // walk stops here and resumes the thread next pass.
+                if let Err(error) = host.set_reply_resume(
+                    workspace,
+                    conversation_id,
+                    parent_ts,
+                    reply_resume_pending.as_deref(),
+                ) && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+                {
+                    tracing::debug!(
+                        target: "forge_tools::slack::budget",
+                        event_name = "slack_sweep_mark_failed",
+                        workspace,
+                        scope = scope.name(),
+                        kind = "reply-write",
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "writing a reply page cursor failed; the next pass restarts this thread",
+                    );
+                }
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
+            }
             if let Some(newest) = next_cursor {
                 host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
             }
@@ -3483,13 +3498,42 @@ async fn sweep_pass(
             {
                 host.set_thread_edit_watermark(workspace, conversation_id, parent_ts, edited);
             }
-            if let Some(newest) = next_cursor {
+            if !hold_cursor && let Some(newest) = next_cursor {
                 host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
             }
-            // The thread is complete for this pass: the resume starts
-            // after it, so a later pass does not spend its floor on it
-            // again until the cycle wraps.
-            thread_walk.last = Some(key);
+            if !hold_cursor {
+                // The thread is complete for this pass: the resume starts
+                // after it, so a later pass does not spend its floor on it
+                // again until the cycle wraps.
+                thread_walk.last = Some(key);
+            }
+        }
+        if hold_cursor {
+            // **The page cursor follows the hand-off's outcome.** A partial
+            // read whose news reached every destination advances to the
+            // page behind it; a failed one clears the cursor, so the retry
+            // re-reads the pages whose messages did not arrive. Either way
+            // the delivery cursor above held, and the walk stops here.
+            let position = if walk_failed { None } else { reply_resume_pending.as_deref() };
+            if let Err(error) =
+                host.set_reply_resume(workspace, conversation_id, parent_ts, position)
+                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+            {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "reply-write",
+                    conversation = %conversation_id,
+                    parent = %parent_ts,
+                    %error,
+                    "writing a reply page cursor failed; the next pass restarts this thread",
+                );
+            }
+            thread_walk.exhausted = true;
+            calls.deferred = true;
+            break;
         }
     }
 
@@ -10413,6 +10457,16 @@ mod tests {
             "the pass persisted the reply page it could not reach",
         );
         assert!(
+            host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the pages the slice did read are handed over: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "100.0").as_deref(),
+            Some("050.0"),
+            "and the delivery cursor holds below the pages it did not read",
+        );
+        assert!(
             !host.delivered().iter().any(|message| message.ts == "600.0"),
             "the slice stopped inside the thread: {:?}",
             host.delivered(),
@@ -11318,7 +11372,11 @@ mod tests {
             Some("050.0"),
             "a partial read cannot advance the delivery cursor",
         );
-        assert!(host.delivered().is_empty(), "nothing from a partial read is delivered");
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the partial read's news is handed over rather than dropped: {:?}",
+            host.delivered(),
+        );
         assert!(
             host.thread_first_walks.lock().expect("lock").contains("acme/C1/100.0"),
             "and the first walk is not spent on a partial read",
