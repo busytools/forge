@@ -517,8 +517,9 @@ impl Tool for Update {
          verify=user child parks in waiting on the user and counts only once the user \
          approves); and completing the epic's ROOT row closes it and archives the whole \
          tree. The worker lives until the PR that carries the reviewed head merges, or the \
-         cut closes; in a project with no override the push itself waits on the user's \
-         word, and a refusal closes the cut. A child of an epic completes when its \
+         cut closes. For a cut not yet pushed in a project with no override, the push \
+         itself waits on the user's word, and a refusal closes the cut; for a PR \
+         already in hand under no override, the user's word gates the merge. A child of an epic completes when its \
          deliverable is out - for a change, the worker's hand-over is the local head, and \
          the lead completes the child at that merge or close, with the evidence; for a \
          report or a sweep, concluded means it is handed over. A child the cut abandons or \
@@ -2854,6 +2855,18 @@ mod tests {
                 );
             }
         }
+        // The endpoint is session conduct, not status semantics: the tool
+        // description carries it, the status argument does not.
+        assert!(
+            update.description().contains(
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes. For a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge"
+            ),
+            "the update description does not scope the endpoint: {}",
+            update.description(),
+        );
     }
 
     /// The waiting-completion refusal is shipped text (#2414): a caller

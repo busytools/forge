@@ -696,9 +696,10 @@ impl Tool for Spawn {
          So spawn one per distinct piece of work, and despawn once the \
          worker has handed over what you spawned it to produce: a \
          merged PR, or equally a reviewed local head (the worker lives until the \
-         PR that carries the reviewed head merges, or the cut closes; in a \
-         project with no override the push itself waits on the user's word, \
-         and a refusal closes the cut), a written report, an answered \
+         PR that carries the reviewed head merges, or the cut closes; for a cut \
+         not yet pushed in a project with no override, the push itself waits on \
+         the user's word, and a refusal closes the cut; for a PR already in hand \
+         under no override, the user's word gates the merge), a written report, an answered \
          question, a finished sweep - a worker whose output is not a PR has \
          no merge to wait for and still needs closing. A forgotten worker keeps \
          coming back on every restart. At most one live worker per \
@@ -975,8 +976,10 @@ impl Tool for Despawn {
          over what it was spawned to produce: a worker whose output is a \
          PR lives until that PR merges; one whose output is a reviewed \
          local head lives until the PR that carries the reviewed head \
-         merges, or the cut closes; in a project with no override the push \
-         itself waits on the user's word, and a refusal closes the cut; one \
+         merges, or the cut closes; for a cut not yet pushed in a project with \
+         no override, the push itself waits on the user's word, and a refusal \
+         closes the cut; for a PR already in hand under no override, the \
+         user's word gates the merge; one \
          whose output is not a PR - a written report, an answered question - \
          has no merge to wait for and is done when it hands over. Errors if called from \
          a worker session; only the project lead may despawn."
@@ -1485,9 +1488,10 @@ mod tests {
         assert!(
             tool.description().contains(
                 "a merged PR, or equally a reviewed local head (the worker lives until the PR \
-                 that carries the reviewed head merges, or the cut closes; in a project with \
-                 no override the push itself waits on the user's word, and a refusal closes \
-                 the cut)"
+                 that carries the reviewed head merges, or the cut closes; for a cut not yet \
+                 pushed in a project with no override, the push itself waits on the user's \
+                 word, and a refusal closes the cut; for a PR already in hand under no \
+                 override, the user's word gates the merge)"
             ),
             "the local-head hand-over waits for its reviewed push and PR: {}",
             tool.description()
@@ -1790,8 +1794,10 @@ mod tests {
         assert!(
             tool.description().contains(
                 "one whose output is a reviewed local head lives until the PR that carries \
-                 the reviewed head merges, or the cut closes; in a project with no override \
-                 the push itself waits on the user's word, and a refusal closes the cut"
+                 the reviewed head merges, or the cut closes; for a cut not yet pushed in a \
+                 project with no override, the push itself waits on the user's word, and a \
+                 refusal closes the cut; for a PR already in hand under no override, the \
+                 user's word gates the merge"
             ),
             "a reviewed local head waits for its push and PR, or the user's word: {}",
             tool.description()

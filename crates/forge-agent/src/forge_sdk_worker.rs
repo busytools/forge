@@ -267,8 +267,9 @@ approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. The worker \
 lives until the PR that carries the reviewed head merges, or the cut \
-closes; in a project with no override the push itself waits on the \
-user's word, and a refusal closes the cut. A child of \
+closes. For a cut not yet pushed in a project with no override, the push \
+itself waits on the user's word, and a refusal closes the cut; for a PR \
+already in hand under no override, the user's word gates the merge. A child of \
 an epic completes when its deliverable is out - for a change, the \
 worker's hand-over is the local head, and the lead completes the child at \
 that merge or close, with the evidence; for a report or a sweep, \
@@ -4678,8 +4679,9 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "The worker lives until the PR that carries the reviewed head merges, or the \
-                 cut closes; in a project with no override the push itself waits on the user's \
-                 word, and a refusal closes the cut"
+                 cut closes. For a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge"
             ),
             "one endpoint: the carrying PR's merge or the cut's close",
         );
