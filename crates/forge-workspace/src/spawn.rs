@@ -11127,8 +11127,8 @@ mod lead_charter_tests {
                 "the override carries the reviewed SHA",
             ),
             (
-                "open the PR with its body from a file recording that SHA (`gh -R`/cwd \
-                 accordingly)",
+                "open the PR with its body from a file recording that SHA (`gh -R` names the \
+                 repo, or the cwd where the checkout is)",
                 "the PR opens from the body file, its repo and cwd named",
             ),
             (
@@ -11491,7 +11491,7 @@ mod lead_charter_tests {
             "A defect in the cut's own scope that surfaces in the review or the look of a cut \
              under review is not filed: send it to its fix owner",
             "which fixes it on that cut's branch",
-            "its file:line, the defect, the failure scenario and the fix direction",
+            "naming the file and line, the defect, the failure scenario and the fix direction",
             "A pre-existing or out-of-scope defect is filed as an issue instead, linked in the \
              PR body and on the row",
             "let the same branch carry it",

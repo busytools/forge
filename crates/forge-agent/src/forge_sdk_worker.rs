@@ -250,7 +250,8 @@ push policy decides - where the project carries a push-and-merge \
 override recorded in its CLAUDE.md or its project memory (forge does), \
 the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
 <sha>:refs/heads/<branch>`), opens the PR with its body from a file \
-recording that SHA (`gh -R`/cwd accordingly), and watches CI at it; \
+recording that SHA (`gh -R` names the repo, or the cwd where the checkout \
+is), and watches CI at it; \
 where it carries none, the cut stays local: the lead puts the reviewed \
 head and its evidence to the user - the cut's board row, or the look \
 door where the cut has one - and the push waits on that answer; for a \

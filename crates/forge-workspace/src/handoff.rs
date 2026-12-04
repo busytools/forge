@@ -3834,8 +3834,8 @@ fix the parser, then the client row.";
                 "a change after the push re-runs the loop",
             ),
             (
-                "The lead hands each finding over with its file:line, the defect, the failure \
-                 scenario and the fix direction",
+                "The lead hands each finding over naming the file and line, the defect, the \
+                 failure scenario and the fix direction",
                 "the lead hands the findings to the worker that built the cut",
             ),
             (
@@ -3847,7 +3847,10 @@ fix the parser, then the client row.";
                 "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
                 "the push names its repo and its branch",
             ),
-            ("(`gh -R`/cwd accordingly)", "the PR opens from the repo and cwd it names"),
+            (
+                "(`gh -R` names the repo, or the cwd where the checkout is)",
+                "the PR opens from the repo and cwd it names",
+            ),
             (
                 "the fix owner implements it, and the lead reviews the fix",
                 "the worker implements and the lead reviews",
