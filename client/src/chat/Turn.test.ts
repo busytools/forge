@@ -283,6 +283,138 @@ describe('one turn, as the page draws it', () => {
     expect(saidRow?.text, 'the row carries the trimmed words').toBe('Kick: pick up the row');
   });
 
+  /**
+   * **Every provisional carrier's title is trimmed at the fold.** api_error,
+   * notification, model_fallback and permission_denied pass frame text into a
+   * title under `pre-line`, so an edge newline in any of them drew an empty
+   * line box inside the row (the maintainer, 2026-12-04).
+   */
+  it('trims a provisional notice title, so an edge newline draws no line box', () => {
+    const body = draw(
+      {
+        type: 'system',
+        subtype: 'permission_denied',
+        tool_name: '\nBash\n',
+        message: '\nContains simple_expansion\n',
+        uuid: 'p1',
+      },
+      {
+        type: 'system',
+        subtype: 'api_error',
+        error: { formatted: '\n502 upstream request failed\n', status: 502 },
+        level: 'error',
+        retryAttempt: 1,
+        maxRetries: 300,
+        retryInMs: 570,
+        uuid: 'e1',
+      },
+      {
+        type: 'system',
+        subtype: 'model_fallback',
+        content: '\nFable 5 is unavailable; continuing on Opus 5.\n',
+        uuid: 'm1',
+      },
+      {
+        type: 'system',
+        subtype: 'notification',
+        text: '\nNear rate-limit threshold.\n',
+        uuid: 'n1',
+      },
+    );
+    const titles = [...body.matchAll(/<span class="tn">([\s\S]*?)<\/span>/g)].map(
+      (hit) => hit[1] ?? '',
+    );
+    expect(titles.length, 'all four carriers drew').toBe(4);
+    for (const title of titles) {
+      expect(title, 'no title carries an edge newline').toBe(title.trim());
+    }
+    expect(titles).toContain('Bash refused: Contains simple_expansion');
+    expect(titles).toContain('502 upstream request failed HTTP 502');
+    expect(titles).toContain('Fable 5 is unavailable; continuing on Opus 5.');
+    expect(titles).toContain('Near rate-limit threshold.');
+  });
+
+  /**
+   * **The refusal's reason is the first NON-BLANK of `message` and
+   * `decision_reason`** (the maintainer, 2026-12-04): `??` kept an
+   * empty-string message and swallowed a reason that was there, where the
+   * call row's reason and the notice's own reason fact each read the first
+   * of the two that says anything.
+   */
+  it('draws a refusal whose message is empty on its decision_reason', () => {
+    const denied = {
+      type: 'system',
+      subtype: 'permission_denied',
+      tool_name: 'Bash',
+      message: '',
+      decision_reason: 'denied by policy',
+      uuid: 'p2',
+    };
+    const body = draw(denied);
+    expect(body, 'the reason the frame carried draws in the title').toContain(
+      'Bash refused: denied by policy',
+    );
+  });
+
+  /**
+   * **A turn failure is one line** (the maintainer, 2026-12-04): the head and the
+   * diagnostic join with a separator, a diagnostic's interior newline
+   * collapsed, so the notice title draws one line and no empty line box. A
+   * failure with no head and an error draws the error in the head's slot -
+   * never a separator promising a head that is not there.
+   */
+  it('draws a turn failure as one line, its diagnostic joined', () => {
+    const failed = {
+      type: 'result',
+      uuid: 'r1',
+      is_error: true,
+      subtype: 'error_during_execution',
+      errors: ['aborted_streaming\n[ede_diagnostic] result_type=user last_content_type=n/a'],
+      terminal_reason: 'aborted_streaming',
+      duration_ms: 1000,
+      duration_api_ms: 500,
+      usage: {},
+    };
+    const body = draw(said([{ type: 'text', text: 'one line of prose' }]), failed);
+    const at = body.indexOf('Turn failed:');
+    const title = body.slice(at, body.indexOf('</span>', at));
+    expect(title, 'the head and the diagnostic join with a separator').toBe(
+      'Turn failed: error_during_execution \u{b7} aborted_streaming - aborted_streaming [ede_diagnostic] result_type=user last_content_type=n/a',
+    );
+    expect(title, 'and no newline survives into the title').not.toContain('\n');
+  });
+
+  /**
+   * **The orphan skill body is the one plain carrier allowed its breaks**
+   * (the maintainer, 2026-12-04): with no heading and no call waiting for it,
+   * a skill's body draws as a plain notice marked `multiline`, its text
+   * trimmed, so the body keeps its lines while its edges draw no empty line.
+   */
+  it('marks the orphan skill body as one plain carrier keeping its breaks', () => {
+    const orphan = {
+      type: 'user',
+      uuid: 'forge_nudge_orphan',
+      isMeta: true,
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: 'first line of the skill\nsecond line of the skill' }],
+      },
+    };
+    const draft = { key: 't1', messages: [orphan], live: false } as HeldTurn;
+    const units = fold(draft.messages, null, beingWritten(draft));
+    const notice = units.find((unit) => unit.kind === 'notice');
+    expect(
+      notice?.kind === 'notice' ? notice.notice.multiline : null,
+      'the marker rides the notice',
+    ).toBe(true);
+    expect(
+      notice?.kind === 'notice' ? notice.notice.text : '',
+      'and the text is the body, trimmed',
+    ).toBe('first line of the skill\nsecond line of the skill');
+    const body = draw(orphan);
+    expect(body, 'the plain row wears the marker class').toContain('leaf nrow multiline');
+  });
+
   it('draws what the model thought as a collapsed row carrying its words joined', () => {
     // The view this client replaced rendered no thinking text at all - its arm
     // set a status and traced a count - so this is the client beyond it rather

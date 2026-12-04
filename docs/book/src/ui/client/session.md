@@ -124,15 +124,23 @@ read as one system.
   fired it and a voice note by the note's own first line. A
   Slack row whose block is late adds its age to the title, so a week-old
   message reads as history before the row is opened.
-- **A notice is a tool row, in the run's own inset.** An info, warning or
-  error line - a rate-limit window, an API retry, a turn that failed - draws
-  like a call: a glyph carries the level (a circle, a triangle, a circle with
-  an exclamation, so the shape says it and not only the tone) and the level
-  word is gone, the wire's own type and a retry's attempt ride it as chips,
-  and the delay rides a tail. Its words are the message, so they wrap and
-  keep the line breaks they arrived with where a call's title clamps. A plain
-  notice has nothing behind it, so it is a static row - no chevron, no body,
-  no pointer; a provisional one opens onto its facts and the frame.
+- **A notice is a tool row, in the run's own inset** - a plain one a static
+  row with nothing behind it, a provisional one a disclosure that opens onto
+  its facts and the frame. An info, warning or error line - a rate-limit
+  window, an API retry, a turn that failed - draws like a call: a glyph
+  carries the level (a circle, a triangle, a circle with an exclamation, so
+  the shape says it and not only the tone) and the level word is gone, the
+  wire's own type and a retry's attempt ride it as chips, and the delay
+  rides a tail. Every notice row that opens onto its frame keeps the breaks
+  that frame carried under `pre-line`; a plain notice is one line, its text
+  the fold trims, the failure row joining its diagnostic with a separator.
+  The orphan skill-body is a notice row too - a body whose first line is not
+  a heading naming the skill and which no Skill call claimed - and it opens
+  onto its body's breaks, its edges trimmed, drawn `multiline` (the
+  maintainer, 2026-12-04). A text block with no words draws no row at all
+  (unless it is the only carrier of a file that came with it), and an
+  informational frame with no words draws as the provisional notice that
+  draws a frame with no face of its own, rather than as a blank line.
 - **A nudge** - a chase warning, a worker's kick - is the machinery's own
   words, so it draws as a work row under the board's own mark rather than as
   the reader's: nobody typed it, and it never wears `.mine`. A long one - a
@@ -411,11 +419,16 @@ least as many frames as the split is folded, and one whose fold then draws
 more rows than the split reaches the list as slices of those rows, each its
 own item of about thirty rows, so the list draws the slices around the reader
 and the rest stays data. A turn under the frame count is handed over whole
-and drawn as before. The slices keep the turn's own spacing at its head and
-foot; a work run, a stretch of leaves and the reader's own block drop their
-margins at a seam, while a card or a compaction point landing there keeps its
-own. Nothing is dropped: the same rows in the same order, however tall the
-turn.
+and drawn as before. Each slice of those rows is the part, the item the list
+virtualises, and the slices keep the turn's own spacing at its head and foot.
+A split turn's part zeroes the `.leaves` run's margin and the `.leaf.nrow`
+notice rule on every unit, so its head and foot pay the `.work` block's own
+two-pixel cushion and nothing else - the same one edge a whole turn draws,
+never the cushion and a run's margin together - while a card or a compaction
+point keeps its own margin at the seam (the maintainer, 2026-12-04). The
+turn's head is usually the reader's own `.mine` card: it keeps the card's
+4px, paying 6.00 with the cushion (the maintainer, 2026-12-04). Nothing is
+dropped: the same rows in the same order, however tall the turn.
 
 **A running turn's report row is stood aside before the split.** The pin
 above the box draws it, so it is taken out of the fold ahead of the slice

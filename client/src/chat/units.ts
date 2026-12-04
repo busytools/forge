@@ -205,6 +205,14 @@ export interface Notice {
    */
   fields?: NoticeField[];
   /**
+   * **A plain carrier whose text is a body, not a one-line summary.** The
+   * orphan skill-body fallback draws as a plain notice, but its text is the
+   * whole skill body and keeps its breaks - the one plain shape allowed
+   * `pre-line` (the maintainer's ruling, 2026-12-04). Edges are still
+   * trimmed, so the marker cannot draw an empty line box.
+   */
+  multiline?: boolean;
+  /**
    * The frame or block exactly as it arrived, behind its own control inside
    * the open body. Set on a provisional row or a marker row, whose whole
    * point is that the payload itself stays reachable (rule 25).
@@ -2113,8 +2121,24 @@ function turnFailure(frame: Frame): Notice | null {
   const errors = (Array.isArray(frame.errors) ? frame.errors : []).filter(
     (one): one is string => typeof one === 'string' && one.trim() !== '',
   );
-  const said = [head === '' ? 'Turn failed.' : `Turn failed: ${head}`, ...errors];
-  return { severity: 'error', text: said.join('\n').trimEnd() };
+  // **The failure row is one line** (the maintainer, 2026-12-04): the head and each
+  // error joined with a separator, and each error's interior whitespace
+  // collapsed, because a diagnostic string from the frame may itself carry a
+  // newline and the notice title draws one line. **Empty parts are filtered
+  // before the join**: an empty head with a non-empty error drew
+  // 'Turn failed. - boom' - a separator promising a head that is not there -
+  // where 'Turn failed: boom' reads. The default head stands only when
+  // nothing at all is left.
+  // **`trim()`, not the string's length**: `part !== ''` passed a
+  // whitespace-only head, and 'Turn failed:   - boom' still drew the
+  // dangling separator (the maintainer, 2026-12-04).
+  const parts = [head, ...errors.map((error) => error.replace(/\s+/g, ' ').trim())].filter(
+    (part) => part.trim() !== '',
+  );
+  return {
+    severity: 'error',
+    text: parts.length === 0 ? 'Turn failed.' : `Turn failed: ${parts.join(' - ')}`,
+  };
 }
 
 /**
@@ -2158,8 +2182,14 @@ function statedByCall(
  * this page does not know, because an unknown word is not a failure.
  */
 export function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
-  if (summary === null || summary.trim() === '') return null;
-  const said = wire !== null && !summary.includes(wire) ? `${summary} \u{b7} ${wire}` : summary;
+  // **Trimmed inside itself, so the live ending and the read carrier's own
+  // fields read the same words.** The live path draws this note into the
+  // task row while the notice title and the transcript's facts each trim, and
+  // an untrimmed summary here drew edge newlines inside a pre-wrap body (the
+  // maintainer, 2026-12-04).
+  const held = summary === null ? null : summary.trim();
+  if (held === null || held === '') return null;
+  const said = wire !== null && !held.includes(wire) ? `${held} \u{b7} ${wire}` : held;
   const tone =
     wire === 'completed'
       ? 'sum'
@@ -3087,8 +3117,17 @@ export function fold(
         const key = id === null ? keyOf(at, frame, 'permission_denied') : `denied-${id}`;
         if (!drawnDenials.has(key)) {
           drawnDenials.add(key);
-          const tool = str(frame, 'tool_name') ?? 'a tool';
-          const reason = str(frame, 'message') ?? str(frame, 'decision_reason') ?? '';
+          // Trimmed at construction: the title is one line, and a frame's
+          // edge newline would draw an empty line box inside the row (the
+          // maintainer, 2026-12-04). **The first NON-BLANK of the two**, the
+          // way the call row's reason and the notice's own reason fact read:
+          // `??` kept an empty-string `message` and swallowed a
+          // `decision_reason` that was there.
+          const tool = (str(frame, 'tool_name') ?? 'a tool').trim();
+          const reason =
+            [str(frame, 'message'), str(frame, 'decision_reason')]
+              .find((line): line is string => line !== null && line.trim() !== '')
+              ?.trim() ?? '';
           push({
             kind: 'notice',
             key,
@@ -3100,7 +3139,11 @@ export function fold(
               facts(
                 fact('tool', str(frame, 'tool_name')),
                 fact('call', str(frame, 'tool_use_id')),
-                fact('reason', str(frame, 'decision_reason') ?? str(frame, 'message')),
+                // The same first-non-blank find the title takes (W5, the
+                // maintainer, 2026-12-04): `decision_reason ?? message` kept
+                // an empty-string decision_reason over a message that says
+                // the reason, which the title then drew.
+                fact('reason', reason === '' ? null : reason),
                 fact('decision', str(frame, 'decision_reason_type')),
               ),
             ),
@@ -3115,10 +3158,11 @@ export function fold(
         // on real rows (a wall of JSON on the commonest error there is),
         // while `formatted` is the line written for a reader - and an empty
         // `formatted` must not swallow the row's words.
-        const said =
+        const said = (
           [str(error, 'formatted'), str(error, 'message')].find(
             (line): line is string => line !== null && line.trim() !== '',
-          ) ?? 'API request failed';
+          ) ?? 'API request failed'
+        ).trim();
         const status = typeof error.status === 'number' ? ` HTTP ${error.status}` : '';
         const attempt = typeof frame.retryAttempt === 'number' ? frame.retryAttempt : null;
         const cap = typeof frame.maxRetries === 'number' ? frame.maxRetries : null;
@@ -3186,7 +3230,7 @@ export function fold(
           notice: provisional(
             frame.subtype,
             'warning',
-            str(frame, 'content') ?? 'The session changed model.',
+            (str(frame, 'content') ?? 'The session changed model.').trim(),
             frame,
             facts(
               fact('trigger', str(frame, 'trigger')),
@@ -3356,7 +3400,7 @@ export function fold(
           notice: provisional(
             'notification',
             str(frame, 'priority') === 'immediate' ? 'warning' : 'info',
-            str(frame, 'text') ?? '',
+            (str(frame, 'text') ?? '').trim(),
             frame,
             facts(
               fact('text', str(frame, 'text')),
@@ -3590,8 +3634,12 @@ export function fold(
       // The string is all the turn leaves: no result frame follows, so there
       // is no report row to hang it on. The view this client replaced surfaced
       // the same string on the same frame, for the same reason.
-      const said = str(frame, 'error');
-      if (said !== null && said.trim() !== '') {
+      // **The string is one line**, its whitespace runs collapsed and its
+      // edges trimmed before the push: a provider body serialised into the
+      // frame's `error` may carry newlines, and the notice title draws one
+      // line (the maintainer, 2026-12-04).
+      const said = (str(frame, 'error') ?? '').replace(/\s+/g, ' ').trim();
+      if (said !== '') {
         push({
           kind: 'notice',
           key: keyOf(at, frame, 'error'),
@@ -3833,10 +3881,14 @@ export function fold(
             (frame.isMeta === true || frame.isSynthetic === true)
           ) {
             if (attachSkillBody(null, body)) continue;
+            // **A body, not a one-line notice** (the maintainer, 2026-12-04):
+            // this is the one plain carrier allowed `pre-line`, because its
+            // text is the whole skill body the CLI injected, and a plain
+            // notice is otherwise trimmed to one line.
             push({
               kind: 'notice',
               key: keyOf(at, frame, blockAt),
-              notice: { severity: 'info', text: stripped },
+              notice: { severity: 'info', text: body, multiline: true },
             });
             continue;
           }

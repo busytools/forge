@@ -172,10 +172,22 @@ describe("the conversation draws at the terminal's density", () => {
       /padding:\s*0 9px 0 8px\b/.test(ruleOf('details.leaf > summary, div.leaf > .rrow')),
       'a row spends air above or below its line',
     ).toBe(true);
-    expect(
-      /margin:\s*6px 0 6px 27px\b/.test(ruleOf('.body')),
-      "the body drops the row's former top spacing",
-    ).toBe(true);
+    // **The bottom is the row's margin's alone** (the maintainer,
+    // 2026-12-04): a 6px body bottom escaped the leaf and overrode the row's
+    // 4px margin, so an opened row sat 2px further from the row below than
+    // from the row above - closed and open paying different edges. **One read
+    // of the rule, both axes**: the shorthand's components and the longhand
+    // alike, because re-running the same regex a second time passes an added
+    // `margin-bottom: 6px`.
+    const body = ruleOf('.body');
+    const margin = (/(?:^|;)\s*margin:\s*([^;]+)/.exec(body)?.[1] ?? '').trim().split(/\s+/);
+    expect(margin, "the body's margin carries the top only, nothing under").toEqual([
+      '6px',
+      '0',
+      '0',
+      '27px',
+    ]);
+    expect(body, 'and no longhand bottom rides the rule').not.toMatch(/(?:^|;)\s*margin-bottom:/);
   });
 
   /**
@@ -191,13 +203,29 @@ describe("the conversation draws at the terminal's density", () => {
   });
 
   /**
-   * A split turn hands every seam the same one edge: its last part keeps the
-   * turn's bottom margin and adds no padding under it.
+   * **A split turn pays the same one edge a whole turn does.** The first and
+   * last part restored a 4px margin over the seam zero, so a split turn's
+   * head and foot paid margin plus both cushions (6px) where a whole turn
+   * paid the cushion alone (2px) - the doubling the turn-seam fix removed
+   * (the maintainer, 2026-12-04). Both are 0, and the selector carries no
+   * padding of any kind.
    */
-  it('gives a split turn its one bottom edge', () => {
-    const last = ruleOf('.turn.part.last > .work > .unit > .leaves');
-    expect(last, "the last part keeps the turn's bottom edge").toMatch(/margin-bottom:\s*4px/);
-    expect(last, 'and adds no padding below it').not.toMatch(/padding-bottom:\s*[1-9]/);
+  it('gives a split turn the same one edge a whole turn draws', () => {
+    const sides: Array<[string, RegExp]> = [
+      ['.turn.part.first > .work > .unit > .leaves', /margin-top:\s*0/],
+      ['.turn.part.last > .work > .unit > .leaves', /margin-bottom:\s*0/],
+    ];
+    for (const [selector, side] of sides) {
+      const rule = ruleOf(selector);
+      expect(rule, `${selector} keeps its edge in the cushion`).toMatch(side);
+      expect(rule, `${selector} adds no padding of any kind`).not.toMatch(/padding/);
+    }
+    // The seams INSIDE a split are flush: the part boundary is not a block
+    // edge, so both sides zero and the outer edge is the cushion's alone.
+    const part = ruleOf('.turn.part > .work > .unit > .leaves');
+    expect(part, 'the interior seam keeps its top flush').toMatch(/margin-top:\s*0/);
+    expect(part, 'and its bottom flush').toMatch(/margin-bottom:\s*0/);
+    expect(part, 'and adds no padding of any kind').not.toMatch(/padding/);
   });
 
   /**
@@ -216,22 +244,25 @@ describe("the conversation draws at the terminal's density", () => {
   });
 
   /**
-   * **The turn seam pays once.** A turn's work carries a 2px cushion top and
-   * bottom, and a block's margin against that cushion doubled the edge at
-   * every turn boundary - the previous turn's trailing margin plus both
-   * paddings made 8px above a notice that opened a turn and 12 above a nudge.
-   * The first and last block of a turn keep their edge in the cushion alone.
+   * **The turn seam pays once, on the side each selector exists for.** A
+   * turn's work carries a 2px cushion top and bottom, and a block's margin
+   * against that cushion doubled the edge at every turn boundary. The four
+   * rules zero one side each - a pin that accepts either side on either rule
+   * passes over a selector zeroing the wrong edge, which draws the seam
+   * doubled on one side and gone on the other (the maintainer, 2026-12-04).
+   * No padding of any kind rides the selector either.
    */
-  it('pays the turn seam once, not the margin and both cushions', () => {
-    for (const selector of [
-      '.turn > .work > .unit:first-child > .leaves',
-      '.turn > .work > .unit:last-child > .leaves',
-      '.work > .unit:first-child > .leaf.nrow',
-      '.work > .unit:last-child > .leaf.nrow',
-    ]) {
+  it('pays the turn seam once, on the side each selector exists for', () => {
+    const sides: Array<[string, RegExp]> = [
+      ['.turn > .work > .unit:first-child > .leaves', /margin-top:\s*0/],
+      ['.turn > .work > .unit:last-child > .leaves', /margin-bottom:\s*0/],
+      ['.work > .unit:first-child > .leaf.nrow', /margin-top:\s*0/],
+      ['.work > .unit:last-child > .leaf.nrow', /margin-bottom:\s*0/],
+    ];
+    for (const [selector, side] of sides) {
       const rule = ruleOf(selector);
-      const vertical = /margin-top:\s*0|margin-bottom:\s*0|margin:\s*0/.exec(rule);
-      expect(vertical, `${selector} keeps its margin against the turn's cushion`).not.toBeNull();
+      expect(rule, `${selector} zeroes the side it exists for`).toMatch(side);
+      expect(rule, `${selector} adds no padding of any kind`).not.toMatch(/padding/);
     }
   });
 

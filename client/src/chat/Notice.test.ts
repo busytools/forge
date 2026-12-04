@@ -108,6 +108,39 @@ function topLevelBody(sheet: string, selector: string): string {
   );
 }
 
+describe("the book page's own script", () => {
+  /**
+   * **Every id the page's script asks for is an element the page draws.**
+   * `$('lv-mark').innerHTML` threw on load because no element carried the
+   * mark: the script read an id the markup never wrote, and the replay died
+   * before its first beat - the page's own drawing broken, not this cut's
+   * subject, but the page is the cut's deliverable (the maintainer's ruling,
+   * 2026-12-04).
+   */
+  it('finds every id it asks for in the markup', () => {
+    // **Every block, both spellings.** The page carries more than one
+    // `<script>`, and a lookup written as `document.getElementById` reads the
+    // same markup: a scan of the first block alone, or of `$('...')` alone,
+    // passes over an id the script asks for and no element carries - the
+    // load error this pin exists to catch (the maintainer, 2026-12-04).
+    const blocks = [...PAGE.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((hit) => hit[1] ?? '');
+    expect(blocks.length, 'the page carries its scripts').toBeGreaterThan(0);
+    const asked = [
+      ...new Set(
+        blocks.flatMap((script) =>
+          [...script.matchAll(/\$\('([a-z0-9-]+)'\)|getElementById\('([a-z0-9-]+)'\)/g)].map(
+            (hit) => hit[1] ?? hit[2] ?? '',
+          ),
+        ),
+      ),
+    ].filter((id) => id !== '');
+    expect(asked.length, 'the script asks for something').toBeGreaterThan(0);
+    for (const id of asked) {
+      expect(PAGE, `no element carries the id the script asks for: ${id}`).toContain(`id="${id}"`);
+    }
+  });
+});
+
 describe('the chat notice row', () => {
   /**
    * **The level is the glyph.** A notice sits among the calls as a tool row,
@@ -241,6 +274,50 @@ describe('the chat notice row', () => {
         /padding:\s*0 0 0 4px/,
       );
       expect(body, `${what}: its vertical spacing is the margin, once`).toMatch(/margin:\s*4px 0/);
+    }
+  });
+
+  /**
+   * **The notice row carries the same one edge, and the seam pays once, in
+   * both sheets.** The page's drawing seats each notice as its own `.unit`
+   * under the work, so its rule must reach that shape, and the four first/last
+   * rules zero the side each exists for. A page that carried the padding half
+   * of the fix alone repeated the very seam the client fixed (the maintainer,
+   * 2026-12-04).
+   */
+  it('carries the notice edge and the four seam rules in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const notice = topLevelBody(sheet, '.work > .unit > .leaf.nrow');
+      expect(notice, `${what}: the notice takes the run's one edge`).toMatch(
+        /margin:\s*4px 0 4px 4px/,
+      );
+      expect(notice, `${what}: and adds no padding of its own`).not.toMatch(/padding/);
+      const sides: Array<[string, RegExp]> = [
+        ['.turn > .work > .unit:first-child > .leaves', /margin-top:\s*0/],
+        ['.turn > .work > .unit:last-child > .leaves', /margin-bottom:\s*0/],
+        ['.work > .unit:first-child > .leaf.nrow', /margin-top:\s*0/],
+        ['.work > .unit:last-child > .leaf.nrow', /margin-bottom:\s*0/],
+      ];
+      for (const [selector, side] of sides) {
+        const rule = topLevelBody(sheet, selector);
+        expect(rule, `${what}: ${selector} zeroes the side it exists for`).toMatch(side);
+        expect(rule, `${what}: ${selector} adds no padding of any kind`).not.toMatch(/padding/);
+      }
+    }
+  });
+
+  /**
+   * **The orphan skill-body fallback is the one plain carrier allowed the
+   * frame's breaks** (the maintainer, 2026-12-04): its marker class takes
+   * `pre-line` in both sheets, while the plain shape stays `normal` and its
+   * edges are trimmed at the fold.
+   */
+  it('keeps the breaks of the one plain body carrier, in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const rule = topLevelBody(sheet, 'div.leaf.nrow.multiline > .rrow .tn');
+      expect(rule, `${what}: the marker keeps the frame's breaks`).toMatch(
+        /white-space:\s*pre-line/,
+      );
     }
   });
 
