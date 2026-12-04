@@ -517,8 +517,10 @@ impl Tool for Update {
          verify=user child parks in waiting on the user and counts only once the user \
          approves); and completing the epic's ROOT row closes it and archives the whole \
          tree. A child of an epic completes when its deliverable is out - for a change, \
-         delivered means the PR exists and the delivering worker's own checks ran at its \
-         head; for a report or a sweep, concluded means it is handed over. **A move to \
+         the worker's hand-over is the local head, and the lead completes the child at \
+         the reviewed push (or, in a project with no override, at the push that follows \
+         the user's word), with the evidence; for a report or a sweep, concluded means it \
+         is handed over. **A move to \
          `completed` needs `evidence`**: a `commit` the repository `repo` names holds - the \
          commit alone is a claim forge checks - or a `path` at that commit (at HEAD when no \
          commit is named), with an `excerpt` for the reader; `repo` is an absolute path to the \
@@ -590,9 +592,11 @@ impl Tool for Update {
                                     terminal so the epic can read `to close`; a verify=user \
                                     row parks in waiting on the user first. A child of an \
                                     epic completes when its deliverable is out - for a \
-                                    change, delivered means the PR exists and the \
-                                    delivering worker's own checks ran at its head; for a \
-                                    report or a sweep, concluded means it is handed over. \
+                                    change, the worker's hand-over is the local head, and \
+                                    the lead completes the child at the reviewed push (or, \
+                                    in a project with no override, at the push that follows \
+                                    the user's word), with the evidence; for a report or a \
+                                    sweep, concluded means it is handed over. \
                                     Being committed is not the claim; the `evidence` this move \
                                     states is.",
                 },
@@ -2833,8 +2837,9 @@ mod tests {
         ] {
             for clause in [
                 "A child of an epic completes when its deliverable is out",
-                "for a change, delivered means the PR exists and the delivering worker's own \
-                 checks ran at its head",
+                "for a change, the worker's hand-over is the local head, and the lead \
+                 completes the child at the reviewed push (or, in a project with no override, \
+                 at the push that follows the user's word), with the evidence",
                 "for a report or a sweep, concluded means it is handed over",
                 "Being committed is not the claim",
             ] {

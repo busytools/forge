@@ -256,10 +256,11 @@ user's review or word. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. A child of \
-an epic completes when its deliverable is out - for a change, delivered \
-means the PR exists and the delivering worker's own checks ran at its \
-head; for a report or a sweep, concluded means it is handed over. A local \
-commit alone completes nothing.\n\
+an epic completes when its deliverable is out - for a change, the \
+worker's hand-over is the local head, and the lead completes the child at \
+the reviewed push (or, in a project with no override, at the push that \
+follows the user's word), with the evidence; for a report or a sweep, \
+concluded means it is handed over. A local commit alone completes nothing.\n\
 \n\
 Once you hand the local head over, leave its worktree alone until the \
 lead gives you a new instruction: work done after the hand-over is work \
@@ -4625,14 +4626,16 @@ mod tests {
     /// its children complete when their commits landed, before anything was
     /// pushed or a PR existed, so the board read done while nothing had
     /// been delivered. Both shapes are named because the shipped set
-    /// carries non-PR deliverables, and the change case names the worker's
-    /// own checks rather than the lead's gate, which the worker cannot see.
+    /// carries non-PR deliverables, and the change case names the lead's
+    /// completion at the reviewed push, with the worker's own checks behind
+    /// it - the worker's hand-over is the local head, not the push.
     #[test]
     fn the_conduct_block_carries_the_delivery_completion_rule() {
         for clause in [
             "A child of an epic completes when its deliverable is out",
-            "for a change, delivered means the PR exists and the delivering worker's own \
-             checks ran at its head",
+            "for a change, the worker's hand-over is the local head, and the lead completes \
+             the child at the reviewed push (or, in a project with no override, at the push \
+             that follows the user's word), with the evidence",
             "for a report or a sweep, concluded means it is handed over",
             "A local commit alone completes nothing",
         ] {
@@ -4642,6 +4645,11 @@ mod tests {
                  ({clause})",
             );
         }
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("delivered means the PR exists and the delivering worker's own checks"),
+            "the old completion at the PR's existence must not come back",
+        );
     }
 
     /// A spec, plan or design the user is meant to review reaches them as
