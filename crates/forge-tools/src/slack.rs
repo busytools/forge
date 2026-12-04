@@ -2463,8 +2463,10 @@ async fn sweep_pass(
             window.last().is_some_and(|oldest| !is_newer(&oldest.ts, watermark.as_deref()));
         // Set when this conversation's history walk ran out of the pass's
         // slice with pages left: the partial read is delivered, the cursor
-        // holds, and the pass stops after this conversation.
+        // holds, and the pass stops after this conversation. The page cursor
+        // is persisted at the end, once the hand-off's outcome is known.
         let mut history_incomplete = false;
+        let mut history_resume_pending: Option<String> = None;
         let history = if baselined {
             Vec::new()
         } else if reaches_back {
@@ -2510,34 +2512,13 @@ async fn sweep_pass(
                     history_spent += walk.pages;
                     calls.history += walk.pages;
                     if let Some(resume) = walk.resume.as_deref() {
-                        if let Err(error) =
-                            host.set_history_resume(workspace, &conversation.id, Some(resume))
-                            && host.first_sweep_mark_failure(
-                                workspace,
-                                scope.name(),
-                                "history-write",
-                            )
-                        {
-                            tracing::debug!(
-                                target: "forge_tools::slack::budget",
-                                event_name = "slack_sweep_mark_failed",
-                                workspace,
-                                scope = scope.name(),
-                                kind = "history-write",
-                                conversation = %conversation.id,
-                                %error,
-                                "writing a history page cursor failed; the next pass restarts \
-                                 this conversation's backlog at its first page",
-                            );
-                        }
-                        // **The partial read is still delivered.** Slack
-                        // pages newest-first, so what this pass read is the
-                        // newest of the backlog and the resume page holds
-                        // what is older than it. The watermark must NOT move
-                        // past the unfetched older pages, though, so the
-                        // cursor advance below is skipped this pass; the
-                        // next pass re-reads from the resume page and
-                        // finishes the backlog.
+                        // **The page cursor is persisted only once the batch
+                        // is handed over.** Writing it here advanced past
+                        // pages whose messages then failed delivery: the
+                        // next pass resumed beyond them and they were lost.
+                        // The write happens after the delivery outcome is
+                        // known, at the end of this conversation.
+                        history_resume_pending = Some(resume.to_owned());
                         history_incomplete = true;
                     }
                     // **The clear belongs to a COMPLETED walk.** Guarding it
@@ -3440,10 +3421,28 @@ async fn sweep_pass(
             }
         }
 
-        // **An incomplete history backlog stops the pass here.** The
-        // conversation's partial read was delivered above; the pass resumes
-        // at this conversation next time, its page cursor persisted.
+        // **An incomplete history backlog stops the pass here, and its page
+        // cursor follows the hand-off's outcome.** A batch that reached
+        // every destination advances to the page behind it; a failed one
+        // clears the cursor, so the next pass re-reads the pages whose
+        // messages did not arrive instead of resuming past them.
         if history_incomplete {
+            let resume = if all_handed { history_resume_pending.as_deref() } else { None };
+            if let Err(error) = host.set_history_resume(workspace, &conversation.id, resume)
+                && host.first_sweep_mark_failure(workspace, scope.name(), "history-write")
+            {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "history-write",
+                    conversation = %conversation.id,
+                    %error,
+                    "writing the history page cursor after the hand-off failed; the next pass \
+                     restarts this conversation's backlog",
+                );
+            }
             stopped_at = Some(conversation.id.clone());
             calls.deferred = true;
             break;
@@ -10106,6 +10105,47 @@ mod tests {
             host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
             None,
             "a completed reply read clears its page cursor",
+        );
+    }
+
+    /// **A failed hand-off does not advance the history page cursor.** The
+    /// cursor was persisted before the delivery outcome was known, so a
+    /// batch that failed to reach a destination still moved the next pass
+    /// past those messages. The cursor now follows the hand-off: a failure
+    /// clears it and the retry re-reads from the first page.
+    #[tokio::test]
+    async fn a_failed_history_hand_off_does_not_advance_the_page_cursor() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("500.0", "U9", "newest")],
+                vec![history_message("400.0", "U9", "second")],
+                vec![history_message("300.0", "U9", "third")],
+                vec![history_message("200.0", "U9", "oldest")],
+            ],
+        );
+        host.fail_delivery_at(0);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the failing pass");
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            None,
+            "a failed hand-off leaves no page cursor to resume past its messages",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the retry");
+        let delivered: Vec<String> =
+            host.delivered().into_iter().map(|message| message.ts).collect();
+        assert!(
+            delivered.contains(&"500.0".to_owned()),
+            "the retry re-reads and delivers the messages the failure held: {delivered:?}",
         );
     }
 
