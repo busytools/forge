@@ -388,7 +388,8 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'biometric_rewrite',
   'vault_enrolment_material',
   // The client's direct unlock: the answer is the success signal its caller
-  // needs, and a refusal is its own ending to draw.
+  // needs, and a refusal is its own ending to draw. No shipped client sends
+  // it since the settings page's removal; the path stays for an unlock door.
   'vault_unlock',
 ]);
 
