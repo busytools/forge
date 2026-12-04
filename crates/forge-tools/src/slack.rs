@@ -1174,18 +1174,41 @@ const FULL_THREAD_READ_INTERVAL: Duration = Duration::from_secs(600);
 /// the rest of the sweep needs.
 const MAX_FULL_THREAD_READS_PER_SWEEP: usize = 2;
 
-/// The replies allowance the followed-thread walk slices itself to: Tier 3
-/// is 50+ per minute per method, and the batch path's parent reads and the
-/// tool traffic share it. A pass spends `REPLIES_BUDGET_PER_MIN * interval
-/// / 60` calls, so a 30 s clock walks 24 threads a pass and the 725-row
-/// followed set cycles in about fifteen minutes.
+/// The replies allowance the two sweeps share for one workspace: Tier 3 is
+/// 50+ per minute per method, and the batch path's parent reads ride the
+/// same bucket. One meter, split by scope below, so the two clocks cannot
+/// each spend the whole allowance.
 pub(crate) const REPLIES_BUDGET_PER_MIN: usize = 48;
 
-/// How many followed threads one pass may walk, from its clock's interval:
-/// the per-minute allowance scaled to that pass.
-fn thread_walk_budget(interval_secs: u64) -> usize {
+/// The DM class's fixed share of the replies allowance. Its slower clock
+/// covers the minority of the followed set - the measured Subspace DM-thread
+/// rows are in named DMs and ride the conversation clock - so the
+/// conversation walk keeps the rest and the DM slice never borrows from it.
+const DM_REPLIES_SHARE_PER_MIN: usize = 12;
+
+/// The conversation walk's share: the workspace allowance minus the DM
+/// class's fixed share. The 725-thread followed set cycles in about twenty
+/// minutes at the shipped 30 s clock.
+const CONVERSATION_REPLIES_SHARE_PER_MIN: usize = REPLIES_BUDGET_PER_MIN - DM_REPLIES_SHARE_PER_MIN;
+
+/// The replies share one scope's clock may spend, per minute.
+fn replies_share(scope: SweepScope) -> usize {
+    match scope {
+        SweepScope::Conversations => CONVERSATION_REPLIES_SHARE_PER_MIN,
+        SweepScope::DirectMessages => DM_REPLIES_SHARE_PER_MIN,
+    }
+}
+
+/// One pass's slice of a per-minute allowance: the share scaled to the
+/// pass's interval. A pass always spends at least one call.
+fn pass_budget(per_minute: usize, interval_secs: u64) -> usize {
     let interval = usize::try_from(interval_secs).unwrap_or(usize::MAX);
-    REPLIES_BUDGET_PER_MIN.saturating_mul(interval).saturating_div(60).max(1)
+    per_minute.saturating_mul(interval).saturating_div(60).max(1)
+}
+
+/// How many followed threads one pass may walk, from its scope's share.
+fn thread_walk_budget(interval_secs: u64, scope: SweepScope) -> usize {
+    pass_budget(replies_share(scope), interval_secs)
 }
 
 /// One directory walk as the sweep reads it: the conversations, and whether
@@ -1764,7 +1787,7 @@ async fn sweep_pass(
     // pass stopped, spending at most this pass's share of the replies
     // allowance. A mark that is absent means the last pass finished the set.
     let thread_resume = host.thread_resume(workspace, scope.name()).ok().flatten();
-    let slice = thread_walk_budget(poll_seconds);
+    let slice = thread_walk_budget(poll_seconds, scope);
     // Half the slice is the followed walk's floor: the batch parents take
     // the rest, and a busy channel's pass cannot take the walk's turn.
     let followed_floor = (slice / 2).max(1);
@@ -2084,7 +2107,8 @@ async fn sweep_pass(
                     // pass stopped, and the next pass resumes there rather
                     // than at the head of the listing.
                     stopped_at = Some(conversation.id.clone());
-                    rate_limited = Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
+                    rate_limited =
+                        Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
                     break;
                 }
                 Err(error) => return Err(error),
@@ -7636,15 +7660,30 @@ mod tests {
         assert_eq!(whole, 1, "the thread the budget skipped is read whole next tick");
     }
 
-    /// The slice is the replies allowance scaled to the pass's interval, so
-    /// the whole followed set cycles in about fifteen minutes at any
-    /// configured cadence rather than one pass serving the same prefix.
+    /// The slice is each scope's share of one workspace replies allowance,
+    /// scaled to the pass's interval, so two clocks never spend 48 each.
     #[test]
-    fn the_thread_slice_is_the_replies_allowance_scaled_to_the_pass() {
-        assert_eq!(thread_walk_budget(30), 24, "a 30 s clock walks 24 threads a pass");
-        assert_eq!(thread_walk_budget(5), 4, "a 5 s clock walks a fifth as many");
-        assert_eq!(thread_walk_budget(900), 720, "the full cycle's allowance in one pass");
-        assert_eq!(thread_walk_budget(0), 1, "a pass always walks at least one thread");
+    fn the_thread_slice_is_the_scope_share_scaled_to_the_pass() {
+        assert_eq!(
+            CONVERSATION_REPLIES_SHARE_PER_MIN + DM_REPLIES_SHARE_PER_MIN,
+            REPLIES_BUDGET_PER_MIN,
+            "the two scopes together are the one workspace allowance",
+        );
+        assert_eq!(
+            thread_walk_budget(30, SweepScope::Conversations),
+            18,
+            "a 30 s conversation pass walks 18 threads: 36 a minute",
+        );
+        assert_eq!(
+            thread_walk_budget(5, SweepScope::Conversations),
+            3,
+            "a 5 s pass walks a sixth as many: the same 36 a minute",
+        );
+        assert_eq!(
+            thread_walk_budget(0, SweepScope::Conversations),
+            1,
+            "a pass always walks at least one thread",
+        );
     }
 
     /// The mention overlap moves the comparison floor back by the delivery
@@ -7787,12 +7826,12 @@ mod tests {
             .expect("the first slice");
         assert_eq!(
             host.replies_parents(),
-            vec!["100.0", "200.0", "300.0", "400.0"],
-            "the pass spends its allowance and stops",
+            vec!["100.0", "200.0", "300.0"],
+            "the pass spends the conversation share's slice and stops",
         );
         assert_eq!(
             host.thread_mark("conversations"),
-            Some(("C1".to_owned(), "400.0".to_owned())),
+            Some(("C1".to_owned(), "300.0".to_owned())),
             "the mark names the last thread walked, so the next pass resumes there",
         );
 
@@ -7800,9 +7839,18 @@ mod tests {
             .await
             .expect("the second slice");
         assert_eq!(
-            host.replies_parents()[4..],
-            ["400.0", "500.0", "600.0"],
-            "the next pass starts at its mark and reaches the end of the set",
+            host.replies_parents()[3..],
+            ["300.0", "400.0", "500.0"],
+            "the next pass starts at its mark and spends the same slice",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the last slice");
+        assert_eq!(
+            host.replies_parents()[6..],
+            ["500.0", "600.0"],
+            "and reaches the end of the set",
         );
         assert_eq!(
             host.thread_mark("conversations"),
@@ -7840,10 +7888,7 @@ mod tests {
             host.seed_replies(
                 "C1",
                 parent,
-                vec![
-                    parent_with_replies(parent, 2),
-                    reply("160.0", parent, "U8", "the answer"),
-                ],
+                vec![parent_with_replies(parent, 2), reply("160.0", parent, "U8", "the answer")],
             );
         }
         host.seed_history("C1", window);
@@ -7874,7 +7919,8 @@ mod tests {
         host.seed_history("C1", vec![]);
         // The mark names a thread the followed set no longer holds, so the
         // walk never starts and spends nothing.
-        host.set_thread_resume("acme", "conversations", Some("C1\u{0}900.0")).expect("seed the mark");
+        host.set_thread_resume("acme", "conversations", Some("C1\u{0}900.0"))
+            .expect("seed the mark");
 
         sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
             .await
