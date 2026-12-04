@@ -48,9 +48,9 @@ Choose the base set from the diff's paths.
 | Go (`*.go`, `go.mod`) | `forge-go-errors-reviewer`, `forge-go-concurrency-reviewer`, `forge-go-api-reviewer` | `forge-review-judge` |
 | TypeScript / Svelte | `forge-ts-logic-reviewer`, `forge-ts-ui-reviewer` | `forge-review-judge` |
 | Shell / Nix (`*.sh`, `*.zsh`, `*.bash`, `*.nix`) | `forge-shell-reviewer` | No judge |
-| Docs, config, other | `forge-code-reviewer` | No judge; add `forge-claims-auditor` when the PR body asserts a verifiable claim, and `forge-comprehension-reviewer` when the diff includes a doc page or the PR body asserts a verifiable claim |
+| Docs, config, other | `forge-code-reviewer` | No judge; add `forge-claims-auditor` when the issue, a commit message or the draft PR body file asserts a verifiable claim, and `forge-comprehension-reviewer` when the diff includes a doc page or one of those asserts a verifiable claim |
 | A plan, spec or brief | `forge-readiness-reviewer`, `forge-comprehension-reviewer` | No judge |
-| A code change where a doc page is in the diff or the PR body asserts a verifiable claim | the code set above | add `forge-comprehension-reviewer` |
+| A code change where a doc page is in the diff or the issue, a commit message or the draft PR body file asserts a verifiable claim | the code set above | add `forge-comprehension-reviewer` |
 | Mixed | the union of the per-language sets | one judge per family; dedup across families as the lead |
 
 Under 50 changed lines with one concern, one axis replaces the base set and no judge runs: the axis whose hazard matches the change. Where several hazards or none match, the default is `forge-rust-api-reviewer` for Rust, `forge-go-api-reviewer` for Go, and `forge-ts-logic-reviewer` for TypeScript/Svelte; anything else gets `forge-code-reviewer`. Risk additions still apply, so a 40-line auth change still adds `forge-security-reviewer`. Six reviewers on a five-line change is cost without coverage.
@@ -67,9 +67,9 @@ Read the diff for these risks and add the agent that owns each one.
 | `.github/workflows/` changes | `forge-ci-reviewer` |
 | Acceptance criteria exist | `forge-test-reviewer` (it refuses without them) |
 | A rendered UI change | `forge-design-reviewer`; the lead drives the page, failing that asks the authoring worker for screenshots (a lead-authored cut's lead supplies them), failing both the axis is not run and the close records it |
-| A PR body, report or doc with verifiable claims | `forge-claims-auditor` |
+| An issue, spec, commit message, draft PR body file, report or doc with verifiable claims | `forge-claims-auditor` |
 
-Find the acceptance criteria from the PR body's link or the branch name; when neither names them, ask the authoring worker, or for a lead-authored cut have the lead state them or record that none exist. With no criteria, skip the test axis and record in the close that criteria are absent; a deliberately skipped axis is not a not-run axis.
+Find the acceptance criteria from the issue or spec text, the draft PR body file's link, or the branch name; when neither names them, ask the authoring worker, or for a lead-authored cut have the lead state them or record that none exist. With no criteria, skip the test axis and record in the close that criteria are absent; a deliberately skipped axis is not a not-run axis.
 
 `forge-release-auditor` and `forge-incident-diagnoser` are standalone dispatches, never part of a per-change review: one audits a release cut, the other an incident's evidence.
 
@@ -161,8 +161,8 @@ The verdict vocabulary is: merged at a SHA; reviewed at a SHA; returned to plan;
 
 ## Spec axis
 
-When the reviewed diff is a spec or plan, `forge-readiness-reviewer` audits it and `forge-comprehension-reviewer` reads it as a fresh reader. Otherwise, read the originating issue yourself and check the diff against it. For the PR body's verifiable claims, dispatch `forge-claims-auditor`.
+When the reviewed diff is a spec or plan, `forge-readiness-reviewer` audits it and `forge-comprehension-reviewer` reads it as a fresh reader. Otherwise, read the originating issue yourself and check the diff against it. For the verifiable claims of the issue, the spec, the commit messages and the draft PR body file, dispatch `forge-claims-auditor`.
 
 ## Report
 
-Close with: the agent types dispatched and why, the rounds run, the findings by severity per round, the fixes applied, the final ledger with every finding's state, and the verdict. The close goes to the user and the PR body; when the cut's row still exists, it goes on the row too. The close follows the merge; where the cut has no merge - a working-tree cut, one abandoned or superseded, or a return to its plan - the close follows the verdict. The PR's review line is one line in the PR body - the verdict, the axes not run, and the loop's outcome. Where the cut has no PR body, that line and the cap block go on the row when it still exists, and in the close. Carry the axes not run into the close, the verdict and the PR's review line. When the close is for a working-tree diff, say the reviewed SHA was a temporary WIP commit never pushed.
+Close with: the agent types dispatched and why, the rounds run, the findings by severity per round, the fixes applied, the final ledger with every finding's state, and the verdict. The close goes to the user and the cut's row; when a PR exists, the PR body too. The close follows the merge; where the cut has no merge - a working-tree cut, one abandoned or superseded, or a return to its plan - the close follows the verdict. The PR's review line is one line in the PR body when one exists - the verdict, the axes not run, and the loop's outcome; the cap block goes on the cut's row now, and on the PR body when one exists, and in the close. Carry the axes not run into the close, the verdict and the PR's review line. When the close is for a working-tree diff, say the reviewed SHA was a temporary WIP commit never pushed.

@@ -3778,6 +3778,25 @@ fix the parser, then the client row.";
                 "the merge policy names project memory, where forge's override lives",
             ),
             (
+                "the issue, a commit message or the draft PR body file asserts a verifiable \
+                 claim",
+                "the claims lens sources the pre-push inputs",
+            ),
+            (
+                "Find the acceptance criteria from the issue or spec text, the draft PR body \
+                 file's link, or the branch name",
+                "the acceptance criteria are sourced pre-push",
+            ),
+            (
+                "the verifiable claims of the issue, the spec, the commit messages and the \
+                 draft PR body file",
+                "the spec axis names the pre-push claim sources",
+            ),
+            (
+                "the cap block goes on the cut's row now, and on the PR body when one exists",
+                "the cap block lands on the row now, the PR body once it exists",
+            ),
+            (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
                  the commit it read",
                 "the reviewed-SHA invariant is stated",
