@@ -420,9 +420,15 @@ pub fn set_thread_delivery(
         drop(threads);
         let mut table = txn.open_table(THREAD_DELIVERIES)?;
         let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
-        if current.as_deref().is_none_or(|current| ts > current) {
-            table.insert(key.as_str(), ts)?;
+        if current.as_deref().is_some_and(|current| ts <= current) {
+            // **An unchanged high-water is not a write.** Every hand-off
+            // re-records the block's newest ts, so a thread delivering
+            // nothing new would pay a redb commit per owner per pass for a
+            // value already stored.
+            drop(table);
+            return Ok(());
         }
+        table.insert(key.as_str(), ts)?;
     }
     txn.commit()?;
     Ok(())
