@@ -3619,6 +3619,26 @@ async fn sweep_pass(
                 walk_failed = true;
             }
         }
+        // **A follower that landed mid-walk has not seen this block.** The
+        // destination set was snapshotted before the fetch; the mention pump
+        // and the thread probe add owners to this row from other tasks, and
+        // an owner added after the snapshot has no high-water, so advancing
+        // the shared cursor would put the replies above it forever. Re-read
+        // the row and hold the cursor when the set grew; the next pass's
+        // block reaches every owner, and the per-owner high-water absorbs
+        // the re-delivery for the owners that already had it.
+        let late_follower = !walk_failed
+            && host
+                .followed_threads(workspace, conversation_id)
+                .into_iter()
+                .find(|thread| thread.parent_ts == parent_ts)
+                .is_some_and(|thread| {
+                    thread
+                        .owners
+                        .iter()
+                        .chain(thread.participants.iter())
+                        .any(|owner| !destinations.contains(owner))
+                });
         if !walk_failed {
             // **The edit watermark moves over what was handed over, and
             // only after it was.** Every branch delivers edits - the
@@ -3634,7 +3654,10 @@ async fn sweep_pass(
             {
                 host.set_thread_edit_watermark(workspace, conversation_id, parent_ts, edited);
             }
-            if !hold_cursor && let Some(newest) = next_cursor {
+            if !hold_cursor
+                && !late_follower
+                && let Some(newest) = next_cursor
+            {
                 host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
             }
             if !hold_cursor {
