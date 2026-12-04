@@ -2308,16 +2308,17 @@ export class Chat {
    *
    * **A landing's run is dropped whole, except the newest page's, which may be
    * cut down to the live turn.** A page's rows share the cursor that
-   * re-fetches the page - except the newest page's and the subscribe seed's,
-   * which name the place above themselves - so a row dropped from inside the
-   * seed would be skipped by the re-fetch, and the seed is the one page `more`
-   * can never name again (the maintainer, 2026-10-23, sharpened in #2532's
-   * reviews). The newest page is different: `more` with no cursor returns the
-   * newest page again (bounded by `more_page_cap_kb` like any page), so a cut
-   * inside it is paid back with that ask (see `pageCut`) and the dropped turns
-   * come back in their place. **The live turn is the floor**: a trim never
-   * splits the newest turn, which has no page behind it to re-fetch it (a turn
-   * trim is cross-turn only).
+   * re-fetches the page, so a row dropped from inside one would be skipped by
+   * the cursor walk - and the subscribe seed is the one page `more` can never
+   * name again by a cursor, which is why the seed floor bounds the older-run
+   * path (the maintainer, 2026-10-23, sharpened in #2532's reviews). The
+   * newest page is different: `more` with no cursor returns the newest page
+   * again (bounded by `more_page_cap_kb` like any page), so a cut inside it -
+   * including a seed that is still the newest page - is paid back with that
+   * ask (see `pageCut`) and the dropped turns come back in their place.
+   * **The live turn is the floor**: a trim never splits the newest turn,
+   * which has no page behind it to re-fetch it (a turn trim is cross-turn
+   * only).
    *
    * **The kept top row's `before` is the ask that re-fetches the trimmed
    * stretch** - the page above the kept top - and it is the one the first kept
@@ -2353,14 +2354,23 @@ export class Chat {
       // prevent.
       const floor = indexOf(this.pageFloor);
       const cutFrom = this.pageFloor !== null && floor >= 0 ? floor : rows.length;
-      const floors = [indexOf(this.seedFloor), indexOf(keepFrom)];
-      const stop = Math.min(...floors.map((index) => (index < 0 ? rows.length : index)), newest);
+      const keep = indexOf(keepFrom);
+      // **The seed floor bounds the older-run path only.** The subscribe's
+      // page is the one page `more` can never name again, so a landing's run
+      // is never dropped across it - but the newest page BELOW it is cuttable
+      // by its own ask, so the cut path is bounded by the reader's row and
+      // the live turn instead.
+      const runStop = Math.min(
+        indexOf(this.seedFloor) < 0 ? rows.length : indexOf(this.seedFloor),
+        keep < 0 ? rows.length : keep,
+        newest,
+      );
       // **An in-play row is not the cut's to take.** A turn the frames built,
       // a running mark or the pile's held send has no page behind it: `more`
       // with no cursor cannot restore it, so the cut stops above the first
       // one after the page's floor.
-      let cutStop = stop;
-      for (let index = cutFrom; index < stop; index += 1) {
+      let cutStop = Math.min(keep < 0 ? rows.length : keep, newest);
+      for (let index = cutFrom; index < cutStop; index += 1) {
         const row = rows[index];
         if (row !== undefined && (row.live === true || row.running === true || row.held === true)) {
           cutStop = index;
@@ -2368,39 +2378,52 @@ export class Chat {
         }
       }
       let bytes = size;
-      let at = 0;
+      // The first row the older-run path keeps: the seed it stopped at, or the
+      // first row of the newest page when no run could be dropped.
+      let runAt = 0;
+      // The first row the cut keeps; equal to `cutFrom` while no cut ran.
+      let cutEnd = cutFrom;
       let cutPage = false;
-      while (at < stop && bytes > HISTORY_WINDOW_BYTES) {
-        const row = rows[at];
-        // **The newest page's rows are cut one whole turn at a time**, down
-        // to the live turn; everything older is dropped by its whole landing
-        // run.
-        if (at >= cutFrom) {
-          if (at >= cutStop) break;
-          if (row !== undefined) bytes -= turnBytes(row);
-          at += 1;
-          cutPage = true;
-          continue;
-        }
+      // **The older runs above the page's floor**, dropped whole down to the
+      // seed floor or the row the reader is looking at.
+      while (runAt < cutFrom && runAt < runStop && bytes > HISTORY_WINDOW_BYTES) {
+        const row = rows[runAt];
         const block = row === undefined ? undefined : BLOCK.get(row);
         // A landing's run is contiguous; never split it, and never cross the
-        // floor, the row the reader is looking at, or the newest page's rows.
-        let end = at + 1;
+        // seed floor, the reader's row, or the newest page's rows.
+        let end = runAt + 1;
         while (end < rows.length) {
           const next = rows[end];
           if (next === undefined || BLOCK.get(next) !== block) break;
           end += 1;
         }
-        if (end > stop || end > cutFrom) break;
-        for (let index = at; index < end; index += 1) {
+        if (end > runStop || end > cutFrom) break;
+        for (let index = runAt; index < end; index += 1) {
           const dropped = rows[index];
           if (dropped !== undefined) bytes -= turnBytes(dropped);
         }
-        at = end;
+        runAt = end;
       }
-      if (at === 0) return held;
+      // **When the runs stop and the window is still over, the newest page is
+      // cut from its own floor** - the seed above it bounds nothing here - one
+      // whole turn at a time, down to the reader's row, the first in-play row
+      // or the live turn. The rows the run path kept (the seed) stay, so the
+      // kept list is that stretch followed by the cut page's newest turns.
+      if (bytes > HISTORY_WINDOW_BYTES && cutFrom < cutStop) {
+        cutEnd = cutFrom;
+        while (cutEnd < cutStop && bytes > HISTORY_WINDOW_BYTES) {
+          const row = rows[cutEnd];
+          if (row !== undefined) bytes -= turnBytes(row);
+          cutEnd += 1;
+          cutPage = true;
+        }
+      }
+      if (runAt === 0 && cutEnd === cutFrom) return held;
       if (cutPage && this.pageCut === null) this.pageCut = this.pageFloor;
-      const turns = rows.slice(at);
+      const turns =
+        cutEnd > cutFrom
+          ? [...rows.slice(runAt, cutFrom), ...rows.slice(cutEnd)]
+          : rows.slice(runAt);
       const top = turns[0];
       // **A kept floor row takes the newest page's cursor, not its own.** The
       // row's `before` belongs to the page that first fetched it; the newest

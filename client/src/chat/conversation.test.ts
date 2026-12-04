@@ -1786,29 +1786,24 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The seed floor keeps the page it seeded whole.** The seed is the one
-   * page `more` can never name again, so a row dropped from inside it would
-   * be skipped by the re-fetch: the seed stays whole even when it alone is
-   * over the window, and the kept top row names the page above it - the first
-   * trimmed page - so the stretch comes back in order.
+   * **The seed floor stops the older-run path, and the newest page below it
+   * is cut.** The seed is the one page `more` can never name again by a
+   * cursor, so a landing's run is never dropped across it; the newest page
+   * below the seed is cuttable by its own ask instead.
    */
-  it('keeps the seeded page whole and asks above it, so no row is skipped', () => {
+  it('keeps the seed while the newest page below it is cut', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
     const big = (name: string, mb: number): string =>
       `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    // The newest page: three rows, 1 + 1 + 7.5 MiB, over the window on its own.
-    server.send(
-      page(
-        [turn('n1', big('n1', 1)), turn('n2', big('n2', 1)), turn('n3', big('n3', 7.5))],
-        'above-newest',
-      ),
-    );
-    // The reader scrolls up, and an older page lands above the newest one.
-    chat.following(false);
-    expect(chat.older(), 'the reader pulls the page above').toBe(true);
-    server.send(page([turn('o1', big('o1', 2))], 'above-o1'));
+    // The seat opens with one seeded turn; the fill's own ask is answered
+    // empty so the refresh is the next ask.
+    server.send(page([turn('s1', big('s1', 1))], 'top'));
+    server.send(page([], 'top'));
+    // A newest page lands below it, over the window with the seed.
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 4)), turn('n2', big('n2', 4))], 'c1'));
     expect(get(chat.value).bytes, 'the held set is over the window').toBeGreaterThan(
       HISTORY_WINDOW_BYTES,
     );
@@ -1816,22 +1811,21 @@ describe('the conversation the chat draws', () => {
     chat.trim();
 
     const held = get(chat.value);
-    expect(
-      held.turns.map((row) => row.key),
-      'the whole newest page stays',
-    ).toEqual(['n1', 'n2', 'n3']);
-    expect(held.bytes, 'and its weight is allowed past the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    expect(held.cursor, 'the kept top names the page above the newest page').toBe('above-newest');
-
-    expect(chat.older(), 'the trimmed stretch is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'from the page above the kept top').toBe('above-newest');
-    server.send(page([turn('o1', big('o1', 2))], 'above-o1'));
+    const kept = held.turns.map((row) => row.key);
+    expect(kept, 'the seed is still held').toContain('s1');
+    expect(kept, 'and the newest page below it is cut').not.toContain('n1');
+    expect(kept.at(-1), 'the live turn stays').toBe('n2');
+    // The refresh's landing walked above the seed; the seed's own page is
+    // that answer, and the walk stops on reaching it. The cut's re-fetch is
+    // then the next ask.
+    server.send(page([turn('s1', big('s1', 1))], 'top'));
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(page([turn('n1', big('n1', 4)), turn('n2', big('n2', 4))], 'c1'));
     expect(
       get(chat.value).turns.map((row) => row.key),
-      'the trimmed page comes back above the newest one',
-    ).toEqual(['o1', 'n1', 'n2', 'n3']);
+      'the dropped turn comes back above the kept one',
+    ).toEqual(['s1', 'n1', 'n2']);
     stop();
   });
 
@@ -2206,6 +2200,40 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A seeded newest page is cuttable.** A seat opened with history lands
+   * the subscribe's page as the newest page; the seed floor bounds the
+   * older-run path only, so the cut reaches the page and the no-cursor ask
+   * brings the dropped turns back.
+   */
+  it('cuts a seeded newest page, which the seed floor no longer keeps whole', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const seeded = (): ServerMessage =>
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1');
+    server.send(seeded());
+    expect(get(chat.value).bytes, 'the seeded page is over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+
+    chat.trim();
+
+    const kept = get(chat.value).turns.map((row) => row.key);
+    expect(kept[0], 'the seeded page is cut').not.toBe('n1');
+    expect(kept.at(-1), 'the live turn stays').toBe('n3');
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(seeded());
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the dropped turns come back',
+    ).toEqual(['n1', 'n2', 'n3']);
+    stop();
+  });
+
+  /**
    * **A failed cut re-fetch keeps the cut and retries after the beat.** An
    * empty answer restored nothing; if it cleared the cut, the cursor walk
    * would ask the page above and the dropped turns would be skipped for the
@@ -2322,24 +2350,24 @@ describe('the conversation the chat draws', () => {
    * trim keeps the newest page whole, so when the kept top IS its first row
    * the ask above the window is the refresh's cursor, not the row's old stamp.
    */
-  it('asks from the newest page cursor when the kept top is the refreshed floor', () => {
+  it('asks from the page cursor once a cut page is re-fetched', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
     const big = (name: string, mb: number): string =>
       `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const refreshed = (): ServerMessage =>
+      page(
+        [turn('s1', big('s1', 4)), turn('s2', big('s2', 1)), turn('x1', big('x1', 4))],
+        'above-C',
+      );
     // The seed is the newest page, so its first row is the newest-page floor.
     server.send(page([turn('s1', big('s1', 4)), turn('s2', big('s2', 1))], 'top'));
     // A refresh repeats both rows from the page - reusing the held objects -
     // and brings one turn that is over the window on its own. The page's own
     // handle names the place above its first row.
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page(
-        [turn('s1', big('s1', 4)), turn('s2', big('s2', 1)), turn('x1', big('x1', 4))],
-        'above-C',
-      ),
-    );
+    server.send(refreshed());
     // An older page lands above the floor, and the trim goes back to it.
     chat.following(false);
     expect(chat.older(), 'the reader pulls the page above').toBe(true);
@@ -2347,22 +2375,18 @@ describe('the conversation the chat draws', () => {
 
     chat.trim();
 
-    const held = get(chat.value);
-    expect(
-      held.turns.map((row) => row.key),
-      'the refreshed page stays whole, its floor included',
-    ).toEqual(['s1', 's2', 'x1']);
-    expect(held.cursor, 'the kept top asks from the refreshed page, not its own stale stamp').toBe(
-      'above-C',
-    );
-
-    expect(chat.older(), 'the stretch above the floor is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'from the refreshed page cursor').toBe('above-C');
-    server.send(page([turn('o1', big('o1', 1))], 'above-o1'));
+    // The refreshed page is cut at its floor, and its own ask pays the cut
+    // back; the walk above then starts from the page's handle, not a row's
+    // stale stamp.
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(refreshed());
     expect(
       get(chat.value).turns.map((row) => row.key),
-      'the dropped page comes back above the floor',
-    ).toEqual(['o1', 's1', 's2', 'x1']);
+      'the cut page comes back whole',
+    ).toEqual(['s1', 's2', 'x1']);
+    expect(chat.older(), 'the stretch above the page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from the refreshed page cursor').toBe('above-C');
     stop();
   });
 
