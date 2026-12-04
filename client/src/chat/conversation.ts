@@ -3394,9 +3394,13 @@ export class Chat {
         // stays unreachable. The cursor the walk arrived with is kept instead,
         // and `emptyAt` paces the retry; a page that DID carry rows and no
         // cursor is the honest end and still ends the walk.
+        // **A cut's landing takes the page's own handle.** The page it asked
+        // for can have moved since the cut (new turns pushed its window on),
+        // and the held cursor names the place above the OLD page - taking it
+        // would start the walk above the cut's oldest rows and skip them.
         cursor: emptied
           ? held.cursor
-          : direction === 'older' || !held.loaded || !reachesHeld
+          : direction === 'older' || !held.loaded || !reachesHeld || paysCut
             ? cursor
             : held.cursor,
         prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),

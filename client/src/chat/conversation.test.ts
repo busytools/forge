@@ -2189,6 +2189,39 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A cut's landing takes the page's own handle.** The newest page can move
+   * on between the cut and its re-fetch (new turns push its window forward);
+   * the held cursor names the place above the OLD page, so taking it would
+   * start the walk above the cut's oldest rows and skip them.
+   */
+  it('takes the page handle on a cut landing, not the old page cursor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    // The page moved on: its window now starts at the kept turns and carries
+    // a new one, under a handle of its own.
+    server.send(
+      page([turn('n2', big('n2', 3)), turn('n3', big('n3', 3)), turn('n4', big('n4', 3))], 'c2'),
+    );
+    expect(get(chat.value).cursor, "the walk above starts from the landing's own handle").toBe(
+      'c2',
+    );
+    expect(chat.older(), 'and it is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from that handle').toBe('c2');
+    stop();
+  });
+
+  /**
    * **The kept floor takes the newest page's own cursor.** A repeated row is
    * handed back as the object already held, so its `before` still names the
    * page that first fetched it - and after a refresh that page is stale. The
