@@ -1213,7 +1213,13 @@ describe('a forge that is not the protocol this client speaks', () => {
     );
     forges.push(forge);
     await openAt('/session/TestOrg/proj/w1', forge.address);
-    await until(() => drawn().includes('just install'), 'the skew to be drawn');
+    // The line starts in the strip, and moves to the rail once the session
+    // page is drawn with the home read it needs; wait for the move, not for
+    // the first drawing.
+    await until(
+      () => document.querySelector('.rfoot .notice')?.textContent?.includes('just install') ?? false,
+      'the skew to reach the rail footer',
+    );
 
     const said = drawn();
     expect(said, 'the skew named no way out').toContain('just install');
@@ -1303,6 +1309,46 @@ describe('a forge that is not the protocol this client speaks', () => {
     expect(said).toContain('protocol 3');
     expect(said).toContain(`protocol ${PROTOCOL_VERSION}`);
     expect(said).toContain('just install');
+  });
+});
+
+/**
+ * **A settings frame this client cannot read is a drawn line, once.** The
+ * shell's axes keep the last applied sets; the line says what happened, and
+ * it follows the skew notice's own routing rules rather than stacking a
+ * second copy.
+ */
+describe('a settings frame this client cannot read', () => {
+  const FAILED = 'settings frame this client could not read';
+
+  it('draws it once on the door, not in the strip as well', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
+    forges.push(forge);
+    await openAt('/connect', forge.address);
+    await until(() => forge.live() === 1, 'the connection to take');
+
+    forge.unreadableSettings();
+    await until(() => drawn().includes(FAILED), 'the failure to be drawn');
+
+    expect(document.querySelector('p.stale'), 'the strip drew a second line').toBeNull();
+    expect(document.querySelectorAll('.note').length, 'the door drew more than one notice').toBe(1);
+    expect(document.querySelector('.note')?.textContent).toContain(FAILED);
+  });
+
+  it('draws it in the rail footer on a drawn session page', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
+    forges.push(forge);
+    await openAt('/session/TestOrg/proj/w1', forge.address);
+    await until(() => forge.homeReads() >= 1, 'the home read the page draws with');
+
+    forge.unreadableSettings();
+    await until(() => drawn().includes(FAILED), 'the failure to be drawn');
+
+    expect(
+      document.querySelector('.rfoot .notice')?.textContent,
+      'the failure did not land in the footer',
+    ).toContain(FAILED);
+    expect(document.querySelector('p.stale'), 'the shell drew its strip above the page').toBeNull();
   });
 });
 
@@ -1652,6 +1698,31 @@ describe('a link that is open but has gone quiet', () => {
     // from the stamp landing as state.
     forge.home(homeWire);
     await ticked('No word from', false);
+  });
+
+  /**
+   * **A dead link outranks a frame this client could not read.** The
+   * silence line is the more urgent fact; the settings failure must not
+   * mask it, and it comes back when the link does.
+   */
+  it('draws the quiet line ahead of a settings failure', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
+    forges.push(forge);
+    await openAt('/', forge.address);
+    await until(() => forge.homeReads() >= 1, 'the launch to take');
+
+    forge.unreadableSettings();
+    await until(
+      () => drawn().includes('settings frame this client could not read'),
+      'the failure to be drawn',
+    );
+
+    quietPast();
+    await ticked('No word from', true);
+    expect(
+      drawn(),
+      'the settings line masked the quiet one, which is the more urgent fact',
+    ).not.toContain('settings frame this client could not read');
   });
 
   /**
