@@ -1086,12 +1086,13 @@ inspected.
     removed on 2026-12-04; its two surfaces are now the tool family and the
     book. A new config key, a removed key, a new or removed model, voice,
     provider, connector, or any other setting-shaped fact arrives with the
-    surface that names it to the agent and the reader: `settings__index` and
-    `settings__get` carry its type, default and class, `settings__set` and
+    surface that names it to the agent and the reader: `settings__index`
+    carries its type, state and effect class, `settings__get` its current
+    value (null when the file does not set it), `settings__set` and
     `settings__unset` state its refusal in the loader's own words, and
-    `configuration.md` carries the key, its class and its error string, with a
-    removed key taken off both. A key that exists only in `forge.toml` is
-    half-shipped.
+    `configuration.md` carries the key, its Default column and its error
+    string, with a removed key taken off both. A key that exists only in
+    `forge.toml` is half-shipped.
 
 30. **Every design or UI change says what it does on every client forge ships,
     and the review checks each one.** The maintainer, 2026-11-04: *"Every
