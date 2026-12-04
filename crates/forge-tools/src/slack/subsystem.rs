@@ -255,9 +255,9 @@ pub struct SlackSeams {
 /// stays small.
 ///
 /// **It must outlast every span that re-offers a message.** The mention
-/// overlap re-reads [`MENTION_OVERLAP`] behind the cursor, so a memory that
-/// lapsed at the same span would hand the newest hit over again on the pass
-/// the overlap still offers it. The followed-thread walk revisits a thread
+/// overlap re-reads [`crate::slack::MENTION_OVERLAP`] behind the cursor, so
+/// a memory that lapsed at the same span would hand the newest hit over
+/// again on the pass the overlap still offers it. The followed-thread walk revisits a thread
 /// whose hand-off failed on its next slice cycle - 725 rows at the
 /// conversation share is about twenty minutes - so the span goes above that
 /// too, or the retry re-delivers replies every owner already received.
