@@ -1082,10 +1082,13 @@ inspected.
     book's `configuration.md` in the same change.** The maintainer, 2026-11-02:
     *"whenever anything is changed in forge, automatic, new additions, or
     removing old things, the same should be updated on the settings page as
-    well. They go hand in hand."* A new config key, a removed key, a new or
-    removed model, voice, provider, connector, or any other setting-shaped fact
-    arrives with the surface that names it to the agent and the reader: the
-    `settings__*` tool description carries its default and its refusal, and
+    well. They go hand in hand."* The settings page that quote names was
+    removed on 2026-12-04; its two surfaces are now the tool family and the
+    book. A new config key, a removed key, a new or removed model, voice,
+    provider, connector, or any other setting-shaped fact arrives with the
+    surface that names it to the agent and the reader: `settings__index` and
+    `settings__get` carry its type, default and class, `settings__set` and
+    `settings__unset` state its refusal in the loader's own words, and
     `configuration.md` carries the key, its class and its error string, with a
     removed key taken off both. A key that exists only in `forge.toml` is
     half-shipped.
