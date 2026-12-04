@@ -663,12 +663,17 @@
   /* ---------- a stretch of work: every row on its own ---------- */
   /* No disclosure around the run - no count, no roll-up, no family row:
      a row carries its own kind on its own glyph, and each call still opens
-     on its own. */
-  .leaves { padding: 0 0 4px 4px; margin: 4px 0; }
+     on its own.
+     The bottom is one edge, the way the top is: the run carried a bottom
+     padding AND a bottom margin on the same side, so a notice seated between
+     two runs took the runs' outer spacing as a blank line above and below
+     (the maintainer, 2026-12-04). The left inset stays; the vertical space is
+     the margin, once. */
+  .leaves { padding: 0 0 0 4px; margin: 4px 0; }
   /* The run's own inset, carried by the notice row itself. A notice is always
      a run of one row, so the `.leaves` block that seats a run would give it
      the run's outer spacing as vertical padding on a single line - four above
-     and eight below - where the rows it sits among stand flush. */
+     and four below - where the rows it sits among stand flush. */
   .work > .leaf.nrow { margin-left: 4px; }
   /* The kind's glyph, leading every row: the mark the family row used to
      carry. Muted while the row runs, and the tone it settles into is the
@@ -987,10 +992,10 @@
   /* A notice is a tool row: the level rides the glyph (a circle, a triangle,
      a circle with an exclamation), the wire's type and a retry's attempt ride
      chips, and the delay rides one more tail. A notice's text is the message,
-     so it wraps and keeps line breaks where a call's title clamps; the tails
-     fall after the wrapped words and each can shrink and break rather than
-     push the row past the column. `nrow` names the notice's row so the body
-     rules below cannot reach another leaf's body. */
+     so it wraps where a call's title clamps; the tails fall after the wrapped
+     words and each can shrink and break rather than push the row past the
+     column. `nrow` names the notice's row so the body rules below cannot
+     reach another leaf's body. */
   details.leaf.nrow > summary, div.leaf.nrow > .rrow { flex-wrap: wrap; }
   /* The glyph and the text are one piece, so a wrapped text keeps its glyph on
      its own first line instead of leaving it orphaned on a line above. */
@@ -999,8 +1004,15 @@
   /* The glyph sits against the text's first line, not the middle of a wrapped
      block: four is half a row line's remaining height above the 14px mark. */
   details.leaf.nrow > summary .lead .gl, div.leaf.nrow > .rrow .lead .gl { margin-top: 4px; }
-  details.leaf.nrow > summary .tn, div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
+  /* Line breaks live only where a raw body draws: a provisional row opens
+     onto the frame it came from and keeps the breaks that frame's text
+     carried, while a plain notice is a one-line carrier whose text the fold
+     trims, and `normal` keeps a stray newline from drawing an empty line box
+     inside the row (the maintainer, 2026-12-04). */
+  details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
     white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
+    white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   details.leaf.nrow > summary .chip, div.leaf.nrow > .rrow .chip,
   details.leaf.nrow > summary .sub2, div.leaf.nrow > .rrow .sub2 { flex: 0 1 auto; min-width: 0;
     overflow-wrap: anywhere; }

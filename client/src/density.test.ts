@@ -70,6 +70,22 @@ function declared(fragment: string, property: string): string {
   return found?.trim() ?? '';
 }
 
+/**
+ * One whole selector's declarations, matched exactly.
+ *
+ * A fragment read is wrong where a selector is a prefix of another:
+ * `.leaves` prefixes every `.turn.part ... .leaves` rule, and `.body` is a
+ * prefix of `.bodytext`.
+ */
+function ruleOf(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A control: an unmatched selector would let an assertion read green over
+  // nothing.
+  const found = new RegExp(`^\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'm').exec(SHEET)?.[1];
+  expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
+  return found ?? '';
+}
+
 /** The same read over any sheet, so the reader itself can be pinned. */
 function declaredIn(sheet: string, fragment: string, property: string): string | undefined {
   const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -148,21 +164,10 @@ describe("the conversation draws at the terminal's density", () => {
    * opened row's body keeps its distance from the line.
    */
   it('draws an information row as its line, with no air of its own', () => {
-    /**
-     * One whole selector's declarations, matched exactly: `declared` reads a
-     * fragment, and `.body` is a prefix of `.bodytext` (whose `margin: 4px 0`
-     * would answer for it) while the row's selector prefixes a dozen `.gl`
-     * rules that declare padding of their own.
-     */
-    const ruleOf = (selector: string): string => {
-      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // A control: an unmatched selector would let the assertions below read
-      // green over nothing.
-      const found = new RegExp(`^\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'm').exec(SHEET)?.[1];
-      expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
-      return found ?? '';
-    };
-
+    // One whole selector's declarations, matched exactly: `declared` reads a
+    // fragment, and `.body` is a prefix of `.bodytext` (whose `margin: 4px 0`
+    // would answer for it) while the row's selector prefixes a dozen `.gl`
+    // rules that declare padding of their own.
     expect(
       /padding:\s*0 9px 0 8px\b/.test(ruleOf('details.leaf > summary, div.leaf > .rrow')),
       'a row spends air above or below its line',
@@ -171,6 +176,40 @@ describe("the conversation draws at the terminal's density", () => {
       /margin:\s*6px 0 6px 27px\b/.test(ruleOf('.body')),
       "the body drops the row's former top spacing",
     ).toBe(true);
+  });
+
+  /**
+   * **A run's bottom is one edge, the way its top is.** The run carried a
+   * bottom padding AND a bottom margin, so a notice seated between two runs
+   * took the runs' outer spacing as a blank line above and below - the seam
+   * the maintainer saw around every info, warning and error row (2026-12-04).
+   * The left inset stays; the vertical space is the margin, once.
+   */
+  it('spends one edge under a run, not a padding on top of a margin', () => {
+    expect(declared('.leaves', 'padding')).toBe('0 0 0 4px');
+    expect(declared('.leaves', 'margin')).toBe('4px 0');
+  });
+
+  /**
+   * A split turn hands every seam the same one edge: its last part keeps the
+   * turn's bottom margin and adds no padding under it.
+   */
+  it('gives a split turn its one bottom edge', () => {
+    const last = ruleOf('.turn.part.last > .work > .unit > .leaves');
+    expect(last, "the last part keeps the turn's bottom edge").toMatch(/margin-bottom:\s*4px/);
+    expect(last, 'and adds no padding below it').not.toMatch(/padding-bottom:\s*[1-9]/);
+  });
+
+  /**
+   * **A notice is its line.** The row carries the run's left inset and nothing
+   * vertical: the space around it is the neighbouring runs' one edge, so a
+   * notice between calls sits as tight as a call beside a call.
+   */
+  it('draws a notice row as its one line, with no air of its own', () => {
+    const rule = ruleOf('.work > .unit > .leaf.nrow');
+    expect(rule, "the notice takes the run's left inset").toMatch(/margin-left:\s*4px/);
+    expect(rule, 'and adds no vertical padding').not.toMatch(/padding/);
+    expect(rule, 'and adds no vertical margin').not.toMatch(/margin-(top|bottom)/);
   });
 
   /**

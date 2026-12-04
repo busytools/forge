@@ -175,6 +175,114 @@ describe('one turn, as the page draws it', () => {
     expect(answered, 'and the assistant prose still joins').not.toContain('<br>');
   });
 
+  /**
+   * **A text block with no words draws nothing.** The fold pushed a row for
+   * every text block it met, so an empty or whitespace-only one drew a band
+   * of blank space the frame never carried - a reader's empty block drew the
+   * `.mine` inset, a reply's drew a prose line of air (the maintainer,
+   * 2026-12-04).
+   */
+  it('draws nothing for a text block with no words', () => {
+    expect(draw(said([{ type: 'text', text: '' }])), 'an empty reply draws no line').not.toContain(
+      'class="prose"',
+    );
+    expect(
+      draw(said([{ type: 'text', text: '\n \n' }])),
+      'nor a whitespace-only one',
+    ).not.toContain('class="prose"');
+    expect(draw(prompt('')), "an empty reader's block draws no row").not.toContain('class="mine"');
+    expect(draw(prompt(' \n ')), 'nor a whitespace-only one').not.toContain('class="mine"');
+  });
+
+  /**
+   * The control for the skip above: a block that came with a file is that
+   * file's only carrier, so an empty text block holding one still draws -
+   * skipping it would drop the attachment the frame carried (rule 25).
+   */
+  it("keeps a reader's row when a file came with no words", () => {
+    const attached = {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: '' },
+          {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: 'image/png',
+              data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+            },
+          },
+        ],
+      },
+      uuid: 'u9',
+    };
+
+    const body = draw(attached);
+    expect(body, 'the row still draws for its file').toContain('class="mine"');
+    expect(body, 'and the file is still named').toContain('image/png');
+  });
+
+  /**
+   * **A notice's title is its one line.** The informational and task-ending
+   * carriers pass frame text through, and a leading or trailing newline then
+   * drew an empty line box above or below the words (the maintainer,
+   * 2026-12-04). The fold trims the title, so the row measures its line.
+   */
+  it('draws a notice title trimmed, so an edge newline draws no line box', () => {
+    const body = draw(
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        summary: '\nA background command completed\n',
+        uuid: 'n1',
+      },
+      { type: 'system', subtype: 'informational', content: '\nGoal cleared\n', uuid: 'n2' },
+    );
+    const titles = [...body.matchAll(/<span class="tn">([\s\S]*?)<\/span>/g)].map(
+      (hit) => hit[1] ?? '',
+    );
+    expect(titles, 'both notice titles drew').toHaveLength(2);
+    expect(titles, 'the task ending draws its summary, trimmed').toContain(
+      'A background command completed',
+    );
+    expect(titles, 'the informational line draws trimmed too').toContain('Goal cleared');
+  });
+
+  /** An informational frame with no words at all still draws (rule 25), as
+   * the frame it is rather than as a blank notice line. */
+  it('draws an informational frame with no words as the frame, not a blank line', () => {
+    const body = draw({
+      type: 'system',
+      subtype: 'informational',
+      content: '\n \n',
+      uuid: 'i1',
+    });
+    expect(body, 'the frame is still on the page').toContain(
+      'unhandled frame: system/informational',
+    );
+  });
+
+  /** The machinery's own line is trimmed at the fold, so neither its row nor
+   * its open body carries the frame's edge newlines. */
+  it("trims the machinery's own line", () => {
+    const nudge = {
+      type: 'user',
+      uuid: 'forge_nudge_kick',
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: '\n\nKick: pick up the row\n' }],
+      },
+    };
+    const draft = { key: 't1', messages: [nudge], live: false } as HeldTurn;
+    const rows = fold(draft.messages, null, beingWritten(draft)).flatMap((unit) =>
+      unit.kind === 'leaves' ? unit.rows : [],
+    );
+    const saidRow = rows.find((row) => row.tag === 'nudge');
+    expect(saidRow?.text, 'the row carries the trimmed words').toBe('Kick: pick up the row');
+  });
+
   it('draws what the model thought as a collapsed row carrying its words joined', () => {
     // The view this client replaced rendered no thinking text at all - its arm
     // set a status and traced a count - so this is the client beyond it rather

@@ -3146,18 +3146,27 @@ export function fold(
       }
       if (frame.subtype === 'informational') {
         const level = str(frame, 'level');
-        push({
-          kind: 'notice',
-          key: keyOf(at, frame, 'informational'),
-          notice: provisional(
-            'informational',
-            level === 'error' ? 'error' : level === 'warning' ? 'warning' : 'info',
-            str(frame, 'content') ?? '',
-            frame,
-            facts(fact('content', str(frame, 'content')), fact('level', level)),
-          ),
-        });
-        continue;
+        // **The title is one line, so its words are trimmed.** Frame text
+        // arrives with whatever edge newlines the CLI wrote, and under the
+        // notice title's `pre-line` a leading or trailing one drew an empty
+        // line box above or below the words (the maintainer, 2026-12-04). A
+        // frame with no words at all falls through and draws as itself below
+        // rather than as a blank line.
+        const content = str(frame, 'content')?.trim() ?? '';
+        if (content !== '') {
+          push({
+            kind: 'notice',
+            key: keyOf(at, frame, 'informational'),
+            notice: provisional(
+              'informational',
+              level === 'error' ? 'error' : level === 'warning' ? 'warning' : 'info',
+              content,
+              frame,
+              facts(fact('content', str(frame, 'content')), fact('level', level)),
+            ),
+          });
+          continue;
+        }
       }
       // **The turn ran on a different model than the seat's own.** The CLI's
       // fallback chain, a refusal retry and the Fable consent gate all end in
@@ -3431,8 +3440,12 @@ export function fold(
       // its dispatch row instead, so its notice stays off the page.
       if (system === 'task_notification') {
         const call = str(frame, 'tool_use_id');
-        const summary = str(frame, 'summary');
-        const shown = summary !== null && summary.trim() !== '';
+        // **Trimmed at the fold.** The summary is the notice's one title line,
+        // and an edge newline in it drew an empty line box inside the row (the
+        // maintainer, 2026-12-04); trimming here also lets the call-row
+        // comparison below read the same words the row carries.
+        const summary = str(frame, 'summary')?.trim() ?? null;
+        const shown = summary !== null && summary !== '';
         if (shown && call !== null && page.dispatches.has(call)) {
           // The ending's row is the dispatch row; kept only as this turn's
           // marker should the turn otherwise draw nothing (below).
@@ -3833,27 +3846,38 @@ export function fold(
           // nobody typed it. The id says so on both paths, so a reloaded row
           // draws what the live one did.
           if (isNudgeId(promptIdOf(frame, block))) {
-            pending.push({ tag: 'nudge', key: keyOf(at, frame, blockAt), text: stripped });
+            // Trimmed like every other machinery line: the row and its open
+            // body carry the words, not the frame's edge newlines.
+            pending.push({ tag: 'nudge', key: keyOf(at, frame, blockAt), text: stripped.trim() });
             continue;
           }
         }
+        // **A text block with no words draws nothing.** The fold pushed a row
+        // for every block it met, so an empty or whitespace-only one drew a
+        // band of blank space the frame never carried - the reader's own block
+        // took the `.mine` inset, a reply's a prose line of air (the
+        // maintainer, 2026-12-04). A reader's empty block that carries a file
+        // still draws: it is that file's only row.
+        const carries = frame.type === 'user' && !tookFiles && files.length > 0;
         if (frame.type === 'user') {
-          // A reader's own prompt opens a new turn, so a continuation block
-          // still waiting belongs to the turn that just closed.
-          drawOrphanProviderState();
-          // The attachments ride the frame's first turn of words: a second
-          // text block in the same frame is the same reader saying more, not
-          // the same file sent twice.
-          const note = noteOf(frame);
-          push({
-            kind: 'user',
-            key: keyOf(at, frame, blockAt),
-            text: block.text,
-            files: tookFiles ? [] : files,
-            ...(note === undefined ? {} : { note }),
-          });
-          tookFiles = true;
-        } else {
+          if (block.text.trim() !== '' || carries) {
+            // A reader's own prompt opens a new turn, so a continuation block
+            // still waiting belongs to the turn that just closed.
+            drawOrphanProviderState();
+            // The attachments ride the frame's first turn of words: a second
+            // text block in the same frame is the same reader saying more, not
+            // the same file sent twice.
+            const note = noteOf(frame);
+            push({
+              kind: 'user',
+              key: keyOf(at, frame, blockAt),
+              text: block.text,
+              files: tookFiles ? [] : files,
+              ...(note === undefined ? {} : { note }),
+            });
+            tookFiles = true;
+          }
+        } else if (block.text.trim() !== '') {
           push({ kind: 'text', key: keyOf(at, frame, blockAt), text: block.text });
         }
         continue;

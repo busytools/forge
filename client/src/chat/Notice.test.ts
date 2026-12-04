@@ -185,13 +185,26 @@ describe('the chat notice row', () => {
    * meet free to take the call title's clamp - which is the C1 defect, at the
    * width it is about. The rule must also be top-level: a clamp added inside
    * an at-rule lands at the narrow widths a wide read cannot see.
+   *
+   * **Line breaks live only where a raw body draws.** The provisional shape
+   * opens onto the frame it came from and keeps the breaks the frame carried;
+   * a plain notice is a one-line carrier (a task ending, an informational
+   * line, a nudge) whose text the fold trims, and `normal` is what keeps a
+   * stray newline from drawing an empty line box inside the row (the
+   * maintainer, 2026-12-04).
    */
   it('wraps the notice text on both row shapes, in both sheets, at every width', () => {
+    const shapes: Array<[string, string]> = [
+      ['details.leaf.nrow > summary .tn', 'pre-line'],
+      ['div.leaf.nrow > .rrow .tn', 'normal'],
+    ];
     for (const [what, sheet] of SHEETS) {
-      for (const selector of ['details.leaf.nrow > summary .tn', 'div.leaf.nrow > .rrow .tn']) {
+      for (const [selector, space] of shapes) {
         const body = topLevelBody(sheet, selector);
         expect(body, `${what}: ${selector} is written at the top level`).not.toBe('');
-        expect(body, `${what}: ${selector} keeps line breaks`).toMatch(/white-space:\s*pre-line/);
+        expect(body, `${what}: ${selector} keeps the right line behaviour`).toMatch(
+          new RegExp(`white-space:\\s*${space}`),
+        );
         expect(body, `${what}: ${selector} shows all of it`).toMatch(/overflow:\s*visible/);
         expect(body, `${what}: ${selector} does not ellipsize`).toMatch(/text-overflow:\s*clip/);
         expect(body, `${what}: ${selector} breaks a long token`).toMatch(
@@ -212,6 +225,22 @@ describe('the chat notice row', () => {
           `${what}: ${rule.selectors.join(', ')} clamps the notice title`,
         ).not.toMatch(/(white-space:\s*nowrap|text-overflow:\s*ellipsis|overflow:\s*hidden)/);
       }
+    }
+  });
+
+  /**
+   * **The run's bottom is one edge, in both sheets.** A run carried a bottom
+   * padding AND a bottom margin, so the notice seated between two runs wore
+   * the runs' outer spacing as a blank line above and below (the maintainer,
+   * 2026-12-04). The left inset stays; the vertical space is the margin once.
+   */
+  it('gives a run one bottom edge in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const body = topLevelBody(sheet, '.leaves');
+      expect(body, `${what}: the run carries its left inset and no bottom padding`).toMatch(
+        /padding:\s*0 0 0 4px/,
+      );
+      expect(body, `${what}: its vertical spacing is the margin, once`).toMatch(/margin:\s*4px 0/);
     }
   });
 
