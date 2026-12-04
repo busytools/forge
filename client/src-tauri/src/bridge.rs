@@ -80,18 +80,47 @@ const FRESH_MS: u64 = 15_000;
 /// whose effects a page would still be meeting.
 const PARKED_RING: usize = 1024;
 
-/// The most a seat's catch-up record may weigh before the hand-off becomes a
-/// read instead.
+/// The most a seat's catch-up conversation may weigh before the hand-off
+/// becomes a read instead.
 ///
 /// **The shell's fold of a busy seat grows without bound between reads.** A
 /// conversation that keeps streaming reaches tens of MB, and every switch to
 /// that seat handed the page the whole thing: a multi-MB parse on the
 /// renderer's main thread and a multi-MB copy it then holds. Past this bound
-/// the catch-up asks the server for its own bounded page instead (capped by
-/// `server.first_frame_cap_kb`), which re-seeds the record here and reaches
-/// the page as an ordinary snapshot. A normal record is well under the bound
-/// and is still handed over with no read at all, so a return stays free.
+/// the catch-up asks the server for its own bounded page instead, which
+/// re-seeds the record here and reaches the page as the catch-up it is. A
+/// normal conversation is well under the bound and is still handed over with
+/// no read at all, so a return stays free.
+///
+/// **The measure is the conversation, not the whole record.** The server's
+/// page caps the conversation alone; the record's other fields (the file
+/// index, the diff) ride the answer whole, so a record over the bound for
+/// those would buy a read on every return and shrink nothing. **The read is
+/// bounded by `server.first_frame_cap_kb`, which `0` opts out of**: with the
+/// cap off, a heavy seat's answer is the page's turn count and the record can
+/// stay over this bound, so every return re-reads it. That is the opt-out's
+/// cost, stated rather than hidden.
 const CATCH_UP_BOUND_BYTES: usize = 1024 * 1024;
+
+/// The record's conversation as the bytes the server's page caps, counted
+/// without building the serialized copy the bound exists to avoid.
+fn conversation_bytes(record: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let Some(conversation) = record.get("conversation") else {
+        return 0;
+    };
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, conversation).map_or(0, |()| count.0)
+}
 
 /// One fact for the page, as the app half emits it.
 ///
@@ -133,6 +162,16 @@ struct Watch {
     /// own. Follows the page holding the seat, so a review open that drops
     /// comes back as the read it was rather than as an ordinary record.
     review: bool,
+    /// Whether this watch's next snapshot is the answer to a catch-up read.
+    ///
+    /// **The over-bound catch-up is a read, and its answer must land as the
+    /// catch-up the page expects**: the page's chat lands a catch-up
+    /// unconditionally only when the snapshot says `reconciled`, and an
+    /// ordinary snapshot can be swallowed by an ask that died with the park.
+    /// Set when the read is issued, spent by the snapshot that answers it (or
+    /// by a hand-off that beats it), so a lost answer leaves the next
+    /// snapshot marked rather than the seat blank.
+    catch_up: bool,
     /// Whether this watch has asked for a subject with no socket to carry it.
     ///
     /// **The one state a reconnect must re-ask a seat in.** A page's subscribe
@@ -237,8 +276,9 @@ struct State {
     /// whether or not this half counted a suppressed frame - a webview can
     /// swallow one without the count noticing - and the mark is spent by
     /// handing that seat its record: now, if it is the one being drawn, or
-    /// when `showing` names it (#2944). Fourteen of fifteen seats a park
-    /// replayed were seats nobody was drawing.
+    /// when `showing` names it (#2944). An over-bound seat is read instead,
+    /// and its mark is spent by the answer that re-seeds the record. Fourteen
+    /// of fifteen seats a park replayed were seats nobody was drawing.
     behind: HashSet<String>,
     /// The takeover's live viewer, re-attached on every reconnect while it
     /// is set; a lower clears it.
@@ -920,7 +960,14 @@ impl Bridge {
             state.order.push(key.clone());
             state.held.insert(
                 key,
-                Watch { what: what.clone(), readers: 1, answering, review, pending: !carried },
+                Watch {
+                    what: what.clone(),
+                    readers: 1,
+                    answering,
+                    review,
+                    catch_up: false,
+                    pending: !carried,
+                },
             );
         }
         if let Some(socket) = &state.socket {
@@ -1032,7 +1079,14 @@ impl Bridge {
             state.order.push(key.clone());
             state.held.insert(
                 key,
-                Watch { what: what.clone(), readers: 1, answering, review, pending: !carried },
+                Watch {
+                    what: what.clone(),
+                    readers: 1,
+                    answering,
+                    review,
+                    catch_up: false,
+                    pending: !carried,
+                },
             );
         }
         if let Some(socket) = &state.socket {
@@ -1332,12 +1386,14 @@ impl Bridge {
     /// reconciled.
     ///
     /// **A return is answered from what this half already holds, never by a
-    /// whole read.** A page coming back asks the link one question - the
-    /// probe (`connect/resync.ts`) - and reads nothing: one socket connection
-    /// multiplexes every subscription as a stream, so the deltas kept flowing
-    /// while the page was away, the ring holds back what the park held, and
-    /// the drawn seat's catch-up is the record this half folded. The home and
-    /// the board are never re-encoded here (rule 32).
+    /// whole read** - but for a conversation over [`CATCH_UP_BOUND_BYTES`],
+    /// which is read once, bounded, rather than handed over whole. A page
+    /// coming back asks the link one question - the probe
+    /// (`connect/resync.ts`) - and otherwise reads nothing: one socket
+    /// connection multiplexes every subscription as a stream, so the deltas
+    /// kept flowing while the page was away, the ring holds back what the
+    /// park held, and the drawn seat's catch-up is the record this half
+    /// folded. The home and the board are never re-encoded here (rule 32).
     ///
     /// **A wake is the other return.** A hide shorter than `RETURN_HIDE_MS`
     /// sends no return probe, and a page that keeps drawing keeps its pulse
@@ -1432,12 +1488,16 @@ impl Bridge {
     /// names them: replaying fifteen records at once folded 34 MB on the
     /// page's main thread while fourteen of those seats were not on screen.
     ///
-    /// **A return reads nothing at all.** Every change to every subject this
-    /// half holds arrived as a frame while the socket stayed open - the home
-    /// and the board included - so the ring is the whole of what a park held
-    /// back, and the drawn seat's own record is the whole of its catch-up.
-    /// Nothing here asks the server for a subject (rule 32), for a seat or
-    /// for anything else.
+    /// **A return reads nothing at all, but for one exception.** Every change
+    /// to every subject this half holds arrived as a frame while the socket
+    /// stayed open - the home and the board included - so the ring is the
+    /// whole of what a park held back, and the drawn seat's own record is the
+    /// whole of its catch-up. The exception is a conversation over
+    /// [`CATCH_UP_BOUND_BYTES`]: handing that record over is the multi-MB
+    /// apply the bound exists to stop, so the seat is read instead - one
+    /// bounded subscribe, the deliberate trade recorded in the row this bound
+    /// was cut for. Nothing else here asks the server for a subject (rule
+    /// 32).
     fn reconcile(&self) {
         self.flush_parked();
         let mut state = self.lock();
@@ -1458,17 +1518,51 @@ impl Bridge {
 
     /// Hand one held seat the record this half folded while the page was away.
     ///
-    /// **The copy, not an ask.** This half folds every seat's frames whether
-    /// or not the page draws it, so the record is current at the moment of
-    /// the switch and the catch-up costs no server encode. Nothing is handed
-    /// for a seat with no record (a refusal is not a record) - the mark stays
-    /// for the next draw rather than being spent on nothing.
+    /// **The copy, not an ask - until the copy is the problem.** This half
+    /// folds every seat's frames whether or not the page draws it, so the
+    /// record is current at the moment of the switch and the catch-up costs
+    /// no server encode. A conversation over [`CATCH_UP_BOUND_BYTES`] is the
+    /// exception: its hand-off is the multi-MB apply the bound exists to
+    /// stop, so the seat is read instead and the answer lands as the catch-up
+    /// it is. Nothing is handed for a seat with no record (a refusal is not a
+    /// record) - the mark stays for the next draw rather than being spent on
+    /// nothing.
     fn catch_up(&self, state: &mut State, key: &str) {
         let Some(watch) = state.held.get(key) else { return };
         let what = watch.what.clone();
         let answering = watch.answering;
         let review = watch.review;
         let Some(Ok(record)) = state.records.read(key) else { return };
+        // **The conversation is what the server's page caps, so it is what
+        // the bound measures.** The record's other fields ride the answer
+        // whole; a record over the bound for those would buy a read on every
+        // return and shrink nothing.
+        let conversation = conversation_bytes(record);
+        // **An over-bound conversation is a read, not a hand-off.** The
+        // stored fold is the shell's copy of a seat that may have streamed
+        // for hours; the server's page is the same conversation capped by
+        // `server.first_frame_cap_kb`, and its answer re-seeds this record.
+        // The mark says the answer is the catch-up, so the page lands it
+        // whether or not an ask died with the park; the read joins the
+        // replacement coalescing so a REPLACES frame during it waits for this
+        // answer rather than encoding the seat again. A socket that cannot
+        // carry the read leaves the old hand-off in place rather than a seat
+        // with nothing.
+        if conversation > CATCH_UP_BOUND_BYTES
+            && let Some(socket) = &state.socket
+        {
+            if let Some(watch) = state.held.get_mut(key) {
+                watch.catch_up = true;
+            }
+            state.refreshing.insert(key.to_owned());
+            records::refresh(socket, &what, answering, review);
+            return;
+        }
+        // The hand-off is the catch-up; a flag left by a read that never
+        // answered is spent here rather than marking a later live snapshot.
+        if let Some(watch) = state.held.get_mut(key) {
+            watch.catch_up = false;
+        }
         // **The record's conversation rides the snapshot, marked as the
         // catch-up it is** (#2420, #2532): the record's conversation is the
         // newest window `more` with no `before` would have carried, handle and
@@ -1488,18 +1582,6 @@ impl Bridge {
         // parse is zero.
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
         state.behind.remove(key);
-        // **An over-bound record is a read, not a hand-off.** The stored fold
-        // is the shell's copy of a seat that may have streamed for hours; the
-        // server's page is the same conversation capped at a few hundred KB,
-        // and its answer re-seeds this record. A socket that cannot carry the
-        // read leaves the old hand-off in place rather than a seat with
-        // nothing.
-        if bytes > CATCH_UP_BOUND_BYTES
-            && let Some(socket) = &state.socket
-        {
-            records::refresh(socket, &what, answering, review);
-            return;
-        }
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed { subject: what, bytes, parse_ms: 0.0 });
     }
@@ -1515,24 +1597,38 @@ impl Bridge {
         match event {
             SocketEvent::Status(status) => self.status_moved(status),
             SocketEvent::Message { value, bytes, parse_ms } => {
-                self.message(&value, bytes, parse_ms);
+                self.message(value, bytes, parse_ms);
             }
             SocketEvent::Written { key, declared, waited_ms } => {
                 self.emit(ClientEvent::Written { key, declared, waited_ms });
             }
             SocketEvent::Refused { key, why } => {
-                {
-                    let mut state = self.lock();
+                let mut state = self.lock();
+                // **A refusal to a catch-up read is a failed read, not a
+                // record replacement.** The page did not ask for it, and
+                // replacing the record would blank a seat the person is
+                // returning to; the last record stays and the next reconcile
+                // asks again.
+                let catch_up = state
+                    .held
+                    .get_mut(&key)
+                    .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
+                // The refusal IS the answer that read was asked for, so the
+                // coalescing mark comes off with it: left on, a later REPLACES
+                // for the same seat would be skipped as "already being read"
+                // forever. The replacement mark goes too - the refusal
+                // answered nothing, so the next frame naming that occupant
+                // asks again.
+                state.refreshing.remove(&key);
+                state.replace_for.remove(&key);
+                state.deferred_replace.remove(&key);
+                if !catch_up {
                     state.records.refuse(&key, &why);
-                    // The refusal IS the answer that read was asked for, so
-                    // the coalescing mark comes off with it: left on, a
-                    // later REPLACES for the same seat would be skipped as
-                    // "already being read" forever. The replacement mark goes
-                    // too - the refusal answered nothing, so the next frame
-                    // naming that occupant asks again.
-                    state.refreshing.remove(&key);
-                    state.replace_for.remove(&key);
-                    state.deferred_replace.remove(&key);
+                }
+                drop(state);
+                if catch_up {
+                    tauri_plugin_log::log::debug!("bridge_catch_up_refused {key}: {why}");
+                    return;
                 }
                 self.emit(ClientEvent::Refused { key, why });
             }
@@ -1646,7 +1742,7 @@ impl Bridge {
                 };
                 if current {
                     self.message(
-                        &json!({ "kind": "browser_surface_failed", "reason": why }),
+                        json!({ "kind": "browser_surface_failed", "reason": why }),
                         0,
                         0.0,
                     );
@@ -1669,21 +1765,33 @@ impl Bridge {
         }
     }
 
-    fn message(self: &Arc<Self>, message: &Value, bytes: usize, parse_ms: f64) {
+    fn message(self: &Arc<Self>, message: Value, bytes: usize, parse_ms: f64) {
         let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
         match kind {
             "greeting" => {
                 self.lock().greeting = Some(message.clone());
                 self.emit(ClientEvent::Connection);
-                self.forward(message, None);
+                self.forward(&message, None);
             }
             "snapshot" => {
                 let Some(subject) = message.get("subject") else { return };
                 let data = message.get("data").cloned().unwrap_or(Value::Null);
                 let key = records::subject_key(subject);
                 let mut state = self.lock();
+                // **The answer to a catch-up read is the catch-up.** The
+                // page's chat lands it unconditionally only when the snapshot
+                // says `reconciled`; an ask that died with the park would
+                // otherwise swallow it. The flag is spent here, and the
+                // park's mark with it - the record is current again.
+                let catch_up = state
+                    .held
+                    .get_mut(&key)
+                    .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
                 state.refreshing.remove(&key);
                 state.records.snapshot(subject, data);
+                if catch_up {
+                    state.behind.remove(&key);
+                }
                 // **A replacement the answer could not carry is asked now.**
                 // It was latched while the read ran, for an occupant that
                 // read's answer predates.
@@ -1695,7 +1803,13 @@ impl Bridge {
                 // **A forwarded snapshot's own frame facts (#2513).** The
                 // page cannot see the raw length - this half parsed it - so
                 // the size and the parse travel beside the frame.
-                self.forward(message, Some((bytes, parse_ms)));
+                let mut frame = message;
+                if catch_up
+                    && let Some(object) = frame.as_object_mut()
+                {
+                    object.insert("reconciled".to_owned(), json!(true));
+                }
+                self.forward(&frame, Some((bytes, parse_ms)));
                 // **The home roster is where an ask is announced.** A page
                 // parked with the display off runs no timer of its own, and
                 // this half has the frame either way.
@@ -1746,7 +1860,7 @@ impl Bridge {
                         self.refresh(&json!("home"), None);
                     }
                 }
-                self.forward(message, Some((bytes, parse_ms)));
+                self.forward(&message,Some((bytes, parse_ms)));
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
@@ -1763,7 +1877,7 @@ impl Bridge {
                     }
                     refresh
                 };
-                self.forward(message, None);
+                self.forward(&message,None);
                 let occupant = occupant_of(update);
                 self.acted(refresh, occupant.as_deref());
             }
@@ -1792,7 +1906,7 @@ impl Bridge {
                         }
                     }
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -1815,7 +1929,7 @@ impl Bridge {
                 if let Some(profile) = message.get("profile").and_then(Value::as_str) {
                     self.lock().view_profile = Some(profile.to_owned());
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
@@ -1824,7 +1938,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("browser_tabs", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
@@ -1834,7 +1948,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_view", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
@@ -1843,7 +1957,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_control", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
@@ -1858,7 +1972,7 @@ impl Bridge {
                         }),
                     );
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
@@ -1867,23 +1981,23 @@ impl Bridge {
                 // **A save is the tab's.** The server already filters by the
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
-                if !self.for_viewed_tab(message) {
-                    self.forward(message, None);
+                if !self.for_viewed_tab(&message) {
+                    self.forward(&message,None);
                     return;
                 }
                 let name =
                     message.get("name").and_then(Value::as_str).unwrap_or("download").to_owned();
                 let data = message.get("data").and_then(Value::as_str).map(str::to_owned);
                 let error = message.get("error").and_then(Value::as_str).map(str::to_owned);
-                let dropped = dropped_of(message);
-                let lost = lost_of(message);
+                let dropped = dropped_of(&message);
+                let lost = lost_of(&message);
                 if let Some(app) = self.app.as_ref() {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
@@ -1892,8 +2006,8 @@ impl Bridge {
             "browser_file_dialog" => {
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
-                if !self.for_viewed_tab(message) {
-                    self.forward(message, None);
+                if !self.for_viewed_tab(&message) {
+                    self.forward(&message,None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -1918,7 +2032,7 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
@@ -1957,7 +2071,7 @@ impl Bridge {
                     );
                     crate::browser::lost(app);
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -1984,9 +2098,9 @@ impl Bridge {
                     );
                     crate::browser::lost_for(app, id, tab);
                 }
-                self.forward(message, None);
+                self.forward(&message,None);
             }
-            _ => self.forward(message, None),
+            _ => self.forward(&message,None),
         }
     }
 
@@ -3034,6 +3148,89 @@ mod tests {
                 .any(|frame| frame["kind"] == json!("unsubscribe") && frame["what"] == seat()),
             "a refresh gives the subscription up first: {heard:?}"
         );
+        let read = heard
+            .iter()
+            .find(|frame| frame["kind"] == json!("subscribe") && frame["what"] == seat())
+            .expect("the catch-up subscribed");
+        assert_eq!(read["answering"], json!(true), "the read carries the seat's answering scope");
+        // **The answer is the catch-up.** The page's chat lands it
+        // unconditionally only when the snapshot says so; the over-bound path
+        // used to forward an ordinary snapshot a dead ask could swallow.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the answer is marked as the catch-up");
+        assert_eq!(caught["subject"], seat(), "under the seat the read was for");
+        assert_eq!(
+            caught["data"]["conversation"]["turns"],
+            json!([]),
+            "the answer re-seeded the record"
+        );
+        // **The re-seeded record is a hand-off again.** The next catch-up
+        // finds a small conversation and hands it over with no read.
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(handed) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(handed["reconciled"], json!(true), "the hand-off is the catch-up too");
+        assert_eq!(
+            handed["data"]["conversation"]["turns"],
+            json!([]),
+            "the record is the answer's"
+        );
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "a small record costs no read: {heard:?}");
+    }
+
+    /// **A socket that cannot carry the read leaves the hand-off in place.**
+    /// The over-bound path is a read only when there is a socket to carry it;
+    /// with none, the record is handed over marked, never dropped.
+    #[tokio::test]
+    async fn an_over_bound_catch_up_with_no_socket_hands_the_record_over() {
+        let (bridge, mut rx) = bridge();
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        // Stamp the pulse so the record's own frame is forwarded live rather
+        // than parked (a snapshot is not rebuilt by the record).
+        bridge.heartbeat(Some(true));
+        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": {
+                    "turns": [{
+                        "key": "t1",
+                        "messages": [{
+                            "type": "user",
+                            "uuid": "u1",
+                            "message": {
+                                "role": "user",
+                                "content": [{ "type": "text", "text": big }],
+                            },
+                        }],
+                    }],
+                    "cursor": "7",
+                },
+            })),
+        );
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the hand-off is the catch-up");
+        assert_eq!(caught["data"]["conversation"]["cursor"], json!("7"), "the record rides it");
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
