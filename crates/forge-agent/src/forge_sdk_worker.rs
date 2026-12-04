@@ -256,7 +256,8 @@ is), and watches CI at it; \
 where it carries none, the cut stays local: the lead puts the reviewed \
 head and its evidence to the user - the cut's board row, or the look \
 door where the cut has one - and the push waits on that answer; for a \
-feature cut that answer is the same round as its `verify: user` look. The push carries exactly the reviewed SHA, so the \
+feature cut that answer is the same ask as its `verify: user` look - one \
+ask, not two, and the same user answer serves both. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. The worker \
@@ -4614,7 +4615,8 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "for a feature cut that answer is the same round as its `verify: user` look"
+                "for a feature cut that answer is the same ask as its `verify: user` look - one \
+                 ask, not two, and the same user answer serves both"
             ),
             "the user round is the feature's look",
         );
