@@ -2860,10 +2860,12 @@ async fn sweep_pass(
                 if let Some(parent_ts) = followed_parent_of(message)
                     && message.ts != parent_ts
                 {
-                    let delivered = newest_stamp(message);
+                    // The newest reply ts, not an edit stamp: the walk
+                    // compares this against reply `ts`, so an edit above it
+                    // would filter out a reply below.
                     let stamp = thread_delivered.entry(parent_ts).or_default();
-                    if delivered > stamp.as_str() {
-                        delivered.clone_into(stamp);
+                    if message.ts.as_str() > stamp.as_str() {
+                        message.ts.clone_into(stamp);
                     }
                 }
             }
@@ -3222,10 +3224,15 @@ async fn sweep_pass(
             // read is what lets the window's `latest_reply` say a thread
             // has not moved and cost no call at all - held back only by a
             // failed hand-off.
+            // **The cursor is the newest reply TS, never an edit stamp.**
+            // The tail read sends this value as its `oldest`, so a cursor
+            // sitting on an edit stamp above a newer reply would hide every
+            // reply between the two; the edit watermark, not the cursor, is
+            // what judges corrections.
             let newest_seen: Option<String> = replies
                 .iter()
                 .filter(|reply| reply.ts != thread.parent_ts && news(reply))
-                .map(|reply| newest_stamp(reply).to_owned())
+                .map(|reply| reply.ts.clone())
                 .max();
             // **The cursor never moves back.** A whole read can see only
             // replies at and below a cursor the cheap tick already advanced,
@@ -3385,13 +3392,12 @@ async fn sweep_pass(
                 }
                 if host.deliver(&owner.project, owner.team_role.as_deref(), &messages) {
                     delivered += 1;
-                    let newest = messages
-                        .iter()
-                        .map(|message| match message.edited.as_deref() {
-                            Some(edited) if edited > message.ts.as_str() => edited,
-                            _ => message.ts.as_str(),
-                        })
-                        .max();
+                    // **The high-water is the newest reply TS, never an edit
+                    // stamp.** The filter compares it against a reply's
+                    // `ts`; writing an edit stamp above that made the store
+                    // read as "everything through the edit was delivered"
+                    // and filtered out a reply below it.
+                    let newest = messages.iter().map(|message| message.ts.as_str()).max();
                     if let Some(newest) = newest {
                         host.set_thread_delivery(
                             workspace,
@@ -9056,8 +9062,13 @@ mod tests {
         );
         assert_eq!(
             host.thread_cursor("acme", "C1", "100.0").as_deref(),
+            Some("150.0"),
+            "the cursor is the newest reply ts, not the edit stamp above it",
+        );
+        assert_eq!(
+            host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
             Some("990.0"),
-            "and the thread cursor clears the edit, so the next tick does not re-offer it",
+            "the edit watermark is what clears the correction, so the next tick does not re-offer it",
         );
 
         // The whole read must not offer the correction a second time: the
@@ -9593,6 +9604,55 @@ mod tests {
         assert!(
             host.delivered().iter().any(|message| message.text == "the corrected old reply"),
             "the completed whole read hands the correction over: {:?}",
+            host.delivered(),
+        );
+    }
+
+    /// **An edit stamp never stands in for a reply ts.** The delivery
+    /// high-water and the reply cursor were both written from the newest
+    /// stamp, which prefers an edit's ts; a reply arriving below that edit
+    /// stamp was then filtered out and hidden from the tail read. A later
+    /// reply below an earlier edit arrives.
+    #[tokio::test]
+    async fn a_reply_below_an_earlier_edit_stamp_still_arrives() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        let mut corrected = reply("200.0", "100.0", "U8", "an edited reply");
+        corrected.edited = Some("900.0".to_owned());
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![
+                parent_with_replies("100.0", 2),
+                corrected.clone(),
+                reply("300.0", "100.0", "U8", "the second reply"),
+            ],
+        );
+        sweep(&host, &host, "acme").await.expect("the first walk");
+
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![
+                parent_with_replies("100.0", 3),
+                corrected,
+                reply("300.0", "100.0", "U8", "the second reply"),
+                reply("400.0", "100.0", "U8", "a reply below the edit stamp"),
+            ],
+        );
+        sweep(&host, &host, "acme").await.expect("the cheap tick");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "400.0"),
+            "the reply below the edit stamp is not filtered: {:?}",
             host.delivered(),
         );
     }
@@ -11147,9 +11207,13 @@ mod tests {
         );
         assert_eq!(
             host.thread_cursor("acme", "C1", "100.0"),
-            Some("160.0".to_owned()),
-            "the thread cursor clears the delivered reply's edit too, so the next tick does not \
-             re-offer it",
+            Some("150.0".to_owned()),
+            "the cursor is the reply's ts, never the edit stamp above it",
+        );
+        assert_eq!(
+            host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
+            Some("160.0"),
+            "the edit watermark clears the delivered reply's correction",
         );
     }
 
