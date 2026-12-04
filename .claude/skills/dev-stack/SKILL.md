@@ -77,8 +77,10 @@ history is the record.
 6. **For feature-scale work, the post-review re-look** (the maintainer's ruling): after
    the loop's fixes, the maintainer looks once more before merge, so a fix
    round cannot change what was already approved. Small one-liners merge after
-   the loop as usual. **If the re-look finds anything**: visual-only → a small
-   commit and CI, then merge; substantive → back through step 5, where the
+   the loop as usual. **If the re-look finds anything**: visual-only → a local
+   fix commit, then the delta read (the filing axes plus the lead) at the new
+   head before any push, and CI at the pushed SHA, then merge; substantive →
+   back through step 5, where the
    review loop's cap applies as everywhere else: round three ends the ordinary
    rounds, the lead presents the state, one final round fixes what remains,
    and anything still open returns the cut to its plan. The stack is rebuilt
