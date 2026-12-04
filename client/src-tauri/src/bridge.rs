@@ -1564,6 +1564,12 @@ impl Bridge {
             if !state.refreshing.insert(key.to_owned()) {
                 return;
             }
+            // **This read predates any REPLACES frame that arrives now.** A
+            // stale `replace_for` from an earlier replacement read would let a
+            // same-occupant seal join this one, and this answer was encoded
+            // before that seal - so the mark goes and the frame defers: one
+            // extra read, no row loss.
+            state.replace_for.remove(key);
             records::refresh(socket, &what, answering, review);
             return;
         }
