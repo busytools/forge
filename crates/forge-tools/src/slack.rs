@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::oneshot;
 
@@ -1373,6 +1373,19 @@ pub(crate) struct SweepOutcome {
 /// be weeks old, and the idle window reads the cursor: the thread would be
 /// dropped before its first walk. One microsecond below the newest reply is
 /// both recent and below everything still worth delivering.
+/// One instant as the Slack `ts` string the API sends: whole seconds and a
+/// microsecond fraction, the fixed width the cursor's string order needs.
+fn slack_ts(at: SystemTime) -> String {
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{}.{:06}", since.as_secs(), since.subsec_micros())
+}
+
+/// The instant `secs` before now, as a Slack `ts`.
+fn slack_ts_ago(secs: u64) -> String {
+    let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{}.{:06}", now.as_secs().saturating_sub(secs), now.subsec_micros())
+}
+
 fn just_below(ts: &str) -> String {
     let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
     let seconds: u64 = seconds.parse().unwrap_or(0);
@@ -2037,19 +2050,60 @@ async fn sweep_pass(
         // failed - a swallowed backlog. That is still the right direction:
         // refusing to sweep would deliver nothing forever, and replaying the
         // backlog would spam every session watching it.
-        let baselined = watermark.is_none();
+        let mut baselined = watermark.is_none();
         if subscribed_here
             && baselined
             && let Some(newest) = window.iter().map(|message| message.ts.as_str()).max()
         {
+            // **A first-seen DM starts at the class's own reach, not the
+            // newest message.** Baselining at the newest marks a brand-new
+            // DM's opening messages read - the very news that brought it in -
+            // and after downtime the whole of a conversation created while
+            // forge was down. The seed is the later of the class
+            // subscription's `created_at` and the previous pass start: a
+            // subscription older than the last pass has no backlog worth
+            // replaying, and a fresh one's messages are. The named-path seed
+            // keeps the newest message, because a named backlog is not news.
+            let named_here = subscriptions.iter().any(|subscription| {
+                matches!(
+                    &subscription.target,
+                    SlackSubscriptionTarget::Conversation { id, .. } if id == &conversation.id
+                )
+            });
+            let (seed, first_sight) = if dm_class && !named_here {
+                let pass_start = slack_ts_ago(poll_seconds);
+                let created = subscriptions
+                    .iter()
+                    .filter(|subscription| {
+                        matches!(subscription.target, SlackSubscriptionTarget::DirectMessages)
+                    })
+                    .map(|subscription| slack_ts(subscription.created_at))
+                    .min();
+                let seed = match created {
+                    Some(created) if is_newer(&created, Some(&pass_start)) => just_below(&created),
+                    _ => just_below(&pass_start),
+                };
+                (seed, true)
+            } else {
+                (newest.to_owned(), false)
+            };
             tracing::info!(
                 target: "forge_tools::slack",
                 workspace,
                 conversation = %conversation.id,
-                cursor = %newest,
-                "no cursor for this conversation; baselining at the newest message seen",
+                cursor = %seed,
+                first_sight,
+                "no cursor for this conversation; baselining at its start",
             );
-            host.set_watermark(workspace, &conversation.id, newest);
+            host.set_watermark(workspace, &conversation.id, &seed);
+            // The local read position moves with the store's, or the batch
+            // below filters against "never swept" and hands the back
+            // catalogue over as new.
+            watermark = Some(seed);
+            // The DM class's seed is a read position, not a proof of quiet:
+            // the messages after it are read below. The named path's newest
+            // seed says its past is not news.
+            baselined = !first_sight;
         }
 
         // The window reaches back past the cursor on the common tick, so it
@@ -6538,25 +6592,70 @@ mod tests {
     /// newest message seen, and a DM class cannot afford to page every DM's
     /// history once.
     #[tokio::test]
-    async fn a_first_sight_dm_baselines_from_one_read() {
+    async fn a_first_sight_dm_baselines_at_the_classs_reach_not_the_newest() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        // Ten-digit timestamps, because a ts is compared as a string and the
+        // seed is a real clock: a short fixture would sort above it.
+        let newest = slack_ts_ago(3_600);
+        let older = slack_ts_ago(7_200);
         host.seed_history_pages(
             "D1",
             vec![
-                vec![history_message("200.0", "U9", "newest")],
-                vec![history_message("100.0", "U9", "older")],
+                vec![history_message(&newest, "U9", "an hour ago")],
+                vec![history_message(&older, "U9", "two hours ago")],
             ],
         );
 
         let outcome = sweep(&host, &host, "acme").await.expect("sweep");
 
-        assert_eq!(outcome.delivered, 0, "a first sight delivers nothing");
-        assert_eq!(host.history_calls(), 1, "one read, not the whole walk");
         assert_eq!(
-            host.watermark("acme", "D1").expect("watermark"),
-            Some("200.0".to_owned()),
-            "and the cursor starts at the newest message seen",
+            outcome.delivered, 0,
+            "a first sight whose window predates the pass is not news"
         );
+        let mark = host.watermark("acme", "D1").expect("watermark").expect("a seed");
+        assert_ne!(
+            mark.as_str(),
+            newest.as_str(),
+            "the seed is not the newest message: a new DM's opening is news",
+        );
+        assert!(
+            mark.as_str() > newest.as_str(),
+            "the seed is the previous pass start, which sorts above the old window: {mark}",
+        );
+    }
+
+    /// **A first-seen DM delivers its opening messages.** Baselining at the
+    /// newest message marked a brand-new DM's opening read - the messages
+    /// that made it exist - and they were lost. The seed is the class's own
+    /// reach, so what arrived since it is delivered.
+    #[tokio::test]
+    async fn a_first_seen_dm_delivers_its_opening_messages() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        // Two messages from the last seconds, the shape a DM opened while
+        // forge runs has; the class subscription predates the pass, so the
+        // previous pass start bounds the seed and both are news.
+        let now = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is past the epoch");
+        let ts =
+            |ago: u64| format!("{}.{:06}", now.as_secs().saturating_sub(ago), now.subsec_micros());
+        host.seed_history(
+            "D1",
+            vec![
+                history_message(&ts(1), "U9", "opening two"),
+                history_message(&ts(2), "U9", "opening one"),
+            ],
+        );
+
+        let outcome = sweep(&host, &host, "acme").await.expect("sweep");
+
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(
+            texts,
+            vec!["opening two".to_owned(), "opening one".to_owned()],
+            "both opening messages arrive, not just the newest: {texts:?}",
+        );
+        assert_eq!(outcome.delivered, 1, "one block for the one DM subscriber");
     }
 
     /// The DM class runs on its own clock rather than the conversation
