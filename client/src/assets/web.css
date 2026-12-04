@@ -5402,42 +5402,6 @@ details[open] > summary .arw { opacity: 1; }
   .extensions-page .ext-subwrap { grid-template-columns: 1fr; }
 }
 
-.list-editor input { font-family: var(--mono); font-size: 13px;
-  color: var(--text); background: var(--bg); border: 1px solid var(--ctl);
-  border-radius: 7px; padding: 5px 8px; min-width: 0; width: 100%; }
-.list-editor input:focus { outline: none; border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(244,118,0,.12); }
-/* The form kit's own controls, styled here rather than under one page: any
-   surface can mount them (rule 21). */
-.number-field { max-width: 160px; }
-.select { max-width: 260px; }
-.toggle { display: inline-flex; align-items: center; gap: 9px;
-  background: none; border: 0; padding: 0; cursor: pointer; font: inherit; color: var(--muted); }
-.toggle .track { width: 30px; height: 17px; border-radius: 99px;
-  border: 1px solid var(--ctl); background: var(--s2); position: relative; }
-.toggle .thumb { position: absolute; top: 2px; left: 2px; width: 11px;
-  height: 11px; border-radius: 50%; background: var(--dim); }
-.toggle.on .track { border-color: var(--accent); background: var(--sel); }
-.toggle.on .thumb { left: 15px; background: var(--accent); }
-.toggle .word { font-family: var(--mono); font-size: 11px; }
-.list-editor { display: flex; flex-direction: column; gap: 5px; }
-.list-item { display: flex; align-items: center; gap: 6px; }
-.list-x { font-family: var(--mono); font-size: 13px; color: var(--muted);
-  background: none; border: 1px solid var(--ctl); border-radius: 6px; padding: 2px 8px;
-  cursor: pointer; }
-.list-x:hover { color: var(--bad); border-color: rgba(224,104,62,.4); }
-.list-add { align-self: flex-start; font-family: var(--mono); font-size: 11px;
-  color: var(--muted); background: none; border: 1px dashed var(--ctl); border-radius: 7px;
-  padding: 3px 10px; cursor: pointer; }
-.list-add:hover { border-color: var(--text); color: var(--text); }
-
-@media (pointer: coarse) {
-  .toggle, .list-x, .list-add {
-    min-height: 44px; }
-  .toggle, .list-x { display: inline-flex; align-items: center; }
-  .list-editor input { min-height: 44px; }
-}
-
 /* ---------- the document viewer ---------- */
 /* **The route is the scroller and the desk, and the sheet is a wide centred
    page.** The page background stays the window's width; the document sits on

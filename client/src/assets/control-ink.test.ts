@@ -186,10 +186,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
       boundaryOf('.extensions-page button.chip.dim', SHEET),
       'a dim chip that is a button',
     ).toBe('var(--ctl)');
-    expect(boundaryOf('.list-editor input', SHEET), 'the list editor field').toBe(CONTROL);
-    expect(boundaryOf('.toggle .track', SHEET), 'the toggle track').toBe(CONTROL);
-    expect(boundaryOf('.list-x', SHEET), 'the list remove button').toBe(CONTROL);
-    expect(boundaryOf('.list-add', SHEET), 'the list add button').toBe('1px dashed var(--ctl)');
     expect(boundaryOf('.doc-page .doc-compose textarea', SHEET), 'the document comment box').toBe(
       CONTROL,
     );
