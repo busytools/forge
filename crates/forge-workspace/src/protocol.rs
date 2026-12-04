@@ -454,11 +454,12 @@ pub enum Command {
         purpose: Option<String>,
     },
     /// The reader locked the shared vault now, rather than waiting for the
-    /// idle clock. **App-level**: the process holds one vault session, so a
-    /// client's vault card is where the press comes from and no seat has a
-    /// better claim to it than another. Workspace state rather than
-    /// agent traffic, and the parked cards are re-stamped so a dock that
-    /// already drew one asks for the password again.
+    /// idle clock. **App-level**: the process holds one vault session, so no
+    /// seat has a better claim to it than another. Workspace state rather
+    /// than agent traffic, and the parked cards are re-stamped so a dock that
+    /// already drew one asks for the password again. **No shipped client has
+    /// a lock press**: the only dispatcher is the enrolment rotation's
+    /// watcher, when a sealed blob could not be brought current.
     VaultLock,
     /// The material a client wraps to enrol this device: the shared session's
     /// current refresh token and the account's user key, base64. Answers

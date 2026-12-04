@@ -8391,8 +8391,8 @@ impl Workspace {
                         .map_err(|reason| DispatchError::BiometricRefused { reason })?;
                 }
                 // The shared vault's lock is workspace state, never agent
-                // traffic; the press is answered by the re-stamped cards and
-                // the client's vault card's next read.
+                // traffic; the dispatch is answered by the re-stamped cards,
+                // and the change is carried on the home read.
                 Command::VaultLock => {
                     self.lock_vault();
                 }

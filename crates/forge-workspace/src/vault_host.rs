@@ -413,9 +413,10 @@ mod tests {
         session
     }
 
-    /// **The client's vault card's lock press is a command**, so its dispatch arm is
-    /// pinned: `VaultLock` locks the shared session and announces the change
-    /// every view redraws on.
+    /// **The vault lock is a command**, so its dispatch arm is pinned:
+    /// `VaultLock` locks the shared session and announces the change every
+    /// view redraws on. No shipped client has a lock press; the enrolment
+    /// rotation's watcher is the only dispatcher.
     #[test]
     fn the_lock_command_locks_the_shared_session() {
         let (workspace, _rx) = Workspace::testing_stub();
