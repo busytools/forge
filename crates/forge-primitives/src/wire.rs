@@ -9,6 +9,15 @@
 /// here rather than as a copy in each.
 pub const COMPRESSED_JSON_TAG: u8 = 3;
 
+/// The answer a subscribe owes when the subject it named was released before
+/// any read for it could land.
+///
+/// **Shared by the two Rust halves that speak it**: the server's connection
+/// answers a released ask with this sentence, and the shell's socket reads it
+/// back to tell that bookkeeping from the seat's own refusal. The page is not
+/// a Rust half and never compares it.
+pub const RELEASED_BEFORE_ANSWER: &str = "the seat was released before its read answered";
+
 #[cfg(test)]
 mod tests {
     use super::COMPRESSED_JSON_TAG;

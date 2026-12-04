@@ -1125,11 +1125,14 @@ inspected.
     subscription's first answer is its only whole read. After that a view
     applies the frames it receives and never answers an update by
     re-subscribing to the whole subject. A whole re-read is allowed only on
-    an explicit user refresh, a reconnect, or a frame that says the client
-    lost data - and even then it is bounded, so a stream of frames cannot
-    become a poll. A frame that already carries data (a task set, a settings
-    row, a status line) is applied from the frame; re-reading to learn what
-    the frame already said is the defect this rule names. Measured
+    an explicit user refresh, a reconnect, a frame that says the client
+    lost data, or the desktop shell's catch-up for a seat whose held
+    conversation is over 1 MiB (it reads the server's bounded page instead
+    of handing the stored fold over) - and even then it is bounded, so a
+    stream of frames cannot become a poll. A frame that already carries data
+    (a task set, a settings row, a status line) is applied from the frame;
+    re-reading to learn what the frame already said is the defect this rule
+    names. Measured
     2026-11-25: with the board held by the session rail, one whole board
     read is ~3 MB at ~0.39 reads/s (~4.2 GB/hour of active page time), and
     the home ~198 KB at ~1.8 reads/s (~1.3 GB/hour), all on one client

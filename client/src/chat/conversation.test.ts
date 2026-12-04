@@ -15,6 +15,7 @@ import {
   HISTORY_WINDOW_BYTES,
   beingWritten,
   headMoved,
+  inPlayRow,
   type PageTurn,
 } from './conversation';
 import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resume-2503';
@@ -137,6 +138,28 @@ const record = (
     conversation: { turns, cursor, compaction_count: 0, handoff },
   },
 });
+
+/**
+ * The desktop's catch-up: the record's own page riding the record, marked as
+ * the catch-up rather than an answer (`client/src-tauri/src/bridge.rs`).
+ */
+const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage => {
+  const caught = record(turns, cursor);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, reconciled: true };
+};
+
+/** The desktop's catch-up, for the occupant its header names. */
+const catchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, reconciled: true };
+};
 
 /** The same answer, for the occupant its header names. */
 const recordOf = (
@@ -927,14 +950,14 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A page the client's half reconciled is the catch-up, not an answer.**
+   * **A record the client's half reconciled is the catch-up, not an answer.**
    * After a park, an ask that died with the connection leaves the count of
    * abandoned asks standing - and the reconcile's newest window would be
    * swallowed by it, the reader meeting an old conversation with no way to
-   * tell. The mark is what tells the two apart; without it this page
+   * tell. The mark is what tells the two apart; without it this record's page
    * disappears, which is the case beside this one.
    */
-  it('lands a reconciled page even when an ask died with the park', () => {
+  it('lands a reconciled record even when an ask died with the park', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
@@ -943,16 +966,35 @@ describe('the conversation the chat draws', () => {
     chat.older();
     server.update({ session_replaced: { key: LEAD } });
 
-    server.send({
-      kind: 'page',
-      conversation: LEAD,
-      turns: [turn('t9', 'the catch-up')],
-      cursor: null,
-      reconciled: true,
-    });
+    server.send(catchUp([turn('t9', 'the catch-up')], null));
 
     const drawn = words(chat);
     expect(drawn, 'the catch-up lands as the newest window').toContain('the catch-up');
+    stop();
+  });
+
+  /**
+   * **The catch-up's record is ONE parse.** The shell hands the record over
+   * as the snapshot, and the chat folds the page that record already
+   * carries - it must keep the snapshot's own message objects, not a second
+   * copy. Measured (rig, 2026-12-04): a left seat retains 27.1 MB per 10 MB
+   * record when the page is a separate parse, 14.2 MB when the chat folds the
+   * record's own page. A copy here is that retention coming back.
+   */
+  it('folds a reconciled record without copying its messages', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const caught = catchUp([turn('t1', 'one')], 'c1');
+    const messages = (caught as { data: { conversation: { turns: { messages: unknown[] }[] } } })
+      .data.conversation.turns[0]?.messages;
+    server.send(caught);
+    const held = get(chat.value);
+    expect(held.turns, 'the record page did not land').toHaveLength(1);
+    expect(
+      held.turns[0]?.messages[0],
+      'the chat copied the record instead of folding the parse it already has',
+    ).toBe(messages?.[0]);
     stop();
   });
 
@@ -1286,13 +1328,7 @@ describe('the conversation the chat draws', () => {
     server.send(page([turn('t1', 'one')], 'c1'));
     chat.older();
 
-    server.send({
-      kind: 'page',
-      conversation: LEAD,
-      turns: [turn('t1', 'one'), turn('t2', 'two')],
-      cursor: 'c2',
-      reconciled: true,
-    });
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
     server.send(page([turn('t0', 'zero')], 'c0'));
 
     expect(names(chat), 'the late older answer has no ask left to splice it above').toEqual([
@@ -1732,10 +1768,10 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The newest page is the floor**, even when it alone is over the window:
-   * the bound gives way to the live end and the page stays whole.
+   * **The newest turn is the floor**, even when it alone is over the window:
+   * the bound gives way to the live end, and a turn trim is cross-turn only.
    */
-  it('keeps the newest page whole when it alone is over the window', () => {
+  it('keeps the newest turn whole when it alone is over the window', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
@@ -1752,29 +1788,24 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A trim never cuts into the newest page.** Its rows' cursor names the
-   * place above the page, so a row dropped from inside it would be skipped by
-   * the re-fetch: the page stays whole even when it alone is over the window,
-   * and the kept top row names the page above it - the first trimmed page - so
-   * the stretch comes back in order.
+   * **The seed floor stops the older-run path, and the newest page below it
+   * is cut.** The seed is the one page `more` can never name again by a
+   * cursor, so a landing's run is never dropped across it; the newest page
+   * below the seed is cuttable by its own ask instead.
    */
-  it('keeps the newest page whole and asks above it, so no row is skipped', () => {
+  it('keeps the seed while the newest page below it is cut', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
     const big = (name: string, mb: number): string =>
       `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    // The newest page: three rows, 1 + 1 + 7.5 MiB, over the window on its own.
-    server.send(
-      page(
-        [turn('n1', big('n1', 1)), turn('n2', big('n2', 1)), turn('n3', big('n3', 7.5))],
-        'above-newest',
-      ),
-    );
-    // The reader scrolls up, and an older page lands above the newest one.
-    chat.following(false);
-    expect(chat.older(), 'the reader pulls the page above').toBe(true);
-    server.send(page([turn('o1', big('o1', 2))], 'above-o1'));
+    // The seat opens with one seeded turn; the fill's own ask is answered
+    // empty so the refresh is the next ask.
+    server.send(page([turn('s1', big('s1', 1))], 'top'));
+    server.send(page([], 'top'));
+    // A newest page lands below it, over the window with the seed.
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 4)), turn('n2', big('n2', 4))], 'c1'));
     expect(get(chat.value).bytes, 'the held set is over the window').toBeGreaterThan(
       HISTORY_WINDOW_BYTES,
     );
@@ -1782,22 +1813,614 @@ describe('the conversation the chat draws', () => {
     chat.trim();
 
     const held = get(chat.value);
-    expect(
-      held.turns.map((row) => row.key),
-      'the whole newest page stays',
-    ).toEqual(['n1', 'n2', 'n3']);
-    expect(held.bytes, 'and its weight is allowed past the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    expect(held.cursor, 'the kept top names the page above the newest page').toBe('above-newest');
-
-    expect(chat.older(), 'the trimmed stretch is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'from the page above the kept top').toBe('above-newest');
-    server.send(page([turn('o1', big('o1', 2))], 'above-o1'));
+    const kept = held.turns.map((row) => row.key);
+    expect(kept, 'the seed is still held').toContain('s1');
+    expect(kept, 'and the newest page below it is cut').not.toContain('n1');
+    expect(kept.at(-1), 'the live turn stays').toBe('n2');
+    // The refresh's landing walked above the seed; the seed's own page is
+    // that answer, and the walk stops on reaching it. The cut's re-fetch is
+    // then the next ask.
+    server.send(page([turn('s1', big('s1', 1))], 'top'));
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(page([turn('n1', big('n1', 4)), turn('n2', big('n2', 4))], 'c1'));
     expect(
       get(chat.value).turns.map((row) => row.key),
-      'the trimmed page comes back above the newest one',
-    ).toEqual(['o1', 'n1', 'n2', 'n3']);
+      'the dropped turn comes back above the kept one',
+    ).toEqual(['s1', 'n1', 'n2']);
+    stop();
+  });
+
+  /**
+   * **A newest page is not an untrimmable floor.** When the seat opened with
+   * no history the newest page is the only thing held, and a page over the
+   * window used to be kept whole for the life of the seat. It may now be cut
+   * down to the live turn, because `more` with no cursor returns the page
+   * itself - the dropped turns come back in their place, and the cursor walk
+   * (which names the place above the page) is never asked to skip them.
+   */
+  it('cuts inside the newest page and re-fetches it whole from the page ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    // The seat opened empty: its first page carried no turn, so there is no
+    // seed floor and the newest page is the whole held window. The fill's own
+    // ask is answered empty to free the one ask in flight.
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    expect(get(chat.value).bytes, 'the newest page is over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+
+    chat.trim();
+
+    const held = get(chat.value);
+    const kept = held.turns.map((row) => row.key);
+    expect(kept[0], 'the page is cut, not kept whole').not.toBe('n1');
+    expect(kept, 'and what is kept is its newest suffix').toEqual(
+      ['n1', 'n2', 'n3'].slice(3 - kept.length),
+    );
+    expect(held.bytes, 'the held set is back inside the window').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    expect(held.turns.at(-1)?.key, 'the live turn is never dropped').toBe('n3');
+
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'the ask is the page itself, with no cursor').toBe(null);
+
+    // The page comes back whole: the dropped turn returns above the kept ones.
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the dropped turn comes back in its place',
+    ).toEqual(['n1', 'n2', 'n3']);
+
+    expect(chat.older(), 'the walk above the page is still askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'and from the page cursor, not the page again').toBe('c1');
+    stop();
+  });
+
+  /**
+   * **A frame that rebuilds the newest row does not lose the page.** The cut
+   * used to be keyed on the last row's block, and a frame (or a running mark)
+   * rebuilds a row as a new object with no block - every page row then read
+   * as not cuttable and the whole-run path dropped the page with no cut
+   * armed, so the cursor walk skipped it. The cut is keyed on the page
+   * floor's position instead.
+   */
+  it('cuts the newest page even after a frame rebuilds its last row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    // A live frame joins the newest turn, rebuilding its row as a new object.
+    server.update({ chat_appended: { key: LEAD, msg: said('live') } });
+    expect(get(chat.value).bytes, 'the held set is over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+
+    chat.trim();
+
+    const held = get(chat.value);
+    const kept = held.turns.map((row) => row.key);
+    expect(kept[0], 'the page is cut, not dropped whole').not.toBe('n1');
+    expect(kept, 'and what is kept is its newest suffix').toEqual(
+      ['n1', 'n2', 'n3'].slice(3 - kept.length),
+    );
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(
+      server.more().at(-1)?.before,
+      'the ask is the page itself, with no cursor - not the page cursor above it',
+    ).toBe(null);
+    stop();
+  });
+
+  /**
+   * **The cut's ask is the full page, and its landing is a prepend.** The cut
+   * lies inside the newest page, so the column's measured one-and-a-half
+   * viewports would answer with the kept suffix alone; the ask is the
+   * protocol's full page. The landing restores rows above the kept top, so
+   * the column's outstanding count drains on it like any older page's.
+   */
+  it('asks the full page for a cut and counts its landing as a prepend', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    const prepends = get(chat.value).prepends;
+
+    expect(chat.older(2), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.turns, 'the ask is the full page').toBe(MORE_TURNS);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    expect(get(chat.value).prepends, 'the cut landing is a prepend').toBe(prepends + 1);
+    stop();
+  });
+
+  /**
+   * **The live turn is the floor even when it alone is over the window.** The
+   * cut stops at the newest row, so the turn the frames built is never
+   * dropped - it has no page behind it to re-fetch it.
+   */
+  it('keeps the live turn when it alone is over the window', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const huge = `huge ${'y'.repeat(HISTORY_WINDOW_BYTES + 1)}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', huge)], 'c1'));
+
+    chat.trim();
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the live turn is never dropped',
+    ).toEqual(['n1']);
+    stop();
+  });
+
+  /**
+   * **A cut page whose cursor is null is still re-fetchable.** The cut's ask
+   * comes before the cursor check: the page is asked for by its own handle
+   * (none), not by the walk's.
+   */
+  it('re-fetches a cut page whose cursor is null', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], null),
+    );
+    chat.trim();
+
+    expect(chat.older(), 'the cut page is askable even with no cursor').toBe(true);
+    expect(server.more().at(-1)?.before, 'the ask is the page itself').toBe(null);
+    stop();
+  });
+
+  /**
+   * **A failed cut re-fetch keeps its pacing.** The empty-page beat sits in
+   * front of the cut's ask, so a page that answers empty is not re-asked on
+   * every scroll event.
+   */
+  it('paces a failed cut re-fetch', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is asked').toBe(true);
+    server.send(page([], null));
+    expect(chat.older(), 'the retry is paced, not one ask per scroll').toBe(false);
+    stop();
+  });
+
+  /**
+   * **A standing cut does not outlive its occupant.** The swap clears it, so
+   * the new conversation walks its own cursor rather than asking for the old
+   * page.
+   */
+  it('clears a standing cut when the occupant changes', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    server.update({ session_replaced: { key: LEAD } });
+    server.send(page([turn('m1', 'one')], 'd1'));
+
+    // The new page's own fill pulls the history above it by its cursor; a
+    // standing cut would have made that pull the old page's null ask.
+    expect(
+      server.more().at(-1)?.before,
+      'the new conversation walks its own cursor, not the old cut page',
+    ).toBe('d1');
+    stop();
+  });
+
+  /**
+   * **A fresh reconciled record with no page asks for it**, as the plain
+   * snapshot path does: an empty record or one naming no handle is not the
+   * whole newest window.
+   */
+  it('asks for the page when a fresh reconciled record carries none', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(catchUp([], 'c1'));
+    expect(
+      server.more().some((ask) => ask.before === null),
+      'the page is asked',
+    ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **A catch-up record naming another occupant is the swap the page
+   * missed.** The `session_replaced` frame can be lost with a ring overflow;
+   * without the recovery the record is dropped and every later snapshot for
+   * the new occupant is dropped by the same gate, so the seat stays on the
+   * old conversation for its life.
+   */
+  it('takes a reconciled record naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    // The conversation is running occupant A. Its fill ask is answered empty
+    // so no ask is in flight when the swap lands.
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    expect(words(chat), 'the old occupant draws').toContain('old words');
+    // A catch-up names occupant B with no session_replaced frame before it.
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    // The new occupant's own answer now lands: the gate no longer drops it.
+    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    stop();
+  });
+
+  /**
+   * **The recovered swap notes the occupant and its running state.** The
+   * view's swap effect keys on the session id, so a recovery that reset the
+   * conversation without noting it leaves the effect unfired - no latest
+   * open, a stale anchor, no running mark.
+   */
+  it('notes the occupant and its running state on a recovered swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1', true));
+    expect(get(chat.value).sessionId, 'the occupant is noted').toBe('occupant-B');
+    // The swap's own answer is a page: pages carry no running state, so the
+    // mark on the newest turn can only come from the record the swap took.
+    server.send(page([turn('t2', 'new words')], 'c1'));
+    expect(get(chat.value).turns.at(-1)?.running, 'the running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A recovered swap folds the record's page when its read cannot go out.**
+   * A dead socket would otherwise leave the successor blank until a
+   * reconnect; the record the shell folded is the same newest window.
+   */
+  it('folds the record page when the swap read cannot go out', () => {
+    const server = fakeConnection();
+    const dead = { ...server.connection, more: () => false } as unknown as Connection;
+    const chat = new Chat(dead, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the successor is not blank').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    stop();
+  });
+
+  /**
+   * **A plain snapshot naming another occupant is still dropped.** The swap's
+   * frame owns the reset; an unannounced occupant is the stale answer the
+   * gate exists for, so only a reconciled record recovers the missed swap.
+   */
+  it('drops a plain snapshot naming another occupant', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the old conversation stays').toContain('old words');
+    expect(drawn, 'and the unannounced occupant is not folded').not.toContain('new words');
+    stop();
+  });
+
+  /**
+   * **A reconciled record with no handle asks for the page**, even when it
+   * carries rows: without the handle the record is not the whole newest
+   * window, so the page is read as the plain path does.
+   */
+  it('asks for the page when a reconciled record names no handle', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: LEAD },
+      reconciled: true,
+      data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
+    });
+    expect(
+      server.more().some((ask) => ask.before === null),
+      'the page is asked',
+    ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **The answer's handle fills a record that named none.** A fresh record
+   * with rows and no `conversation.cursor` folds with a null held cursor;
+   * keeping it would leave `older()` refusing forever. The page the record's
+   * own ask brings carries the handle, and the walk above starts from it.
+   */
+  it('takes the answer cursor when a fresh record names no handle', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: LEAD },
+      reconciled: true,
+      data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
+    });
+    expect(server.more().at(-1)?.before, 'the page is asked').toBe(null);
+    server.send(page([turn('t1', 'words'), turn('t0', 'older words')], 'c7'));
+    expect(get(chat.value).cursor, "the answer's handle is kept").toBe('c7');
+    expect(chat.older(), 'the history above is reachable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from the answer handle').toBe('c7');
+    stop();
+  });
+
+  /**
+   * **A swap clears a standing cut.** The cut named a row of the conversation
+   * that is going; carried over, its re-fetch would ask for the successor's
+   * page with no cursor instead of walking from the successor's own handle.
+   */
+  it('clears a standing cut when the occupant swaps', () => {
+    vi.useFakeTimers();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    // The occupant swaps; the successor's page is empty and names no handle.
+    // A cut carried over survives an empty landing (that is what paces a
+    // failed re-fetch), so only the swap's own clear can end it - and an
+    // ended cut asks nothing once the empty beat has passed.
+    server.update({ session_replaced: { key: LEAD } });
+    server.send(page([], null));
+    const before = server.more().length;
+    vi.advanceTimersByTime(2_000);
+    expect(chat.older(), 'the successor has no cut to re-fetch').toBe(false);
+    expect(server.more().length, 'and nothing is asked').toBe(before);
+    stop();
+  });
+
+  /**
+   * **A seeded newest page is cuttable.** A seat opened with history lands
+   * the subscribe's page as the newest page; the seed floor bounds the
+   * older-run path only, so the cut reaches the page and the no-cursor ask
+   * brings the dropped turns back.
+   */
+  it('cuts a seeded newest page, which the seed floor no longer keeps whole', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const seeded = (): ServerMessage =>
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1');
+    server.send(seeded());
+    expect(get(chat.value).bytes, 'the seeded page is over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+
+    chat.trim();
+
+    const kept = get(chat.value).turns.map((row) => row.key);
+    expect(kept[0], 'the seeded page is cut').not.toBe('n1');
+    expect(kept.at(-1), 'the live turn stays').toBe('n3');
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(seeded());
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the dropped turns come back',
+    ).toEqual(['n1', 'n2', 'n3']);
+    stop();
+  });
+
+  /**
+   * **A failed cut re-fetch keeps the cut and retries after the beat.** An
+   * empty answer restored nothing; if it cleared the cut, the cursor walk
+   * would ask the page above and the dropped turns would be skipped for the
+   * seat's life. The empty-page beat paces the retry, and the retry asks for
+   * the page itself again.
+   */
+  it('keeps the cut when its re-fetch comes back empty and retries after the beat', () => {
+    vi.useFakeTimers();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'the ask is the page itself').toBe(null);
+
+    // The re-fetch fails: an empty page with no handle.
+    server.send(page([], null));
+    expect(chat.older(), 'the failed re-fetch is paced, not repeated at once').toBe(false);
+
+    vi.advanceTimersByTime(2_000);
+    expect(chat.older(), 'the beat asks for the page again').toBe(true);
+    expect(server.more().at(-1)?.before, 'and the ask is still the page itself').toBe(null);
+    stop();
+  });
+
+  /**
+   * **A cut's failed re-fetch retries itself.** The column's fill refuses to
+   * act on an overflowing column - exactly the column a cut leaves - so its
+   * reaskAt timer cannot be the cut's retry; `retryCut` asks the page again
+   * once the empty-page beat has passed.
+   */
+  it('retryCut asks the cut page again once the beat has passed', () => {
+    vi.useFakeTimers();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    expect(chat.retryCut(), 'no cut, no retry').toBe(false);
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    server.send(page([], null));
+    expect(chat.retryCut(), 'the beat still paces it').toBe(false);
+    vi.advanceTimersByTime(2_000);
+    expect(chat.retryCut(), 'the cut is asked again').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    stop();
+  });
+
+  /**
+   * **The cut does not take an in-play row.** A turn the frames built has no
+   * page behind it: `more` with no cursor cannot restore it, so the cut stops
+   * above the first one after the page's floor even when the window is still
+   * over budget.
+   */
+  it('the cut guard reads live, running and held rows as in play', () => {
+    expect(inPlayRow({ live: true }), 'a frame-built turn').toBe(true);
+    expect(inPlayRow({ running: true }), 'a running mark').toBe(true);
+    expect(inPlayRow({ held: true }), 'the pile held send').toBe(true);
+    expect(inPlayRow({}), 'a settled page row').toBe(false);
+    expect(inPlayRow(undefined), 'no row').toBe(false);
+  });
+
+  it('does not cut an in-play row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const live = (id: string, mb: number): SessionUpdate => ({
+      chat_appended: {
+        key: LEAD,
+        msg: {
+          type: 'user',
+          uuid: id,
+          message: { role: 'user', content: [{ type: 'text', text: big(id, mb) }] },
+        },
+      },
+    });
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 1)), turn('n2', big('n2', 1))], 'c1'));
+    // Two frames open turns of their own: the first is in play, the second is
+    // the live turn the floor already keeps. The first settles so the second
+    // opens a row of its own rather than joining it.
+    server.update(live('u-live1', 5));
+    server.update({ chat_appended: { key: LEAD, msg: endedAs('r-live1') } });
+    server.update(live('u-live2', 5));
+    const before = get(chat.value).turns.map((row) => row.key);
+    expect(before, 'the page and both live turns are held').toHaveLength(4);
+
+    chat.trim();
+
+    const kept = get(chat.value).turns.map((row) => row.key);
+    expect(kept[0], 'the page rows are cut').not.toBe('n1');
+    expect(kept, 'and the in-play row is not').toContain(before[2]);
+    stop();
+  });
+
+  /**
+   * **A cut's landing takes the page's own handle.** The newest page can move
+   * on between the cut and its re-fetch (new turns push its window forward);
+   * the held cursor names the place above the OLD page, so taking it would
+   * start the walk above the cut's oldest rows and skip them.
+   */
+  it('takes the page handle on a cut landing, not the old page cursor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    // The page moved on: its window now starts at the kept turns and carries
+    // a new one, under a handle of its own.
+    server.send(
+      page([turn('n2', big('n2', 3)), turn('n3', big('n3', 3)), turn('n4', big('n4', 3))], 'c2'),
+    );
+    expect(get(chat.value).cursor, "the walk above starts from the landing's own handle").toBe(
+      'c2',
+    );
+    expect(chat.older(), 'and it is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from that handle').toBe('c2');
     stop();
   });
 
@@ -1808,24 +2431,24 @@ describe('the conversation the chat draws', () => {
    * trim keeps the newest page whole, so when the kept top IS its first row
    * the ask above the window is the refresh's cursor, not the row's old stamp.
    */
-  it('asks from the newest page cursor when the kept top is the refreshed floor', () => {
+  it('asks from the page cursor once a cut page is re-fetched', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
     const big = (name: string, mb: number): string =>
       `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const refreshed = (): ServerMessage =>
+      page(
+        [turn('s1', big('s1', 4)), turn('s2', big('s2', 1)), turn('x1', big('x1', 4))],
+        'above-C',
+      );
     // The seed is the newest page, so its first row is the newest-page floor.
     server.send(page([turn('s1', big('s1', 4)), turn('s2', big('s2', 1))], 'top'));
     // A refresh repeats both rows from the page - reusing the held objects -
     // and brings one turn that is over the window on its own. The page's own
     // handle names the place above its first row.
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page(
-        [turn('s1', big('s1', 4)), turn('s2', big('s2', 1)), turn('x1', big('x1', 4))],
-        'above-C',
-      ),
-    );
+    server.send(refreshed());
     // An older page lands above the floor, and the trim goes back to it.
     chat.following(false);
     expect(chat.older(), 'the reader pulls the page above').toBe(true);
@@ -1833,22 +2456,18 @@ describe('the conversation the chat draws', () => {
 
     chat.trim();
 
-    const held = get(chat.value);
-    expect(
-      held.turns.map((row) => row.key),
-      'the refreshed page stays whole, its floor included',
-    ).toEqual(['s1', 's2', 'x1']);
-    expect(held.cursor, 'the kept top asks from the refreshed page, not its own stale stamp').toBe(
-      'above-C',
-    );
-
-    expect(chat.older(), 'the stretch above the floor is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'from the refreshed page cursor').toBe('above-C');
-    server.send(page([turn('o1', big('o1', 1))], 'above-o1'));
+    // The refreshed page is cut at its floor, and its own ask pays the cut
+    // back; the walk above then starts from the page's handle, not a row's
+    // stale stamp.
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    server.send(refreshed());
     expect(
       get(chat.value).turns.map((row) => row.key),
-      'the dropped page comes back above the floor',
-    ).toEqual(['o1', 's1', 's2', 'x1']);
+      'the cut page comes back whole',
+    ).toEqual(['s1', 's2', 'x1']);
+    expect(chat.older(), 'the stretch above the page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from the refreshed page cursor').toBe('above-C');
     stop();
   });
 
