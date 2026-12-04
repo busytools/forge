@@ -339,9 +339,12 @@ describe('one turn, as the page draws it', () => {
    * `decision_reason`** (the maintainer, 2026-12-04): `??` kept an
    * empty-string message and swallowed a reason that was there, where the
    * call row's reason and the notice's own reason fact each read the first
-   * of the two that says anything.
+   * of the two that says anything. **The fields read the same first
+   * NON-BLANK**, so the reason fact cannot vanish where the title names it:
+   * the old expression kept an empty `decision_reason` and dropped the
+   * message that says the reason.
    */
-  it('draws a refusal whose message is empty on its decision_reason', () => {
+  it('draws a refusal on the first non-blank of its two reasons', () => {
     const denied = {
       type: 'system',
       subtype: 'permission_denied',
@@ -353,6 +356,11 @@ describe('one turn, as the page draws it', () => {
     const body = draw(denied);
     expect(body, 'the reason the frame carried draws in the title').toContain(
       'Bash refused: denied by policy',
+    );
+    const inverse = { ...denied, message: 'denied by policy', decision_reason: '' };
+    const withFields = draw(inverse);
+    expect(withFields, 'the reason fact carries the message the title took').toContain(
+      '<span class="k">reason</span><span class="v">denied by policy</span>',
     );
   });
 
