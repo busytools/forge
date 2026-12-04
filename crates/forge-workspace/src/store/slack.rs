@@ -440,20 +440,26 @@ pub fn set_thread_delivery(
     parent_ts: &str,
     owner: &SlackThreadOwner,
     ts: &str,
+    generation: u64,
 ) -> anyhow::Result<bool> {
     let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
     let thread_key = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     let wrote = {
-        // **The high-water follows the row.** `remove_thread` deletes a
-        // thread's high-waters in its own transaction; a write racing it
-        // (a delivery whose row was just pruned) would otherwise leave an
-        // orphan high-water behind a thread that no longer exists, and a
-        // re-followed thread would inherit it.
+        // **The high-water follows the row the walk listed.** `remove_thread`
+        // deletes a thread's high-waters in its own transaction; a write
+        // racing it (a delivery whose row was just pruned) would otherwise
+        // leave an orphan high-water behind a thread that no longer exists,
+        // and a re-followed thread - a fresh generation under the same key -
+        // would inherit a position this walk never read.
         let threads = txn.open_table(THREADS)?;
-        let row_present = threads.get(thread_key.as_str())?.is_some();
+        let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        if !row_present {
+        let same_row = row
+            .as_deref()
+            .and_then(|row| serde_json::from_str::<SlackThreadRecord>(row).ok())
+            .is_some_and(|record| record.generation == generation);
+        if !same_row {
             return Ok(false);
         }
         let mut table = txn.open_table(THREAD_DELIVERIES)?;
@@ -989,7 +995,7 @@ mod tests {
         set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
             .expect("seed the row");
 
-        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("write");
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0).expect("write");
         set_reply_resume(&db, "acme", "C1", "100.0", Some("5"), 0).expect("write the page cursor");
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
@@ -1010,7 +1016,7 @@ mod tests {
         );
 
         // A hand-off racing the removal finds no row and writes nothing.
-        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0").expect("a late write");
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0).expect("a late write");
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
             None,
@@ -1081,21 +1087,23 @@ mod tests {
             .expect("seed the row");
 
         assert!(
-            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("first write"),
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+                .expect("first write"),
             "a higher high-water is written",
         );
         assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0")
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("a repeated hand-off"),
             "the same ts writes nothing",
         );
         assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0")
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
                 .expect("an out-of-order hand-off"),
             "an older ts does not move the high-water and writes nothing",
         );
         assert!(
-            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0").expect("a later ts"),
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0)
+                .expect("a later ts"),
             "a newer ts writes",
         );
     }
@@ -1520,6 +1528,12 @@ mod tests {
         }
         let back = thread(&db, "acme", "C1", "100.000001").expect("read").expect("present");
         assert!(back.participants.is_empty(), "an old row holds no participants");
+        assert_eq!(
+            back.dm_class, None,
+            "an old row's class is unknown, not channel: Some(false) here would walk legacy DM \
+             rows as channels",
+        );
+        assert_eq!(back.generation, 0, "an old row predates generations");
 
         let record = SlackThreadRecord {
             participants: vec![owner("forge", Some("tester")), owner("forge", None)],

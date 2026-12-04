@@ -243,12 +243,21 @@ impl SlackStore for SlackPorts {
         parent_ts: &str,
         owner: &SlackThreadOwner,
         ts: &str,
+        generation: u64,
     ) -> Result<(), String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
-        crate::store::slack::set_thread_delivery(db, workspace, conversation, parent_ts, owner, ts)
-            .map(|_wrote| ())
-            .map_err(|error| error.to_string())
+        crate::store::slack::set_thread_delivery(
+            db,
+            workspace,
+            conversation,
+            parent_ts,
+            owner,
+            ts,
+            generation,
+        )
+        .map(|_wrote| ())
+        .map_err(|error| error.to_string())
     }
 
     fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String> {

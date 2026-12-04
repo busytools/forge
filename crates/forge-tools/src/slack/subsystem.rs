@@ -41,11 +41,20 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-/// A fresh thread row generation. In memory on purpose: a generation is only
-/// compared by a walk in flight in this process, and a restart has no
-/// in-flight walk to protect.
+/// A fresh thread row generation. **Seeded from the clock, not from one:**
+/// the compared value is read back from the durable store, so a counter that
+/// restarts at a small number can hand a fresh row the same generation a
+/// persisted one carries, and a stale walk write would then be accepted.
+/// Never zero, which is the legacy row's value.
 fn next_thread_generation() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SEED: std::sync::Once = std::sync::Once::new();
+    SEED.call_once(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map_or(1, |elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(1));
+        NEXT.store(nanos | 1, std::sync::atomic::Ordering::Relaxed);
+    });
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -215,6 +224,9 @@ pub trait SlackStore: Send + Sync {
         parent_ts: &str,
         owner: &SlackThreadOwner,
     ) -> Result<Option<String>, String>;
+    /// Record a delivery high-water, but only on the row the walk listed:
+    /// `generation` is the row's generation as the walk read it, and a row
+    /// pruned and re-created since takes no position from this walk.
     fn set_thread_delivery(
         &self,
         workspace: &str,
@@ -222,6 +234,7 @@ pub trait SlackStore: Send + Sync {
         parent_ts: &str,
         owner: &SlackThreadOwner,
         ts: &str,
+        generation: u64,
     ) -> Result<(), String>;
 
     /// Mention hits a workspace already handed over, durable across
@@ -611,6 +624,11 @@ pub struct Slack {
     /// Followed threads whose next walk is their first since the row was
     /// created, keyed the same way.
     slack_thread_first_walks: Mutex<HashSet<(String, String, String)>>,
+    /// When a walk first found each thread's conversation unclassified, so
+    /// the wait is named once per thread and the cursor hold is bounded by
+    /// the listing's TTL. In memory: a restart can hold a thread one TTL
+    /// longer, which is the cheap direction.
+    slack_unclassified_threads: Mutex<HashMap<(String, String, String), Instant>>,
     /// Consecutive passes each `(workspace, scope)` thread walk spent
     /// without reaching its persisted resume mark. In memory: a restart
     /// gives the mark a fresh run, and the sweep clears it after
@@ -680,6 +698,7 @@ impl Slack {
             slack_thread_failures: Mutex::new(HashSet::new()),
             slack_thread_full_reads: Mutex::new(HashMap::new()),
             slack_thread_first_walks: Mutex::new(HashSet::new()),
+            slack_unclassified_threads: Mutex::new(HashMap::new()),
             slack_thread_walk_stalls: Mutex::new(HashMap::new()),
             slack_thread_edit_watermarks: Mutex::new(HashMap::new()),
             slack_ledger_failures: Mutex::new(HashSet::new()),
@@ -737,7 +756,9 @@ impl Slack {
         // every pass - for as long as the stall lasts. The walk is bounded
         // by [`REQUEST_TIMEOUT`] whatever client asked, and the wait for a
         // walker one second longer, so a waiter cannot outlast the walk it
-        // waits behind.
+        // waits behind. The wait bound is a guard for a holder outside this
+        // method's contract: in process the walk's own timeout drops the
+        // guard first, so no test can make the wait itself expire.
         let Ok(_walk) =
             tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(1), walk.lock()).await
         else {
@@ -1837,44 +1858,55 @@ impl Slack {
         if let Err(error) =
             self.store.update_thread(workspace, conversation, parent_ts, &mut update)
         {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                event_name = "slack_thread_class_write_failed",
-                workspace,
-                conversation,
-                parent = %parent_ts,
-                %error,
-                "recording a Slack thread's conversation class failed",
-            );
+            // Once per process: a store that fails writes would otherwise
+            // re-warn per thread per cycle, and the walk writes this once
+            // per newly classified thread.
+            if self.first_sweep_mark_failure(workspace, "thread-class", "write") {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_class_write_failed",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
+                    %error,
+                    "recording a Slack thread's conversation class failed",
+                );
+            } else {
+                tracing::debug!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_class_write_failed",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
+                    %error,
+                    "recording a Slack thread's conversation class still fails",
+                );
+            }
         }
     }
 
-    /// Advance a thread's reply cursor, through the store so it survives a
-    /// restart.
+    /// Advance a thread's reply cursor on the row the walk listed, through
+    /// the store so it survives a restart. **A missing row is a pruned
+    /// thread, not a new one**: creating one here resurrected an ownerless
+    /// row at the walk's cursor, and a row re-created under the same key
+    /// carries a fresh generation whose position this walk never read.
     pub fn set_slack_thread_watermark(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
         ts: &str,
+        generation: u64,
     ) {
         if !self.store.available() {
             return;
         }
         let mut update = |record: &mut Option<SlackThreadRecord>| {
-            if let Some(record) = record {
+            if let Some(record) = record.as_mut()
+                && record.generation == generation
+            {
                 ts.clone_into(&mut record.cursor);
-                return;
             }
-            *record = Some(SlackThreadRecord {
-                cursor: ts.to_owned(),
-                generation: next_thread_generation(),
-                dm_class: None,
-                edit_watermark: None,
-                owners: Vec::new(),
-                participants: Vec::new(),
-                participating: false,
-            });
         };
         if let Err(error) =
             self.store.update_thread(workspace, conversation, parent_ts, &mut update)
@@ -1884,6 +1916,43 @@ impl Slack {
                 %error,
                 "reading or writing a Slack thread cursor failed",
             );
+        }
+    }
+
+    /// The generation of a followed thread's row, or `None` when it does not
+    /// exist.
+    pub fn slack_thread_generation(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<u64> {
+        if !self.store.available() {
+            return None;
+        }
+        self.store
+            .thread(workspace, conversation, parent_ts)
+            .ok()
+            .flatten()
+            .map(|record| record.generation)
+    }
+
+    /// How long the walk has held this thread because no listing names its
+    /// conversation: `None` on the first sight, `Some(age)` after.
+    pub fn unclassified_thread_age(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<Duration> {
+        let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
+        let mut seen = self.slack_unclassified_threads.lock();
+        match seen.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => Some(entry.get().elapsed()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Instant::now());
+                None
+            }
         }
     }
 
@@ -1930,12 +1999,19 @@ impl Slack {
         parent_ts: &str,
         owner: &SlackThreadOwner,
         ts: &str,
+        generation: u64,
     ) {
         if !self.store.available() {
             return;
         }
-        if let Err(error) =
-            self.store.set_thread_delivery(workspace, conversation, parent_ts, owner, ts)
+        if let Err(error) = self.store.set_thread_delivery(
+            workspace,
+            conversation,
+            parent_ts,
+            owner,
+            ts,
+            generation,
+        )
             // Once per process: this runs once per destination per thread
             // walked, so a dead store would otherwise say so per hand-off.
             && self.first_sweep_mark_failure(workspace, "thread-delivery", "write")
@@ -3010,9 +3086,36 @@ impl SlackHost for SlackSubsystemHost {
         slack.slack_thread_watermark(workspace, conversation, parent_ts)
     }
 
-    fn set_thread_watermark(&self, workspace: &str, conversation: &str, parent_ts: &str, ts: &str) {
+    fn set_thread_watermark(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        ts: &str,
+        generation: u64,
+    ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.set_slack_thread_watermark(workspace, conversation, parent_ts, ts);
+        slack.set_slack_thread_watermark(workspace, conversation, parent_ts, ts, generation);
+    }
+
+    fn thread_generation(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<u64> {
+        let slack = self.0.upgrade()?;
+        slack.slack_thread_generation(workspace, conversation, parent_ts)
+    }
+
+    fn unclassified_thread_age(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<Duration> {
+        let slack = self.0.upgrade()?;
+        slack.unclassified_thread_age(workspace, conversation, parent_ts)
     }
 
     fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
@@ -3116,9 +3219,10 @@ impl SlackHost for SlackSubsystemHost {
         parent_ts: &str,
         owner: &SlackThreadOwner,
         ts: &str,
+        generation: u64,
     ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.set_slack_thread_delivery(workspace, conversation, parent_ts, owner, ts);
+        slack.set_slack_thread_delivery(workspace, conversation, parent_ts, owner, ts, generation);
     }
 
     fn first_author_failure(&self, workspace: &str, user: &str) -> bool {
@@ -3519,6 +3623,11 @@ mod tests {
         /// exercised: a store that cannot answer must read as "not
         /// delivered", once per process.
         fail_thread_delivery_reads: AtomicBool,
+        /// Fails every mention-set read, so the warn-once arm can be pinned.
+        fail_mention_reads: AtomicBool,
+        /// Fails the workspace-wide thread listing, so the prune warn's
+        /// error cause can be pinned.
+        fail_thread_listing: AtomicBool,
         /// Runs at the start of the next guarded update, before its clone: a
         /// concurrent change that lands while the seed is being stored.
         before_thread_update: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -3808,6 +3917,9 @@ mod tests {
             &self,
             workspace: &str,
         ) -> Result<Vec<(String, String, SlackThreadRecord)>, String> {
+            if self.fail_thread_listing.load(Ordering::SeqCst) {
+                return Err("the thread listing cannot be read".to_owned());
+            }
             let follow = self.follow_during_list.lock().take();
             let mut inner = self.inner.lock();
             let rows: Vec<(String, String, SlackThreadRecord)> = inner
@@ -3882,9 +3994,17 @@ mod tests {
             parent_ts: &str,
             owner: &SlackThreadOwner,
             ts: &str,
+            generation: u64,
         ) -> Result<(), String> {
             let mut inner = self.inner.lock();
             if !inner.available {
+                return Ok(());
+            }
+            let same_row = inner
+                .threads
+                .get(&(workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()))
+                .is_some_and(|record| record.generation == generation);
+            if !same_row {
                 return Ok(());
             }
             let entry = inner
@@ -3904,6 +4024,9 @@ mod tests {
         }
 
         fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String> {
+            if self.fail_mention_reads.load(Ordering::SeqCst) {
+                return Err("the mention set cannot be read".to_owned());
+            }
             Ok(self
                 .inner
                 .lock()
@@ -5195,6 +5318,59 @@ mod tests {
         assert!(log.contains("parent=100.0"), "the line names the thread: {log}");
     }
 
+    /// **A dead mention-set read reports once, then at debug.** The mention
+    /// sweep runs every fifteen seconds; a store that cannot answer would
+    /// otherwise produce about 240 warn lines an hour.
+    #[test]
+    fn a_failing_mention_set_read_warns_once_and_repeats_at_debug() {
+        let h = harness();
+        h.store.fail_mention_reads.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        assert!(h.slack.slack_mention_delivered("acme").is_empty());
+        assert!(h.slack.slack_mention_delivered("acme").is_empty());
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_mention_delivered_read_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing reads: {log}");
+        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+    }
+
+    /// **A failed workspace-wide thread read names its cause.** The prune
+    /// path's line used to say only that the read failed.
+    #[test]
+    fn a_failed_thread_listing_logs_its_cause() {
+        let h = harness();
+        h.store.fail_thread_listing.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        h.slack.prune_slack_threads("acme");
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("slack_threads_for_prune_unreadable"), "the line fires: {log}");
+        assert!(log.contains("error="), "the line carries the cause: {log}");
+    }
+
     /// **An update that changes nothing is not written.** The probe
     /// re-follows its newest page every minute; each of those is a redb
     /// commit and an fsync on the async executor unless an unchanged row is
@@ -5746,11 +5922,13 @@ mod tests {
 
     #[test]
     fn advancing_a_thread_cursor_keeps_its_owners() {
-        let (host, _slack, _store) = host_with_c1_subscriber("forge", Some("tester"));
+        let (host, _slack, store) = host_with_c1_subscriber("forge", Some("tester"));
         let parent = recent_ts();
         host.follow_thread("acme", "C1", &parent, owner("forge", Some("tester")), &parent);
         let advanced = recent_ts();
-        host.set_thread_watermark("acme", "C1", &parent, &advanced);
+        let generation =
+            store.thread("acme", "C1", &parent).expect("the row the follow created").generation;
+        host.set_thread_watermark("acme", "C1", &parent, &advanced, generation);
         assert_eq!(
             host.thread_watermark("acme", "C1", &parent).expect("read"),
             Some(advanced),
@@ -6126,7 +6304,13 @@ mod tests {
         // The pump hands over a reply's correction and records its stamp; a
         // newer reply then moves the reply cursor past it.
         host.set_thread_edit_watermark("acme", "C1", "100.0", "990.0");
-        host.set_thread_watermark("acme", "C1", "100.0", "995.0");
+        let generation = slack
+            .store
+            .thread("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the row the follow created")
+            .generation;
+        host.set_thread_watermark("acme", "C1", "100.0", "995.0", generation);
 
         // A restart keeps the store and drops every process-lifetime clock.
         slack.forget_thread_clocks("acme", "C1", "100.0");
@@ -6258,7 +6442,7 @@ mod tests {
         // refuses each one the way the port's no-store defaults do, so the
         // no-store paths cannot write durably while claiming not to.
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("a")), "100.0");
-        slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0");
+        slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0", 1);
         slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "101.0");
         slack.mark_slack_thread_participating("acme", "C1", "100.0");
         slack.name_slack_conversation("acme", "C1", "general");

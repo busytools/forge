@@ -105,7 +105,19 @@ pub trait SlackHost: Send + Sync {
     /// Advance a thread's reply cursor. It is compared as a string, and the
     /// per-tick read sends one microsecond below it as the walk's `oldest` -
     /// see `just_below` - so a reply at the cursor is re-read for an edit.
-    fn set_thread_watermark(&self, workspace: &str, conversation: &str, parent_ts: &str, ts: &str);
+    /// Advance a thread's reply cursor, but only on the row the caller
+    /// listed: `generation` is the row's generation as the walk read it, and
+    /// a row pruned or re-created since keeps its own position instead of
+    /// inheriting the walk's. A missing row is a pruned thread, not a new
+    /// one: the write does not create it.
+    fn set_thread_watermark(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        ts: &str,
+        generation: u64,
+    );
 
     /// Record that the user is in a thread, so later walks read past the
     /// cursor instead of reading the thread whole to find out again.
@@ -150,6 +162,29 @@ pub trait SlackHost: Send + Sync {
     /// previous row already had.
     fn thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) -> bool;
 
+    /// The generation of a followed thread's row right now, or `None` when
+    /// it does not exist. A write that is not part of the thread walk - the
+    /// batch path's delivery high-water - binds to the row through this.
+    fn thread_generation(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<u64>;
+
+    /// How long a walk has been holding this thread because no listing names
+    /// its conversation. `None` on the first sight, `Some(age)` after. The
+    /// read is kept - a reply from the user in it would prove participation
+    /// - so the wait is named once per thread, and the hold is bounded: past
+    /// the listing's TTL the conversation is not a DM the directory would
+    /// have named, and the page cursor persists as a channel's would.
+    fn unclassified_thread_age(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<Duration>;
+
     /// Clear the first-walk mark, once that walk has actually read the thread.
     fn clear_thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str);
 
@@ -193,6 +228,10 @@ pub trait SlackHost: Send + Sync {
     /// Record that `owner` has been handed the thread's replies through
     /// `ts`. The writer keeps the newest value: a later hand-off of an older
     /// reply (an out-of-order edit) must not move the high-water back.
+    /// Record a delivery high-water, but only on the row the caller listed:
+    /// `generation` is the row's generation as the walk read it. A row
+    /// pruned and re-created since is a different thread and takes no
+    /// position from this walk.
     fn set_thread_delivery(
         &self,
         workspace: &str,
@@ -200,6 +239,7 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
         owner: &SlackThreadOwner,
         ts: &str,
+        generation: u64,
     );
 
     /// Whether this is the first time an author lookup has failed for this
@@ -2993,6 +3033,14 @@ async fn sweep_pass(
                 }
             }
             for (parent_ts, ts) in thread_delivered {
+                // The batch is not the thread walk: bind to the row it
+                // writes by reading its generation now. No row means nothing
+                // to protect; the walk owns that thread.
+                let Some(generation) =
+                    host.thread_generation(workspace, &conversation.id, &parent_ts)
+                else {
+                    continue;
+                };
                 host.set_thread_delivery(
                     workspace,
                     &conversation.id,
@@ -3002,6 +3050,7 @@ async fn sweep_pass(
                         team_role: subscription.team_role.clone(),
                     },
                     &ts,
+                    generation,
                 );
             }
         }
@@ -3420,13 +3469,31 @@ async fn sweep_pass(
             _ => None,
         };
         if !delivers {
-            if hold_cursor && dm_class.is_none() {
-                // A partial read of a thread whose class no listing has
-                // named is not handed over, and no cursor may move: a page
-                // cursor would resume behind the undelivered replies once
-                // the class arrives.
-                thread_walk.last = Some(key);
-                continue;
+            if dm_class.is_none() {
+                let age = host.unclassified_thread_age(workspace, conversation_id, parent_ts);
+                if age.is_none() {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_unclassified",
+                        workspace,
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        "a followed thread's conversation is absent from the listing; its cursor \
+                         holds until a listing names the class",
+                    );
+                }
+                if hold_cursor && age.is_none_or(|age| age < CONVERSATION_TTL) {
+                    // A partial read of a thread whose class no listing has
+                    // named is not handed over, and no cursor may move: a
+                    // page cursor would resume behind the undelivered
+                    // replies once the class arrives. **The hold is
+                    // bounded**: a conversation the directory has not named
+                    // for a whole TTL is not a DM it would have carried, so
+                    // past that the page cursor persists as a channel's
+                    // would instead of re-reading this slice forever.
+                    thread_walk.last = Some(key);
+                    continue;
+                }
             }
             if hold_cursor {
                 // Nothing is delivered to a non-participating thread, so the
@@ -3459,7 +3526,13 @@ async fn sweep_pass(
             if dm_class.is_some()
                 && let Some(newest) = next_cursor
             {
-                host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
+                host.set_thread_watermark(
+                    workspace,
+                    conversation_id,
+                    parent_ts,
+                    &newest,
+                    walked.generation,
+                );
             }
             thread_walk.last = Some(key);
             continue;
@@ -3607,7 +3680,14 @@ async fn sweep_pass(
                 // and filtered out a reply below it.
                 let newest = messages.iter().map(|message| message.ts.as_str()).max();
                 if let Some(newest) = newest {
-                    host.set_thread_delivery(workspace, conversation_id, parent_ts, owner, newest);
+                    host.set_thread_delivery(
+                        workspace,
+                        conversation_id,
+                        parent_ts,
+                        owner,
+                        newest,
+                        walked.generation,
+                    );
                 }
             } else {
                 // Whatever came back may hold replies newer than the
@@ -3656,9 +3736,16 @@ async fn sweep_pass(
             }
             if !hold_cursor
                 && !late_follower
+                && dm_class.is_some()
                 && let Some(newest) = next_cursor
             {
-                host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
+                host.set_thread_watermark(
+                    workspace,
+                    conversation_id,
+                    parent_ts,
+                    &newest,
+                    walked.generation,
+                );
             }
             if !hold_cursor {
                 // The thread is complete for this pass: the resume starts
@@ -3670,10 +3757,16 @@ async fn sweep_pass(
         if hold_cursor {
             // **The page cursor follows the hand-off's outcome.** A partial
             // read whose news reached every destination advances to the
-            // page behind it; a failed one clears the cursor, so the retry
-            // re-reads the pages whose messages did not arrive. Either way
-            // the delivery cursor above held, and the walk stops here.
-            let position = if walk_failed { None } else { reply_resume_pending.as_deref() };
+            // page behind it; a failed one - or one whose destination set
+            // grew mid-read, or whose class no listing has named, so a DM
+            // subscriber may still be owed it - clears the cursor, and the
+            // retry re-reads the pages behind it. Either way the delivery
+            // cursor above held, and the walk stops here.
+            let position = if walk_failed || late_follower || dm_class.is_none() {
+                None
+            } else {
+                reply_resume_pending.as_deref()
+            };
             if let Err(error) = host.set_reply_resume(
                 workspace,
                 conversation_id,
@@ -6364,6 +6457,16 @@ mod tests {
         /// applies. Off by default: fixtures seed epoch-era cursors to force
         /// a walk, and a clock would erase them.
         idle_prune: std::sync::atomic::AtomicBool,
+        /// Row generations the fake hands a newly followed thread, so a
+        /// sweep passing a constant generation fails here as it would in
+        /// production.
+        next_generation: std::sync::atomic::AtomicU64,
+        /// An owner added to one thread the next time `deliver` runs, so a
+        /// test can land a follow in the middle of a walk.
+        follow_on_deliver: std::sync::Mutex<Option<(String, SlackThreadOwner)>>,
+        /// When the fake first saw each thread's conversation unclassified,
+        /// keyed `workspace/conversation/parent`.
+        unclassified: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     }
 
     fn conversation_for(id: &str) -> SlackConversation {
@@ -6383,6 +6486,24 @@ mod tests {
     }
 
     impl FakeHost {
+        /// Move a row's cursor regardless of generation, for a test that
+        /// simulates a cursor a previous pass already advanced. The
+        /// production write is generation-guarded.
+        fn advance_thread_cursor(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            ts: &str,
+        ) {
+            let mut threads = self.threads.lock().expect("lock");
+            if let Some(record) =
+                threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
+            {
+                record.cursor = ts.to_owned();
+            }
+        }
+
         fn with_subscriptions(subscriptions: Vec<SlackSubscription>) -> Self {
             Self {
                 subscriptions: std::sync::Mutex::new(subscriptions),
@@ -6834,6 +6955,14 @@ mod tests {
             if self.deliver_failures.lock().expect("lock").contains(&attempt) {
                 return false;
             }
+            // Land an armed follow in the middle of the walk: the owner is
+            // on the row before the walk re-reads it.
+            if let Some((key, late)) = self.follow_on_deliver.lock().expect("lock").take()
+                && let Some(record) = self.threads.lock().expect("lock").get_mut(&key)
+                && !record.owners.contains(&late)
+            {
+                record.owners.push(late);
+            }
             let owner = SlackThreadOwner {
                 project: project.to_owned(),
                 team_role: team_role.map(str::to_owned),
@@ -7123,10 +7252,22 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             cursor: Option<&str>,
-            _generation: u64,
+            generation: u64,
         ) -> Result<(), String> {
             if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("the store is down".to_owned());
+            }
+            // Mirror the store's guard: a write lands only on the row the
+            // walk listed, so a sweep passing a constant generation fails
+            // here as it would in production.
+            let same_row = self
+                .threads
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .is_some_and(|record| record.generation == generation);
+            if !same_row {
+                return Ok(());
             }
             let key = format!("{workspace}/{conversation}/{parent_ts}");
             let mut resumes = self.reply_resumes.lock().expect("lock");
@@ -7178,20 +7319,17 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             ts: &str,
+            generation: u64,
         ) {
+            // Mirror the host: only the row the walk listed moves, and a
+            // missing row is a pruned thread rather than a new one.
             let mut threads = self.threads.lock().expect("lock");
-            let record = threads
-                .entry(format!("{workspace}/{conversation}/{parent_ts}"))
-                .or_insert_with(|| SlackThreadRecord {
-                    cursor: String::new(),
-                    generation: 0,
-                    dm_class: None,
-                    edit_watermark: None,
-                    owners: Vec::new(),
-                    participants: Vec::new(),
-                    participating: false,
-                });
-            record.cursor = ts.to_owned();
+            if let Some(record) =
+                threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
+                && record.generation == generation
+            {
+                record.cursor = ts.to_owned();
+            }
         }
 
         fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
@@ -7201,6 +7339,19 @@ mod tests {
             {
                 record.participating = true;
             }
+        }
+
+        fn thread_generation(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+        ) -> Option<u64> {
+            self.threads
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .map(|record| record.generation)
         }
 
         fn mark_thread_dm_class(
@@ -7215,6 +7366,22 @@ mod tests {
                 threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
             {
                 record.dm_class = Some(dm_class);
+            }
+        }
+
+        fn unclassified_thread_age(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+        ) -> Option<Duration> {
+            let key = format!("{workspace}/{conversation}/{parent_ts}");
+            match self.unclassified.lock().expect("lock").entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => Some(entry.get().elapsed()),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(std::time::Instant::now());
+                    None
+                }
             }
         }
 
@@ -7314,7 +7481,19 @@ mod tests {
             parent_ts: &str,
             owner: &SlackThreadOwner,
             ts: &str,
+            generation: u64,
         ) {
+            // Mirror the host: the high-water lands only on the row the
+            // walk listed.
+            let same_row = self
+                .threads
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .is_some_and(|record| record.generation == generation);
+            if !same_row {
+                return;
+            }
             let role = owner.team_role.as_deref().unwrap_or("-");
             let key = format!("{workspace}/{conversation}/{parent_ts}/{}/{role}", owner.project);
             let mut deliveries = self.thread_deliveries.lock().expect("lock");
@@ -7343,7 +7522,10 @@ mod tests {
                     // after the message that anchored it.
                     SlackThreadRecord {
                         cursor: since.to_owned(),
-                        generation: 0,
+                        generation: self
+                            .next_generation
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                            + 1,
                         dm_class: None,
                         edit_watermark: Some(since.to_owned()),
                         owners: Vec::new(),
@@ -9945,7 +10127,7 @@ mod tests {
     #[test]
     fn the_fake_host_seeds_an_unstamped_thread_row_from_its_cursor() {
         let host = FakeHost::default();
-        host.set_thread_watermark("acme", "C1", "100.0", "500.0");
+        host.seed_thread("acme", "C1", "100.0", "500.0", Vec::new(), Vec::new());
 
         assert_eq!(
             host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
@@ -9975,7 +10157,7 @@ mod tests {
         // only a WHOLE read can see the correction below it, and the row's
         // first walk is behind it - the interval's whole read is the one
         // that must find the edit.
-        host.set_thread_watermark("acme", "C1", "100.0", "600.0");
+        host.advance_thread_cursor("acme", "C1", "100.0", "600.0");
         host.clear_thread_first_walk("acme", "C1", "100.0");
         host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
         let mut corrected = reply("200.0", "100.0", "U8", "the corrected old reply");
@@ -10027,7 +10209,7 @@ mod tests {
         host.seed_history("C1", vec![]);
         host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
         host.mark_thread_participating("acme", "C1", "100.0");
-        host.set_thread_watermark("acme", "C1", "100.0", "600.0");
+        host.advance_thread_cursor("acme", "C1", "100.0", "600.0");
         host.clear_thread_first_walk("acme", "C1", "100.0");
         // A recent whole read makes the next pass a cheap TAIL read, which is
         // the mode whose page cursor the interval's whole read must ignore.
@@ -12662,6 +12844,146 @@ mod tests {
             "the reply lands once the listing names the DM: {:?}",
             host.delivered(),
         );
+        assert_eq!(
+            host.threads
+                .lock()
+                .expect("lock")
+                .get("acme/D9/1700000200.0")
+                .expect("the row")
+                .dm_class,
+            Some(true),
+            "and the listing's verdict is written on the row, so a later cache gap cannot unlearn it",
+        );
+    }
+
+    /// **A partial read of an unclassified thread holds every cursor.** The
+    /// first walk is cut by the replies slice before any listing names the
+    /// class: nothing is handed over, and neither the delivery cursor nor a
+    /// page cursor may move - a page cursor would resume behind replies that
+    /// still have no class verdict.
+    #[tokio::test]
+    async fn a_first_walk_cut_before_the_class_is_known_writes_no_page_cursor() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| vec![reply(&format!("{}.0", 200 + n), "1700000200.0", "U8", "a reply")])
+            .collect();
+        host.seed_replies_pages("D9", "1700000200.0", pages);
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+
+        sweep(&host, &host, "acme").await.expect("the unclassified pass");
+
+        assert!(host.delivered().is_empty(), "nothing is delivered on a guess");
+        assert_eq!(
+            host.reply_resume("acme", "D9", "1700000200.0").expect("the resume mark"),
+            None,
+            "no page cursor is written before the class is known",
+        );
+        assert_eq!(
+            host.replies_calls(),
+            thread_walk_budget(5, SweepScope::Conversations),
+            "the slice bounds the read",
+        );
+    }
+
+    /// **The unclassified hold is bounded by the listing's TTL.** A
+    /// conversation the directory has not named for a whole TTL is not a DM
+    /// it would have carried, so the page cursor persists as a channel's
+    /// would instead of the walk re-reading the same slice every cycle.
+    #[tokio::test]
+    async fn an_unclassified_partial_read_persists_after_the_listing_ttl() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| vec![reply(&format!("{}.0", 200 + n), "1700000200.0", "U8", "a reply")])
+            .collect();
+        host.seed_replies_pages("D9", "1700000200.0", pages);
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+        host.unclassified.lock().expect("lock").insert(
+            "acme/D9/1700000200.0".to_owned(),
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock is past the TTL"),
+        );
+
+        sweep(&host, &host, "acme").await.expect("the bounded pass");
+
+        assert!(host.delivered().is_empty(), "the thread still delivers nothing");
+        assert_eq!(
+            host.reply_resume("acme", "D9", "1700000200.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
+            "past the TTL the page cursor persists and the walk stops re-reading it",
+        );
+    }
+
+    /// **A follow that lands mid-walk holds the cursor for the next pass.**
+    /// The destination set is snapshotted before the fetch; an owner added
+    /// from the mention pump while the walk delivers has no high-water, so
+    /// advancing the shared cursor would put these replies above it forever.
+    #[tokio::test]
+    async fn a_follow_landing_mid_walk_holds_the_cursor_for_the_next_pass() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_conversation_owned_by("acme", "forge", Some("tester"), "C1"),
+            sub_conversation_owned_by("acme", "forge", Some("worker"), "C1"),
+        ]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        host.seed_replies(
+            "C1",
+            "1700000200.0",
+            vec![reply("1700000250.0", "1700000200.0", "U8", "the answer")],
+        );
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1700000200.0",
+            thread_owner("forge", Some("tester")),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "C1", "1700000200.0");
+        let late = thread_owner("forge", Some("worker"));
+        *host.follow_on_deliver.lock().expect("lock") =
+            Some(("acme/C1/1700000200.0".to_owned(), late.clone()));
+
+        sweep(&host, &host, "acme").await.expect("the walk with a late follow");
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "1700000250.0"),
+            "the owning seat receives the block: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000050.0"),
+            "the cursor holds because a follower was added mid-walk",
+        );
+
+        host.delivered.lock().expect("lock").clear();
+        host.delivered_owners.lock().expect("lock").clear();
+        sweep(&host, &host, "acme").await.expect("the next pass");
+        let delivered = host.delivered();
+        let owners = host.delivered_owners();
+        let late_got = delivered
+            .iter()
+            .zip(owners.iter())
+            .any(|(message, owner)| message.ts == "1700000250.0" && owner == &late);
+        assert!(late_got, "the late follower receives the block on the next pass: {owners:?}");
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000250.0"),
+            "and only then does the cursor advance",
+        );
     }
 
     /// **A DirectMessages subscriber is a destination of every DM thread.**
@@ -12751,7 +13073,7 @@ mod tests {
         // The thread is not yet known to be one they are in, so it is
         // tail-read between whole reads; the interval's whole read is the
         // pass that sees the reply behind the cursor and marks the thread.
-        host.set_thread_watermark("acme", "C1", "100.0", "140.0");
+        host.advance_thread_cursor("acme", "C1", "100.0", "140.0");
         host.seed_history("C1", vec![]);
         host.seed_replies(
             "C1",
