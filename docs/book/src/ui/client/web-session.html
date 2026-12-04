@@ -1273,6 +1273,10 @@
      only box the flex centres and no wrapper moves the row (the maintainer,
      2026-12-04). */
   .live-fig #lv-mark { display: contents; }
+  /* The promoted ring keeps its 10px basis, the same rule the app's sheet
+     carries: the wrapper's `display: contents` makes the ring the flex item,
+     and its default basis would shrink it where the fig is constrained. */
+  .live-fig #lv-mark > .ring { flex: none; }
   .live-fig .sep { opacity: .5; }
   .live-row .div { flex: none; width: 1px; height: 14px; background: var(--line);
     margin: 0 4px; }

@@ -3117,6 +3117,13 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    away and break the check (W1, the maintainer, 2026-12-04). The drawing's
    own `#lv-mark` rule is the drawing's; no app element carries that id (W2). */
 .live-row .live-fig > span.st { display: contents; }
+/* **The promoted ring keeps its 10px basis.** `display: contents` makes the
+   ring the flex item, and a default `flex: 0 1 auto` with an automatic
+   minimum let a width-constrained `.live-fig` squash it from 10x10 to
+   3.32x10.09 (measured at 430: the fig's client 96 against its scroll 494).
+   `flex: none` pins the basis the `.ic` marks already keep, and the ring's
+   centre stays on the figures' line (the maintainer, 2026-12-04). */
+.live-row .live-fig > span.st > .ring { flex: none; }
 .live-row .live-fig .sep { color: var(--dim); opacity: .6; }
 .live-row .live-fig .st.err { color: var(--bad); }
 .live-row .live-div { flex: none; width: 1px; height: 14px; background: var(--line);

@@ -321,6 +321,28 @@ describe('the chat notice row', () => {
     }
   });
 
+  /**
+   * **The running mark's ring keeps its 10px basis** (the maintainer,
+   * 2026-12-04): `display: contents` on the wrapper promotes the ring to the
+   * flex item, and the default `flex: 0 1 auto` with an automatic minimum
+   * squashed it from 10x10 to 3.32x10.09 in the app's 430 layout, where the
+   * `.live-fig` measured client 96 against scroll 494; `flex: none` pins the
+   * basis the `.ic` marks keep. jsdom performs no layout, so this reads the
+   * rule - the 10x10 and the 0.000 centre are the dev client's own measure.
+   */
+  it("keeps the running ring's 10px basis, in both sheets", () => {
+    const rings: Record<string, string> = {
+      'web.css': '.live-row .live-fig > span.st > .ring',
+      'the book drawing': '.live-fig #lv-mark > .ring',
+    };
+    for (const [what, sheet] of SHEETS) {
+      const selector = rings[what] ?? '';
+      expect(topLevelBody(sheet, selector), `${what}: the promoted ring keeps its basis`).toMatch(
+        /flex:\s*none/,
+      );
+    }
+  });
+
   /** The row wraps so the tails fall after a wrapped text, and the glyph's
    * group can shrink to make room instead of squeezing the words to nothing. */
   it('lays the notice row out to wrap, with the glyph group able to shrink', () => {
