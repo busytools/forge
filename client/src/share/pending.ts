@@ -109,10 +109,10 @@ export async function watchShares(): Promise<() => void> {
     // place**: the keyed sheet remounts on the store, and a second `/share`
     // entry would make the first Back stop on the page it already left.
     if (get(currentRoute).name === 'share') return;
-    // **A share outranks a page's hold**: the sheet is the system handing
-    // forge a file, and the draft the hold protects stays in its box. A
-    // held move would swallow the share into a store no page draws.
-    goTo({ name: 'share' }, { force: true });
+    // **A share moves straight to the sheet**: the system handed forge a
+    // file, so the move is not a page transition the reader chose and there
+    // is no draft to ask about.
+    goTo({ name: 'share' });
   });
 }
 

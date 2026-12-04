@@ -337,8 +337,8 @@ impl Workspace {
         *self.vault.write() = Some(session);
     }
 
-    /// The shared vault session as a view draws it - `None` when no `[vault]`
-    /// is configured.
+    /// The shared vault session's state - `None` when no `[vault]` is
+    /// configured.
     pub fn vault_state(&self) -> Option<VaultState> {
         let session = self.vault.read().clone()?;
         Some(VaultState { locked: session.is_locked(), idle_minutes: session.idle_minutes() })
@@ -413,9 +413,10 @@ mod tests {
         session
     }
 
-    /// **The settings card's lock press is a command**, so its dispatch arm is
-    /// pinned: `VaultLock` locks the shared session and announces the change
-    /// every view redraws on.
+    /// **The vault lock is a command**, so its dispatch arm is pinned:
+    /// `VaultLock` locks the shared session and announces the change every
+    /// view redraws on. No shipped client has a lock press; the enrolment
+    /// rotation's watcher is the only dispatcher.
     #[test]
     fn the_lock_command_locks_the_shared_session() {
         let (workspace, _rx) = Workspace::testing_stub();

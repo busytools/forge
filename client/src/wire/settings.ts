@@ -2,29 +2,11 @@
  * The effective-config document, as `crates/forge-primitives/src/settings.rs`
  * writes it and `crates/forge-workspace/src/settings.rs` builds it.
  *
- * Narrowed once here, where it enters: the page reads these types and never
- * the raw frame. A class or kind this client does not know is kept as
- * `other` with its own word, so a value the server adds draws plainly rather
- * than disappearing.
+ * Narrowed once here, where it enters: the shell's settings frame decodes
+ * these types and never the raw frame. A kind this client does not know is
+ * kept as `other` with its own text, so a value the server adds is kept
+ * rather than dropped.
  */
-
-/** When an edit to a key takes effect. */
-export type SettingsClass = 'live' | 'next_session' | 'restart' | 'not_read_yet' | 'other';
-
-/** The shape of a key's value. */
-export type SettingsKind = 'string' | 'number' | 'bool' | 'list' | 'table' | 'set' | 'other';
-
-/** The control a key's value is edited with. */
-export type SettingsEditKind = 'string' | 'number' | 'bool' | 'enum' | 'list' | 'other';
-
-/** What the editor needs to draw one key's control. */
-export interface SettingsEditSpec {
-  kind: SettingsEditKind;
-  allowed: string[];
-  required: boolean;
-  /** `account`, `project`, `slack`, `model` or `org`, for a repeated entry. */
-  group: string | null;
-}
 
 export type SettingsValue =
   | { kind: 'string'; text: string }
@@ -33,23 +15,21 @@ export type SettingsValue =
   | { kind: 'list'; items: string[] }
   | { kind: 'table'; rows: { key: string; value: string }[] }
   | { kind: 'set'; items: string[] }
-  /** The file does not set the key; the page draws the effective built-in. */
+  /** The file does not set the key. */
   | { kind: 'unset' }
   | { kind: 'other'; text: string };
 
 export interface SettingsKey {
   path: string;
-  /** The key's own name as the row draws it; a name may contain dots. */
+  /** The key's own name; a name may contain dots. */
   leaf: string;
-  /** The instance names the row belongs to; empty when ungrouped. */
+  /** The instance names the key belongs to; empty when ungrouped. */
   group: string[];
-  /** The catalogue pattern the path fills, which a save sends back. */
+  /** The catalogue pattern the path fills. */
   pattern: string;
-  class: SettingsClass;
-  /** The word the server sent, kept for a class this client does not know. */
-  classLabel: string;
+  /** The effect class the server sent, as its own word. */
+  class: string;
   value: SettingsValue;
-  edit: SettingsEditSpec;
 }
 
 export interface SettingsArea {
@@ -62,55 +42,13 @@ export interface SettingsArea {
 export interface SettingsDocument {
   version: string;
   source: string;
-  /** The fingerprint of the raw file text a save carries. */
+  /** The fingerprint of the raw file text a load was taken from. */
   fingerprint: string;
   totals: { keys: number; areas: number };
   areas: SettingsArea[];
 }
 
-/** One change in a batched save. */
-export interface SettingsEditRequest {
-  area: string;
-  keyPath: string;
-  pattern: string;
-  op: 'set' | 'add' | 'remove';
-  value?: unknown;
-}
-
-/** The wire's own shape for one edit. */
-export interface SettingsEditWire {
-  area: string;
-  key_path: string;
-  pattern: string;
-  op: 'set' | 'add' | 'remove';
-  value?: unknown;
-}
-
-const CLASSES: ReadonlySet<string> = new Set(['live', 'next_session', 'restart', 'not_read_yet']);
-
 const KINDS: ReadonlySet<string> = new Set(['string', 'number', 'bool', 'list', 'table', 'set']);
-
-/** The class the page chips, and the word it draws for one it does not know. */
-export function settingsClass(raw: string): { class: SettingsClass; label: string } {
-  if (CLASSES.has(raw)) return { class: raw as SettingsClass, label: raw };
-  return { class: 'other', label: raw };
-}
-
-/** The class's own words, for the legend and a row's chip. */
-export function classWords(held: SettingsClass, label: string): string {
-  switch (held) {
-    case 'live':
-      return 'live';
-    case 'next_session':
-      return 'next session';
-    case 'restart':
-      return 'restart';
-    case 'not_read_yet':
-      return 'not read yet';
-    case 'other':
-      return label === '' ? 'unknown class' : label;
-  }
-}
 
 /**
  * The whole document, or `null` when the frame is not one. A document this
@@ -152,8 +90,6 @@ function areaFrom(value: unknown, index: number): SettingsArea {
 
 function keyFrom(value: unknown): SettingsKey {
   const key = narrow(value) ?? {};
-  const rawClass = str(key.class) ?? '';
-  const { class: klass, label } = settingsClass(rawClass);
   const path = str(key.path) ?? '(unnamed key)';
   return {
     path,
@@ -162,23 +98,8 @@ function keyFrom(value: unknown): SettingsKey {
     leaf: str(key.leaf) ?? path,
     group: strings(key.group) ?? [],
     pattern: str(key.pattern) ?? '',
-    class: klass,
-    classLabel: label,
+    class: str(key.class) ?? '',
     value: valueFrom(str(key.kind) ?? '', key.value),
-    edit: editFrom(key.edit),
-  };
-}
-
-const EDIT_KINDS: ReadonlySet<string> = new Set(['string', 'number', 'bool', 'enum', 'list']);
-
-function editFrom(value: unknown): SettingsEditSpec {
-  const edit = narrow(value) ?? {};
-  const rawKind = str(edit.kind) ?? '';
-  return {
-    kind: EDIT_KINDS.has(rawKind) ? (rawKind as SettingsEditKind) : 'other',
-    allowed: strings(edit.allowed) ?? [],
-    required: edit.required === true,
-    group: str(edit.group),
   };
 }
 

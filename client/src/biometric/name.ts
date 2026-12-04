@@ -1,10 +1,10 @@
 /**
- * A device's own name for the settings list.
+ * The name this device enrols under.
  *
  * **The platform plus this enrolment's own serial** is what tells two devices
  * of one platform apart, because a page has no hostname on any client. On the
  * web the browser is named as well - "Chrome on macOS (3f2a9c1b)" - since two
- * browsers on one machine are two devices and the row should say which. The
+ * browsers on one machine are two devices and the name should say which. The
  * shell clients keep their name: the phone's naming is its own piece.
  */
 
@@ -21,7 +21,7 @@ function browserName(): string {
     .map((held) => held.brand)
     .filter((brand): brand is string => typeof brand === 'string');
   // **The most specific brand wins.** Brave and Edge advertise Chromium too,
-  // and a row reading "Chromium" would hide which browser holds the passkey.
+  // and a name reading "Chromium" would hide which browser holds the passkey.
   const known: [string, string][] = [
     ['Brave', 'Brave'],
     ['Microsoft Edge', 'Edge'],

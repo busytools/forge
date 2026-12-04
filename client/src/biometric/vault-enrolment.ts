@@ -6,9 +6,10 @@
  * **Enrolment is never automatic.** A `vault_lock_changed` frame is slot-less
  * and reaches every connected client, so enrolling on it made every connected
  * client a permanent device and let a revoked phone re-register itself on the
- * next unlock. The settings card's enrol control is the only caller, and it
- * needs the session unlocked - which is the password - so a revocation sticks
- * until the person enrols that device again.
+ * next unlock. It needs the session unlocked - which is the password - so a
+ * revocation sticks until a person enrols that device again. **No shipped
+ * client has an enrol control since the settings page's removal**: this is
+ * the path an enrol door would call, kept with the enrol command it sends.
  *
  * **The gate holds the wrapping key; the core holds the sealed material.**
  * This module is the only place that knows how the two fit together, and the
@@ -64,9 +65,9 @@ let held: Held | null = null;
  * **A restarted client holds nothing until its next release**, so a rotation
  * that arrives first is kept here and sealed into the blob that release
  * opens. It survives a lock - the token is still the session's current one -
- * and is dropped when the core reports this device's row gone, when the
- * settings page revokes this client's own row, or when a release finds the
- * core holds nothing for it.
+ * and is dropped when the core reports this device's row gone, when a revoke
+ * removes this client's own row, or when a release finds the core holds
+ * nothing for it.
  */
 let pendingRotation: string | null = null;
 
@@ -87,7 +88,7 @@ export type VaultRelease =
   | { outcome: 'refused'; reason: string }
   | { outcome: 'not_enrolled' };
 
-/** What one enrol attempt ended as, as the settings card draws it. */
+/** What one enrol attempt ended as, as a client draws it. */
 export type VaultEnrolment =
   | { outcome: 'enrolled' }
   /// **The core answered no material.** That is a locked session or an
@@ -102,16 +103,17 @@ export type VaultEnrolment =
   | { outcome: 'unchanged'; reason: string }
   | { outcome: 'failed'; reason: string };
 
-/** What the settings page's direct unlock ended as. */
+/** What a direct vault unlock ended as. */
 export type VaultUnlock = { outcome: 'unlocked' } | { outcome: 'refused'; reason: string };
 
 /**
- * Unlock the shared vault from the settings page: the master password with
- * the optional 2FA code, or the material the gate released.
+ * Unlock the shared vault directly: the master password with the optional
+ * 2FA code, or the material the gate released.
  *
  * **The command's wire literal lives here**, with the enrolment's other
  * hand-written commands, so a rename and the server's decoder move together
- * in review. A failure is drawn in the dialog, never thrown.
+ * in review. A failure is returned to the caller, never thrown. No shipped
+ * client calls this since the settings page's removal.
  */
 export async function unlockVault(
   connection: VaultConnection,
@@ -178,8 +180,9 @@ function dropRecord(): Promise<void> {
 
 /**
  * Enrol this device, from the material the core hands out while its session
- * is unlocked. Called by the settings card's enrol control and nothing else:
- * the person's own action, taken while the vault is open.
+ * is unlocked. No shipped client calls it since the settings page's removal:
+ * the person's own action, taken while the vault is open, and the path an
+ * enrol door would use.
  *
  * A locked session answers no material and nothing is enrolled; a device
  * whose gate cannot hold a key says why, so the card can tell the person
@@ -292,8 +295,8 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     // **The gate is the authority on this device.** The core may still hold a
     // row, but nothing can release without the gate's item, and the id names
     // that item: kept, every new ask card would draw a gesture that silently
-    // falls to the password, and the settings card would keep claiming this
-    // client is enrolled. The row stays in the core's list to be revoked.
+    // falls to the password, and a client would keep claiming this client is
+    // enrolled. The row stays in the core's list to be revoked.
     await dropRecord();
     forgetVaultMaterial();
     forgetVaultRotation();

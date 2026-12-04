@@ -403,9 +403,14 @@ pub enum Command {
     /// purpose's blob - a rotation's rewrite is the same command again.
     /// App-level (`key()` returns `None`); the outcome rides
     /// [`SessionUpdate::BiometricEnrolmentsChanged`].
+    ///
+    /// **No shipped client sends this since the settings page's removal
+    /// (2026-12-04).** The path is kept with its server handling for an
+    /// enrol door a future surface would bring.
     BiometricEnrol {
         enrolment: uuid::Uuid,
-        /// The device's own name for itself, as the settings page draws it.
+        /// The device's own name for itself. No shipped client draws it since
+        /// the settings page's removal.
         device: String,
         /// The consumer the blob belongs to (`"vault"` in v1).
         purpose: String,
@@ -453,11 +458,12 @@ pub enum Command {
         purpose: Option<String>,
     },
     /// The reader locked the shared vault now, rather than waiting for the
-    /// idle clock. **App-level**: the process holds one vault session, so the
-    /// settings page's vault card is where the press comes from and no seat
-    /// has a better claim to it than another. Workspace state rather than
-    /// agent traffic, and the parked cards are re-stamped so a dock that
-    /// already drew one asks for the password again.
+    /// idle clock. **App-level**: the process holds one vault session, so no
+    /// seat has a better claim to it than another. Workspace state rather
+    /// than agent traffic, and the parked cards are re-stamped so a dock that
+    /// already drew one asks for the password again. **No shipped client has
+    /// a lock press**: the only dispatcher is the enrolment rotation's
+    /// watcher, when a sealed blob could not be brought current.
     VaultLock,
     /// The material a client wraps to enrol this device: the shared session's
     /// current refresh token and the account's user key, base64. Answers
@@ -473,21 +479,22 @@ pub enum Command {
         #[serde(skip)]
         respond: Option<oneshot::Sender<Option<forge_primitives::vault::VaultReleased>>>,
     },
-    /// The settings page's direct unlock of the shared vault: the master
+    /// A client's direct unlock of the shared vault: the master
     /// password with the optional 2FA code, or the material a platform
     /// authenticator released. The held-call answer carries the same two
-    /// paths; this is the card's own door.
+    /// paths; this is a client's own door, and no shipped client sends it
+    /// since the settings page's removal (2026-12-04).
     ///
     /// **The password and the code are secrets.** They cross the local
     /// socket, are zeroized in the handler, and never appear in `Debug`.
     /// Answers through `respond` with the outcome; a failed unlock answers
-    /// `Refused`, never a dispatch refusal, so the dialog can draw it.
+    /// `Refused`, never a dispatch refusal, so the caller can draw it.
     VaultUnlock {
-        /// The master password, when the dialog sent the password path.
+        /// The master password, when the caller sent the password path.
         password: Option<String>,
         /// The 2FA code, only with a password.
         two_factor: Option<String>,
-        /// The material a platform authenticator released, when the dialog
+        /// The material a platform authenticator released, when the caller
         /// sent the gesture path.
         released: Option<forge_primitives::vault::VaultReleased>,
         #[serde(skip)]
@@ -1037,6 +1044,10 @@ pub enum Command {
     },
     /// Play one voice on the seat's own stream, so it can be heard before it
     /// is chosen. Refused when that seat's speaker switch is off.
+    ///
+    /// **No shipped client sends this since the settings page's removal
+    /// (2026-12-04).** The path is kept with its server handling and its
+    /// book text for a future speaking surface.
     VoicePreview {
         key: SessionSlot,
         voice: String,
@@ -2563,8 +2574,9 @@ pub enum SessionUpdate {
     },
     /// The device enrolments moved, as the whole set the core holds. Pushed
     /// rather than read: an enrol, a release's stamp and a revoke each leave a
-    /// set the settings page draws, and the card reads the same set - so a
-    /// second client redraws without asking. No wrapped blob rides here; see
+    /// set a client can draw, and the home read carries the same set - so a
+    /// second client redraws without asking. No shipped client draws the list
+    /// since the settings page's removal. No wrapped blob rides here; see
     /// [`forge_primitives::biometric::BiometricEnrolment`].
     BiometricEnrolmentsChanged {
         enrolments: Vec<forge_primitives::biometric::BiometricEnrolment>,
@@ -2584,7 +2596,7 @@ pub enum SessionUpdate {
     /// The shared vault session locked or unlocked outside a held card - the
     /// idle bound passed, a refresh or a decryption failed, or an unlock
     /// landed. Slot-less like the rotation: the session is process-wide, and
-    /// the settings page's vault card is what redraws.
+    /// a client's vault card is what redraws.
     VaultLockChanged {
         locked: bool,
     },

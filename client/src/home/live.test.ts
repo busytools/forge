@@ -477,7 +477,7 @@ describe('the home over a connection', () => {
   });
 
   /** The service report, the fatal and the vault lock are fields the frames
-   * carry whole, so the band and the settings card redraw without a read. */
+   * carry whole, so the band redraws without a read. */
   it("folds the core's service report, a fatal, a vault lock and the enrolments", async () => {
     const forge = fakeConnection();
     const seen: HomeRead[] = [];

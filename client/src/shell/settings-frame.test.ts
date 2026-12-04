@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { applySettings } from '../theme';
 import { DEFAULT_SETTINGS } from '../wire/types';
-import { clientAxes, ownSettingsFrame, settingsFrame, takeSettings } from './frame';
+import { clientAxes, ownSettingsFrame, settingsFrame, takeSettings } from './settings-frame';
 
 /** A one-key document, so a test can tell two frames apart by their value. */
 function document(mark: string): unknown {
@@ -50,7 +50,7 @@ describe('the settings frame store', () => {
     takeSettings(document('spine'), person);
     ownSettingsFrame(person);
     const frame = get(settingsFrame);
-    expect(frame.status, 'the page never waits for a push that already arrived').toBe('ready');
+    expect(frame.status, 'the shell never waits for a push that already arrived').toBe('ready');
   });
 
   it('draws an unreadable frame as a failed read', () => {

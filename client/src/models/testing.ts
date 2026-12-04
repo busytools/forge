@@ -407,6 +407,5 @@ export function fakeConnection() {
   };
 }
 
-/** The models page's subject. This page watches it for its whole life; the
- * settings page watches it too, only while its voice area is open. */
+/** The models page's subject, which this page watches for its whole life. */
 export const MODELS: Subject = 'dictate_models';

@@ -741,8 +741,9 @@ export interface BiometricEnrolment {
 }
 
 /**
- * The shared vault session as the settings card draws it: whether it holds
- * its keys open and the idle bound the config set. No token or key is here.
+ * The shared vault session: whether it holds its keys open and the idle bound
+ * the config set. No token or key is here, and no shipped client draws it
+ * since the settings page's removal.
  */
 export interface VaultWire {
   locked: boolean;
@@ -798,9 +799,11 @@ export interface HomeWire {
   /** The words of the core's last fatal, which the view this client replaced printed on exit. */
   fatal_error: string | null;
   /**
-   * The device enrolments the settings page lists and the unlock card reads.
-   * The two halves fail apart on the server, so a page can tell "no device is
-   * enrolled" from "the list could not be read".
+   * The device enrolments the home read carries. No shipped client draws
+   * them since the settings page's removal; the list stays because the home
+   * snapshot is the read and the two halves fail apart on the server, so a
+   * reader can tell "no device is enrolled" from "the list could not be
+   * read".
    */
   biometric:
     { outcome: 'read'; value: BiometricEnrolment[] } | { outcome: 'failed'; value: string };
@@ -1338,8 +1341,7 @@ function vaultFrom(value: unknown): VaultWire | null {
  * A server older than the field states none, which reads as no device
  * enrolled - nothing could have enrolled there. A read whose value is not a
  * list is the failed half rather than an empty one: "no device is enrolled"
- * and "the list could not be read" are different sentences on the settings
- * page.
+ * and "the list could not be read" are different sentences on the home read.
  */
 function biometricFrom(value: unknown): HomeWire['biometric'] {
   const held =
@@ -1354,9 +1356,33 @@ function biometricFrom(value: unknown): HomeWire['biometric'] {
       value: 'the enrolment list arrived in a shape this build cannot read',
     };
   }
-  // The elements are the server's own records; their fields are read by the
-  // settings page, which is where a malformed row is worth failing over.
-  return { outcome: 'read', value: held['value'] as BiometricEnrolment[] };
+  const entries: BiometricEnrolment[] = [];
+  for (const entry of held['value']) {
+    const parsed = biometricEntry(entry);
+    if (parsed === null) {
+      return {
+        outcome: 'failed',
+        value: 'the enrolment list held an entry this build cannot read',
+      };
+    }
+    entries.push(parsed);
+  }
+  return { outcome: 'read', value: entries };
+}
+
+/**
+ * One enrolment's fields, checked where they enter. The two the client reads
+ * are validated; the purpose records ride unread - no shipped client draws
+ * the list since the settings page's removal - so the cast is to the server's
+ * own shape with its purposes already checked to be a list.
+ */
+function biometricEntry(value: unknown): BiometricEnrolment | null {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return null;
+  if (typeof held['id'] !== 'string' || typeof held['device'] !== 'string') return null;
+  if (!Array.isArray(held['purposes'])) return null;
+  return value as BiometricEnrolment;
 }
 
 /**

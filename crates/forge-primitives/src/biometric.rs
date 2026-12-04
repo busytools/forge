@@ -1,10 +1,10 @@
 //! The biometric proxy's shapes: one device's enrolment, the purposes it
 //! carries, and the blob a release hands back.
 //!
-//! **No wrapped blob rides the enrolment list.** A view draws which purposes a
-//! device enrolled and when each was last released; the bytes stay behind the
-//! release command, which answers the client that unwraps them. The list is
-//! read by every client of the server, so a blob there would be every device's
+//! **No wrapped blob rides the enrolment list.** The list carries which
+//! purposes a device enrolled and when each was last released; the bytes stay
+//! behind the release command, which answers the client that unwraps them.
+//! The home read carries the list, so a blob there would be every device's
 //! ciphertext handed to every viewer for nothing.
 //!
 //! A purpose is the consumer's own name (`"vault"` in v1) and is opaque to the
@@ -16,8 +16,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// One purpose's enrolment as a view draws it: the consumer's own name and
-/// when it was enrolled and last released.
+/// One purpose's enrolment as the list carries it: the consumer's own name
+/// and when it was enrolled and last released.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BiometricPurpose {
     /// The consumer that owns the blob (`"vault"` in v1).
@@ -36,7 +36,8 @@ pub struct BiometricEnrolment {
     /// The id the enrolling client minted for this device, which every later
     /// release and revoke names.
     pub id: Uuid,
-    /// The device's own name for itself, as the settings page draws it.
+    /// The device's own name for itself. No shipped client draws it since the
+    /// settings page's removal; the name stays part of the enrolment record.
     pub device: String,
     /// When the device first enrolled.
     pub created_at: SystemTime,

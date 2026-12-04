@@ -286,9 +286,9 @@ impl std::fmt::Debug for VaultAskAnswer {
     }
 }
 
-/// What the settings page's direct unlock ended as.
+/// What a direct vault unlock ended as.
 ///
-/// The dialog draws a refusal in place; a success needs no payload, because
+/// The caller draws a refusal in place; a success needs no payload, because
 /// the session's own `VaultLockChanged` frame redraws the card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -415,8 +415,8 @@ mod tests {
         assert!(!rebased.needs_unlock);
     }
 
-    /// The settings page's unlock answer crosses with its tag, so the dialog
-    /// reads one shape for both endings.
+    /// The unlock answer crosses with its tag, so a caller reads one shape
+    /// for both endings.
     #[test]
     fn the_unlock_outcome_crosses_with_its_tag() {
         let done = serde_json::to_value(VaultUnlockOutcome::Unlocked).expect("encodes");

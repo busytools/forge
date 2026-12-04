@@ -533,17 +533,15 @@ describe('the home page as it draws', () => {
   });
 
   /**
-   * The settings page's only door on a desktop shell, which has no address
-   * bar. The card follows the same pattern as the pages beside it: a real
-   * anchor with the chevron drawn at rest.
+   * **The band has five cards and no settings door.** The settings page is
+   * gone; a card left behind would draw a dead link, and the count is what
+   * catches one added or dropped without the page behind it.
    */
-  it('opens the settings page from its own card', () => {
+  it('draws five band cards and no settings door', () => {
     const body = draw();
 
-    expect(body, 'the card is the page door on a shell with no address bar').toContain(
-      'href="/settings"',
-    );
-    expect(body.match(/href="\/settings"/g), 'one door, not a row of them').toHaveLength(1);
+    expect(body.match(/class="svc/g), 'the band cards').toHaveLength(5);
+    expect(body, 'no settings card').not.toContain('href="/settings"');
   });
 
   /**

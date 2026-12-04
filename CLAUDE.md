@@ -173,8 +173,8 @@ reasoning.
 
 **Config vs state.** `forge.toml` (under `<config_dir>/forge/`) is the
 only file forge reads for config: hand-authored, safe to sync, and
-written by forge only through the settings page's save - a validated
-temp file renamed over the path. A running forge watches this one file
+written by forge only through the settings MCP tools' held write - a
+validated temp file renamed over the path. A running forge watches this one file
 and re-reads it on a change, applying what can take effect without a
 restart and naming the keys that need one. All runtime state (durable crons, Gotify subs, Slack
 subs and sweep watermarks, dynamic workers, session ids, usage cache)
@@ -1078,16 +1078,22 @@ inspected.
     the forge rule as an override section rather than rewriting those
     sentences.
 
-29. **A change to what forge can do moves the settings page in the same change.**
-    The maintainer, 2026-11-02: *"whenever anything is changed in forge,
-    automatic, new additions, or removing old things, the same should be
-    updated on the settings page as well. They go hand in hand."* A new config
-    key, a removed key, a new or removed model, voice, provider, connector, or
-    any other setting-shaped fact arrives with its settings-page surface: the
-    control that sets it, its default shown, its error string drawn, and a
-    removed key taken off the page, all in the same PR. A key that exists only
-    in `forge.toml` is half-shipped, and the settings page is where a person
-    learns it exists at all.
+29. **A change to what forge can do moves the `settings__*` tool text and the
+    book's `configuration.md` in the same change.** The maintainer, 2026-11-02:
+    *"whenever anything is changed in forge, automatic, new additions, or
+    removing old things, the same should be updated on the settings page as
+    well. They go hand in hand."* The settings page that quote names was
+    removed on 2026-12-04; its two surfaces are now the tool family and the
+    book. A new config key, a removed key, a new or removed model, voice,
+    provider, connector, or any other setting-shaped fact arrives with the
+    surface that names it to the agent and the reader: `settings__index`
+    carries its type, state and effect class, `settings__get` its effective
+    value (the built-in included when the file does not set it),
+    `settings__set` and `settings__unset` state its refusal in the loader's
+    own words, and
+    `configuration.md` carries the key, its Default column and its error
+    string, with a removed key taken off both. A key that exists only in
+    `forge.toml` is half-shipped.
 
 30. **Every design or UI change says what it does on every client forge ships,
     and the review checks each one.** The maintainer, 2026-11-04: *"Every

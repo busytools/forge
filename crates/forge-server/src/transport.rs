@@ -378,10 +378,18 @@ pub mod wire;
 /// client's review page needs a whole read to see a second client's write.
 /// `baselines/socket/41/` is the record a v41 server emitted.
 ///
+/// **v42 removes the settings page's save wire.** `settings_edit`,
+/// `settings_saved` and `settings_refused` are gone: the page was their only
+/// caller, and the settings MCP family's held write is the surviving writer.
+/// A v41 client's save is a message this server refuses, and a v41 server
+/// answers a v42 client's frames as it always did - so the two halves move
+/// together. The `settings` frame and the greeting's `[client]` axes are
+/// unchanged. `baselines/socket/42/` is the record a v42 server emitted.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 41;
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

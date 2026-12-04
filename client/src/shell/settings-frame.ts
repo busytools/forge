@@ -2,10 +2,11 @@
  * The settings frame every connection is handed after its greeting.
  *
  * The server pushes it on attach and again on every applied reload, so the
- * page and the client's own axes read one held document rather than a read
- * verb. `waiting` is "no frame yet" - the page's loading state - and
- * `failed` is a frame this client could not read, drawn as itself rather
- * than as an empty config.
+ * client's own axes read one held document rather than a read verb.
+ * `waiting` is "no frame yet" - the shell's pre-frame state - and `failed`
+ * is a frame this client could not read: the axes keep the last applied sets
+ * (the built-in sets when none has landed) and the shell draws the failure
+ * beside its skew notice.
  */
 
 import { writable } from 'svelte/store';

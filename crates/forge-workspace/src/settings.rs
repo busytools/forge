@@ -1,8 +1,8 @@
 //! The class catalogue and the effective-config document.
 //!
-//! One table lists every key the loader accepts, the area it draws in and
+//! One table lists every key the loader accepts, the area it belongs to and
 //! when an edit to it takes effect; each entry also resolves its own value
-//! from a `LoadedConfig`. The reload summary and the settings page both
+//! from a `LoadedConfig`. The reload summary and the settings document both
 //! read that table, so a key cannot be live in one and next-session in the
 //! other.
 
@@ -20,15 +20,15 @@ use crate::config::{
     DEFAULT_MAX_WORKERS_PER_PROJECT, LoadedConfig, LoadedProject, format_session_duration,
 };
 
-/// One area's fixed identity: the id the page keys on, the name it draws,
-/// and the line under it.
+/// One area's fixed identity: the id the document keys on, the name it
+/// carries, and the line under it.
 pub struct AreaSpec {
     pub id: &'static str,
     pub name: &'static str,
     pub note: &'static str,
 }
 
-/// The sub-nav's areas, in the order it draws them. `[browser]` rides with
+/// The document's areas, in the order it carries them. `[browser]` rides with
 /// the server that hosts it; `[dictate]` and `[tts]` share the voice area,
 /// because they are the two directions of one conversation.
 pub const AREAS: &[AreaSpec] = &[
@@ -102,8 +102,8 @@ fn text(path: impl Into<String>, value: impl Into<String>) -> KeyRow {
 }
 
 /// An optional setting's raw value: the value when the file set it, and
-/// `null` when it did not. The effective built-in is the page's to draw, so
-/// the client's axes path never reads a display default back as a setting.
+/// `null` when it did not. A display default is not the document's statement,
+/// so the client's axes path never reads one back as a setting.
 fn text_set(path: impl Into<String>, value: Option<String>) -> KeyRow {
     KeyRow {
         path: path.into(),
@@ -174,7 +174,7 @@ const fn required(mut spec: EditSpec) -> EditSpec {
 
 /// The control and the entry a catalogued key belongs to. The default is a
 /// plain text field; a numeric, boolean, list or choice key is named here, and
-/// a test holds each edit kind to the value kind the resolver draws.
+/// a test holds each edit kind to the value kind the resolver produces.
 fn edit_spec(path: &str) -> EditSpec {
     match path {
         // accounts
@@ -279,7 +279,7 @@ fn edit_wire(spec: EditSpec) -> SettingsEdit {
     }
 }
 
-/// One accepted key: its pattern, the area it draws in, its class, and the
+/// One accepted key: its pattern, the area it belongs to, its class, and the
 /// rows it resolves to for a load.
 pub struct ConfigKey {
     pub path: &'static str,
@@ -756,8 +756,8 @@ const PROJECT_KEYS: &[ConfigKey] = &[
                 .iter()
                 .map(|project| {
                     // The project's own key, not the resolved engine: an
-                    // unset row crosses as null and the page draws what it
-                    // inherits.
+                    // unset row crosses as null, so the document does not
+                    // claim the org's value as the project's.
                     text_set(
                         project_path(project, "engine"),
                         project.engine.project_own().map(|engine| engine.as_stored().to_owned()),
@@ -1764,7 +1764,7 @@ pub(crate) fn owning_org<'a>(config: &'a LoadedConfig, path: &str) -> Option<&'a
         })
 }
 
-/// The name of a value's edit control, as the index states its type.
+/// The name of a value's edit control, as the document carries it.
 fn edit_kind_name(kind: forge_primitives::EditKind) -> &'static str {
     match kind {
         forge_primitives::EditKind::String => "string",
@@ -1807,7 +1807,7 @@ fn index_instances(config: &LoadedConfig, pattern: &str, org: &str, project: &st
     Vec::new()
 }
 
-/// Whether a row's value is one the reader would act on. The resolvers draw
+/// Whether a row's value is one the reader would act on. The resolvers write
 /// "not set" for an unset optional that has no row of its own (a model's
 /// window), so that placeholder is not a setting either.
 fn index_value_set(value: &serde_json::Value) -> bool {
@@ -1875,8 +1875,9 @@ pub(crate) fn index_text(
     out
 }
 
-/// The reload summary, derived from the same rows the page draws: a key
-/// reported as moved and the class the page chips it with are one table's.
+/// The reload summary, derived from the same rows the settings document
+/// carries: a key reported as moved and the class `settings__index` prints are
+/// one table's.
 pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload {
     let mut reload = ConfigReload::default();
     for key in all_keys() {
@@ -1886,7 +1887,7 @@ pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload
             match key.class {
                 EffectClass::Restart => reload.restart_only.push(path),
                 // Nothing reads it, so a change applies nothing and is not
-                // reported as applied. The page still draws the new value.
+                // reported as applied. The document still carries the new value.
                 EffectClass::NotReadYet => {}
                 EffectClass::Live | EffectClass::NextSession => reload.changed.push(path),
             }
@@ -2368,19 +2369,19 @@ models = ["m"]
     }
 
     /// **The socket's origin list edits as a list.** It is the one list key
-    /// whose control the default text fallback would draw wrong.
+    /// whose control the default text fallback would describe wrong.
     #[test]
     fn the_allowed_origins_edit_is_a_list() {
         assert_eq!(edit_spec("server.allowed_origins").kind, EditKind::List);
     }
 
-    /// Every catalogued key names an area the sub-nav draws, so no key is
-    /// silently dropped from the document.
+    /// Every catalogued key names an area the document carries, so no key is
+    /// silently dropped from it.
     #[test]
-    fn every_key_names_a_drawn_area() {
-        let drawn: std::collections::BTreeSet<&str> = AREAS.iter().map(|area| area.id).collect();
+    fn every_key_names_a_carried_area() {
+        let areas: std::collections::BTreeSet<&str> = AREAS.iter().map(|area| area.id).collect();
         for key in all_keys() {
-            assert!(drawn.contains(key.area), "{} names no drawn area", key.path);
+            assert!(areas.contains(key.area), "{} names no carried area", key.path);
         }
     }
 
@@ -2392,15 +2393,15 @@ models = ["m"]
         let config = load(EVERY_KEY);
         let document = document(&config, "v", Path::new("/tmp/forge.toml"));
         let check = |area: &str, path: &str, leaf: &str, group: &[&str]| {
-            let drawn = document
+            let carried = document
                 .areas
                 .iter()
                 .find(|candidate| candidate.id == area)
                 .and_then(|area| area.keys.iter().find(|key| key.path == path))
-                .unwrap_or_else(|| panic!("{path} draws"));
-            assert_eq!(drawn.leaf, leaf, "{path} leaf");
+                .unwrap_or_else(|| panic!("{path} names no carried area"));
+            assert_eq!(carried.leaf, leaf, "{path} leaf");
             let expected: Vec<String> = group.iter().map(|part| (*part).to_owned()).collect();
-            assert_eq!(drawn.group, expected, "{path} group");
+            assert_eq!(carried.group, expected, "{path} group");
         };
         check(
             "accounts",
@@ -2437,13 +2438,13 @@ models = ["m"]
             .areas
             .iter()
             .find(|area| area.id == "projects")
-            .expect("the projects area draws");
+            .expect("the projects area is carried");
         let row = |path: &str| {
             projects
                 .keys
                 .iter()
                 .find(|key| key.path == path)
-                .unwrap_or_else(|| panic!("{path} draws"))
+                .unwrap_or_else(|| panic!("{path} names no carried key"))
         };
         let acme = row("orgs.Acme.Corp.name");
         assert_eq!(acme.group, vec!["Acme.Corp".to_owned()]);
@@ -2468,7 +2469,7 @@ models = ["m"]
                 .iter()
                 .find(|candidate| candidate.id == area)
                 .and_then(|area| area.keys.iter().find(|key| key.path == path))
-                .unwrap_or_else(|| panic!("{path} draws"))
+                .unwrap_or_else(|| panic!("{path} names no carried key"))
         };
         let token = find("accounts", "accounts.Acme.Corp.token");
         assert_eq!(token.group, vec!["Acme.Corp".to_owned()]);
@@ -2478,8 +2479,8 @@ models = ["m"]
         assert_eq!(model.leaf, "model");
     }
 
-    /// Each class the page can draw has at least one key, so a class cannot
-    /// become a legend entry nothing ever wears.
+    /// Each effect class has at least one key, so the document cannot carry a
+    /// class no key ever wears.
     #[test]
     fn every_effect_class_has_a_key() {
         for class in [
@@ -2493,7 +2494,7 @@ models = ["m"]
     }
 
     /// Every catalogue entry resolves a row from the every-key fixture, so a
-    /// resolver that forgot its value cannot pass as a drawn key.
+    /// resolver that forgot its value cannot pass as a carried key.
     #[test]
     fn every_catalogued_key_resolves_a_row() {
         let config = load(EVERY_KEY);
@@ -2506,7 +2507,7 @@ models = ["m"]
         }
     }
 
-    /// The page's engine choices are the loader's accepted set, both ways:
+    /// The document's engine choices are the loader's accepted set, both ways:
     /// every choice parses, and every engine the type carries is offered.
     #[test]
     fn the_engine_choices_are_the_loaders_accepted_set() {
@@ -2514,22 +2515,22 @@ models = ["m"]
         for value in ENGINES {
             assert!(
                 Engine::from_stored(value).is_some(),
-                "the page offers '{value}' and the loader must accept it",
+                "the document offers '{value}' and the loader must accept it",
             );
         }
         for engine in Engine::ALL {
             assert!(
                 ENGINES.contains(&engine.as_stored()),
-                "the loader accepts '{}' and the page must offer it",
+                "the loader accepts '{}' and the document must offer it",
                 engine.as_stored(),
             );
         }
     }
 
     /// The engine rows carry each level's own value - a project shows what
-    /// its own key sets, and an unset one crosses as null so the page draws
-    /// what it inherits - and both levels are choice edits over the same
-    /// accepted set.
+    /// its own key sets, and an unset one crosses as null so the document
+    /// carries what it inherits - and both levels are choice edits over the
+    /// same accepted set.
     #[test]
     fn the_engine_rows_carry_each_levels_own_value() {
         let config = load(
@@ -2580,7 +2581,7 @@ models = ["m"]
         assert_eq!(
             org.edit.allowed,
             vec!["default".to_owned(), "forge".to_owned()],
-            "the page's choices are the loader's accepted set",
+            "the document's choices are the loader's accepted set",
         );
         assert_eq!(org.group, vec!["Org".to_owned()]);
 
@@ -2590,14 +2591,14 @@ models = ["m"]
         assert_eq!(
             inherits.value,
             serde_json::Value::Null,
-            "an unset project key crosses as null, so the page can draw what it inherits",
+            "an unset project key crosses as null, so the document can carry what it inherits",
         );
         assert_eq!(inherits.edit.allowed, org.edit.allowed, "one accepted set for both levels");
         assert_eq!(inherits.group, vec!["Org".to_owned(), "inherits".to_owned()]);
 
-        // **An org that sets no engine still draws its row**, as null with
-        // the same choices: filtering the row away would leave the page with
-        // no door to set an org engine for the first time.
+        // **An org that sets no engine still carries its row**, as null with
+        // the same choices: filtering the row away would leave no door to set
+        // an org engine for the first time.
         let bare = find("orgs.Bare.engine");
         assert_eq!(
             bare.value,
@@ -2608,27 +2609,27 @@ models = ["m"]
         assert_eq!(bare.edit.allowed, org.edit.allowed, "and offers the same accepted set");
     }
 
-    /// The document covers the thirteen areas and counts what it draws.
+    /// The document covers the thirteen areas and counts what it carries.
     #[test]
     fn the_document_covers_every_area_and_counts_its_keys() {
         let config = load(EVERY_KEY);
         let document = document(&config, "1.2.3", Path::new("/tmp/forge.toml"));
-        assert_eq!(document.areas.len(), AREAS.len(), "every area is drawn");
-        assert_eq!(document.areas.len(), 13, "the sub-nav's thirteen areas");
+        assert_eq!(document.areas.len(), AREAS.len(), "every area is carried");
+        assert_eq!(document.areas.len(), 13, "the document's thirteen areas");
         assert_eq!(
             document.totals.keys,
             document.areas.iter().map(|area| area.keys.len()).sum::<usize>(),
             "the header's count is what the areas hold",
         );
         for area in &document.areas {
-            assert!(!area.keys.is_empty(), "area {} drew no key", area.id);
+            assert!(!area.keys.is_empty(), "area {} carries no key", area.id);
         }
         assert_eq!(document.version, "1.2.3");
         assert_eq!(document.source, "/tmp/forge.toml");
     }
 
     /// An axis the file does not set crosses as `null`, not as the display
-    /// default: the page draws the built-in, and the client's axes path never
+    /// default: a client draws the built-in, and the client's axes path never
     /// applies a name it would resolve to nothing.
     #[test]
     fn an_unset_client_axis_is_null_in_the_document() {
@@ -2641,7 +2642,7 @@ models = ["m"]
             .areas
             .iter()
             .find(|area| area.id == "client")
-            .expect("the client area is drawn");
+            .expect("the client area is carried");
         for path in ["client.mark", "client.theme", "client.font"] {
             let key = client
                 .keys
@@ -2672,12 +2673,13 @@ models = ["m"]
         );
     }
 
-    /// **An unset budget draws the shipped default on the settings page.** The
-    /// row carries the resolved value, so a config with no `[server]` table
-    /// shows what the transport will actually run with - the default moves
-    /// here when it moves, rather than a page going stale at the old number.
+    /// **An unset budget carries the shipped default in the settings
+    /// document.** The key carries the resolved value, so a config with no
+    /// `[server]` table shows what the transport will actually run with - the
+    /// default moves here when it moves, rather than the document going stale
+    /// at the old number.
     #[test]
-    fn an_unset_conversation_budget_draws_the_shipped_default() {
+    fn an_unset_conversation_budget_carries_the_shipped_default() {
         const BASE: &str = r#"
 [[orgs]]
 name = "O"
@@ -2699,7 +2701,7 @@ models = ["m"]
             .areas
             .iter()
             .find(|area| area.id == "server")
-            .expect("the server area is drawn");
+            .expect("the server area is carried");
         let key = server
             .keys
             .iter()
@@ -2708,7 +2710,7 @@ models = ["m"]
         assert_eq!(
             key.value,
             serde_json::json!(536_870_912),
-            "the page shows the default the transport runs with",
+            "the document shows the default the transport runs with",
         );
     }
 
@@ -2782,14 +2784,17 @@ models = ["m"]
     }
 
     /// The voice area holds both directions: every `[dictate]` and `[tts]`
-    /// key is drawn there rather than under the client that captures.
+    /// key is carried there rather than under the client that captures.
     #[test]
     fn the_voice_area_holds_both_directions() {
         let config = load(EVERY_KEY);
         let document = document(&config, "v", Path::new("/tmp/forge.toml"));
-        let voice =
-            document.areas.iter().find(|area| area.id == "voice").expect("the voice area is drawn");
-        assert_eq!(voice.keys.len(), 17, "every [dictate] and [tts] key draws there");
+        let voice = document
+            .areas
+            .iter()
+            .find(|area| area.id == "voice")
+            .expect("the voice area is carried");
+        assert_eq!(voice.keys.len(), 17, "every [dictate] and [tts] key is carried there");
         assert!(
             voice
                 .keys
@@ -2806,18 +2811,18 @@ models = ["m"]
         assert_eq!(
             groups,
             [vec!["dictate".to_owned()], vec!["tts".to_owned()]].into_iter().collect(),
-            "each direction draws as its own box in the one voice area",
+            "each direction is carried as its own box in the one voice area",
         );
         let client = document
             .areas
             .iter()
             .find(|area| area.id == "client")
-            .expect("the client area is drawn");
+            .expect("the client area is carried");
         assert_eq!(client.keys.len(), 3, "the client area keeps its three axes only");
     }
 
     /// A key nothing reads still changes the document, which is what makes
-    /// the page show its new value even though the reload applies nothing.
+    /// the document show its new value even though the reload applies nothing.
     #[test]
     fn an_unread_key_changes_the_document_but_not_the_reload() {
         let previous = load(EVERY_KEY);
@@ -2828,14 +2833,14 @@ models = ["m"]
         assert_ne!(
             document(&previous, "v", Path::new("/tmp/forge.toml")),
             document(&next, "v", Path::new("/tmp/forge.toml")),
-            "the page's value moved even though nothing applies it",
+            "the document's value moved even though nothing applies it",
         );
     }
 
-    /// A config that did not move draws the same document, so a reload can
+    /// A config that did not move carries the same document, so a reload can
     /// skip the push.
     #[test]
-    fn an_unchanged_file_draws_an_equal_document() {
+    fn an_unchanged_file_carries_an_equal_document() {
         let previous = load(EVERY_KEY);
         let next = load(EVERY_KEY);
         assert_eq!(

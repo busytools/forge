@@ -142,7 +142,7 @@ impl VaultSession {
         &self.reveal
     }
 
-    /// The idle bound the config set, for the settings card.
+    /// The idle bound the config set.
     pub fn idle_minutes(&self) -> Option<u64> {
         self.idle_minutes
     }
@@ -348,7 +348,7 @@ impl VaultSession {
         Ok(())
     }
 
-    /// The settings page's password door: the master password with the
+    /// The direct unlock's password door: the master password with the
     /// optional 2FA code. **The strings are taken by value and zeroized
     /// here**, because this crate owns the secret discipline the held-call
     /// path already keeps. Idempotent like the private unlock it wraps.
@@ -366,7 +366,7 @@ impl VaultSession {
         .await
     }
 
-    /// The settings page's gesture door: material a client released through
+    /// The direct unlock's gesture door: material a client released through
     /// its platform authenticator.
     pub async fn unlock_with_released(&self, released: VaultReleased) -> Result<(), VaultError> {
         self.unlock_released(&released.refresh_token, &released.user_key).await
@@ -535,14 +535,13 @@ impl VaultSession {
 
     /// Drop the tokens and the derived keys. The key types zeroize on drop.
     /// A lock that found a session open announces it, so every view's vault
-    /// card redraws - the settings page's own among them. The audit records
-    /// the door that closed it.
+    /// card redraws. The audit records the door that closed it.
     pub fn lock(&self) {
         self.lock_with("manual");
     }
 
-    /// [`Self::lock`] with the door named: the person's own press, the idle
-    /// bound, or a failure.
+    /// [`Self::lock`] with the door named: the rotation watcher's dispatch,
+    /// the idle bound, or a failure.
     fn lock_with(&self, reason: &str) {
         // **Bumped before the state write**: an unlock that already read the
         // generation will find it changed and refuse to install its keys, so
@@ -559,8 +558,8 @@ impl VaultSession {
         // **A plaintext written for an approved read does not survive the
         // session it was approved under.**
         self.reveal.clear();
-        // **A lock is recorded when it locked something**: a press on an
-        // already-locked session changed nothing.
+        // **A lock is recorded when it locked something**: a second lock on
+        // an already-locked session changed nothing.
         if was_unlocked {
             self.audit_event("lock", serde_json::json!({ "reason": reason }));
             let _ = self.emit.emit(VaultUpdate::LockChanged { locked: true });
@@ -1011,8 +1010,8 @@ pub(crate) fn reason_class(error: &VaultError) -> &'static str {
     }
 }
 
-/// The shared vault session as a view draws it: whether it is locked and the
-/// idle bound the config set.
+/// The shared vault session's state: whether it is locked and the idle bound
+/// the config set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultState {
     pub locked: bool,
@@ -1503,9 +1502,9 @@ mod tests {
         assert!(session.is_locked(), "the session stays locked");
     }
 
-    /// **A refused password leaves the session locked.** The settings page's
-    /// door must not install keys on a login the account refused; the caller
-    /// draws the error and the vault asks again.
+    /// **A refused password leaves the session locked.** The direct unlock
+    /// must not install keys on a login the account refused; the caller draws
+    /// the error and the vault asks again.
     #[tokio::test]
     async fn a_refused_password_leaves_the_session_locked() {
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
@@ -1650,8 +1649,8 @@ mod tests {
         assert!(!events.iter().any(|line| line["event"] == "lock"), "{events:?}");
     }
 
-    /// **A lock records the door that closed it**: the person's own press or
-    /// the idle bound.
+    /// **A lock records the door that closed it**: the rotation watcher's
+    /// dispatch or the idle bound.
     #[test]
     fn a_lock_is_audited_with_its_reason() {
         let dir = tempfile::tempdir().expect("tempdir");

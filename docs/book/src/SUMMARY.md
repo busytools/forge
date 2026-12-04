@@ -25,7 +25,6 @@ each with the drawing it is held against beside it.
 - [The files](./ui/client/files.md)
 - [Models](./ui/client/models.md)
 - [Extensions](./ui/client/extensions.md)
-- [Settings](./ui/client/settings.md)
 - [A document](./ui/client/document.md)
 - [The browser surface](./ui/client/browser.md)
 - [The terminal surface](./ui/client/terminal.md)

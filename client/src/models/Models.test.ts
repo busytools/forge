@@ -146,8 +146,7 @@ describe('the models page as it draws', () => {
 
   /**
    * The speaking role's own view: the Hub's ONNX variants, each installed or
-   * run, and the voices the model in use carries - the picker itself lives
-   * on the settings page.
+   * run, and the voices the model in use carries.
    */
   it("draws the speaking role's variants and their controls", () => {
     const host = open();

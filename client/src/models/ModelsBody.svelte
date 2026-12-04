@@ -562,7 +562,7 @@
         {/if}
         <p class="note">
           {wire.speaking.voices.length} voices come with the model &middot; the default is
-          <code>af_heart</code>, and the settings page sets the voice every reply renders in
+          <code>af_heart</code>, and <code>[tts] voice</code> sets the voice every reply renders in
         </p>
       {/if}
     {:else if shownRole === 'normalization'}

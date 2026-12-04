@@ -33,8 +33,8 @@ const MAX_BLOB_BYTES: usize = 64 * 1024;
 /// byte cap in base64, rounded up for the final group's padding.
 const MAX_ENCODED_BYTES: usize = MAX_BLOB_BYTES / 3 * 4 + 4;
 
-/// One device's enrolment as the store holds it: the facts a view draws plus
-/// each purpose's wrapped blob.
+/// One device's enrolment as the store holds it: the facts the enrolment list
+/// carries plus each purpose's wrapped blob.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Enrolment {
     pub id: Uuid,
@@ -54,8 +54,8 @@ pub(crate) struct StoredPurpose {
 }
 
 impl Enrolment {
-    /// The facts a view draws, with every blob left behind.
-    fn view(&self) -> BiometricEnrolment {
+    /// The facts the enrolment list carries, with every blob left behind.
+    fn listed(&self) -> BiometricEnrolment {
         BiometricEnrolment {
             id: self.id,
             device: self.device.clone(),
@@ -104,7 +104,7 @@ impl Workspace {
             return Err("the machine-local store is not open".to_owned());
         };
         crate::store::biometric::list(db)
-            .map(|rows| rows.iter().map(Enrolment::view).collect())
+            .map(|rows| rows.iter().map(Enrolment::listed).collect())
             .map_err(|error| error.to_string())
     }
 
@@ -283,13 +283,14 @@ impl Workspace {
         Ok(())
     }
 
-    /// Lock the shared vault now, on the reader's own press rather than the
-    /// idle clock. The process holds one vault session, so any seat's lock is
-    /// every seat's; parked cards are re-stamped so a dock that already drew
-    /// one asks for the password again.
+    /// Lock the shared vault now rather than waiting for the idle clock. The
+    /// process holds one vault session, so any seat's lock is every seat's;
+    /// parked cards are re-stamped so a dock that already drew one asks for
+    /// the password again. **The only shipped dispatcher is the enrolment
+    /// rotation's watcher** (`vault-enrolment.ts`), when a sealed blob could
+    /// not be brought current; no shipped client has a lock press.
     ///
-    /// `false` when no vault is configured, which is the only state a view
-    /// would not have drawn the action in.
+    /// `false` when no vault is configured.
     pub(crate) fn lock_vault(&self) -> bool {
         let session = self.vault.read().clone();
         let Some(session) = session else {
@@ -301,13 +302,13 @@ impl Workspace {
         };
         session.lock();
         self.rebase_vault_asks(true);
-        tracing::info!(event_name = "vault_locked", "the vault was locked at the reader's press");
+        tracing::info!(event_name = "vault_locked", "the vault was locked by the rotation watcher");
         true
     }
 
-    /// The settings page's unlock: spawn the shared session's own unlock and
-    /// answer the command's reply with the tagged outcome. **The reply is the
-    /// success signal**, not the `VaultLockChanged` frame: a frame also
+    /// A direct unlock from the client: spawn the shared session's own unlock
+    /// and answer the command's reply with the tagged outcome. **The reply is
+    /// the success signal**, not the `VaultLockChanged` frame: a frame also
     /// arrives for an unlock another view performed.
     ///
     /// The secrets are wrapped before any branch can return, so the no-vault
@@ -324,9 +325,9 @@ impl Workspace {
         let password = password.map(Zeroizing::new);
         let two_factor = two_factor.map(Zeroizing::new);
         let session = self.vault.read().clone();
-        // **A settings unlock reaches the cards parked behind it**: each is
-        // an ordinary approve card from here, and a client that already drew
-        // one merges the restamped frame by id.
+        // **A direct unlock reaches the cards parked behind it**: each is an
+        // ordinary approve card from here, and a client that already drew one
+        // merges the restamped frame by id.
         let asks = Arc::clone(&self.vault_asks);
         let Some(session) = session else {
             if let Some(respond) = respond {
@@ -356,14 +357,14 @@ impl Workspace {
                 Ok(Err(reason)) => forge_primitives::vault::VaultUnlockOutcome::Refused { reason },
                 Err(_) => {
                     // **A timed-out unlock is forge's own problem**: the
-                    // settings page was left waiting for the full bound with
-                    // nothing else naming why, so the log carries the bound
-                    // and the purpose beside the refusal the reader sees.
+                    // caller was left waiting for the full bound with nothing
+                    // else naming why, so the log carries the bound and the
+                    // purpose beside the refusal the reader sees.
                     tracing::warn!(
                         event_name = "vault_unlock_timed_out",
                         bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),
                         purpose = "vault",
-                        "the settings page's vault unlock passed its bound without an answer"
+                        "the vault unlock passed its bound without an answer"
                     );
                     forge_primitives::vault::VaultUnlockOutcome::Refused {
                         reason: "the vault did not answer the unlock in time".to_owned(),
@@ -487,8 +488,8 @@ mod tests {
         assert!(claim.refresh_token.is_none(), "a locked session holds no token to hand out");
     }
 
-    /// Serve the settings unlock's HTTP flow in order: the prelogin answer,
-    /// the token and the sync.
+    /// Serve the direct unlock's HTTP flow in order: the prelogin answer, the
+    /// token and the sync.
     async fn serve_unlock(token: String) -> std::net::SocketAddr {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -512,11 +513,11 @@ mod tests {
         address
     }
 
-    /// **A settings-page unlock restamps the parked cards**: a card parked on
-    /// the locked session is pushed back as an ordinary approve card, so a
-    /// client that already drew it stops asking for the password.
+    /// **A direct unlock restamps the parked cards**: a card parked on the
+    /// locked session is pushed back as an ordinary approve card, so a client
+    /// that already drew it stops asking for the password.
     #[tokio::test]
-    async fn a_settings_unlock_rebases_the_parked_cards() {
+    async fn a_direct_unlock_rebases_the_parked_cards() {
         use forge_primitives::vault::{VaultDraft, VaultTool, VaultUnlockOutcome};
         use forge_tools::vault::VaultConfig;
         use forge_tools::vault::crypto::derive_master_key;
@@ -569,7 +570,7 @@ mod tests {
                 break draft.clone();
             }
         };
-        assert!(!restamped.needs_unlock, "the settings unlock makes it an ordinary card");
+        assert!(!restamped.needs_unlock, "the direct unlock makes it an ordinary card");
     }
 
     /// Enrol, release and revoke round-trip through the store the way the
@@ -649,8 +650,10 @@ mod tests {
         );
     }
 
-    /// **The revoke is a command the page sends**, so its dispatch arm is
-    /// pinned: a revoke through `dispatch` drops that purpose's row.
+    /// **The revoke is a command a client sends**, so its dispatch arm is
+    /// pinned: a revoke through `dispatch` drops that purpose's row. No
+    /// shipped client has the control since the settings page's removal; the
+    /// arm stays for the surface that returns.
     #[test]
     fn the_revoke_command_drops_the_purpose() {
         let (workspace, _dir) = workspace();
@@ -784,8 +787,7 @@ mod tests {
     }
 
     /// Every write and release announces the set a second client redraws from;
-    /// a silent write is a settings page drawing a list that is no longer
-    /// true.
+    /// a silent write is a client drawing a list that is no longer true.
     #[test]
     fn every_change_announces_the_set() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -877,9 +879,9 @@ mod tests {
         assert!(!material.user_key.is_empty(), "the user key rides with it");
     }
 
-    /// The settings page's unlock: no session refuses by name; an unlocked
-    /// session answers `Unlocked` at once (the unlock is idempotent); an
-    /// empty password refuses before a network call.
+    /// A direct unlock from the client: no session refuses by name; an
+    /// unlocked session answers `Unlocked` at once (the unlock is idempotent);
+    /// an empty password refuses before a network call.
     #[tokio::test]
     async fn the_unlock_command_answers_the_session_or_a_refusal() {
         let dir = tempfile::tempdir().expect("tempdir");

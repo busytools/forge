@@ -23,7 +23,6 @@
   import { notePerfSurface, perfSurface } from '../perf';
   import { watchReturn } from '../connect/resync';
   import Review from '../review/Review.svelte';
-  import Settings from '../settings/Settings.svelte';
   import { lastSeat, shownSeat, titleFor, type Route } from '../routes';
   import Session from '../session/Session.svelte';
   import Share from '../share/Share.svelte';
@@ -55,10 +54,11 @@
     /** The connection the pages read through, which a session page subscribes on. */
     connection: Connection | null;
     /**
-     * The protocol-skew line the door draws, already worded: the shell hands
-     * it down because only the shell watches a skew appear and clear, and
-     * the shell stands down on this route so this is the door's own copy.
-     * `null` when there is no skew.
+     * The line the door draws, already worded: the protocol-skew message, or
+     * a settings frame this client could not read. The shell hands it down
+     * because only the shell watches either appear and clear, and the shell
+     * stands down on this route so this is the door's own copy. `null` when
+     * there is neither.
      */
     notice: string | null;
     /**
@@ -443,15 +443,6 @@
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
   {/if}
-{:else if route.name === 'settings'}
-  {#if connection !== null}
-    <!-- The page reads the settings frame the connection is handed after
-         its greeting, and subscribes the models snapshot itself for its
-         speaking section. The header's claude version is the home read's. -->
-    <Settings {connection} {home} mark={settings.mark} />
-  {:else}
-    <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
-  {/if}
 {:else if route.name === 'doc'}
   {#if connection !== null}
     <!-- The viewer asks the connection for the document itself: the route
@@ -474,8 +465,8 @@
     <p class="pending">
       That is not a page forge serves. The home is at <a href="/">/</a>, a session at
       <code>/session/&lt;org&gt;/&lt;project&gt;/&lt;label&gt;</code>, its review at
-      <code>/session/&lt;org&gt;/&lt;project&gt;/&lt;label&gt;/review</code>, the models at
-      <code>/models</code>, and the settings at <code>/settings</code>.
+      <code>/session/&lt;org&gt;/&lt;project&gt;/&lt;label&gt;/review</code>, and the models at
+      <code>/models</code>.
     </p>
   </main>
 {/if}
