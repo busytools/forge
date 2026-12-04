@@ -11129,8 +11129,17 @@ mod lead_charter_tests {
             (
                 "A PR already in hand is its own case: the PR exists and the reviewed SHA is \
                  its head, either way; with an override the clean step updates its body, never \
-                 opens one, and without one the user's word gates the merge, not a push",
+                 opens one, and without one the user's word gates the merge, not a push; a \
+                 refusal closes the cut",
                 "the PR and its head hold either way, the override scopes only the clean step",
+            ),
+            (
+                "(the worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes; for a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut)",
+                "the despawn home carries the endpoint, its no-override classes and the refusals",
             ),
             (
                 "report the local head SHA with its branch and repo (the default branch is the \
