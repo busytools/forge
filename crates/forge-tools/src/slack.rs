@@ -6943,6 +6943,29 @@ mod tests {
         );
     }
 
+    /// **The mention task runs on `mention_poll_seconds`, not the
+    /// conversation clock.** Passed a 1 s conversation tick and a 5 s
+    /// mention clock, one search lands in the first two and a half seconds;
+    /// a task handed `poll_seconds` would have searched three times.
+    #[tokio::test]
+    async fn the_mention_pump_uses_its_own_interval() {
+        let host = Arc::new(FakeHost::with_subscriptions(vec![sub_mentions("acme")]));
+        FakeHost::set_api_self(&host);
+        host.seed_search(vec![search_match("1700000000.000100", "C1", "ping <@U1>")]);
+
+        let (tx, rx) = oneshot::channel();
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, 5, rx));
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let calls = host.count_for("search.messages");
+        let _ = tx.send(());
+        let _ = pump.await;
+
+        assert_eq!(
+            calls, 1,
+            "the first mention pass only: a poll-clock mention task would have run three",
+        );
+    }
+
     /// The mention stream's clock is its own task, not the conversation
     /// pass's: it runs at the interval it is handed however the conversation
     /// clock is configured.
