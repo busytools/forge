@@ -2333,7 +2333,7 @@ mod tests {
                 said.contains("this row's `evidence` object named no claim"),
                 "{name} classifies as the claimless refusal: {said}",
             );
-            assert!(!said.contains("invalid arguments"), "{name} does not fail the parse: {said}",);
+            assert!(!said.contains("invalid arguments"), "{name} is not a parse error: {said}");
         }
     }
 
