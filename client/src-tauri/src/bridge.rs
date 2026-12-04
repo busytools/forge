@@ -3575,6 +3575,52 @@ mod tests {
         assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
     }
 
+    /// **A REPLACES frame during a catch-up read defers.** The read predates
+    /// it (the catch-up clears the seat's replacement mark), so the frame
+    /// cannot join it; it is asked once the catch-up's answer lands.
+    #[tokio::test]
+    async fn a_replaces_frame_during_a_catch_up_read_defers() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "the catch-up read went: {first:?}");
+        // The occupant moves while the read is out: the frame cannot join a
+        // read that predates it, so it waits for the answer.
+        sent(
+            &bridge,
+            json!({ "kind": "update", "update": { "session_replaced": { "key": slot() } } }),
+        );
+        let meanwhile = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&meanwhile, &seat()),
+            0,
+            "the frame did not buy a second read: {meanwhile:?}"
+        );
+        // The answer lands, and the deferred replacement is asked now.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let after = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&after, &seat()),
+            1,
+            "the deferred read went after the answer: {after:?}"
+        );
+    }
+
     /// **A live snapshot ends the catch-up retry.** The seat has spoken, so
     /// the next beat asks nothing.
     #[tokio::test]
