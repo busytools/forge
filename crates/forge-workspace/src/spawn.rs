@@ -11465,6 +11465,7 @@ mod lead_charter_tests {
             "A defect in the cut's own scope that surfaces in the review or the look of a cut \
              under review is not filed: send it to its fix owner",
             "which fixes it on that cut's branch",
+            "its file:line, the defect, the failure scenario and the fix direction",
             "A pre-existing or out-of-scope defect is filed as an issue instead, linked in the \
              PR body and on the row",
             "let the same branch carry it",

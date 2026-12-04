@@ -3768,6 +3768,15 @@ fix the parser, then the client row.";
                  re-runs before merge",
                 "a change after the push re-runs the loop",
             ),
+            (
+                "The lead hands each finding over with its file:line, the defect, the failure \
+                 scenario and the fix direction",
+                "the lead hands the findings to the worker that built the cut",
+            ),
+            (
+                "the fix owner implements it, and the lead reviews the fix",
+                "the worker implements and the lead reviews",
+            ),
         ] {
             assert!(
                 REVIEW_LOOP_SKILL.contains(clause),
