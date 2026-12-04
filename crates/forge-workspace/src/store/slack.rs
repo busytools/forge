@@ -122,6 +122,61 @@ pub fn remove_watermark(db: &Db, workspace: &str, conversation: &str) -> anyhow:
     Ok(existed)
 }
 
+/// Mention hits already handed over, one JSON array of `(conversation, ts)`
+/// per workspace. The overlap re-offers every hit inside it on every pass,
+/// and the in-memory delivery memory starts empty after a restart, so this
+/// durable set is what keeps a delivered mention from being dispatched
+/// again. Only the newest entries are kept; anything older sits behind the
+/// cursor's overlap and cannot be re-offered.
+const MENTION_DELIVERED: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_mention_delivered");
+
+/// How many delivered mention hits a workspace keeps. A burst wider than
+/// this inside one overlap window would re-offer its oldest hits once; the
+/// window is five minutes, so 256 is far past a real workspace's rate.
+const MENTION_DELIVERED_KEEP: usize = 256;
+
+pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(MENTION_DELIVERED) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    match table.get(workspace)? {
+        Some(value) => Ok(serde_json::from_str(value.value()).unwrap_or_default()),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Record one mention hit as handed over, keeping the newest entries.
+pub fn mark_mention_delivered(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    ts: &str,
+) -> anyhow::Result<()> {
+    let txn = db.database().begin_write()?;
+    {
+        let mut table = txn.open_table(MENTION_DELIVERED)?;
+        let mut seen: Vec<(String, String)> = table
+            .get(workspace)?
+            .map(|value| serde_json::from_str(value.value()).unwrap_or_default())
+            .unwrap_or_default();
+        if !seen.iter().any(|(held, held_ts)| held == conversation && held_ts == ts) {
+            seen.push((conversation.to_owned(), ts.to_owned()));
+        }
+        seen.sort_by(|a, b| a.1.cmp(&b.1));
+        if seen.len() > MENTION_DELIVERED_KEEP {
+            seen.drain(..seen.len() - MENTION_DELIVERED_KEEP);
+        }
+        let value = serde_json::to_string(&seen)?;
+        table.insert(workspace, value.as_str())?;
+    }
+    txn.commit()?;
+    Ok(())
+}
+
 /// Every conversation with a sweep cursor in one workspace, including the
 /// `__mentions__` stream when present.
 pub fn watermark_conversations(db: &Db, workspace: &str) -> anyhow::Result<Vec<String>> {

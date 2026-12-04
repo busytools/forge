@@ -212,6 +212,17 @@ pub trait SlackStore: Send + Sync {
         ts: &str,
     ) -> Result<(), String>;
 
+    /// Mention hits a workspace already handed over, durable across
+    /// restarts. The overlap floor derives from the cursor, so a hit inside
+    /// it is re-offered every pass until the cursor moves past.
+    fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String>;
+    fn mark_mention_delivered(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        ts: &str,
+    ) -> Result<(), String>;
+
     /// The conversation a throttled pass of `scope` stopped at, so the next
     /// pass resumes there instead of restarting at the head of the listing.
     /// A pass that finishes cleanly clears it.
@@ -1328,6 +1339,39 @@ impl Slack {
     /// mark.
     pub fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str) {
         self.slack_thread_walk_stalls.lock().remove(&(workspace.to_owned(), scope.to_owned()));
+    }
+
+    /// The mention hits this workspace already handed over, durable.
+    pub fn slack_mention_delivered(&self, workspace: &str) -> HashSet<(String, String)> {
+        match self.store.mention_delivered(workspace) {
+            Ok(entries) => entries.into_iter().collect(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    workspace,
+                    %error,
+                    "reading the delivered-mention set failed; a mention inside the overlap may be \
+                     offered again this tick",
+                );
+                HashSet::new()
+            }
+        }
+    }
+
+    /// Record one mention hit as handed over.
+    pub fn mark_slack_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str) {
+        if !self.store.available() {
+            return;
+        }
+        if let Err(error) = self.store.mark_mention_delivered(workspace, conversation, ts) {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                workspace,
+                conversation,
+                %error,
+                "recording a delivered mention failed; the overlap may offer it again",
+            );
+        }
     }
 
     /// Record that the user is in a thread, so every later walk reads past the
@@ -2565,6 +2609,16 @@ impl SlackHost for SlackSubsystemHost {
         slack.reset_thread_walk_stalled(workspace, scope);
     }
 
+    fn mention_delivered(&self, workspace: &str) -> HashSet<(String, String)> {
+        let Some(slack) = self.0.upgrade() else { return HashSet::new() };
+        slack.slack_mention_delivered(workspace)
+    }
+
+    fn mark_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.mark_slack_mention_delivered(workspace, conversation, ts);
+    }
+
     async fn list_conversations_cached(
         &self,
         api: &dyn SlackApi,
@@ -3075,6 +3129,9 @@ mod tests {
         /// `(workspace, conversation, parent, project, role)`.
         thread_deliveries:
             std::collections::BTreeMap<(String, String, String, String, String), String>,
+        /// Mention hits already handed over, keyed `(workspace, conversation,
+        /// ts)`.
+        mention_delivered: std::collections::BTreeSet<(String, String, String)>,
     }
 
     impl TestStore {
@@ -3421,6 +3478,35 @@ mod tests {
             if ts > entry.as_str() {
                 *entry = ts.to_owned();
             }
+            Ok(())
+        }
+
+        fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .mention_delivered
+                .iter()
+                .filter(|(w, _, _)| w == workspace)
+                .map(|(_, conversation, ts)| (conversation.clone(), ts.clone()))
+                .collect())
+        }
+
+        fn mark_mention_delivered(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            ts: &str,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            if !inner.available {
+                return Ok(());
+            }
+            inner.mention_delivered.insert((
+                workspace.to_owned(),
+                conversation.to_owned(),
+                ts.to_owned(),
+            ));
             Ok(())
         }
 

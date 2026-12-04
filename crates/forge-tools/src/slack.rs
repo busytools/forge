@@ -293,6 +293,19 @@ pub trait SlackHost: Send + Sync {
         position: Option<&str>,
     ) -> Result<(), String>;
 
+    /// The mention hits a workspace already handed over, as
+    /// `(conversation, ts)`, durable across restarts. The overlap floor is
+    /// computed from the cursor, not wall time, so a hit inside the window
+    /// is re-offered on every pass until the cursor moves five minutes past
+    /// it - and the in-memory delivery memory is empty after a restart. This
+    /// set is what keeps a delivered hit from being dispatched again.
+    fn mention_delivered(&self, workspace: &str) -> HashSet<(String, String)>;
+
+    /// Record one mention hit as handed over. Bounded by the host: only the
+    /// newest entries are kept, since anything older than the overlap's
+    /// worth of mentions is behind the cursor and cannot be re-offered.
+    fn mark_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str);
+
     /// Count a pass whose followed-thread walk never reached a thread at or
     /// after its resume mark, returning the consecutive streak. The mark is
     /// persisted, so a wedge would outlive a restart; the streak is what
@@ -3082,8 +3095,11 @@ pub(crate) const MENTION_POLL_SECONDS: u64 = 15;
 /// How far behind the mention cursor a sweep re-reads. Slack's search index
 /// lags, so a hit indexed after a newer one has already advanced the cursor
 /// fails the cursor test forever; the overlap gives the older hit a window
-/// to arrive in. The delivery memory remembers 300 s, so a repeated hit is
-/// absorbed by the same span.
+/// to arrive in. The window is measured from the cursor, not wall time, so a
+/// hit inside it is offered on every pass until the cursor moves past; the
+/// durable per-workspace seen set is what absorbs a hit already handed over
+/// (the in-memory delivery memory alone re-dispatched it once the memory
+/// lapsed, and again after every restart).
 pub(crate) const MENTION_OVERLAP: Duration = Duration::from_secs(300);
 
 /// The watermark `ts` before which a mention sweep ignores hits: the cursor
@@ -3182,10 +3198,14 @@ async fn sweep_mentions_pass(
         }
     };
     // The overlap: a hit Slack's index lags past the cursor still compares
-    // newer than this floor, so it is offered rather than dropped forever -
-    // and the delivery memory absorbs the hits the earlier sweep already
-    // handed over inside it.
+    // newer than this floor, so it is offered rather than dropped forever.
+    // The hits an earlier sweep already handed over inside it are skipped
+    // against the durable seen set, not the in-memory delivery memory: the
+    // floor is derived from the cursor, so a hit sits inside it on every
+    // pass until the cursor moves the overlap's width past it, and the
+    // memory is empty after a restart - either would re-dispatch it.
     let floor = watermark.as_deref().map(mention_floor);
+    let already_delivered = host.mention_delivered(workspace);
     let query = format!("<@{user_id}>");
 
     // Follow the search cursor while the page comes back full: a page
@@ -3219,6 +3239,12 @@ async fn sweep_mentions_pass(
             // The cursor test first, against the overlapped floor: a stale
             // hit costs no ledger read.
             if !is_newer(&hit.ts, floor.as_deref()) {
+                continue;
+            }
+            // A hit this workspace already handed over is not re-dispatched,
+            // however many passes the overlap keeps offering it and however
+            // recently the process restarted.
+            if already_delivered.contains(&(hit.conversation_id.clone(), hit.ts.clone())) {
                 continue;
             }
             // A post in flight in this conversation can already be in the
@@ -3336,6 +3362,7 @@ async fn sweep_mentions_pass(
                 }
             }
             delivered += 1;
+            host.mark_mention_delivered(workspace, &hit.conversation_id, &hit.ts);
             if newest.as_deref().is_none_or(|current| hit.ts.as_str() > current) {
                 newest = Some(hit.ts.clone());
             }
@@ -5477,6 +5504,8 @@ mod tests {
         /// Per-destination reply high-waters, keyed
         /// `workspace/conversation/parent/project/role`.
         thread_deliveries: std::sync::Mutex<HashMap<String, String>>,
+        /// Mention hits already handed over, `(conversation, ts)`.
+        mention_delivered: std::sync::Mutex<HashSet<(String, String)>>,
         /// Set to make every mark read and write answer an error, the shape
         /// a store that cannot open takes.
         fail_sweep_marks: std::sync::atomic::AtomicBool,
@@ -6142,6 +6171,17 @@ mod tests {
 
         fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str) {
             self.thread_walk_stalls.lock().expect("lock").remove(&format!("{workspace}/{scope}"));
+        }
+
+        fn mention_delivered(&self, _workspace: &str) -> HashSet<(String, String)> {
+            self.mention_delivered.lock().expect("lock").clone()
+        }
+
+        fn mark_mention_delivered(&self, _workspace: &str, conversation: &str, ts: &str) {
+            self.mention_delivered
+                .lock()
+                .expect("lock")
+                .insert((conversation.to_owned(), ts.to_owned()));
         }
 
         async fn list_conversations_cached(
@@ -7517,6 +7557,32 @@ mod tests {
             Some("1700001000.000000".to_owned()),
             "the overlap never moves the read position back",
         );
+    }
+
+    /// **A delivered mention is not re-offered while the overlap still
+    /// shows it, and a restart does not forget it.** The floor derives from
+    /// the cursor, not wall time, so the newest hit sits inside the window
+    /// until a later mention moves the cursor five minutes past it; the
+    /// in-memory delivery memory lapsed after thirty minutes and starts
+    /// empty after a restart, and either re-dispatched a prompt turn.
+    #[tokio::test]
+    async fn a_delivered_mention_is_not_re_offered_by_the_overlap_or_a_restart() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.seed_search(vec![search_match("1700000000.000000", "C1", "ping <@U1>")]);
+
+        sweep_mentions(&host, &host, "acme").await.expect("the first pass");
+        assert_eq!(host.delivered().len(), 1, "the hit is handed over once");
+
+        // The cursor now sits at the hit, and the floor is five minutes
+        // below it, so the same hit is still inside the overlap.
+        sweep_mentions(&host, &host, "acme").await.expect("a second pass");
+        assert_eq!(host.delivered().len(), 1, "the overlap does not hand the same hit over again",);
+
+        // A restart empties the in-memory delivery memory; the durable seen
+        // set must still hold the hit.
+        host.restart();
+        sweep_mentions(&host, &host, "acme").await.expect("a pass after a restart");
+        assert_eq!(host.delivered().len(), 1, "and a restart does not re-dispatch it",);
     }
 
     /// **One budget record per pass, and its counts are the calls.** A
