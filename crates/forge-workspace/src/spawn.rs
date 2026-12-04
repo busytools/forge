@@ -11101,8 +11101,9 @@ mod lead_charter_tests {
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
-                "where the project carries a push-and-merge override recorded in its CLAUDE.md \
-                 or its project memory",
+                "where the project carries a push-and-merge override - an explicit override the \
+                 user recorded in the project's CLAUDE.md or its project memory that lets you \
+                 push and merge without a per-action ask",
                 "the push-and-merge class is named and defined",
             ),
             (

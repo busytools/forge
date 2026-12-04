@@ -247,8 +247,9 @@ The gate is still not yours to run. The lead reads every local head \
 substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
 push policy decides - where the project carries a push-and-merge \
-override recorded in its CLAUDE.md or its project memory, \
-the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
+override - an explicit override the user recorded in the project's \
+CLAUDE.md or its project memory that lets the lead push and merge \
+without a per-action ask - the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
 <sha>:refs/heads/<branch>`), opens the PR with its body from a file \
 recording that SHA (`gh -R` names the repo, or the cwd where the checkout \
 is), and watches CI at it; \
@@ -4593,8 +4594,9 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "where the project carries a push-and-merge override recorded in its CLAUDE.md \
-                 or its project memory"
+                "where the project carries a push-and-merge override - an explicit override the \
+                 user recorded in the project's CLAUDE.md or its project memory that lets the \
+                 lead push and merge without a per-action ask"
             ),
             "the per-project push authority is named and defined",
         );
