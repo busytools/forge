@@ -83,7 +83,11 @@
     </div>
   </details>
 {:else}
-  <div class="leaf nrow">
+  <!-- The one plain carrier allowed the frame's breaks: a marked body with no
+       plumbing line, no command expansion, no heading and no call to claim it
+       is a body, not a one-line summary (the maintainer, 2026-12-04). Every
+       other plain notice is trimmed to its line. -->
+  <div class="leaf nrow" class:multiline={notice.multiline === true}>
     <div class="rrow">{@render head()}</div>
   </div>
 {/if}

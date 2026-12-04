@@ -70,6 +70,22 @@ function declared(fragment: string, property: string): string {
   return found?.trim() ?? '';
 }
 
+/**
+ * One whole selector's declarations, matched exactly.
+ *
+ * A fragment read is wrong where a selector is a prefix of another:
+ * `.leaves` prefixes every `.turn.part ... .leaves` rule, and `.body` is a
+ * prefix of `.bodytext`.
+ */
+function ruleOf(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A control: an unmatched selector would let an assertion read green over
+  // nothing.
+  const found = new RegExp(`^\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'm').exec(SHEET)?.[1];
+  expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
+  return found ?? '';
+}
+
 /** The same read over any sheet, so the reader itself can be pinned. */
 function declaredIn(sheet: string, fragment: string, property: string): string | undefined {
   const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -148,29 +164,106 @@ describe("the conversation draws at the terminal's density", () => {
    * opened row's body keeps its distance from the line.
    */
   it('draws an information row as its line, with no air of its own', () => {
-    /**
-     * One whole selector's declarations, matched exactly: `declared` reads a
-     * fragment, and `.body` is a prefix of `.bodytext` (whose `margin: 4px 0`
-     * would answer for it) while the row's selector prefixes a dozen `.gl`
-     * rules that declare padding of their own.
-     */
-    const ruleOf = (selector: string): string => {
-      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // A control: an unmatched selector would let the assertions below read
-      // green over nothing.
-      const found = new RegExp(`^\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'm').exec(SHEET)?.[1];
-      expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
-      return found ?? '';
-    };
-
+    // One whole selector's declarations, matched exactly: `declared` reads a
+    // fragment, and `.body` is a prefix of `.bodytext` (whose `margin: 4px 0`
+    // would answer for it) while the row's selector prefixes a dozen `.gl`
+    // rules that declare padding of their own.
     expect(
       /padding:\s*0 9px 0 8px\b/.test(ruleOf('details.leaf > summary, div.leaf > .rrow')),
       'a row spends air above or below its line',
     ).toBe(true);
-    expect(
-      /margin:\s*6px 0 6px 27px\b/.test(ruleOf('.body')),
-      "the body drops the row's former top spacing",
-    ).toBe(true);
+    // **The bottom is the row's margin's alone** (the maintainer,
+    // 2026-12-04): a 6px body bottom escaped the leaf and overrode the row's
+    // 4px margin, so an opened row sat 2px further from the row below than
+    // from the row above - closed and open paying different edges. **One read
+    // of the rule, both axes**: the shorthand's components and the longhand
+    // alike, because re-running the same regex a second time passes an added
+    // `margin-bottom: 6px`.
+    const body = ruleOf('.body');
+    const margin = (/(?:^|;)\s*margin:\s*([^;]+)/.exec(body)?.[1] ?? '').trim().split(/\s+/);
+    expect(margin, "the body's margin carries the top only, nothing under").toEqual([
+      '6px',
+      '0',
+      '0',
+      '27px',
+    ]);
+    expect(body, 'and no longhand bottom rides the rule').not.toMatch(/(?:^|;)\s*margin-bottom:/);
+  });
+
+  /**
+   * **A run's bottom is one edge, the way its top is.** The run carried a
+   * bottom padding AND a bottom margin, so a notice seated between two runs
+   * took the runs' outer spacing as a blank line above and below - the seam
+   * the maintainer saw around every info, warning and error row (2026-12-04).
+   * The left inset stays; the vertical space is the margin, once.
+   */
+  it('spends one edge under a run, not a padding on top of a margin', () => {
+    expect(declared('.leaves', 'padding')).toBe('0 0 0 4px');
+    expect(declared('.leaves', 'margin')).toBe('4px 0');
+  });
+
+  /**
+   * **A split turn pays the same one edge a whole turn does.** The first and
+   * last part restored a 4px margin over the seam zero, so a split turn's
+   * head and foot paid margin plus both cushions (6px) where a whole turn
+   * paid the cushion alone (2px) - the doubling the turn-seam fix removed
+   * (the maintainer, 2026-12-04). Both are 0, and the selector carries no
+   * padding of any kind.
+   */
+  it('gives a split turn the same one edge a whole turn draws', () => {
+    const sides: Array<[string, RegExp]> = [
+      ['.turn.part.first > .work > .unit > .leaves', /margin-top:\s*0/],
+      ['.turn.part.last > .work > .unit > .leaves', /margin-bottom:\s*0/],
+    ];
+    for (const [selector, side] of sides) {
+      const rule = ruleOf(selector);
+      expect(rule, `${selector} keeps its edge in the cushion`).toMatch(side);
+      expect(rule, `${selector} adds no padding of any kind`).not.toMatch(/padding/);
+    }
+    // The seams INSIDE a split are flush: the part boundary is not a block
+    // edge, so both sides zero and the outer edge is the cushion's alone.
+    const part = ruleOf('.turn.part > .work > .unit > .leaves');
+    expect(part, 'the interior seam keeps its top flush').toMatch(/margin-top:\s*0/);
+    expect(part, 'and its bottom flush').toMatch(/margin-bottom:\s*0/);
+    expect(part, 'and adds no padding of any kind').not.toMatch(/padding/);
+  });
+
+  /**
+   * **A notice row carries the run's one edge itself.** Four above and four
+   * below, plus the run's left inset, so a notice beside a run, a notice
+   * beside prose and two notices together all read at the same spacing - the
+   * seam fix alone left a notice opening a turn at 8px and a stacked notice at
+   * 0, and the maintainer saw both (2026-12-04).
+   */
+  it('draws a notice row with the run one edge, above and below', () => {
+    const rule = ruleOf('.work > .unit > .leaf.nrow');
+    expect(rule, "the notice takes the run's inset and its one edge").toMatch(
+      /margin:\s*4px 0 4px 4px/,
+    );
+    expect(rule, 'and adds no padding of its own').not.toMatch(/padding/);
+  });
+
+  /**
+   * **The turn seam pays once, on the side each selector exists for.** A
+   * turn's work carries a 2px cushion top and bottom, and a block's margin
+   * against that cushion doubled the edge at every turn boundary. The four
+   * rules zero one side each - a pin that accepts either side on either rule
+   * passes over a selector zeroing the wrong edge, which draws the seam
+   * doubled on one side and gone on the other (the maintainer, 2026-12-04).
+   * No padding of any kind rides the selector either.
+   */
+  it('pays the turn seam once, on the side each selector exists for', () => {
+    const sides: Array<[string, RegExp]> = [
+      ['.turn > .work > .unit:first-child > .leaves', /margin-top:\s*0/],
+      ['.turn > .work > .unit:last-child > .leaves', /margin-bottom:\s*0/],
+      ['.work > .unit:first-child > .leaf.nrow', /margin-top:\s*0/],
+      ['.work > .unit:last-child > .leaf.nrow', /margin-bottom:\s*0/],
+    ];
+    for (const [selector, side] of sides) {
+      const rule = ruleOf(selector);
+      expect(rule, `${selector} zeroes the side it exists for`).toMatch(side);
+      expect(rule, `${selector} adds no padding of any kind`).not.toMatch(/padding/);
+    }
   });
 
   /**

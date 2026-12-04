@@ -2155,8 +2155,21 @@ details.sfold div.wk:hover { background: none; }
 /* A run of calls, or of peer messages: every call, message and thought on its
    own row, in the order it arrived. There is no disclosure around the run -
    no count, no roll-up, no family row - because a row carries its own kind on
-   its own glyph, and each call still opens on its own. */
-.leaves { padding: 0 0 4px 4px; margin: 4px 0; }
+   its own glyph, and each call still opens on its own.
+   **The bottom is one edge, the way the top is.** The run carried a bottom
+   padding AND a bottom margin on the same side, so a notice seated between
+   two runs took the runs' outer spacing as a blank line above and below (the
+   maintainer, 2026-12-04). The left inset stays; the vertical space is the
+   margin, once. */
+.leaves { padding: 0 0 0 4px; margin: 4px 0; }
+/* **The turn seam pays once.** A turn's work carries its own two-pixel
+   cushion above and below; a run's margin against that cushion would pay the
+   seam twice - the previous turn's trailing margin plus both paddings - and a
+   notice opening a turn read 8px where one between runs read 4 (the
+   maintainer, 2026-12-04). The first and last run of a turn keep their edge in
+   the cushion alone. */
+.turn > .work > .unit:first-child > .leaves { margin-top: 0; }
+.turn > .work > .unit:last-child > .leaves { margin-bottom: 0; }
 /* The kind's glyph, leading every row: the mark the family row used to carry.
    Muted while the row runs, and the tone it settles into is the outcome -
    green came back, red failed - so a settled row carries no second mark. */
@@ -2451,8 +2464,12 @@ details.leaf[open] > summary .arw { color: var(--accent); }
 details.leaf.running > summary { color: var(--text); }
 
 /* The 6px top is the row's own former padding folded in, so the body keeps its
-   distance from the line now that the summary carries none. */
-.body { margin: 6px 0 6px 27px; }
+   distance from the line now that the summary carries none. **The bottom is
+   the row's margin's alone**: a 6px body bottom escaped the leaf and
+   overrode the row's 4px margin, so an opened notice, call or nudge sat 2px
+   further from the row below than from the row above, closed and open paying
+   different edges (the maintainer, 2026-12-04). */
+.body { margin: 6px 0 0 27px; }
 /* A call's provider continuation state (a redacted_thinking block): the chip
    rides the row and the block itself sits behind one raw control here, rather
    than the block drawing a row of its own. */
@@ -2939,19 +2956,24 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
   .sess > .more > summary { min-width: 44px; }
 }
 
-/* The run's own inset, carried by the notice row itself. A notice is always a
-   run of one row, so the `.leaves` block that seats a run would give it the
-   run's outer spacing as vertical padding on a single line - four above and
-   eight below - where the rows it sits among stand flush (the maintainer, 2026-11-26,
-   #3083). */
-.work > .unit > .leaf.nrow { margin-left: 4px; }
-/* A notice's text is the message, not a call's title, so it wraps and keeps
-   the line breaks a failure or a delivery arrived with; a call's title may
-   clamp because the call opens onto its input, and a notice that clipped its
-   own reason would hide the one thing it exists to say. The tails fall after
-   the wrapped words when the row is narrow, and each can shrink and break
-   rather than push the row past the column. `nrow` names the notice's row so
-   these rules cannot reach another leaf's body. */
+/* The run's own inset and its one edge, carried by the notice row itself. A
+   notice is always a run of one row, so the `.leaves` block that seats a run
+   would give it the run's outer spacing as a margin on a single line (the
+   maintainer, 2026-11-26, #3083); the four above and below are the same edge
+   the runs give each other, so a notice beside a run, a notice beside prose
+   and two notices together all read at one spacing (the maintainer,
+   2026-12-04). */
+.work > .unit > .leaf.nrow { margin: 4px 0 4px 4px; }
+/* The turn seam pays once here too: the first and last notice of a turn keep
+   their edge in the work's cushion alone. */
+.work > .unit:first-child > .leaf.nrow { margin-top: 0; }
+.work > .unit:last-child > .leaf.nrow { margin-bottom: 0; }
+/* A notice's text is the message, not a call's title, so it wraps; a call's
+   title may clamp because the call opens onto its input, and a notice that
+   clipped its own reason would hide the one thing it exists to say. The tails
+   fall after the wrapped words when the row is narrow, and each can shrink and
+   break rather than push the row past the column. `nrow` names the notice's
+   row so these rules cannot reach another leaf's body. */
 details.leaf.nrow > summary, div.leaf.nrow > .rrow { flex-wrap: wrap; }
 /* The glyph and the text are one piece, so a wrapped text keeps its glyph on
    its own first line instead of leaving it orphaned on a line above. */
@@ -2960,8 +2982,24 @@ details.leaf.nrow > summary .lead, div.leaf.nrow > .rrow .lead { display: flex; 
 /* The glyph sits against the text's first line, not the middle of a wrapped
    block: four is half a row line's remaining height above the 14px mark. */
 details.leaf.nrow > summary .lead .gl, div.leaf.nrow > .rrow .lead .gl { margin-top: 4px; }
-details.leaf.nrow > summary .tn, div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
+/* **Line breaks live only where the provisional shape draws**, the row that
+   opens onto the frame it came from and keeps the breaks that frame's text
+   carried - and only there, plus the orphan skill-body's marker below: a
+   marked body is that plain `multiline` notice only when it carries no
+   plumbing line, no command expansion and no heading, and no unclaimed
+   Skill call takes it by position; anything claimed draws no notice. A
+   plain notice is a one-line carrier (a task ending, a forge notice) whose text the fold trims, and `normal` is what keeps a stray
+   newline from drawing an empty line box inside the row (the maintainer,
+   2026-12-04). */
+details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
   white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+/* **The one plain carrier whose text is a body.** The orphan skill-body
+   fallback keeps the breaks its frame carried under `pre-line` - its edges
+   are trimmed at the fold, so the marker cannot draw an empty line box
+   (the maintainer, 2026-12-04). */
+div.leaf.nrow.multiline > .rrow .tn { white-space: pre-line; }
 details.leaf.nrow > summary .chip, div.leaf.nrow > .rrow .chip,
 details.leaf.nrow > summary .sub2, div.leaf.nrow > .rrow .sub2 { flex: 0 1 auto; min-width: 0;
   overflow-wrap: anywhere; }
@@ -3070,6 +3108,24 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
   flex: 0 1 auto; min-width: 0; overflow: hidden;
   white-space: nowrap; padding: 3px 8px 3px 6px; color: var(--muted); }
 .live-row .live-fig > span { white-space: nowrap; }
+/* **The running mark's wrapper is geometry-neutral.** The running row leads
+   with `span.st` - the ring's wrapper, a plain span that draws a line box -
+   and `.live-fig`'s align-items centres an 18.75px wrapper while the 10px
+   ring sits baseline-aligned inside it: the ring sat 1.38px above the line's
+   centre in the app, where the drawing is centred. `display: contents` takes
+   the line box away, so the ring is the only box the flex centres and no
+   wrapper moves the row. **The span, never a bare `.st`** - the finished mark
+   IS the `.st` element (an `svg.ic.st`), and a bare name would take its box
+   away and break the check (the maintainer, 2026-12-04). The drawing's own
+   `#lv-mark` rule is the drawing's; no app element carries that id. */
+.live-row .live-fig > span.st { display: contents; }
+/* **The promoted ring keeps its 10px basis.** `display: contents` makes the
+   ring the flex item, and a default `flex: 0 1 auto` with an automatic
+   minimum let a width-constrained `.live-fig` squash it from 10x10 to
+   3.32x10.09 (measured at 430: the fig's client 96 against its scroll 494).
+   `flex: none` pins the basis the `.ic` marks already keep, and the ring's
+   centre stays on the figures' line (the maintainer, 2026-12-04). */
+.live-row .live-fig > span.st > .ring { flex: none; }
 .live-row .live-fig .sep { color: var(--dim); opacity: .6; }
 .live-row .live-fig .st.err { color: var(--bad); }
 .live-row .live-div { flex: none; width: 1px; height: 14px; background: var(--line);
@@ -4076,13 +4132,18 @@ details.leaf.cmd > summary .tn { min-width: 0; white-space: normal;
 /* A turn the list has taken apart draws as several items of the conversation
    (`chat/rows.ts`): each carries `part`, and the first and last of them keep
    the turn's own edge spacing while the seams between them carry none, so a
-   split turn still reads as the one turn it is. */
+   split turn still reads as the one turn it is.
+   **The part's outer edge is the work cushion's, the same one edge a whole
+   turn draws.** A restored 4px margin on the split's first and last part
+   beat the seam zero by specificity, so a split turn's head and foot paid
+   margin plus both cushions where a whole turn paid the cushion alone - the
+   doubling the turn-seam fix removed (the maintainer, 2026-12-04). */
 .turn.part > .work { padding-top: 0; padding-bottom: 0; }
 .turn.part.first > .work { padding-top: 2px; }
 .turn.part.last > .work { padding-bottom: 2px; }
-.turn.part > .work > .unit > .leaves { margin-top: 0; margin-bottom: 0; padding-bottom: 0; }
-.turn.part.first > .work > .unit > .leaves { margin-top: 4px; }
-.turn.part.last > .work > .unit > .leaves { margin-bottom: 4px; padding-bottom: 4px; }
+.turn.part > .work > .unit > .leaves { margin-top: 0; margin-bottom: 0; }
+.turn.part.first > .work > .unit > .leaves { margin-top: 0; }
+.turn.part.last > .work > .unit > .leaves { margin-bottom: 0; }
 .turn.part:not(.first) > .mine { margin-top: 0; }
 .turn.part:not(.last) > .mine { margin-bottom: 0; }
 /* ---------- arriving at the foot ----------

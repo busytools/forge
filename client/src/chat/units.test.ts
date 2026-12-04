@@ -6,6 +6,7 @@ import {
   carriedValue,
   fold,
   pageFactsOf,
+  taskLine,
   turnFold,
   type HookLeaf,
   type HookRun,
@@ -3173,10 +3174,87 @@ describe('one turn folded into the units a view draws', () => {
     expect(report?.kind, 'the report row still reports what the turn spent').toBe('report');
     expect(report?.kind === 'report' ? report.info.failed : null, 'and marks it failed').toBe(true);
     expect(notice?.kind === 'notice' ? notice.notice.severity : null).toBe('error');
+    // **The diagnostic joins to one line** (Ved, 2026-12-04): the head and
+    // the error with a separator between them, its interior whitespace
+    // collapsed, so the notice's one-line title carries no newline.
     expect(notice?.kind === 'notice' ? notice.notice.text : '').toBe(
-      'Turn failed: error_during_execution \u{b7} aborted_streaming\n' +
+      'Turn failed: error_during_execution \u{b7} aborted_streaming - ' +
         '[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null',
     );
+  });
+
+  /**
+   * **The live task line is trimmed inside itself** (the maintainer,
+   * 2026-12-04): the live path draws `taskLine`'s note into a pre-wrap body
+   * while the read carrier's own fields trim, so an untrimmed summary drew
+   * edge newlines on one path and none on the other. A summary of whitespace
+   * alone is no note at all.
+   */
+  it('trims the live task line inside itself', () => {
+    expect(taskLine('\nBackground command "Watch" completed\n', 'stopped')?.text).toBe(
+      'Background command "Watch" completed \u{b7} stopped',
+    );
+    expect(taskLine('\n A background command completed \n', null)?.text).toBe(
+      'A background command completed',
+    );
+    expect(taskLine(' \n ', 'completed')).toBeNull();
+  });
+
+  /**
+   * **The fatal error's string is one line** (the maintainer, 2026-12-04): a
+   * provider body serialised into the frame's `error` may carry newlines, and
+   * the notice title draws one line - the whitespace runs collapse and the
+   * edges trim before the push, so no empty line box rides the row. The
+   * guards alone resolve identically under the old expression on a one-line
+   * fixture, which is why this one carries the newlines the collapse is for.
+   */
+  it('collapses a fatal error string to one line', () => {
+    const fatal = { type: 'error', uuid: 'e1', error: '\nline one\n  line two  \n' };
+    const [, notice] = fold([said([text('A turn.')]), fatal]);
+    expect(notice?.kind === 'notice' ? notice.notice.text : '', 'one line, edges trimmed').toBe(
+      'line one line two',
+    );
+  });
+
+  /**
+   * **An empty head with errors is not a dangling separator** (the
+   * maintainer, 2026-12-04): the parts filter empty before the join, so
+   * 'Turn failed. - boom' reads 'Turn failed: boom', and the default head
+   * stands only when nothing at all is left. **A whitespace-only head is no
+   * head**: `part !== ''` passed '   ' through and drew 'Turn failed:' with
+   * five spaces before the dash, where `trim()` filters it.
+   */
+  it('joins a failure with no head and no dangling separator', () => {
+    const ended = (uuid: string, errors?: string[]): unknown => ({
+      type: 'result',
+      uuid,
+      is_error: true,
+      ...(errors === undefined ? {} : { errors }),
+      duration_ms: 1,
+      duration_api_ms: 1,
+      usage: {},
+    });
+    const [, , withError] = fold([said([text('A turn.')]), ended('r1', ['boom'])]);
+    expect(withError?.kind === 'notice' ? withError.notice.text : '').toBe('Turn failed: boom');
+    const [, , bare] = fold([said([text('A turn.')]), ended('r2')]);
+    expect(bare?.kind === 'notice' ? bare.notice.text : '', 'the default head alone').toBe(
+      'Turn failed.',
+    );
+    const spaced = {
+      type: 'result',
+      uuid: 'r3',
+      is_error: true,
+      subtype: '   ',
+      errors: ['boom'],
+      duration_ms: 1,
+      duration_api_ms: 1,
+      usage: {},
+    };
+    const [, , withSpaced] = fold([said([text('A turn.')]), spaced]);
+    expect(
+      withSpaced?.kind === 'notice' ? withSpaced.notice.text : '',
+      'a whitespace-only head draws no separator',
+    ).toBe('Turn failed: boom');
   });
 
   it('draws a turn that hit its cap without repeating the reason it gives', () => {
@@ -3193,7 +3271,7 @@ describe('one turn folded into the units a view draws', () => {
     const [, report, notice] = fold([said([text('Nine calls in, the cap lands.')]), capped]);
     expect(report?.kind).toBe('report');
     expect(notice?.kind === 'notice' ? notice.notice.text : '').toBe(
-      'Turn failed: error_max_turns\nReached maximum number of turns (3)',
+      'Turn failed: error_max_turns - Reached maximum number of turns (3)',
     );
   });
 

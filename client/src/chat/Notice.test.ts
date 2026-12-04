@@ -108,6 +108,39 @@ function topLevelBody(sheet: string, selector: string): string {
   );
 }
 
+describe("the book page's own script", () => {
+  /**
+   * **Every id the page's script asks for is an element the page draws.**
+   * `$('lv-mark').innerHTML` threw on load because no element carried the
+   * mark: the script read an id the markup never wrote, and the replay died
+   * before its first beat - the page's own drawing broken, not this cut's
+   * subject, but the page is the cut's deliverable (the maintainer's ruling,
+   * 2026-12-04).
+   */
+  it('finds every id it asks for in the markup', () => {
+    // **Every block, both spellings.** The page carries more than one
+    // `<script>`, and a lookup written as `document.getElementById` reads the
+    // same markup: a scan of the first block alone, or of `$('...')` alone,
+    // passes over an id the script asks for and no element carries - the
+    // load error this pin exists to catch (the maintainer, 2026-12-04).
+    const blocks = [...PAGE.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((hit) => hit[1] ?? '');
+    expect(blocks.length, 'the page carries its scripts').toBeGreaterThan(0);
+    const asked = [
+      ...new Set(
+        blocks.flatMap((script) =>
+          [...script.matchAll(/\$\('([a-z0-9-]+)'\)|getElementById\('([a-z0-9-]+)'\)/g)].map(
+            (hit) => hit[1] ?? hit[2] ?? '',
+          ),
+        ),
+      ),
+    ].filter((id) => id !== '');
+    expect(asked.length, 'the script asks for something').toBeGreaterThan(0);
+    for (const id of asked) {
+      expect(PAGE, `no element carries the id the script asks for: ${id}`).toContain(`id="${id}"`);
+    }
+  });
+});
+
 describe('the chat notice row', () => {
   /**
    * **The level is the glyph.** A notice sits among the calls as a tool row,
@@ -185,13 +218,26 @@ describe('the chat notice row', () => {
    * meet free to take the call title's clamp - which is the C1 defect, at the
    * width it is about. The rule must also be top-level: a clamp added inside
    * an at-rule lands at the narrow widths a wide read cannot see.
+   *
+   * **Line breaks live only where a raw body draws.** The provisional shape
+   * opens onto the frame it came from and keeps the breaks the frame carried;
+   * a plain notice is a one-line carrier (a task ending, an informational
+   * line, a nudge) whose text the fold trims, and `normal` is what keeps a
+   * stray newline from drawing an empty line box inside the row (the
+   * maintainer, 2026-12-04).
    */
   it('wraps the notice text on both row shapes, in both sheets, at every width', () => {
+    const shapes: Array<[string, string]> = [
+      ['details.leaf.nrow > summary .tn', 'pre-line'],
+      ['div.leaf.nrow > .rrow .tn', 'normal'],
+    ];
     for (const [what, sheet] of SHEETS) {
-      for (const selector of ['details.leaf.nrow > summary .tn', 'div.leaf.nrow > .rrow .tn']) {
+      for (const [selector, space] of shapes) {
         const body = topLevelBody(sheet, selector);
         expect(body, `${what}: ${selector} is written at the top level`).not.toBe('');
-        expect(body, `${what}: ${selector} keeps line breaks`).toMatch(/white-space:\s*pre-line/);
+        expect(body, `${what}: ${selector} keeps the right line behaviour`).toMatch(
+          new RegExp(`white-space:\\s*${space}`),
+        );
         expect(body, `${what}: ${selector} shows all of it`).toMatch(/overflow:\s*visible/);
         expect(body, `${what}: ${selector} does not ellipsize`).toMatch(/text-overflow:\s*clip/);
         expect(body, `${what}: ${selector} breaks a long token`).toMatch(
@@ -212,6 +258,88 @@ describe('the chat notice row', () => {
           `${what}: ${rule.selectors.join(', ')} clamps the notice title`,
         ).not.toMatch(/(white-space:\s*nowrap|text-overflow:\s*ellipsis|overflow:\s*hidden)/);
       }
+    }
+  });
+
+  /**
+   * **The run's bottom is one edge, in both sheets.** A run carried a bottom
+   * padding AND a bottom margin, so the notice seated between two runs wore
+   * the runs' outer spacing as a blank line above and below (the maintainer,
+   * 2026-12-04). The left inset stays; the vertical space is the margin once.
+   */
+  it('gives a run one bottom edge in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const body = topLevelBody(sheet, '.leaves');
+      expect(body, `${what}: the run carries its left inset and no bottom padding`).toMatch(
+        /padding:\s*0 0 0 4px/,
+      );
+      expect(body, `${what}: its vertical spacing is the margin, once`).toMatch(/margin:\s*4px 0/);
+    }
+  });
+
+  /**
+   * **The notice row carries the same one edge, and the seam pays once, in
+   * both sheets.** The page's drawing seats each notice as its own `.unit`
+   * under the work, so its rule must reach that shape, and the four first/last
+   * rules zero the side each exists for. A page that carried the padding half
+   * of the fix alone repeated the very seam the client fixed (the maintainer,
+   * 2026-12-04).
+   */
+  it('carries the notice edge and the four seam rules in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const notice = topLevelBody(sheet, '.work > .unit > .leaf.nrow');
+      expect(notice, `${what}: the notice takes the run's one edge`).toMatch(
+        /margin:\s*4px 0 4px 4px/,
+      );
+      expect(notice, `${what}: and adds no padding of its own`).not.toMatch(/padding/);
+      const sides: Array<[string, RegExp]> = [
+        ['.turn > .work > .unit:first-child > .leaves', /margin-top:\s*0/],
+        ['.turn > .work > .unit:last-child > .leaves', /margin-bottom:\s*0/],
+        ['.work > .unit:first-child > .leaf.nrow', /margin-top:\s*0/],
+        ['.work > .unit:last-child > .leaf.nrow', /margin-bottom:\s*0/],
+      ];
+      for (const [selector, side] of sides) {
+        const rule = topLevelBody(sheet, selector);
+        expect(rule, `${what}: ${selector} zeroes the side it exists for`).toMatch(side);
+        expect(rule, `${what}: ${selector} adds no padding of any kind`).not.toMatch(/padding/);
+      }
+    }
+  });
+
+  /**
+   * **The orphan skill-body fallback is the one plain carrier allowed the
+   * frame's breaks** (the maintainer, 2026-12-04): its marker class takes
+   * `pre-line` in both sheets, while the plain shape stays `normal` and its
+   * edges are trimmed at the fold.
+   */
+  it('keeps the breaks of the one plain body carrier, in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const rule = topLevelBody(sheet, 'div.leaf.nrow.multiline > .rrow .tn');
+      expect(rule, `${what}: the marker keeps the frame's breaks`).toMatch(
+        /white-space:\s*pre-line/,
+      );
+    }
+  });
+
+  /**
+   * **The running mark's ring keeps its 10px basis** (the maintainer,
+   * 2026-12-04): `display: contents` on the wrapper promotes the ring to the
+   * flex item, and the default `flex: 0 1 auto` with an automatic minimum
+   * squashed it from 10x10 to 3.32x10.09 in the app's 430 layout, where the
+   * `.live-fig` measured client 96 against scroll 494; `flex: none` pins the
+   * basis the `.ic` marks keep. jsdom performs no layout, so this reads the
+   * rule - the 10x10 and the 0.000 centre are the dev client's own measure.
+   */
+  it("keeps the running ring's 10px basis, in both sheets", () => {
+    const rings: Record<string, string> = {
+      'web.css': '.live-row .live-fig > span.st > .ring',
+      'the book drawing': '.live-fig #lv-mark > .ring',
+    };
+    for (const [what, sheet] of SHEETS) {
+      const selector = rings[what] ?? '';
+      expect(topLevelBody(sheet, selector), `${what}: the promoted ring keeps its basis`).toMatch(
+        /flex:\s*none/,
+      );
     }
   });
 

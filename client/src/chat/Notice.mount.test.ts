@@ -246,16 +246,25 @@ describe('the provisional notice, mounted', () => {
    * `Notice.test.ts` reads the sheet; this reads the computed title, so
    * deleting a shape's selector member (which leaves that shape on the base
    * clamp) fails here even when the other member keeps the text rule alive.
+   *
+   * **The line behaviour follows the body**: the provisional shape opens onto
+   * a raw payload and keeps the frame's line breaks; a plain notice is a
+   * trimmed one-liner, and `normal` is what stops a stray newline drawing an
+   * empty line box inside it (the maintainer, 2026-12-04).
    */
   it('wraps the title on both row shapes, in both sheets', () => {
-    const shapes: Array<[string, NoticeRow]> = [
-      ['plain', a_plain({ severity: 'warning', text: 'a long line that must be read' })],
-      ['provisional', a_row({ severity: 'warning', text: 'a long line that must be read' })],
+    const shapes: Array<[string, NoticeRow, string]> = [
+      ['plain', a_plain({ severity: 'warning', text: 'a long line that must be read' }), 'normal'],
+      [
+        'provisional',
+        a_row({ severity: 'warning', text: 'a long line that must be read' }),
+        'pre-line',
+      ],
     ];
-    for (const [shape, notice] of shapes) {
+    for (const [shape, notice, space] of shapes) {
       for (const [what, sheet] of SHEETS) {
         const style = titleStyle(sheet, notice);
-        expect(style['white-space'], `${shape}/${what} keeps line breaks`).toBe('pre-line');
+        expect(style['white-space'], `${shape}/${what} has its shape's line behaviour`).toBe(space);
         expect(style.overflow, `${shape}/${what} shows all of it`).toBe('visible');
         expect(style['text-overflow'], `${shape}/${what} does not ellipsize`).toBe('clip');
       }
