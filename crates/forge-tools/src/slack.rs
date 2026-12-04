@@ -1982,6 +1982,27 @@ pub(crate) async fn sweep(
     })
 }
 
+/// Per-conversation context the global thread walk reads: whether the
+/// conversation is a DM, the label a reply's block carries, and the window's
+/// parent -> latest-reply proof. A conversation the window pass did not
+/// reach has no context and no proof: its threads are still walked, at a
+/// replies call each.
+struct WalkContext {
+    dm_class: bool,
+    label: String,
+    latest_replies: HashMap<String, String>,
+}
+
+/// One followed thread as the global walk sees it, in `(conversation,
+/// parent)` order.
+struct WalkThread {
+    conversation: String,
+    parent_ts: String,
+    owners: Vec<SlackThreadOwner>,
+    participants: Vec<SlackThreadOwner>,
+    participating: bool,
+}
+
 /// One pass over the conversations in `scope`: fetch what is newer than each
 /// conversation's watermark, follow the threads of the parents that report
 /// replies, and hand every survivor to the host.
@@ -2272,16 +2293,8 @@ async fn sweep_pass(
         slack_ts_ago(poll_seconds)
     };
 
-    // Per-conversation context the global thread walk reads: whether the
-    // conversation is a DM, the label a reply's block carries, and the
-    // window's parent -> latest-reply proof. A conversation the window pass
-    // did not reach has no context and no proof: its threads are still
-    // walked, at a replies call each.
-    struct WalkContext {
-        dm_class: bool,
-        label: String,
-        latest_replies: HashMap<String, String>,
-    }
+    // Per-conversation context the global thread walk reads, filled by the
+    // conversation pass below.
     let mut walk_contexts: HashMap<String, WalkContext> = HashMap::new();
     // Which (conversation, project, team_role, ts) pairs a conversation
     // block already carried to a seat, so the global thread walk does not
@@ -3033,13 +3046,6 @@ async fn sweep_pass(
     // the threads behind it starved. The list below is every in-scope
     // followed thread in `(conversation, parent)` order - the order the
     // resume mark compares in - sliced and resumed exactly as before.
-    struct WalkThread {
-        conversation: String,
-        parent_ts: String,
-        owners: Vec<SlackThreadOwner>,
-        participants: Vec<SlackThreadOwner>,
-        participating: bool,
-    }
     let mut followed_walk: Vec<WalkThread> = Vec::new();
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
@@ -3128,9 +3134,8 @@ async fn sweep_pass(
         let whole_read = full_due || first_walk;
         let context = walk_contexts.get(conversation_id);
         let dm_class = context.is_some_and(|context| context.dm_class);
-        let label = context
-            .map(|context| context.label.clone())
-            .unwrap_or_else(|| conversation_id.to_owned());
+        let label =
+            context.map_or_else(|| conversation_id.to_owned(), |context| context.label.clone());
         if !full_due
             && let Some(context) = context
             && let Some(latest) = context.latest_replies.get(parent_ts)
@@ -8650,7 +8655,7 @@ mod tests {
             Duration::from_secs(15),
             "the mention task runs on its own 15 s constant, not poll_seconds",
         );
-        assert_eq!(clocks.probe, Duration::from_secs(60), "and the probe on its 60 s constant",);
+        assert_eq!(clocks.probe, Duration::from_secs(60), "and the probe on its 60 s constant");
     }
 
     /// **The shipped Slack clocks, pinned as literals.** Asserting a
@@ -11405,7 +11410,7 @@ mod tests {
                 .expect("a 429 is not an error");
 
         assert_eq!(outcome.rate_limited, Some(Duration::from_secs(5)));
-        assert_eq!(host.user_info_calls(), before, "the stopping pass resolves no authors",);
+        assert_eq!(host.user_info_calls(), before, "the stopping pass resolves no authors");
     }
 
     /// **A throttled pass resumes at the conversation it stopped on.** A
