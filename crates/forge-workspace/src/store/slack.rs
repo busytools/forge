@@ -424,7 +424,9 @@ pub fn thread_delivery(
 
 /// Record that `owner` was handed the thread's replies through `ts`. The
 /// value only moves forward: an edit handed later can carry an older stamp,
-/// and it must not lower what the destination has seen.
+/// and it must not lower what the destination has seen. Returns whether a
+/// write was actually committed: the no-row and unchanged-high-water arms
+/// commit nothing.
 pub fn set_thread_delivery(
     db: &Db,
     workspace: &str,
@@ -432,22 +434,22 @@ pub fn set_thread_delivery(
     parent_ts: &str,
     owner: &SlackThreadOwner,
     ts: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
     let thread_key = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
-    {
+    let wrote = {
         // **The high-water follows the row.** `remove_thread` deletes a
         // thread's high-waters in its own transaction; a write racing it
         // (a delivery whose row was just pruned) would otherwise leave an
         // orphan high-water behind a thread that no longer exists, and a
         // re-followed thread would inherit it.
         let threads = txn.open_table(THREADS)?;
-        if threads.get(thread_key.as_str())?.is_none() {
-            drop(threads);
-            return Ok(());
-        }
+        let row_present = threads.get(thread_key.as_str())?.is_some();
         drop(threads);
+        if !row_present {
+            return Ok(false);
+        }
         let mut table = txn.open_table(THREAD_DELIVERIES)?;
         let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
         if current.as_deref().is_some_and(|current| ts <= current) {
@@ -456,12 +458,13 @@ pub fn set_thread_delivery(
             // nothing new would pay a redb commit per owner per pass for a
             // value already stored.
             drop(table);
-            return Ok(());
+            return Ok(false);
         }
         table.insert(key.as_str(), ts)?;
-    }
+        true
+    };
     txn.commit()?;
-    Ok(())
+    Ok(wrote)
 }
 
 /// Where each scope's sweep resumes: the conversation a throttled pass
@@ -1014,6 +1017,38 @@ mod tests {
             reply_resume(&db, "acme", "C1", "300.0").expect("the rowless thread"),
             None,
             "a thread with no row gets no page cursor",
+        );
+    }
+
+    /// **An unchanged high-water is not a write.** The return says whether
+    /// the transaction committed, which is the no-commit assertion the
+    /// unchanged-skip needs: a repeated hand-off and an out-of-order older
+    /// one both answer false.
+    #[test]
+    fn an_unchanged_thread_high_water_is_not_a_write() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the row");
+
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("first write"),
+            "a higher high-water is written",
+        );
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0")
+                .expect("a repeated hand-off"),
+            "the same ts writes nothing",
+        );
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0")
+                .expect("an out-of-order hand-off"),
+            "an older ts does not move the high-water and writes nothing",
+        );
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0").expect("a later ts"),
+            "a newer ts writes",
         );
     }
 

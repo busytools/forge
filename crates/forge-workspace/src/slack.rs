@@ -247,6 +247,7 @@ impl SlackStore for SlackPorts {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
         crate::store::slack::set_thread_delivery(db, workspace, conversation, parent_ts, owner, ts)
+            .map(|_wrote| ())
             .map_err(|error| error.to_string())
     }
 
