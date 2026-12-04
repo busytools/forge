@@ -1020,7 +1020,8 @@ inspected.
     pieces that land one after another; no intermediate step is shown
     or merged on the way. The look is the one that cut is owed: a
     feature waits for the user's own look before merge; a fix merges
-    after the review loop as usual. A plan that sequences the cut as
+    after the review loop, whose rules the shipped `review-loop` skill
+    carries. A plan that sequences the cut as
     "land A, then B, then C", and a first PR that lands part of it
     while the rest waits behind, are both this rule's subject. A cut
     that genuinely cannot land whole is decided with the user BEFORE
@@ -1350,8 +1351,8 @@ maintainer's design, not one cut sliced.
   verifier never fixes, merges, pushes the port's trunk, or installs. The
   batch process lands no pull request - the batch is pushed to the port's
   trunk - so this full-net verdict is the port's review gate, by the
-  maintainer's process; the PR review loop does not apply to a port trunk
-  push.
+  maintainer's process; the shipped `review-loop` skill's loop governs
+  worker PRs and does not apply to a port trunk push.
 - **Once the batch has landed, everything found from then on waits for the
   next batch**: the issues its verification surfaced and any divergence
   convergence files afterwards. A finding that arrives before it lands (a

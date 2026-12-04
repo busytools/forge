@@ -77,8 +77,10 @@ history is the record.
    round cannot change what was already approved. Small one-liners merge after
    the loop as usual. **If the re-look finds anything**: visual-only → a small
    commit and CI, then merge; substantive → back through step 5, where the
-   three-round cap applies as everywhere else. The stack is rebuilt from the
-   branch before every look, so what they see is always the head.
+   review loop's cap applies as everywhere else: round three ends the ordinary
+   rounds, the lead presents the state, one final round fixes what remains,
+   and anything still open returns the cut to its plan. The stack is rebuilt
+   from the branch before every look, so what they see is always the head.
 7. **Merge, then teardown** (invariants below). One unit, nothing left behind.
 
 ## The recipe (measured end to end, 2026-10-06)
