@@ -1378,7 +1378,16 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
-                    stale = !empty && thread_idle_days(&existing.cursor) >= idle_days;
+                    // **A participating row is not dropped past the idle
+                    // window.** The row is what keeps a thread Ved is in
+                    // swept; dropping it makes a later reply invisible - the
+                    // parent is outside the newest 200, so nothing re-anchors
+                    // it. The thread clock probes the row each cycle, so an
+                    // exempt row costs one walk per cycle, not the idle
+                    // window's whole set.
+                    stale = !empty
+                        && !existing.participating
+                        && thread_idle_days(&existing.cursor) >= idle_days;
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -2002,7 +2011,9 @@ impl Slack {
                     alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                 });
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
-                if empty || thread_idle_days(&existing.cursor) >= idle_days {
+                if empty
+                    || (!existing.participating && thread_idle_days(&existing.cursor) >= idle_days)
+                {
                     *record = None;
                     dropped = true;
                 }
@@ -4342,6 +4353,50 @@ mod tests {
             "the 15- and 14-day idle threads are dropped, the 13-day one kept",
         );
         assert_eq!(threads[0].parent_ts, days_ago(13), "and the survivor is the young one");
+    }
+
+    /// **A participating thread is not pruned past the idle window.** The row
+    /// is what keeps it swept - its parent is outside the newest 200, so
+    /// nothing re-anchors it - and dropping it makes a later reply
+    /// invisible. A thread they are not in is still pruned on the clock.
+    #[test]
+    fn a_participating_thread_survives_the_idle_prune() {
+        let (host, _slack, store) = host_with_c1_subscriber("forge", None);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("past the epoch")
+            .as_secs();
+        let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
+        let theirs = days_ago(15);
+        let quiet = days_ago(16);
+        // Written straight into the store: `follow_thread` refuses a seed
+        // past the window, so a row for the prune to judge can only arrive
+        // this way - the shape a durable row from before a config change
+        // takes.
+        let row = |cursor: &str, participating: bool| SlackThreadRecord {
+            cursor: cursor.to_owned(),
+            edit_watermark: Some(cursor.to_owned()),
+            owners: vec![owner("forge", None)],
+            participants: Vec::new(),
+            participating,
+        };
+        store
+            .set_thread("acme", "C1", &theirs, &row(&theirs, true))
+            .expect("a participating row idle past the window");
+        store
+            .set_thread("acme", "C1", &quiet, &row(&quiet, false))
+            .expect("a thread they are not in");
+
+        let threads = host.followed_threads("acme", "C1");
+
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == theirs),
+            "a participating row idle past the window survives: {threads:?}",
+        );
+        assert!(
+            !threads.iter().any(|thread| thread.parent_ts == quiet),
+            "a thread they are not in is still pruned on the idle clock: {threads:?}",
+        );
     }
 
     /// Posting into a thread joins the session: a new row is created at the
