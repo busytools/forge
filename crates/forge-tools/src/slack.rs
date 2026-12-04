@@ -1934,8 +1934,8 @@ async fn sweep_pass(
     calls.replies_share_per_min = replies_share(scope);
     calls.thread_slice_budget = slice;
     calls.history_slice_budget = history_slice;
-    calls.conversation_resume = resume.clone();
-    calls.thread_resume = thread_resume.clone();
+    calls.conversation_resume.clone_from(&resume);
+    calls.thread_resume.clone_from(&thread_resume);
 
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
@@ -2460,7 +2460,7 @@ async fn sweep_pass(
         // each tracked thread is walked on its own cursor - but the walk is
         // sliced: a pass spends at most its share of the replies allowance
         // and resumes where the last one stopped, so the whole followed set
-        // cycles in about fifteen minutes instead of costing one call per
+        // cycles in about twenty minutes instead of costing one call per
         // thread every pass.
         let mut full_reads = 0usize;
         // Parent order, not the store's: the slice resumes by key, and a
@@ -2822,21 +2822,20 @@ async fn sweep_pass(
     // at all.** The mark a failed read could not see is not known to be the
     // one this pass would store, and a quiet pass that rewrote the same
     // value would pay an fsync per mark per tick for nothing.
-    if !thread_mark_read_failed && thread_mark.as_deref() != stored_thread_mark.as_deref() {
-        if let Err(error) = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref())
-        {
-            if host.first_sweep_mark_failure(workspace, scope.name(), "thread-write") {
-                tracing::debug!(
-                    target: "forge_tools::slack::budget",
-                    event_name = "slack_sweep_mark_failed",
-                    workspace,
-                    scope = scope.name(),
-                    kind = "thread-write",
-                    %error,
-                    "writing the followed-thread marker failed; the next pass resumes from its old mark",
-                );
-            }
-        }
+    if !thread_mark_read_failed
+        && thread_mark.as_deref() != stored_thread_mark.as_deref()
+        && let Err(error) = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref())
+        && host.first_sweep_mark_failure(workspace, scope.name(), "thread-write")
+    {
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_mark_failed",
+            workspace,
+            scope = scope.name(),
+            kind = "thread-write",
+            %error,
+            "writing the followed-thread marker failed; the next pass resumes from its old mark",
+        );
     }
     // **The conversation mark names where the pass stopped** - a throttle or
     // the history slice - or clears on a pass that reached the end, so the
@@ -2844,20 +2843,18 @@ async fn sweep_pass(
     // so no one of them can return without carrying its place.
     if !conversation_mark_read_failed
         && stopped_at.as_deref() != stored_conversation_mark.as_deref()
+        && let Err(error) = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref())
+        && host.first_sweep_mark_failure(workspace, scope.name(), "conversation-write")
     {
-        if let Err(error) = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref()) {
-            if host.first_sweep_mark_failure(workspace, scope.name(), "conversation-write") {
-                tracing::debug!(
-                    target: "forge_tools::slack::budget",
-                    event_name = "slack_sweep_mark_failed",
-                    workspace,
-                    scope = scope.name(),
-                    kind = "conversation-write",
-                    %error,
-                    "writing the sweep marker failed; the next pass starts at the old mark",
-                );
-            }
-        }
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_mark_failed",
+            workspace,
+            scope = scope.name(),
+            kind = "conversation-write",
+            %error,
+            "writing the sweep marker failed; the next pass starts at the old mark",
+        );
     }
 
     Ok(SweepOutcome { delivered, rate_limited, conversation_gone })
@@ -3375,6 +3372,7 @@ pub mod testing {
             history: 9,
             replies: 24,
             search: 0,
+            auth_test: 0,
             window_skips: 3,
             deferred: true,
             replies_share_per_min: 36,
@@ -5212,6 +5210,9 @@ mod tests {
         /// The next this many `search.messages` calls answer 429 with a 1 s
         /// Retry-After, so the mention sweep's episode is driven too.
         search_rate_limited_calls: std::sync::Mutex<usize>,
+        /// Each `search.messages` query, in call order, so a test can tell
+        /// the mention sweep's `<@U1>` from the threads probe's `from:`.
+        search_queries: std::sync::Mutex<Vec<String>>,
         /// Display names the fake's `users.info` answers with, and how many
         /// times it was asked - a lookup is a call.
         user_names: std::sync::Mutex<HashMap<String, String>>,
@@ -5639,6 +5640,12 @@ mod tests {
                 "search.messages" => *self.search_calls.lock().expect("lock"),
                 other => panic!("the fake does not count {other}"),
             }
+        }
+
+        /// Every `search.messages` query, in call order, so a test can tell
+        /// the mention sweep's `<@U1>` from the threads probe's `from:`.
+        fn search_queries(&self) -> Vec<String> {
+            self.search_queries.lock().expect("lock").clone()
         }
 
         fn auto_subscribed(&self) -> Vec<String> {
@@ -6385,6 +6392,7 @@ mod tests {
             cursor: Option<&str>,
         ) -> Result<SearchPage, SlackError> {
             *self.search_calls.lock().expect("lock") += 1;
+            self.search_queries.lock().expect("lock").push(query.to_owned());
             {
                 let mut calls = self.search_rate_limited_calls.lock().expect("lock");
                 if *calls > 0 {
@@ -7340,7 +7348,9 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, 5, rx));
         tokio::time::sleep(Duration::from_millis(2_500)).await;
-        let calls = host.count_for("search.messages");
+        // Counted by query: the threads probe's `from:` search shares the
+        // fake's call counter but not the mention clock.
+        let calls = host.search_queries().iter().filter(|query| query.contains("<@U1>")).count();
         let _ = tx.send(());
         let _ = pump.await;
 
@@ -7454,7 +7464,7 @@ mod tests {
         let (outcome, log) = captured(sweep_mentions(&host, &host, "acme")).await;
 
         outcome.expect("sweep");
-        assert!(!log.contains("slack_sweep_budget"), "no search, no record: {log}",);
+        assert!(!log.contains("slack_sweep_budget"), "no search, no record: {log}");
     }
 
     /// Without a cursor seeded at the mention, the first sweep of the new
@@ -8866,7 +8876,7 @@ mod tests {
             .await
             .expect("the quiet pass");
 
-        assert_eq!(host.sweep_mark_writes(), writes, "a pass that changed no mark spends no write",);
+        assert_eq!(host.sweep_mark_writes(), writes, "a pass that changed no mark spends no write");
     }
 
     /// **A mark that cannot be read logs once per kind, not once per pass.**

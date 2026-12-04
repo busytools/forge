@@ -204,7 +204,7 @@ pub trait SlackStore: Send + Sync {
 
     /// The followed thread a pass's replies slice stopped before, as
     /// `conversation\u{0}parent ts`. The thread walk is sliced across passes
-    /// so a large followed set cycles in about fifteen minutes rather than
+    /// so a large followed set cycles in about twenty minutes rather than
     /// costing one call per thread every pass; this is where the slice
     /// resumes.
     fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
