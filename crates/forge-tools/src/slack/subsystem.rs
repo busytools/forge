@@ -41,8 +41,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::slack::{
-    AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, MENTION_OVERLAP,
-    MENTION_POLL_SECONDS, REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError, SlackHost,
+    AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi,
+    SlackClient, SlackError, SlackHost,
 };
 
 /// What ended a held draft, as the registry resolves it: the reader's
@@ -255,13 +255,14 @@ pub struct SlackSeams {
 /// stays small.
 ///
 /// **It must outlast every span that re-offers a message.** The mention
-/// overlay re-reads [`MENTION_OVERLAP`] behind the cursor, so a memory that
+/// overlap re-reads [`MENTION_OVERLAP`] behind the cursor, so a memory that
 /// lapsed at the same span would hand the newest hit over again on the pass
-/// the overlap still offers it; a thread the walk could not hand over is
-/// revisited on the next slice cycle, so the span goes above that too. A
-/// minute over the overlap is one mention pass of margin.
-const DELIVERY_REMEMBER: Duration =
-    Duration::from_secs(MENTION_OVERLAP.as_secs() + MENTION_POLL_SECONDS + 60);
+/// the overlap still offers it. The followed-thread walk revisits a thread
+/// whose hand-off failed on its next slice cycle - 725 rows at the
+/// conversation share is about twenty minutes - so the span goes above that
+/// too, or the retry re-delivers replies every owner already received.
+/// Thirty minutes is the cycle with margin.
+const DELIVERY_REMEMBER: Duration = Duration::from_secs(30 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -2558,6 +2559,7 @@ impl SlackHost for SlackSubsystemHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slack::{MENTION_OVERLAP, MENTION_POLL_SECONDS};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4506,6 +4508,32 @@ mod tests {
         assert!(
             h.slack.slack_delivery_seen("forge", None, &message),
             "a hit the overlap still offers is a repeat, not a fresh delivery",
+        );
+    }
+
+    /// **The delivery memory outlasts the thread walk's own cycle.** A
+    /// failed hand-off holds the thread cursor, and the slice revisits that
+    /// thread on its next cycle - about twenty minutes for the measured 725
+    /// rows at the conversation share. A memory shorter than the cycle
+    /// re-delivers the held replies to every owner when the revisit lands.
+    #[test]
+    fn the_delivery_memory_outlasts_the_thread_slice_cycle() {
+        let h = harness();
+        let message = message("C1", "1700000000.000100");
+        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
+
+        // The measured 725-thread cycle is about 20 minutes; age the memory
+        // past that, and the held replies are still a repeat, not news.
+        let at = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(22 * 60))
+            .expect("the clock is past the span");
+        for seen_at in h.slack.slack_recently_delivered.lock().values_mut() {
+            *seen_at = at;
+        }
+
+        assert!(
+            h.slack.slack_delivery_seen("forge", None, &message),
+            "a thread the slice revisits after 20 minutes is a re-run, not a redelivery",
         );
     }
 
