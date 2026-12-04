@@ -2112,6 +2112,76 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A plain snapshot naming another occupant is still dropped.** The swap's
+   * frame owns the reset; an unannounced occupant is the stale answer the
+   * gate exists for, so only a reconciled record recovers the missed swap.
+   */
+  it('drops a plain snapshot naming another occupant', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the old conversation stays').toContain('old words');
+    expect(drawn, 'and the unannounced occupant is not folded').not.toContain('new words');
+    stop();
+  });
+
+  /**
+   * **A reconciled record with no handle asks for the page**, even when it
+   * carries rows: without the handle the record is not the whole newest
+   * window, so the page is read as the plain path does.
+   */
+  it('asks for the page when a reconciled record names no handle', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: LEAD },
+      reconciled: true,
+      data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
+    });
+    expect(
+      server.more().some((ask) => ask.before === null),
+      'the page is asked',
+    ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **A swap clears a standing cut.** The cut named a row of the conversation
+   * that is going; carried over, its re-fetch would ask for the successor's
+   * page with no cursor instead of walking from the successor's own handle.
+   */
+  it('clears a standing cut when the occupant swaps', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    // The occupant swaps; the successor's own page answers the swap's ask.
+    server.update({ session_replaced: { key: LEAD } });
+    server.send(page([turn('s1', big('s1', 1))], 'c9'));
+    // The successor's landing starts the walk from its own handle; a cut
+    // carried over would have asked the page again with no cursor instead.
+    expect(
+      server.more().at(-1)?.before,
+      'the walk starts from the new page cursor, not the old cut page',
+    ).toBe('c9');
+    stop();
+  });
+
+  /**
    * **A failed cut re-fetch keeps the cut and retries after the beat.** An
    * empty answer restored nothing; if it cleared the cut, the cursor walk
    * would ask the page above and the dropped turns would be skipped for the
@@ -2157,7 +2227,7 @@ describe('the conversation the chat draws', () => {
     const stop = chat.start();
     const big = (name: string, mb: number): string =>
       `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    const live = (id: string, mb: number): unknown => ({
+    const live = (id: string, mb: number): SessionUpdate => ({
       chat_appended: {
         key: LEAD,
         msg: {

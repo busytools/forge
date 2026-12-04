@@ -2995,6 +2995,34 @@ mod tests {
         message
     }
 
+    /// A seat record whose conversation serializes to exactly `len` bytes:
+    /// one turn, one message, the text padded to size. The counter and
+    /// `Value::to_string` write the same compact JSON, so the size is exact.
+    fn conversation_of(len: usize) -> Value {
+        let mut record = json!({
+            "header": { "context": { "percent": 0.1 } },
+            "conversation": {
+                "turns": [{
+                    "key": "t1",
+                    "messages": [{
+                        "type": "user",
+                        "uuid": "u1",
+                        "message": {
+                            "role": "user",
+                            "content": [{ "type": "text", "text": "" }],
+                        },
+                    }],
+                }],
+                "cursor": "7",
+            },
+        });
+        let empty = record["conversation"].to_string().len();
+        let pad = len.saturating_sub(empty);
+        record["conversation"]["turns"][0]["messages"][0]["message"]["content"][0]["text"] =
+            json!("x".repeat(pad));
+        record
+    }
+
     fn context_usage(percentage: f64) -> Value {
         json!({
             "kind": "update",
@@ -3508,6 +3536,160 @@ mod tests {
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&again, &seat()), 1, "the beat retried the read: {again:?}");
+    }
+
+    /// **The bound measures the conversation, not the record.** A record over
+    /// the bound for its file index and nothing else is still a hand-off: the
+    /// server's page caps the conversation alone, so a read would shrink
+    /// nothing and cost one on every return.
+    #[tokio::test]
+    async fn a_record_over_the_bound_for_its_file_index_is_still_handed_over() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let mut record = conversation_of(1024);
+        record["file_index"] = json!({ "files": "x".repeat(2 * CATCH_UP_BOUND_BYTES) });
+        sent(&bridge, snapshot(record));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the record is handed over");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "and no read is spent: {heard:?}");
+    }
+
+    /// **The bound is exact.** A conversation at the bound is handed over; one
+    /// byte over is read.
+    #[tokio::test]
+    async fn the_catch_up_bound_is_exact() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "at the bound the record is handed over");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "and no read is spent: {heard:?}");
+
+        // One byte over the bound: the same seat, read instead.
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        assert!(replayed(&mut rx).is_empty(), "over the bound nothing is handed over");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "the seat is read: {heard:?}");
+    }
+
+    /// **The catch-up read carries the seat's review scope.** A review page's
+    /// seat is read as a review read, not an ordinary one.
+    #[tokio::test]
+    async fn the_catch_up_read_carries_the_review_scope() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, true);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        let read = heard
+            .iter()
+            .find(|frame| frame["kind"] == json!("subscribe") && frame["what"] == seat())
+            .expect("the catch-up subscribed");
+        assert_eq!(read["review"], json!(true), "the read is the review page's: {heard:?}");
+    }
+
+    /// **The answer spends the park's mark.** The catch-up read's answer is
+    /// the catch-up, and the seat is no longer behind once it lands.
+    #[tokio::test]
+    async fn the_catch_up_answer_spends_the_park_mark() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        assert!(bridge.lock().behind.contains(&key), "the park marked the seat");
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the answer is the catch-up");
+        assert!(!bridge.lock().behind.contains(&key), "and it spends the park's mark");
+    }
+
+    /// **A hand-off that beats a read spends its flag.** A catch-up flag left
+    /// standing by a read that never answered must not mark a later live
+    /// snapshot as the catch-up.
+    #[tokio::test]
+    async fn a_hand_off_beating_a_read_spends_its_flag() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(1024)));
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+        {
+            let mut state = bridge.lock();
+            state.behind.insert(key.clone());
+            state.held.get_mut(&key).expect("held").catch_up = true;
+        }
+        // The hand-off runs (the conversation is small) and spends the flag.
+        bridge.showing(Some(slot()));
+        let ClientEvent::Inbound(handed) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(handed["reconciled"], json!(true), "the hand-off is marked");
+        // A later live snapshot is not the catch-up.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.2 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let ClientEvent::Inbound(later) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert!(later.get("reconciled").is_none(), "the flag was spent by the hand-off: {later}");
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
