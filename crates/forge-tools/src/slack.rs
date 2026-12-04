@@ -905,10 +905,11 @@ fn hand_over_message(
     conversation: &str,
     subscription: &SlackSubscription,
     message: &SlackHistoryMessage,
-    handed: &mut HashSet<(String, Option<String>, String)>,
+    handed: &mut HashSet<(String, String, Option<String>, String)>,
     handed_edits: &mut HashMap<String, String>,
 ) {
     handed.insert((
+        conversation.to_owned(),
         subscription.project.clone(),
         subscription.team_role.clone(),
         message.ts.clone(),
@@ -2253,6 +2254,22 @@ async fn sweep_pass(
         slack_ts_ago(poll_seconds)
     };
 
+    // Per-conversation context the global thread walk reads: whether the
+    // conversation is a DM, the label a reply's block carries, and the
+    // window's parent -> latest-reply proof. A conversation the window pass
+    // did not reach has no context and no proof: its threads are still
+    // walked, at a replies call each.
+    struct WalkContext {
+        dm_class: bool,
+        label: String,
+        latest_replies: HashMap<String, String>,
+    }
+    let mut walk_contexts: HashMap<String, WalkContext> = HashMap::new();
+    // Which (conversation, project, team_role, ts) pairs a conversation
+    // block already carried to a seat, so the global thread walk does not
+    // hand the same reply to the same seat twice.
+    let mut handed: HashSet<(String, String, Option<String>, String)> = HashSet::new();
+
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
         if !(targets(&subscriptions, conversation) || holds_thread)
@@ -2794,6 +2811,17 @@ async fn sweep_pass(
 
         let label =
             conversation.name.clone().or_else(|| conversation.user.clone()).unwrap_or_default();
+        walk_contexts.insert(
+            conversation.id.clone(),
+            WalkContext {
+                dm_class,
+                label: label.clone(),
+                latest_replies: latest_replies
+                    .iter()
+                    .map(|(parent, latest)| ((*parent).to_owned(), (*latest).to_owned()))
+                    .collect(),
+            },
+        );
         // The ledger refuses an own post for the session that posted it
         // alone, so the read is per (ts, owner) rather than one set shared by
         // the block: a post one subscriber made still reaches the others.
@@ -2809,11 +2837,10 @@ async fn sweep_pass(
         // The thread watermark has to clear edits this batch hands over, or
         // the thread walk's next whole read offers the same correction again.
         let mut handed_edits: HashMap<String, String> = HashMap::new();
-        // Which (project, team_role, ts) pairs this block already carried to
-        // a session, so the thread walk below does not hand the same reply
-        // to the same seat twice. The walk's own delivery set is wider -
-        // owners ∪ participants - so this is per destination, not one flag.
-        let mut handed: HashSet<(String, Option<String>, String)> = HashSet::new();
+        // The global `handed` set (declared before the pass) records which
+        // (conversation, project, team_role, ts) pairs a block already
+        // carried to a seat, so the thread walk does not hand the same
+        // reply to the same seat twice.
         for subscription in &subscriptions {
             let wanted: Vec<&SlackHistoryMessage> = batch
                 .iter()
@@ -2938,538 +2965,6 @@ async fn sweep_pass(
             }
         }
 
-        // Threads followed from earlier deliveries. Replies never appear in
-        // history and the parent ages past the conversation watermark, so
-        // each tracked thread is walked on its own cursor - but the walk is
-        // sliced: a pass spends at most its share of the replies allowance
-        // and resumes where the last one stopped, so the whole followed set
-        // cycles in about twenty minutes instead of costing one call per
-        // thread every pass.
-        let mut full_reads = 0usize;
-        // Parent order, not the store's: the slice resumes by key, and a
-        // walk whose order moved under it would serve one thread twice and
-        // skip another. The store's range is ordered too, but the sweep does
-        // not depend on which store answered.
-        let mut followed_here = host.followed_threads(workspace, &conversation.id);
-        followed_here.sort_by(|a, b| a.parent_ts.cmp(&b.parent_ts));
-        for thread in followed_here {
-            if thread_walk.exhausted {
-                break;
-            }
-            let key = (conversation.id.clone(), thread.parent_ts.clone());
-            if !thread_walk.started {
-                // The last pass stopped mid-set: walk nothing until the set
-                // reaches its mark, then continue after it. The comparison
-                // is strictly-after rather than exact-match, so the marked
-                // thread - already walked last pass - is not re-walked every
-                // pass, and a marked thread that was pruned or left the
-                // scope does not wedge the walk: the next thread takes its
-                // place.
-                if thread_walk.resume.as_ref().is_some_and(|mark| thread_key_after(mark, &key)) {
-                    thread_walk.started = true;
-                } else {
-                    continue;
-                }
-            }
-            let cursor = match host.thread_watermark(workspace, &conversation.id, &thread.parent_ts)
-            {
-                Ok(cursor) => cursor,
-                Err(error) => {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        workspace,
-                        conversation = %conversation.id,
-                        parent = %thread.parent_ts,
-                        %error,
-                        "reading a thread cursor failed; skipping the thread this tick",
-                    );
-                    continue;
-                }
-            };
-            // A parent the window still shows says whether the thread moved
-            // at all, and one that did not costs no call - **whether or not
-            // the user is in it**. The participation exclusion this replaces
-            // cost one replies call per participating thread per pass, which
-            // at this workspace's row count is the overrun #3191 measured. A
-            // parent the window has lost has to be fetched to find out, and
-            // that is the cost the thread clock exists to bound.
-            let first_walk = host.thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
-            let now = std::time::Instant::now();
-            // A first walk refused by the page cap keeps its mark, and the
-            // attempt stamp is what stops it walking the whole thread again
-            // next tick: without this gate a 200-page thread is re-walked
-            // every tick and never leaves.
-            if first_walk
-                && host
-                    .thread_full_read_at(workspace, &conversation.id, &thread.parent_ts)
-                    .is_some_and(|at| at + FULL_THREAD_READ_INTERVAL > now)
-            {
-                thread_walk.last = Some(key);
-                continue;
-            }
-            // **Whole on the interval, tail otherwise.** An edit keeps its
-            // reply's `ts`, so only a whole read finds one below the newest
-            // reply; every other read starts below the cursor and pages
-            // through only what is new. Whether the user is in the thread no
-            // longer decides the read, only how much of it the edit contract
-            // re-reads on the interval.
-            let full_due = !first_walk
-                && full_reads < MAX_FULL_THREAD_READS_PER_SWEEP
-                && host
-                    .thread_full_read_at(workspace, &conversation.id, &thread.parent_ts)
-                    .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
-            let whole_read = full_due || first_walk;
-            if !full_due
-                && let Some(latest) = latest_replies.get(thread.parent_ts.as_str())
-                && cursor.as_deref().is_some_and(|cursor| *latest <= cursor)
-            {
-                calls.window_skips += 1;
-                thread_walk.last = Some(key);
-                continue;
-            }
-            // The slice is this pass's share of the replies allowance. A
-            // thread past it waits for the next pass's turn, and the walk
-            // resumes here rather than at the head of the set.
-            if thread_walk.spent >= thread_walk.budget {
-                thread_walk.exhausted = true;
-                calls.deferred = true;
-                break;
-            }
-            // **The mark names only threads this pass completed.** A thread
-            // a 429, a failed hand-off or a page cap stopped is not
-            // completed, and the resume now starts AFTER the mark: marking it
-            // would skip it until the cycle wrapped. The window-skip and
-            // interval branches above and the error arm below mark
-            // completion; the success path does so once its hand-off lands.
-            if whole_read {
-                full_reads += 1;
-                // **The interval stamp is written on completion.** It used
-                // to be written before the call, so a whole read the slice
-                // cut short (or a first walk that never finished) backed the
-                // thread off for ten minutes without ever reading it whole:
-                // an edit below the newest page then never arrived. The
-                // stamp is written where the read completes, and on an error
-                // or page cap (the arms below), which are the failures the
-                // backoff is for.
-            }
-            let read_from: Option<String> =
-                if full_due || first_walk { None } else { cursor.as_deref().map(just_below) };
-            // **A thread wider than the slice resumes at its page.** The
-            // cursor is per thread and persisted: without it the next pass
-            // re-reads the same first page and the thread never completes,
-            // and a walk that breaks on it starves every thread behind it.
-            let reply_page = match host.reply_resume(workspace, &conversation.id, &thread.parent_ts)
-            {
-                Ok(resume) => resume,
-                Err(error) => {
-                    if host.first_sweep_mark_failure(workspace, scope.name(), "reply-read") {
-                        tracing::debug!(
-                            target: "forge_tools::slack::budget",
-                            event_name = "slack_sweep_mark_failed",
-                            workspace,
-                            scope = scope.name(),
-                            kind = "reply-read",
-                            conversation = %conversation.id,
-                            parent = %thread.parent_ts,
-                            %error,
-                            "reading a reply page cursor failed; the walk starts at the thread's \
-                             first page",
-                        );
-                    }
-                    None
-                }
-            };
-            // The slice is in calls: the read gets what the walk has left,
-            // and the pages it pages through are what it spends.
-            let remaining = thread_walk.budget.saturating_sub(thread_walk.spent);
-            let walk = match fetch_replies(
-                api,
-                workspace,
-                &conversation.id,
-                &thread.parent_ts,
-                read_from.as_deref(),
-                remaining,
-                reply_page.as_deref(),
-            )
-            .await
-            {
-                Ok(walk) => {
-                    calls.replies += walk.pages;
-                    thread_walk.spent += walk.pages;
-                    walk
-                }
-                // **The slice stops on its first 429.** The rest of the
-                // slice would spend calls that answer 429 too, and the
-                // thread the walk stopped on is the mark: the resumed pass
-                // retries there. The largest wait wins, so the pump backs off
-                // for the longest ask.
-                Err(SlackError::RateLimited { retry_after, .. }) => {
-                    if whole_read {
-                        host.mark_thread_full_read(
-                            workspace,
-                            &conversation.id,
-                            &thread.parent_ts,
-                            now,
-                        );
-                    }
-                    rate_limited =
-                        Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
-                    thread_walk.exhausted = true;
-                    calls.deferred = true;
-                    break;
-                }
-                // One thread's failure is not the workspace's: the walk
-                // continues with the threads after it, and the cursor stays
-                // where it was. A thread past the page cap refuses too, so a
-                // partial read cannot advance the cursor.
-                Err(error) => {
-                    if whole_read {
-                        host.mark_thread_full_read(
-                            workspace,
-                            &conversation.id,
-                            &thread.parent_ts,
-                            now,
-                        );
-                    }
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        event_name = "slack_thread_walk_failed",
-                        workspace,
-                        conversation = %conversation.id,
-                        parent = %thread.parent_ts,
-                        %error,
-                        "walking a followed thread failed; skipping it this tick",
-                    );
-                    // Completed as far as the walk is concerned: the cursor
-                    // holds, so nothing was lost, and the thread is retried
-                    // when the cycle wraps rather than blocking the walk.
-                    thread_walk.last = Some(key);
-                    continue;
-                }
-            };
-            if walk.incomplete {
-                // The slice ran out inside this thread. The partial read is
-                // not handed over; its page cursor is persisted and the
-                // reply cursor holds, so the next pass reads the pages
-                // behind it instead of restarting the thread.
-                if let Some(resume) = walk.resume.as_deref()
-                    && let Err(error) = host.set_reply_resume(
-                        workspace,
-                        &conversation.id,
-                        &thread.parent_ts,
-                        Some(resume),
-                    )
-                    && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
-                {
-                    tracing::debug!(
-                        target: "forge_tools::slack::budget",
-                        event_name = "slack_sweep_mark_failed",
-                        workspace,
-                        scope = scope.name(),
-                        kind = "reply-write",
-                        conversation = %conversation.id,
-                        parent = %thread.parent_ts,
-                        %error,
-                        "writing a reply page cursor failed; the next pass restarts this thread",
-                    );
-                }
-                thread_walk.exhausted = true;
-                calls.deferred = true;
-                break;
-            }
-            if reply_page.is_some()
-                && let Err(error) =
-                    host.set_reply_resume(workspace, &conversation.id, &thread.parent_ts, None)
-                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
-            {
-                tracing::debug!(
-                    target: "forge_tools::slack::budget",
-                    event_name = "slack_sweep_mark_failed",
-                    workspace,
-                    scope = scope.name(),
-                    kind = "reply-write",
-                    conversation = %conversation.id,
-                    parent = %thread.parent_ts,
-                    %error,
-                    "clearing a completed reply page cursor failed; the next walk restarts at it",
-                );
-            }
-            // The whole read completed: the interval starts here, not at the
-            // attempt. A slice-cut read returns above without stamping, so
-            // the next pass resumes the whole read instead of backing off.
-            if whole_read {
-                host.mark_thread_full_read(workspace, &conversation.id, &thread.parent_ts, now);
-            }
-            let replies = walk.messages;
-            if first_walk {
-                host.clear_thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
-            }
-            // **Participation is a fact about the USER, delivery is a rule
-            // about the conversation.** A DM delivers every reply whoever
-            // wrote it, but a DM thread the user never entered must not
-            // persist `participating`: that flag exempts the row from the
-            // idle prune, so every DM thread would become immortal and the
-            // followed set would grow without bound. The DM rule stays a
-            // branch on the delivery decision below.
-            let participated = thread.participating || participating(&replies, &user_id);
-            if participated && !thread.participating {
-                host.mark_thread_participating(workspace, &conversation.id, &thread.parent_ts);
-            }
-            let delivers = dm_class || participated;
-            // **An edit is judged against the edit watermark, never the reply
-            // cursor.** The cheap tick moves the cursor to the newest reply,
-            // so an edit below it would sit behind the cursor forever. A
-            // first walk filters by `ts` alone: its seed is `latest_reply`,
-            // which an edit does not move, so an edit-aware filter would hand
-            // over corrections the previous row already had.
-            let edit_mark =
-                host.thread_edit_watermark(workspace, &conversation.id, &thread.parent_ts);
-            let news = |reply: &SlackHistoryMessage| {
-                if first_walk {
-                    is_newer(&reply.ts, cursor.as_deref())
-                } else if full_due {
-                    is_newer(&reply.ts, cursor.as_deref())
-                        || reply.edited.as_deref().is_some_and(|edited| {
-                            edit_mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
-                        })
-                } else {
-                    is_news(reply, cursor.as_deref())
-                }
-            };
-            // Everything this walk saw, whether or not it went anywhere:
-            // their own reply is never delivered, and a thread they are not
-            // in is not read again until it moves. Advancing over what was
-            // read is what lets the window's `latest_reply` say a thread
-            // has not moved and cost no call at all - held back only by a
-            // failed hand-off.
-            // **The cursor is the newest reply TS, never an edit stamp.**
-            // The tail read sends this value as its `oldest`, so a cursor
-            // sitting on an edit stamp above a newer reply would hide every
-            // reply between the two; the edit watermark, not the cursor, is
-            // what judges corrections.
-            let newest_seen: Option<String> = replies
-                .iter()
-                .filter(|reply| reply.ts != thread.parent_ts && news(reply))
-                .map(|reply| reply.ts.clone())
-                .max();
-            // **The cursor never moves back.** A whole read can see only
-            // replies at and below a cursor the cheap tick already advanced,
-            // and an edit handed over there carries an older stamp.
-            let next_cursor = match (cursor.clone(), newest_seen) {
-                (Some(current), Some(newest)) if newest > current => Some(newest),
-                (None, Some(newest)) => Some(newest),
-                _ => None,
-            };
-            if !delivers {
-                if let Some(newest) = next_cursor {
-                    host.set_thread_watermark(
-                        workspace,
-                        &conversation.id,
-                        &thread.parent_ts,
-                        &newest,
-                    );
-                }
-                thread_walk.last = Some(key);
-                continue;
-            }
-            // What this thread has to say this tick, in the order the wire
-            // sent it, so an owner is handed one block rather than one per
-            // reply - the shape the conversation batch delivers.
-            //
-            // Its own dedupe set, never the conversation batch's: the two
-            // paths deliver to different destination sets, and a reply the
-            // channel block carried to a subscriber must still reach a
-            // participant that holds no subscription. The workspace's
-            // delivery memory absorbs a second hand-off to the same seat.
-            let mut walk_seen: HashSet<String> = HashSet::new();
-            let mut deliverable: Vec<(&SlackHistoryMessage, Option<String>)> = Vec::new();
-            let mut thread_throttled = false;
-            for reply in &replies {
-                // Slack repeats the parent on every page of the walk.
-                if reply.ts == thread.parent_ts
-                    || !news(reply)
-                    || !walk_seen.insert(reply.ts.clone())
-                {
-                    continue;
-                }
-                // Replies never appear in history, so this walk is the one
-                // path that sees a session's own answers to the threads it
-                // anchors. The echo is refused per destination below - for
-                // the session that posted it alone - so a shared thread reads
-                // whole on every side, and the user's own replies, which carry no
-                // ledger row, still arrive.
-                // Resolved the same way the conversation batch's are: a
-                // reply usually comes from someone who posted nothing in
-                // the channel this tick, so the map may not hold them yet.
-                match author_of(host, api, workspace, reply, &mut names, &mut own, calls).await {
-                    Ok(author) => deliverable.push((reply, author)),
-                    Err(SlackError::RateLimited { retry_after, .. }) => {
-                        rate_limited =
-                            Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
-                        thread_throttled = true;
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if thread_throttled {
-                // The author lookup's 429 stops the slice the same way: the
-                // thread the walk stopped on is the mark, and the rest of
-                // the slice would answer 429 too.
-                thread_walk.exhausted = true;
-                calls.deferred = true;
-                break;
-            }
-            // Delivery is owners ∪ participants, deduped: an owner is a seat
-            // a delivered message anchored here and is pruned with its
-            // subscriptions, a participant joined by posting and survives
-            // them. Neither needs a subscription lookup - delivery routes by
-            // the owner fields alone.
-            let mut destinations: Vec<SlackThreadOwner> = Vec::new();
-            for owner in thread.owners.iter().chain(thread.participants.iter()) {
-                if !destinations.contains(owner) {
-                    destinations.push(owner.clone());
-                }
-            }
-            // **A DM thread's destination can be a class subscriber that
-            // owns no row.** The walk routes by owners ∪ participants, and a
-            // DM row anchored by a mention's follow carries only the mention
-            // owner - but a DirectMessages subscriber asked for every DM, so
-            // it is a destination of every DM thread, row or no row.
-            if dm_class {
-                for subscription in subscriptions
-                    .iter()
-                    .filter(|sub| matches!(sub.target, SlackSubscriptionTarget::DirectMessages))
-                {
-                    let owner = SlackThreadOwner {
-                        project: subscription.project.clone(),
-                        team_role: subscription.team_role.clone(),
-                    };
-                    if !destinations.contains(&owner) {
-                        destinations.push(owner);
-                    }
-                }
-            }
-            let mut walk_failed = false;
-            for owner in &destinations {
-                // **What this destination already received, durable with
-                // the row.** The reply cursor is shared and holds when a
-                // hand-off fails for another destination, so a revisit -
-                // at a cycle length the in-memory delivery memory does not
-                // cover - must skip what this owner was handed rather than
-                // re-dispatch it.
-                let delivered_through =
-                    host.thread_delivery(workspace, &conversation.id, &thread.parent_ts, owner);
-                let messages: Vec<SlackMessage> = deliverable
-                    .iter()
-                    // The echo is refused for the session that posted it and
-                    // delivered to every other participant: an agent
-                    // answering its own echo would answer itself, while the
-                    // thread's other seats must read what it said. A reply
-                    // this tick's channel block already carried to this seat
-                    // is skipped: the two paths' destination sets overlap.
-                    .filter(|(reply, _)| {
-                        !handed.contains(&(
-                            owner.project.clone(),
-                            owner.team_role.clone(),
-                            reply.ts.clone(),
-                        )) && !host.own_post_by(workspace, &conversation.id, &reply.ts, owner)
-                            // The high-water names the newest reply ts this
-                            // destination was handed. A correction below it
-                            // still passes when the edit stamp is news: the
-                            // high-water cannot stand for edits, whose stamps
-                            // move without the reply's ts.
-                            && (delivered_through
-                                .as_deref()
-                                .is_none_or(|seen| reply.ts.as_str() > seen)
-                                || reply.edited.as_deref().is_some_and(|edited| {
-                                    edit_mark
-                                        .as_deref()
-                                        .is_none_or(|mark| is_newer(edited, Some(mark)))
-                                }))
-                    })
-                    .map(|(reply, author)| SlackMessage {
-                        workspace: workspace.to_owned(),
-                        conversation: conversation.id.clone(),
-                        conversation_label: label.clone(),
-                        ts: reply.ts.clone(),
-                        thread_ts: Some(thread.parent_ts.clone()),
-                        user: reply.user.clone(),
-                        author: author.clone(),
-                        text: reply.text.clone(),
-                        parent_user_id: reply.parent_user_id.clone(),
-                        latest_reply: reply.latest_reply.clone(),
-                        edited: reply.edited.clone(),
-                        files: reply.files.clone(),
-                    })
-                    .collect();
-                if messages.is_empty() {
-                    // Every reply this tick was the destination's own: an
-                    // empty hand-off is not a delivery, and not a failure.
-                    continue;
-                }
-                if host.deliver(&owner.project, owner.team_role.as_deref(), &messages) {
-                    delivered += 1;
-                    // **The high-water is the newest reply TS, never an edit
-                    // stamp.** The filter compares it against a reply's
-                    // `ts`; writing an edit stamp above that made the store
-                    // read as "everything through the edit was delivered"
-                    // and filtered out a reply below it.
-                    let newest = messages.iter().map(|message| message.ts.as_str()).max();
-                    if let Some(newest) = newest {
-                        host.set_thread_delivery(
-                            workspace,
-                            &conversation.id,
-                            &thread.parent_ts,
-                            owner,
-                            newest,
-                        );
-                    }
-                } else {
-                    // Whatever came back may hold replies newer than the
-                    // block, so any advance would jump ABOVE the replies that
-                    // did not reach every owner and never fetch them again.
-                    // The cursor holds at its previous value; the delivery
-                    // high-water absorbs the re-delivery for the owners that
-                    // did receive it.
-                    walk_failed = true;
-                }
-            }
-            if !walk_failed {
-                // **The edit watermark moves over what was handed over, and
-                // only after it was.** Every branch delivers edits - the
-                // first walk, the cheap tick and the whole read - so every
-                // branch has to clear them, or the next whole read offers the
-                // same correction again once the delivery memory has lapsed.
-                // A failed hand-off leaves it alone, so the correction is
-                // still news when the cursor cannot reach it.
-                let delivered_edit =
-                    deliverable.iter().filter_map(|(reply, _)| reply.edited.as_deref()).max();
-                if let Some(edited) = delivered_edit
-                    && edit_mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
-                {
-                    host.set_thread_edit_watermark(
-                        workspace,
-                        &conversation.id,
-                        &thread.parent_ts,
-                        edited,
-                    );
-                }
-                if let Some(newest) = next_cursor {
-                    host.set_thread_watermark(
-                        workspace,
-                        &conversation.id,
-                        &thread.parent_ts,
-                        &newest,
-                    );
-                }
-                // The thread is complete for this pass: the resume starts
-                // after it, so a later pass does not spend its floor on it
-                // again until the cycle wraps.
-                thread_walk.last = Some(key);
-            }
-        }
-
         // **An incomplete history backlog stops the pass here, and its page
         // cursor follows the hand-off's outcome.** A batch that reached
         // every destination advances to the page behind it; a failed one
@@ -3495,6 +2990,506 @@ async fn sweep_pass(
             stopped_at = Some(conversation.id.clone());
             calls.deferred = true;
             break;
+        }
+    }
+
+    // **The followed set is one global sorted walk, independent of the
+    // conversation loop.** The walk used to run inside each conversation's
+    // turn, so it began at whichever conversation the pass's window reads
+    // had reached: a history slice that stopped the pass before a
+    // conversation's turn meant that conversation's threads were never
+    // walked at all, and its share of the replies slice went unspent while
+    // the threads behind it starved. The list below is every in-scope
+    // followed thread in `(conversation, parent)` order - the order the
+    // resume mark compares in - sliced and resumed exactly as before.
+    struct WalkThread {
+        conversation: String,
+        parent_ts: String,
+        owners: Vec<SlackThreadOwner>,
+        participants: Vec<SlackThreadOwner>,
+        participating: bool,
+    }
+    let mut followed_walk: Vec<WalkThread> = Vec::new();
+    for conversation in &conversations {
+        let holds_thread = followed.iter().any(|id| id == &conversation.id);
+        if !(targets(&subscriptions, conversation) || holds_thread)
+            || !in_scope(&subscriptions, conversation, scope, holds_thread)
+        {
+            continue;
+        }
+        for thread in host.followed_threads(workspace, &conversation.id) {
+            followed_walk.push(WalkThread {
+                conversation: conversation.id.clone(),
+                parent_ts: thread.parent_ts,
+                owners: thread.owners,
+                participants: thread.participants,
+                participating: thread.participating,
+            });
+        }
+    }
+    followed_walk.sort_by(|left, right| {
+        (&left.conversation, &left.parent_ts).cmp(&(&right.conversation, &right.parent_ts))
+    });
+    let mut full_reads = 0usize;
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for walked in &followed_walk {
+        if thread_walk.exhausted {
+            break;
+        }
+        let conversation_id = walked.conversation.as_str();
+        let parent_ts = walked.parent_ts.as_str();
+        let key = (walked.conversation.clone(), walked.parent_ts.clone());
+        if !thread_walk.started {
+            // The last pass stopped mid-set: walk nothing until the set
+            // reaches its mark, then continue after it. The comparison is
+            // strictly-after rather than exact-match, so the marked thread -
+            // already walked last pass - is not re-walked every pass, and a
+            // marked thread that was pruned or left the scope does not wedge
+            // the walk: the next thread takes its place.
+            if thread_walk.resume.as_ref().is_some_and(|mark| thread_key_after(mark, &key)) {
+                thread_walk.started = true;
+            } else {
+                continue;
+            }
+        }
+        let cursor = match host.thread_watermark(workspace, conversation_id, parent_ts) {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    workspace,
+                    conversation = %conversation_id,
+                    parent = %parent_ts,
+                    %error,
+                    "reading a thread cursor failed; skipping the thread this tick",
+                );
+                continue;
+            }
+        };
+        // A parent the window still shows says whether the thread moved at
+        // all, and one that did not costs no call - **whether or not the
+        // user is in it**. A parent the window has lost has to be fetched to
+        // find out, and that is the cost the thread clock exists to bound.
+        let first_walk = host.thread_first_walk(workspace, conversation_id, parent_ts);
+        let now = std::time::Instant::now();
+        // A first walk refused by the page cap keeps its mark, and the
+        // attempt stamp is what stops it walking the whole thread again next
+        // tick: without this gate a 200-page thread is re-walked every tick
+        // and never leaves.
+        if first_walk
+            && host
+                .thread_full_read_at(workspace, conversation_id, parent_ts)
+                .is_some_and(|at| at + FULL_THREAD_READ_INTERVAL > now)
+        {
+            thread_walk.last = Some(key);
+            continue;
+        }
+        // **Whole on the interval, tail otherwise.** An edit keeps its
+        // reply's `ts`, so only a whole read finds one below the newest
+        // reply; every other read starts below the cursor and pages through
+        // only what is new.
+        let full_due = !first_walk
+            && full_reads < MAX_FULL_THREAD_READS_PER_SWEEP
+            && host
+                .thread_full_read_at(workspace, conversation_id, parent_ts)
+                .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
+        let whole_read = full_due || first_walk;
+        let context = walk_contexts.get(conversation_id);
+        let dm_class = context.is_some_and(|context| context.dm_class);
+        let label = context
+            .map(|context| context.label.clone())
+            .unwrap_or_else(|| conversation_id.to_owned());
+        if !full_due
+            && let Some(context) = context
+            && let Some(latest) = context.latest_replies.get(parent_ts)
+            && cursor.as_deref().is_some_and(|cursor| latest.as_str() <= cursor)
+        {
+            calls.window_skips += 1;
+            thread_walk.last = Some(key);
+            continue;
+        }
+        // The slice is this pass's share of the replies allowance. A thread
+        // past it waits for the next pass's turn, and the walk resumes here
+        // rather than at the head of the set.
+        if thread_walk.spent >= thread_walk.budget {
+            thread_walk.exhausted = true;
+            calls.deferred = true;
+            break;
+        }
+        if whole_read {
+            full_reads += 1;
+            // **The interval stamp is written on completion**, where the read
+            // is complete or an error arm backs it off - never before the
+            // call, which would back a slice-cut whole read off for ten
+            // minutes without ever finishing it.
+        }
+        let read_from: Option<String> =
+            if full_due || first_walk { None } else { cursor.as_deref().map(just_below) };
+        // **A thread wider than the slice resumes at its page.** The cursor
+        // is per thread and persisted: without it the next pass re-reads the
+        // same first page and the thread never completes.
+        let reply_page = match host.reply_resume(workspace, conversation_id, parent_ts) {
+            Ok(resume) => resume,
+            Err(error) => {
+                if host.first_sweep_mark_failure(workspace, scope.name(), "reply-read") {
+                    tracing::debug!(
+                        target: "forge_tools::slack::budget",
+                        event_name = "slack_sweep_mark_failed",
+                        workspace,
+                        scope = scope.name(),
+                        kind = "reply-read",
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "reading a reply page cursor failed; the walk starts at the thread's \
+                         first page",
+                    );
+                }
+                None
+            }
+        };
+        // The slice is in calls: the read gets what the walk has left, and
+        // the pages it pages through are what it spends.
+        let remaining = thread_walk.budget.saturating_sub(thread_walk.spent);
+        let walk = match fetch_replies(
+            api,
+            workspace,
+            conversation_id,
+            parent_ts,
+            read_from.as_deref(),
+            remaining,
+            reply_page.as_deref(),
+        )
+        .await
+        {
+            Ok(walk) => {
+                calls.replies += walk.pages;
+                thread_walk.spent += walk.pages;
+                walk
+            }
+            // **The slice stops on its first 429.** The rest of the slice
+            // would spend calls that answer 429 too, and the thread the walk
+            // stopped on is the mark: the resumed pass retries there.
+            Err(SlackError::RateLimited { retry_after, .. }) => {
+                if whole_read {
+                    host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+                }
+                rate_limited = Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
+            }
+            // One thread's failure is not the workspace's: the walk continues
+            // with the threads after it, and the cursor stays where it was.
+            Err(error) => {
+                if whole_read {
+                    host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+                }
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_walk_failed",
+                    workspace,
+                    conversation = %conversation_id,
+                    parent = %parent_ts,
+                    %error,
+                    "walking a followed thread failed; skipping it this tick",
+                );
+                // Completed as far as the walk is concerned: the cursor
+                // holds, so nothing was lost, and the thread is retried when
+                // the cycle wraps rather than blocking the walk.
+                thread_walk.last = Some(key);
+                continue;
+            }
+        };
+        if walk.incomplete {
+            // The slice ran out inside this thread. The partial read is not
+            // handed over; its page cursor is persisted and the reply cursor
+            // holds, so the next pass reads the pages behind it.
+            if let Some(resume) = walk.resume.as_deref()
+                && let Err(error) =
+                    host.set_reply_resume(workspace, conversation_id, parent_ts, Some(resume))
+                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+            {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "reply-write",
+                    conversation = %conversation_id,
+                    parent = %parent_ts,
+                    %error,
+                    "writing a reply page cursor failed; the next pass restarts this thread",
+                );
+            }
+            thread_walk.exhausted = true;
+            calls.deferred = true;
+            break;
+        }
+        if reply_page.is_some()
+            && let Err(error) = host.set_reply_resume(workspace, conversation_id, parent_ts, None)
+            && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+        {
+            tracing::debug!(
+                target: "forge_tools::slack::budget",
+                event_name = "slack_sweep_mark_failed",
+                workspace,
+                scope = scope.name(),
+                kind = "reply-write",
+                conversation = %conversation_id,
+                parent = %parent_ts,
+                %error,
+                "clearing a completed reply page cursor failed; the next walk restarts at it",
+            );
+        }
+        // The whole read completed: the interval starts here, not at the
+        // attempt.
+        if whole_read {
+            host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+        }
+        let replies = walk.messages;
+        if first_walk {
+            host.clear_thread_first_walk(workspace, conversation_id, parent_ts);
+        }
+        // **Participation is a fact about the USER, delivery is a rule
+        // about the conversation.** A DM delivers every reply whoever
+        // wrote it, but a DM thread the user never entered must not
+        // persist `participating`: that flag exempts the row from the
+        // idle prune, so every DM thread would become immortal and the
+        // followed set would grow without bound. The DM rule stays a
+        // branch on the delivery decision below.
+        let participated = walked.participating || participating(&replies, &user_id);
+        if participated && !walked.participating {
+            host.mark_thread_participating(workspace, conversation_id, parent_ts);
+        }
+        let delivers = dm_class || participated;
+        // **An edit is judged against the edit watermark, never the reply
+        // cursor.** The cheap tick moves the cursor to the newest reply,
+        // so an edit below it would sit behind the cursor forever. A
+        // first walk filters by `ts` alone: its seed is `latest_reply`,
+        // which an edit does not move, so an edit-aware filter would hand
+        // over corrections the previous row already had.
+        let edit_mark = host.thread_edit_watermark(workspace, conversation_id, parent_ts);
+        let news = |reply: &SlackHistoryMessage| {
+            if first_walk {
+                is_newer(&reply.ts, cursor.as_deref())
+            } else if full_due {
+                is_newer(&reply.ts, cursor.as_deref())
+                    || reply.edited.as_deref().is_some_and(|edited| {
+                        edit_mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
+                    })
+            } else {
+                is_news(reply, cursor.as_deref())
+            }
+        };
+        // Everything this walk saw, whether or not it went anywhere:
+        // their own reply is never delivered, and a thread they are not
+        // in is not read again until it moves. Advancing over what was
+        // read is what lets the window's `latest_reply` say a thread
+        // has not moved and cost no call at all - held back only by a
+        // failed hand-off.
+        // **The cursor is the newest reply TS, never an edit stamp.**
+        // The tail read sends this value as its `oldest`, so a cursor
+        // sitting on an edit stamp above a newer reply would hide every
+        // reply between the two; the edit watermark, not the cursor, is
+        // what judges corrections.
+        let newest_seen: Option<String> = replies
+            .iter()
+            .filter(|reply| reply.ts != parent_ts && news(reply))
+            .map(|reply| reply.ts.clone())
+            .max();
+        // **The cursor never moves back.** A whole read can see only
+        // replies at and below a cursor the cheap tick already advanced,
+        // and an edit handed over there carries an older stamp.
+        let next_cursor = match (cursor.clone(), newest_seen) {
+            (Some(current), Some(newest)) if newest > current => Some(newest),
+            (None, Some(newest)) => Some(newest),
+            _ => None,
+        };
+        if !delivers {
+            if let Some(newest) = next_cursor {
+                host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
+            }
+            thread_walk.last = Some(key);
+            continue;
+        }
+        // What this thread has to say this tick, in the order the wire
+        // sent it, so an owner is handed one block rather than one per
+        // reply - the shape the conversation batch delivers.
+        //
+        // Its own dedupe set, never the conversation batch's: the two
+        // paths deliver to different destination sets, and a reply the
+        // channel block carried to a subscriber must still reach a
+        // participant that holds no subscription. The workspace's
+        // delivery memory absorbs a second hand-off to the same seat.
+        let mut walk_seen: HashSet<String> = HashSet::new();
+        let mut deliverable: Vec<(&SlackHistoryMessage, Option<String>)> = Vec::new();
+        let mut thread_throttled = false;
+        for reply in &replies {
+            // Slack repeats the parent on every page of the walk.
+            if reply.ts == parent_ts || !news(reply) || !walk_seen.insert(reply.ts.clone()) {
+                continue;
+            }
+            // Replies never appear in history, so this walk is the one
+            // path that sees a session's own answers to the threads it
+            // anchors. The echo is refused per destination below - for
+            // the session that posted it alone - so a shared thread reads
+            // whole on every side, and the user's own replies, which carry no
+            // ledger row, still arrive.
+            // Resolved the same way the conversation batch's are: a
+            // reply usually comes from someone who posted nothing in
+            // the channel this tick, so the map may not hold them yet.
+            match author_of(host, api, workspace, reply, &mut names, &mut own, calls).await {
+                Ok(author) => deliverable.push((reply, author)),
+                Err(SlackError::RateLimited { retry_after, .. }) => {
+                    rate_limited =
+                        Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
+                    thread_throttled = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if thread_throttled {
+            // The author lookup's 429 stops the slice the same way: the
+            // thread the walk stopped on is the mark, and the rest of
+            // the slice would answer 429 too.
+            thread_walk.exhausted = true;
+            calls.deferred = true;
+            break;
+        }
+        // Delivery is owners ∪ participants, deduped: an owner is a seat
+        // a delivered message anchored here and is pruned with its
+        // subscriptions, a participant joined by posting and survives
+        // them. Neither needs a subscription lookup - delivery routes by
+        // the owner fields alone.
+        let mut destinations: Vec<SlackThreadOwner> = Vec::new();
+        for owner in walked.owners.iter().chain(walked.participants.iter()) {
+            if !destinations.contains(owner) {
+                destinations.push(owner.clone());
+            }
+        }
+        // **A DM thread's destination can be a class subscriber that
+        // owns no row.** The walk routes by owners ∪ participants, and a
+        // DM row anchored by a mention's follow carries only the mention
+        // owner - but a DirectMessages subscriber asked for every DM, so
+        // it is a destination of every DM thread, row or no row.
+        if dm_class {
+            for subscription in subscriptions
+                .iter()
+                .filter(|sub| matches!(sub.target, SlackSubscriptionTarget::DirectMessages))
+            {
+                let owner = SlackThreadOwner {
+                    project: subscription.project.clone(),
+                    team_role: subscription.team_role.clone(),
+                };
+                if !destinations.contains(&owner) {
+                    destinations.push(owner);
+                }
+            }
+        }
+        let mut walk_failed = false;
+        for owner in &destinations {
+            // **What this destination already received, durable with
+            // the row.** The reply cursor is shared and holds when a
+            // hand-off fails for another destination, so a revisit -
+            // at a cycle length the in-memory delivery memory does not
+            // cover - must skip what this owner was handed rather than
+            // re-dispatch it.
+            let delivered_through =
+                host.thread_delivery(workspace, conversation_id, parent_ts, owner);
+            let messages: Vec<SlackMessage> = deliverable
+                .iter()
+                // The echo is refused for the session that posted it and
+                // delivered to every other participant: an agent
+                // answering its own echo would answer itself, while the
+                // thread's other seats must read what it said. A reply
+                // this tick's channel block already carried to this seat
+                // is skipped: the two paths' destination sets overlap.
+                .filter(|(reply, _)| {
+                    !handed.contains(&(
+                            walked.conversation.clone(),
+                            owner.project.clone(),
+                            owner.team_role.clone(),
+                            reply.ts.clone(),
+                        )) && !host.own_post_by(workspace, conversation_id, &reply.ts, owner)
+                            // The high-water names the newest reply ts this
+                            // destination was handed. A correction below it
+                            // still passes when the edit stamp is news: the
+                            // high-water cannot stand for edits, whose stamps
+                            // move without the reply's ts.
+                            && (delivered_through
+                                .as_deref()
+                                .is_none_or(|seen| reply.ts.as_str() > seen)
+                                || reply.edited.as_deref().is_some_and(|edited| {
+                                    edit_mark
+                                        .as_deref()
+                                        .is_none_or(|mark| is_newer(edited, Some(mark)))
+                                }))
+                })
+                .map(|(reply, author)| SlackMessage {
+                    workspace: workspace.to_owned(),
+                    conversation: walked.conversation.clone(),
+                    conversation_label: label.clone(),
+                    ts: reply.ts.clone(),
+                    thread_ts: Some(walked.parent_ts.clone()),
+                    user: reply.user.clone(),
+                    author: author.clone(),
+                    text: reply.text.clone(),
+                    parent_user_id: reply.parent_user_id.clone(),
+                    latest_reply: reply.latest_reply.clone(),
+                    edited: reply.edited.clone(),
+                    files: reply.files.clone(),
+                })
+                .collect();
+            if messages.is_empty() {
+                // Every reply this tick was the destination's own: an
+                // empty hand-off is not a delivery, and not a failure.
+                continue;
+            }
+            if host.deliver(&owner.project, owner.team_role.as_deref(), &messages) {
+                delivered += 1;
+                // **The high-water is the newest reply TS, never an edit
+                // stamp.** The filter compares it against a reply's
+                // `ts`; writing an edit stamp above that made the store
+                // read as "everything through the edit was delivered"
+                // and filtered out a reply below it.
+                let newest = messages.iter().map(|message| message.ts.as_str()).max();
+                if let Some(newest) = newest {
+                    host.set_thread_delivery(workspace, conversation_id, parent_ts, owner, newest);
+                }
+            } else {
+                // Whatever came back may hold replies newer than the
+                // block, so any advance would jump ABOVE the replies that
+                // did not reach every owner and never fetch them again.
+                // The cursor holds at its previous value; the delivery
+                // high-water absorbs the re-delivery for the owners that
+                // did receive it.
+                walk_failed = true;
+            }
+        }
+        if !walk_failed {
+            // **The edit watermark moves over what was handed over, and
+            // only after it was.** Every branch delivers edits - the
+            // first walk, the cheap tick and the whole read - so every
+            // branch has to clear them, or the next whole read offers the
+            // same correction again once the delivery memory has lapsed.
+            // A failed hand-off leaves it alone, so the correction is
+            // still news when the cursor cannot reach it.
+            let delivered_edit =
+                deliverable.iter().filter_map(|(reply, _)| reply.edited.as_deref()).max();
+            if let Some(edited) = delivered_edit
+                && edit_mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
+            {
+                host.set_thread_edit_watermark(workspace, conversation_id, parent_ts, edited);
+            }
+            if let Some(newest) = next_cursor {
+                host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
+            }
+            // The thread is complete for this pass: the resume starts
+            // after it, so a later pass does not spend its floor on it
+            // again until the cycle wraps.
+            thread_walk.last = Some(key);
         }
     }
 
@@ -10019,6 +10014,65 @@ mod tests {
             host.replies_oldest().last().expect("a replies call").is_some(),
             "the moved thread is tail-read, not walked whole again: {:?}",
             host.replies_oldest(),
+        );
+    }
+
+    /// **The followed set is walked as one global list.** The walk used to
+    /// run inside each conversation's turn, so a pass whose history slice
+    /// ran out before a conversation's turn never walked its threads: a
+    /// probe of five conversations with six followed threads each walked
+    /// only a fraction of the thirty in twelve passes. The probe here walks
+    /// all thirty.
+    #[tokio::test]
+    async fn the_followed_walk_covers_every_conversation_across_passes() {
+        let mut subscriptions = Vec::new();
+        for conversation in 1..=5 {
+            subscriptions.push(sub_conversation_owned_by(
+                "acme",
+                "forge",
+                Some("tester"),
+                &format!("C{conversation}"),
+            ));
+        }
+        let host = FakeHost::with_subscriptions(subscriptions);
+        let mut all_parents = Vec::new();
+        for conversation in 1..=5 {
+            let channel = format!("C{conversation}");
+            host.set_watermark("acme", &channel, "050.0");
+            host.seed_history(&channel, vec![]);
+            for thread in 1..=6 {
+                let parent = format!("{conversation}{thread}00.0");
+                host.follow_thread(
+                    "acme",
+                    &channel,
+                    &parent,
+                    thread_owner("forge", Some("tester")),
+                    "050.0",
+                );
+                host.seed_replies(
+                    &channel,
+                    &parent,
+                    vec![
+                        parent_with_replies(&parent, 1),
+                        reply(&format!("{conversation}{thread}99.0"), &parent, "U8", "an answer"),
+                    ],
+                );
+                all_parents.push(parent);
+            }
+        }
+
+        for _ in 0..12 {
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a pass");
+        }
+
+        let walked: HashSet<String> = host.replies_parents().into_iter().collect();
+        let missing: Vec<&String> =
+            all_parents.iter().filter(|parent| !walked.contains(*parent)).collect();
+        assert!(
+            missing.is_empty(),
+            "every followed thread is walked across the passes; missing: {missing:?}",
         );
     }
 
