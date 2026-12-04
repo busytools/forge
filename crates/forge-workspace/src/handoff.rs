@@ -3788,6 +3788,16 @@ fix the parser, then the client row.";
                 "the lead hands the findings to the worker that built the cut",
             ),
             (
+                "The branch is the one the worker reported - by default its `worktree-<label>`, \
+                 confirmed in the report",
+                "the branch and repo travel with the SHA",
+            ),
+            (
+                "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
+                "the push names its repo and its branch",
+            ),
+            ("(`gh -R`/cwd accordingly)", "the PR opens from the repo and cwd it names"),
+            (
                 "the fix owner implements it, and the lead reviews the fix",
                 "the worker implements and the lead reviews",
             ),

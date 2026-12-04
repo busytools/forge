@@ -248,11 +248,11 @@ substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
 push policy decides - where the project carries an auto-push/auto-merge \
 override (its CLAUDE.md or project memory names it), the reviewed SHA is \
-pushed exactly (`git push origin <sha>:refs/heads/<branch>`), the PR \
-opened with its body from a file recording that SHA, and CI watched at \
-it; where it carries none (a public repo with outside maintainers is the \
-clear case), the cut stays local and the push waits for the user's \
-review or word. The push carries exactly the reviewed SHA, so the \
+pushed exactly (`git -C <repo> push origin <sha>:refs/heads/<branch>`), \
+the PR opened with its body from a file recording that SHA (`gh -R`/cwd \
+accordingly), and CI watched at it; where it carries none (a public repo \
+with outside maintainers is the clear case), the cut stays local and the \
+push waits for the user's review or word. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. A child of \

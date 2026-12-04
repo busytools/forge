@@ -11110,9 +11110,19 @@ mod lead_charter_tests {
                 "the no-override class stays local",
             ),
             (
-                "you push exactly the reviewed SHA (`git push origin \
+                "report the local head SHA with its branch and repo (the default branch is the \
+                 worker's `worktree-<label>`, confirmed in the report)",
+                "the worker reports the branch and repo with the SHA",
+            ),
+            (
+                "you push exactly the reviewed SHA (`git -C <repo> push origin \
                  <sha>:refs/heads/<branch>`)",
                 "the auto-push carries the reviewed SHA",
+            ),
+            (
+                "open the PR with its body from a file recording that SHA (`gh -R`/cwd \
+                 accordingly)",
+                "the PR opens from the body file, its repo and cwd named",
             ),
             (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
