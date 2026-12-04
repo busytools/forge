@@ -3789,10 +3789,10 @@ fix the parser, then the client row.";
                 "the push-policy split is scoped to a cut not yet pushed",
             ),
             (
-                "For a PR already in hand: with an override the PR exists, the reviewed SHA is \
-                 its head, and the clean step updates its body, never opens one; without one \
-                 the user's word gates the merge, not a push",
-                "a PR in hand is its own case under each policy",
+                "For a PR already in hand, the PR exists and the reviewed SHA is its head, \
+                 either way; with an override the clean step updates its body, never opens \
+                 one, and without one the user's word gates the merge, not a push",
+                "the PR and its head hold either way, the override scopes only the clean step",
             ),
             (
                 "CI at the reviewed head is the verify step, under the project's push policy",

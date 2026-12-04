@@ -11127,10 +11127,10 @@ mod lead_charter_tests {
                 "the no-push rule is scoped to a cut not yet pushed",
             ),
             (
-                "A PR already in hand is its own case: with an override the PR exists, the \
-                 reviewed SHA is its head, and the clean step updates its body, never opens \
-                 one; without one the user's word gates the merge, not a push",
-                "a PR in hand is its own case under each policy",
+                "A PR already in hand is its own case: the PR exists and the reviewed SHA is \
+                 its head, either way; with an override the clean step updates its body, never \
+                 opens one, and without one the user's word gates the merge, not a push",
+                "the PR and its head hold either way, the override scopes only the clean step",
             ),
             (
                 "report the local head SHA with its branch and repo (the default branch is the \
