@@ -3752,8 +3752,10 @@ fix the parser, then the client row.";
                  @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
                  since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
                  reads that diff - and the reviewed diff is `git diff <base>...<head>`; the \
-                 commands run in the worker's worktree on the reviewed branch",
-                "the lead names the rung that fired, HEAD~1 a one-commit diff",
+                 commands run in the worker's worktree for a worker-authored cut, the lead's \
+                 own checkout for a lead-authored one, and any checkout of the repo the PR \
+                 lives in for a PR in hand",
+                "the lead names the rung that fired; the commands' checkout is scoped",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
