@@ -1015,7 +1015,10 @@ fn member_line(message: &SlackMessage) -> String {
 /// Returns whether the batch reached a destination it can be read from:
 /// dispatched, or buffered for one that will. `false` tells the pump the
 /// cursor must not advance past this batch, so a sweep re-runs it - which is
-/// why the dedupe entries commit only after a successful hand-off.
+/// why the dedupe entries are claimed **before** the hand-off and released
+/// when it fails, rather than committed only on success: a re-run must skip
+/// what was already handed over, and a failed hand-off must not suppress
+/// re-delivery. Every early return after the claim releases it.
 pub(crate) fn deliver_slack_message(
     workspace: &Arc<Workspace>,
     project: &str,
