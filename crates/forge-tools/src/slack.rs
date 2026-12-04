@@ -1304,6 +1304,13 @@ pub(crate) const REPLIES_BUDGET_PER_MIN: usize = 48;
 /// covers the minority of the followed set - the measured Subspace DM-thread
 /// rows are in named DMs and ride the conversation clock - so the
 /// conversation walk keeps the rest and the DM slice never borrows from it.
+///
+/// **The clock is why the DM class's real rate is 4.8 calls a minute, not
+/// 12.** A 150 s pass bursts at most one minute's share (12 calls), and
+/// twelve calls every 150 s is 4.8/min sustained - the burst cap holds the
+/// pass inside Tier 3 while the cycle lengthens. The number below is the
+/// allowance; the rate the workspace actually sees is this divided by the
+/// DM clock's minutes.
 const DM_REPLIES_SHARE_PER_MIN: usize = 12;
 
 /// The conversation walk's share: the workspace allowance minus the DM
@@ -2996,11 +3003,18 @@ async fn sweep_pass(
             if first_walk {
                 host.clear_thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
             }
-            let participated =
-                dm_class || thread.participating || participating(&replies, &user_id);
+            // **Participation is a fact about the USER, delivery is a rule
+            // about the conversation.** A DM delivers every reply whoever
+            // wrote it, but a DM thread the user never entered must not
+            // persist `participating`: that flag exempts the row from the
+            // idle prune, so every DM thread would become immortal and the
+            // followed set would grow without bound. The DM rule stays a
+            // branch on the delivery decision below.
+            let participated = thread.participating || participating(&replies, &user_id);
             if participated && !thread.participating {
                 host.mark_thread_participating(workspace, &conversation.id, &thread.parent_ts);
             }
+            let delivers = dm_class || participated;
             // **An edit is judged against the edit watermark, never the reply
             // cursor.** The cheap tick moves the cursor to the newest reply,
             // so an edit below it would sit behind the cursor forever. A
@@ -3040,7 +3054,7 @@ async fn sweep_pass(
                 (None, Some(newest)) => Some(newest),
                 _ => None,
             };
-            if !participated {
+            if !delivers {
                 if let Some(newest) = next_cursor {
                     host.set_thread_watermark(
                         workspace,
@@ -10487,6 +10501,55 @@ mod tests {
             "the batch and the thread walk do not hand it over twice",
         );
         assert_eq!(outcome.delivered, 1, "one block, not one per path");
+    }
+
+    /// **The DM rule is a delivery predicate, not the row's participation
+    /// flag.** A DM thread row that already exists, its parent long gone
+    /// from the newest window, and a reply from the other person with the
+    /// user absent from every reply: the thread walk is the only path that
+    /// can see it, and the DM branch is the only reason it delivers.
+    /// Persisting the DM decision as `participating` instead would exempt
+    /// the row from the idle prune forever and grow the followed set without
+    /// bound.
+    #[tokio::test]
+    async fn a_dm_thread_row_outside_the_window_delivers_a_reply_without_the_user() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_watermark("acme", "D1", "300.0");
+        // The window holds nothing: the parent is outside the newest page.
+        host.seed_history("D1", vec![]);
+        host.seed_replies(
+            "D1",
+            "100.0",
+            vec![reply("250.0", "100.0", "U8", "from the other person")],
+        );
+        host.seed_thread(
+            "acme",
+            "D1",
+            "100.0",
+            "050.0",
+            vec![thread_owner("forge", None)],
+            Vec::new(),
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await
+            .expect("the DM pass");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "250.0"),
+            "the DM rule delivers the reply with the user absent: {:?}",
+            host.delivered(),
+        );
+        assert!(
+            !host
+                .threads
+                .lock()
+                .expect("lock")
+                .get("acme/D1/100.0")
+                .expect("the row survives")
+                .participating,
+            "the DM delivery did not persist the user as in the thread",
+        );
     }
 
     /// Delivering every thread that had a message would deliver replies from

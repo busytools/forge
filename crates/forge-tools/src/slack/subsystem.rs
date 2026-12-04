@@ -323,6 +323,13 @@ const DELIVERY_REMEMBER: Duration = Duration::from_secs(30 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
+/// How many workspace idle windows a PARTICIPATING thread survives. The
+/// exemption itself is what keeps a thread the user is in swept - nothing
+/// re-anchors a parent outside the newest page - but an unbounded exemption
+/// keeps every such row forever on one reply. Four windows is long enough
+/// that a live conversation is never dropped between replies, and finite.
+const PARTICIPATING_IDLE_FACTOR: u64 = 4;
+
 /// The dedupe key for a delivered Slack message: one destination is
 /// (project, owner, conversation, ts, edited), so a lead and a worker in
 /// one project never starve each other as "already delivered". The edit ts
@@ -1527,16 +1534,20 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
-                    // **A participating row is not dropped past the idle
-                    // window.** The row is what keeps a thread Ved is in
-                    // swept; dropping it makes a later reply invisible - the
-                    // parent is outside the newest 200, so nothing re-anchors
-                    // it. The thread clock probes the row each cycle, so an
-                    // exempt row costs one walk per cycle, not the idle
-                    // window's whole set.
-                    stale = !empty
-                        && !existing.participating
-                        && thread_idle_days(&existing.cursor) >= idle_days;
+                    // **A participating row gets a longer idle window, not
+                    // none.** The row is what keeps a thread Ved is in swept;
+                    // dropping it makes a later reply invisible - the parent
+                    // is outside the newest 200, so nothing re-anchors it. An
+                    // unbounded exemption would keep every such row forever
+                    // on one reply, so the window is
+                    // [`PARTICIPATING_IDLE_FACTOR`] times the workspace's -
+                    // long enough to span a live conversation, finite.
+                    let window = if existing.participating {
+                        idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
+                    } else {
+                        idle_days
+                    };
+                    stale = !empty && thread_idle_days(&existing.cursor) >= window;
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -2211,9 +2222,12 @@ impl Slack {
                     alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                 });
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
-                if empty
-                    || (!existing.participating && thread_idle_days(&existing.cursor) >= idle_days)
-                {
+                let window = if existing.participating {
+                    idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
+                } else {
+                    idle_days
+                };
+                if empty || thread_idle_days(&existing.cursor) >= window {
                     *record = None;
                     dropped = true;
                 }
@@ -4770,12 +4784,15 @@ mod tests {
         assert_eq!(threads[0].parent_ts, days_ago(13), "and the survivor is the young one");
     }
 
-    /// **A participating thread is not pruned past the idle window.** The row
-    /// is what keeps it swept - its parent is outside the newest 200, so
-    /// nothing re-anchors it - and dropping it makes a later reply
-    /// invisible. A thread they are not in is still pruned on the clock.
+    /// **A participating thread gets a long idle window, not an unlimited
+    /// one.** The row is what keeps it swept - its parent is outside the
+    /// newest 200, so nothing re-anchors it - and dropping it makes a later
+    /// reply invisible. An unbounded exemption would keep every such row
+    /// forever on one reply; past [`PARTICIPATING_IDLE_FACTOR`] windows it is
+    /// dropped like any other. A thread they are not in is pruned on the
+    /// workspace's own clock.
     #[test]
-    fn a_participating_thread_survives_the_idle_prune() {
+    fn a_participating_thread_survives_the_idle_prune_until_its_own_window() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", None);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -4783,6 +4800,7 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
+        let ancient = days_ago(60);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -4799,6 +4817,9 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
+            .set_thread("acme", "C1", &ancient, &row(&ancient, true))
+            .expect("a participating row past its long window");
+        store
             .set_thread("acme", "C1", &quiet, &row(&quiet, false))
             .expect("a thread they are not in");
 
@@ -4806,7 +4827,11 @@ mod tests {
 
         assert!(
             threads.iter().any(|thread| thread.parent_ts == theirs),
-            "a participating row idle past the window survives: {threads:?}",
+            "a participating row idle past the workspace window survives: {threads:?}",
+        );
+        assert!(
+            !threads.iter().any(|thread| thread.parent_ts == ancient),
+            "but the exemption is bounded: four windows drops it: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == quiet),
