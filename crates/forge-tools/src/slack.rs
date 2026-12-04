@@ -3488,6 +3488,10 @@ async fn sweep_pass(
                 thread_mark_cleared = true;
             }
         }
+    } else if !thread_mark_read_failed {
+        // No mark is a walk that finished the set: the next cycle starts at
+        // the head, and there is no stall to count toward.
+        host.reset_thread_walk_stalled(workspace, scope.name());
     }
 
     // The thread walk's slice either reached the end of the followed set -
@@ -3498,9 +3502,14 @@ async fn sweep_pass(
     // the walk finishing, and clearing it would serve the head again. A
     // pass that examined the whole set and never reached the mark has
     // nothing after it left to serve, so the mark clears there.
+    // **Only a slice that ran out leaves a mark.** A pass that stopped
+    // early (a conversation throttle or the history slice) after the walk
+    // had already completed the set has nothing behind the mark to serve:
+    // writing the set's last thread there made the next pass find no key
+    // after it and tripped the stall guard for a walk that was finished.
     let thread_mark = if thread_mark_cleared {
         None
-    } else if thread_walk.exhausted || stopped_at.is_some() {
+    } else if thread_walk.exhausted {
         thread_walk
             .last
             .as_ref()
@@ -10471,6 +10480,42 @@ mod tests {
         assert!(
             !second.is_empty(),
             "and the walk makes progress instead of spending its floor on the marked thread",
+        );
+    }
+
+    /// **A finished walk that stops early leaves no mark.** Writing the
+    /// set's last thread as the mark made the next pass find no key after
+    /// it, so the walk started nowhere and counted a stall for a set it had
+    /// already completed.
+    #[tokio::test]
+    async fn a_finished_walk_that_stops_early_leaves_no_mark() {
+        let host = FakeHost::with_subscriptions(
+            (1..=4).map(|n| sub_channel("acme", &format!("C{n}"), SlackWatchMode::All)).collect(),
+        );
+        for n in 1..=4 {
+            let channel = format!("C{n}");
+            host.set_watermark("acme", &channel, "050.0");
+            host.seed_history(&channel, vec![history_message("200.0", "U9", "news")]);
+        }
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", None), "050.0");
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent_with_replies("100.0", 1), reply("150.0", "100.0", "U8", "an answer")],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert!(
+            host.conversation_mark("conversations").is_some(),
+            "premise: the history slice stopped the pass early",
+        );
+        assert_eq!(
+            host.thread_mark("conversations"),
+            None,
+            "the walk finished the set before the stop, so it leaves no mark",
         );
     }
 
