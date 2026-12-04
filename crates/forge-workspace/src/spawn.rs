@@ -11117,8 +11117,8 @@ mod lead_charter_tests {
                 "the no-override class puts the reviewed head to the user",
             ),
             (
-                "for a feature cut that answer is the same ask as its `verify: user` look - one \
-                 ask, not two, and the same user answer serves both",
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together",
                 "the user round is the feature's look",
             ),
             (

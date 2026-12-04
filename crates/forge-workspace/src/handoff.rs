@@ -3780,9 +3780,9 @@ fix the parser, then the client row.";
                 "the no-override class puts the reviewed head to the user",
             ),
             (
-                "for a feature cut that answer is the same ask as its `verify: user` look - one \
-                 ask, not two, and the same user answer serves both",
-                "the user ask is the feature's look, one ask not two",
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together",
+                "the look stays a gate, one user answer clearing it and the push",
             ),
             (
                 "For a cut not yet pushed:",
@@ -3821,8 +3821,9 @@ fix the parser, then the client row.";
                 "where it carries none, the loop ends clean at the local head and the push, the \
                  PR and CI wait for the user's review or word - the lead puts the reviewed head \
                  and its evidence to the user, the cut's board row or the look door where the \
-                 cut has one, and for a feature cut that answer is the same ask as its \
-                 `verify: user` look - one ask, not two, and the same user answer serves both",
+                 cut has one, and for a feature cut that answer is the one its \
+                 `verify: user` look takes - the look is a gate, and one user answer clears \
+                 it and the push together",
                 "the Verify section states the no-override class and its user round",
             ),
             (

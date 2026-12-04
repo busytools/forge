@@ -256,8 +256,8 @@ or the cwd where the checkout is), and watches CI at it; where it \
 carries none, the cut stays local: the lead puts the reviewed head and \
 its evidence to the user - the cut's board row, or the look door where \
 the cut has one - and the push waits on that answer; for a feature cut \
-that answer is the same ask as its `verify: user` look - one ask, not \
-two, and the same user answer serves both. For a PR already in hand: the \
+that answer is the one its `verify: user` look takes - the look is a \
+gate, and one user answer clears it and the push together. For a PR already in hand: the \
 PR exists and the reviewed SHA is its head; with an override the lead \
 pushes the reviewed head - including fix commits - to the PR's head \
 branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
@@ -4624,8 +4624,8 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "for a feature cut that answer is the same ask as its `verify: user` look - one \
-                 ask, not two, and the same user answer serves both"
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together"
             ),
             "the user round is the feature's look",
         );
