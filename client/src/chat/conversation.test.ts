@@ -2215,6 +2215,7 @@ describe('the conversation the chat draws', () => {
    * page with no cursor instead of walking from the successor's own handle.
    */
   it('clears a standing cut when the occupant swaps', () => {
+    vi.useFakeTimers();
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
@@ -2227,15 +2228,16 @@ describe('the conversation the chat draws', () => {
       page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
     );
     chat.trim();
-    // The occupant swaps; the successor's own page answers the swap's ask.
+    // The occupant swaps; the successor's page is empty and names no handle.
+    // A cut carried over survives an empty landing (that is what paces a
+    // failed re-fetch), so only the swap's own clear can end it - and an
+    // ended cut asks nothing once the empty beat has passed.
     server.update({ session_replaced: { key: LEAD } });
-    server.send(page([turn('s1', big('s1', 1))], 'c9'));
-    // The successor's landing starts the walk from its own handle; a cut
-    // carried over would have asked the page again with no cursor instead.
-    expect(
-      server.more().at(-1)?.before,
-      'the walk starts from the new page cursor, not the old cut page',
-    ).toBe('c9');
+    server.send(page([], null));
+    const before = server.more().length;
+    vi.advanceTimersByTime(2_000);
+    expect(chat.older(), 'the successor has no cut to re-fetch').toBe(false);
+    expect(server.more().length, 'and nothing is asked').toBe(before);
     stop();
   });
 
