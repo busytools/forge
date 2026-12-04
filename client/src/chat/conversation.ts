@@ -323,7 +323,8 @@ export interface Conversation {
    */
   send_armed: boolean;
   /**
-   * How many pages of OLDER turns have landed.
+   * How many landings have put rows ABOVE the held top: an older page, or a
+   * cut's re-fetch restoring the turns a trim took from the newest page.
    *
    * A count rather than a flag because one landing has to be told from the
    * next, and a flag that goes back to `false` reads the same twice. It is what
@@ -2178,12 +2179,14 @@ export class Chat {
   /**
    * Ask for the turns above the oldest held one, answering whether it asked.
    *
-   * **The count is the caller's**, because the two callers want different
-   * pages: the reader's own pull is sized by what the column has measured (a
-   * landing's cost is its real height, #2398), while a walk toward a distant
-   * row wants the protocol's full page - its pages land on the way to a place
-   * the reader asked to go, and a page of three turns would turn a far jump
-   * into dozens of round trips.
+   * **The count is the caller's, but for a cut's re-fetch**: the reader's own
+   * pull is sized by what the column has measured (a landing's cost is its
+   * real height, #2398), and a walk toward a distant row wants the protocol's
+   * full page - its pages land on the way to a place the reader asked to go,
+   * and a page of three turns would turn a far jump into dozens of round
+   * trips. **A cut inside the newest page always asks the full page**: the cut
+   * lies inside it, and the column's measured one-and-a-half viewports would
+   * answer with the kept suffix alone.
    *
    * The answer is what the list turns its compensation on with, and it has to
    * be on BEFORE the page lands: the compensation is applied as the rows

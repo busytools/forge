@@ -1766,10 +1766,10 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The newest page is the floor**, even when it alone is over the window:
-   * the bound gives way to the live end and the page stays whole.
+   * **The newest turn is the floor**, even when it alone is over the window:
+   * the bound gives way to the live end, and a turn trim is cross-turn only.
    */
-  it('keeps the newest page whole when it alone is over the window', () => {
+  it('keeps the newest turn whole when it alone is over the window', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
@@ -1786,13 +1786,13 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The seed floor keeps the newest page it seeded whole.** The seed is the
-   * one page `more` can never name again, so a row dropped from inside it
-   * would be skipped by the re-fetch: the seed stays whole even when it alone
-   * is over the window, and the kept top row names the page above it - the
-   * first trimmed page - so the stretch comes back in order.
+   * **The seed floor keeps the page it seeded whole.** The seed is the one
+   * page `more` can never name again, so a row dropped from inside it would
+   * be skipped by the re-fetch: the seed stays whole even when it alone is
+   * over the window, and the kept top row names the page above it - the first
+   * trimmed page - so the stretch comes back in order.
    */
-  it('keeps the seeded newest page whole and asks above it, so no row is skipped', () => {
+  it('keeps the seeded page whole and asks above it, so no row is skipped', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();

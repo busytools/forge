@@ -537,8 +537,12 @@ page may be cut inside, down to the live turn, which is never dropped: `more`
 with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
-re-fetches it - the one its page was asked with, or the newest page's own
-handle when the trim kept that page whole - so scrolling back into the
+re-fetches the stretch above it - the one its page was asked with, or, when
+the kept top is a page's floor, that page's own handle. A cut inside the
+newest page is different: the kept top's handle names the place above the
+whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
+above is what re-fetches them, and a failed one is paced by the empty-page
+beat rather than asked per scroll event. Either way, scrolling back into a
 trimmed stretch asks for it again and the column's top-edge pill says it is
 loading. Nothing is made unreachable.
 
