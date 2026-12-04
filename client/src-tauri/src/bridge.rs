@@ -257,9 +257,16 @@ struct State {
     visible: bool,
     suppressed: u64,
     parked: VecDeque<Value>,
-    /// Seats a REPLACES frame has asked a fresh read for and no snapshot has
-    /// answered yet: a second frame while one is out coalesces into it
-    /// rather than asking again. Cleared by the answer, a refusal, or a new
+    /// Seats with a fresh read in flight that no snapshot has answered yet.
+    ///
+    /// **Two kinds of read hold it**: a REPLACES frame's, and an over-bound
+    /// catch-up's ([`CATCH_UP_BOUND_BYTES`]). A second ask for the seat while
+    /// one is out coalesces into it rather than subscribing again - the
+    /// socket aborts the first subscribe, and the abort's released sentence
+    /// lands where the answer was owed. **A REPLACES frame during a catch-up
+    /// read defers**: the catch-up read carries no `replace_for` entry, so the
+    /// frame cannot join a read that predates it, and `deferred_replace` asks
+    /// it when the answer lands. Cleared by the answer, a refusal, or a new
     /// connection.
     refreshing: HashSet<String>,
     /// The occupant a seat's in-flight replacement read was asked for.
