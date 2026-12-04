@@ -7436,6 +7436,22 @@ mod tests {
                 !said.contains("resumed or not") && !said.contains("spawn-time tool schema"),
                 "no refusal claims a fresh session drops the field (#3194) on {id}: {said}",
             );
+            if claimless {
+                assert!(
+                    !said.contains("resumed across the field's addition"),
+                    "a claimless block means the field was offered, so no catalogue case \
+                     applies on {id}: {said}",
+                );
+            } else {
+                assert!(
+                    said.contains(
+                        "it was resumed across the field's addition and resends the tool list \
+                         its transcript recorded: have the user restart the session"
+                    ),
+                    "the lead's missing refusal carries the scoped stale-catalogue case on \
+                     {id}: {said}",
+                );
+            }
         }
 
         let worker_refused = ws
