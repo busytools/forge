@@ -54,10 +54,11 @@
     /** The connection the pages read through, which a session page subscribes on. */
     connection: Connection | null;
     /**
-     * The protocol-skew line the door draws, already worded: the shell hands
-     * it down because only the shell watches a skew appear and clear, and
-     * the shell stands down on this route so this is the door's own copy.
-     * `null` when there is no skew.
+     * The line the door draws, already worded: the protocol-skew message, or
+     * a settings frame this client could not read. The shell hands it down
+     * because only the shell watches either appear and clear, and the shell
+     * stands down on this route so this is the door's own copy. `null` when
+     * there is neither.
      */
     notice: string | null;
     /**
