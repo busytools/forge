@@ -138,6 +138,16 @@ const record = (
   },
 });
 
+/**
+ * The desktop's catch-up: the record's own page riding the record, marked as
+ * the catch-up rather than an answer (`client/src-tauri/src/bridge.rs`).
+ */
+const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage => {
+  const caught = record(turns, cursor);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, reconciled: true };
+};
+
 /** The same answer, for the occupant its header names. */
 const recordOf = (
   session: string,
@@ -927,14 +937,14 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A page the client's half reconciled is the catch-up, not an answer.**
+   * **A record the client's half reconciled is the catch-up, not an answer.**
    * After a park, an ask that died with the connection leaves the count of
    * abandoned asks standing - and the reconcile's newest window would be
    * swallowed by it, the reader meeting an old conversation with no way to
-   * tell. The mark is what tells the two apart; without it this page
+   * tell. The mark is what tells the two apart; without it this record's page
    * disappears, which is the case beside this one.
    */
-  it('lands a reconciled page even when an ask died with the park', () => {
+  it('lands a reconciled record even when an ask died with the park', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
@@ -943,16 +953,35 @@ describe('the conversation the chat draws', () => {
     chat.older();
     server.update({ session_replaced: { key: LEAD } });
 
-    server.send({
-      kind: 'page',
-      conversation: LEAD,
-      turns: [turn('t9', 'the catch-up')],
-      cursor: null,
-      reconciled: true,
-    });
+    server.send(catchUp([turn('t9', 'the catch-up')], null));
 
     const drawn = words(chat);
     expect(drawn, 'the catch-up lands as the newest window').toContain('the catch-up');
+    stop();
+  });
+
+  /**
+   * **The catch-up's record is ONE parse.** The shell hands the record over
+   * as the snapshot, and the chat folds the page that record already
+   * carries - it must keep the snapshot's own message objects, not a second
+   * copy. Measured (rig, 2026-12-04): a left seat retains 27.1 MB per 10 MB
+   * record when the page is a separate parse, 14.2 MB when the chat folds the
+   * record's own page. A copy here is that retention coming back.
+   */
+  it('folds a reconciled record without copying its messages', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const caught = catchUp([turn('t1', 'one')], 'c1');
+    const messages = (caught as { data: { conversation: { turns: { messages: unknown[] }[] } } })
+      .data.conversation.turns[0]?.messages;
+    server.send(caught);
+    const held = get(chat.value);
+    expect(held.turns, 'the record page did not land').toHaveLength(1);
+    expect(
+      held.turns[0]?.messages[0],
+      'the chat copied the record instead of folding the parse it already has',
+    ).toBe(messages?.[0]);
     stop();
   });
 
@@ -1286,13 +1315,7 @@ describe('the conversation the chat draws', () => {
     server.send(page([turn('t1', 'one')], 'c1'));
     chat.older();
 
-    server.send({
-      kind: 'page',
-      conversation: LEAD,
-      turns: [turn('t1', 'one'), turn('t2', 'two')],
-      cursor: 'c2',
-      reconciled: true,
-    });
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
     server.send(page([turn('t0', 'zero')], 'c0'));
 
     expect(names(chat), 'the late older answer has no ask left to splice it above').toEqual([

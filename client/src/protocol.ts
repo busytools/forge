@@ -542,8 +542,21 @@ export type ServerMessage =
    * `version` is the number the record is at. The store keeps it, applies
    * only a patch numbered `version + 1`, and treats anything else as a gap -
    * one more whole read, never a loop.
+   *
+   * `reconciled` is the desktop's own mark: the Rust half's catch-up hands the
+   * drawn seat its whole record after a park, and the mark says the record's
+   * own page lands as the newest window whether or not the frames the page
+   * holds have outrun it - a park can kill an ask while its "in flight"
+   * bookkeeping survives, and an unmarked answer would be spliced as an older
+   * page or dropped as stale. The web build never sees it.
    */
-  | { kind: 'snapshot'; subject: Subject; version?: number; data: unknown }
+  | {
+      kind: 'snapshot';
+      subject: Subject;
+      version?: number;
+      reconciled?: boolean;
+      data: unknown;
+    }
   /**
    * One subject's change: only the fields that moved.
    *
@@ -584,22 +597,7 @@ export type ServerMessage =
    * the paging contract is built on it and a page that split one would leave
    * a client stitching half a turn to the other half.
    */
-  /**
-   * A page of turns.
-   *
-   * `reconciled` is the desktop's own mark: the Rust half sends the
-   * newest window after a parked spell, and the mark is what tells it from
-   * an answer to an ask (a park can kill the ask while its "in flight"
-   * bookkeeping survives, and an unmarked page would then be spliced as an
-   * older one). The web build never sees it.
-   */
-  | {
-      kind: 'page';
-      conversation: SessionSlot;
-      turns: unknown[];
-      cursor: string | null;
-      reconciled?: boolean;
-    }
+  | { kind: 'page'; conversation: SessionSlot; turns: unknown[]; cursor: string | null }
   /**
    * The answer to `commit_diff`: one commit's own bounded diff, in the same
    * layer shape the record's content read carries, so both scopes draw

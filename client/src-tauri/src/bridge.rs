@@ -1453,37 +1453,28 @@ impl Bridge {
     fn catch_up(&self, state: &mut State, key: &str) {
         let Some(watch) = state.held.get(key) else { return };
         let what = watch.what.clone();
-        let session = what.get("session").cloned().unwrap_or_default();
         let Some(Ok(record)) = state.records.read(key) else { return };
-        let snapshot = json!({ "kind": "snapshot", "subject": what.clone(), "data": record });
+        // **The record's conversation rides the snapshot, marked as the
+        // catch-up it is** (#2420, #2532): the record's conversation is the
+        // newest window `more` with no `before` would have carried, handle and
+        // all - including the window's floor - so the page lands it as the
+        // newest page whether or not its own frames have outrun it. **One
+        // event, not two**: the page used to repeat the same turns as a
+        // separate `page` event, which made the renderer parse and retain a
+        // second copy of every message in the record.
+        let snapshot = json!({
+            "kind": "snapshot",
+            "subject": what.clone(),
+            "reconciled": true,
+            "data": record,
+        });
         // The catch-up snapshot's frame facts (#2513): the page's byte
         // counters read every snapshot; nothing re-parses this one, so its
         // parse is zero.
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
-        let page = record.get("conversation").and_then(|conversation| {
-            let turns = conversation.get("turns")?;
-            Some(json!({
-                "kind": "page",
-                "conversation": session,
-                // **The record's own cursor rides the page** (#2420): the
-                // record's conversation is the newest window `more` with no
-                // `before` would have carried, handle and all - including the
-                // window's floor - so the catch-up preserves the walk above it.
-                "cursor": conversation.get("cursor").cloned().unwrap_or_default(),
-                "turns": turns,
-                // **Told apart from an answer**: a page read while an older
-                // ask is "in flight" would be spliced as an older page and
-                // scramble the order, so the page is marked as the catch-up
-                // it is.
-                "reconciled": true,
-            }))
-        });
         state.behind.remove(key);
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed { subject: what, bytes, parse_ms: 0.0 });
-        if let Some(page) = page {
-            self.emit(ClientEvent::Inbound(page));
-        }
     }
 
     fn socket_event(self: &Arc<Self>, socket_id: u64, event: SocketEvent) {
@@ -2937,6 +2928,16 @@ mod tests {
             json!(0.5),
             "the record folded the frame the page missed"
         );
+        // **The record's own page rides the snapshot, and only the snapshot.**
+        // The catch-up is one event: a second `page` carrying the same turns
+        // is a second parse and a second copy of every message on the page.
+        assert_eq!(caught["reconciled"], json!(true), "the snapshot says it is the catch-up");
+        assert_eq!(
+            caught["data"]["conversation"]["cursor"],
+            json!("7"),
+            "the record's own handle rides it"
+        );
+        assert_eq!(caught["data"]["conversation"]["turns"][0]["key"], json!("t1"));
         // **The catch-up carries its frame facts too (#2513).** Without them
         // the page's byte counters miss the read and its last-snapshot time
         // stays behind.
@@ -2948,13 +2949,7 @@ mod tests {
         assert_eq!(subject, seat(), "the catch-up's facts belong to its subject");
         assert!(bytes > 0, "and carry its own length");
         assert_eq!(parse_ms, 0.0, "nothing re-parses the record's copy");
-        let ClientEvent::Inbound(page) = event(&mut rx, is_inbound_kind("page")).await else {
-            unreachable!("filtered to inbound");
-        };
-        assert_eq!(page["cursor"], json!("7"), "the record's own handle rides the catch-up");
-        assert_eq!(page["reconciled"], json!(true), "and it says which kind of page it is");
-        assert_eq!(page["turns"][0]["key"], json!("t1"));
-        assert_eq!(page["conversation"], seat()["session"]);
+        assert!(rx.try_recv().is_err(), "and no second event repeats the record's conversation");
         assert_eq!(bridge.lock().suppressed, 0, "the spell is spent");
     }
 
@@ -3489,7 +3484,7 @@ mod tests {
             "the drawn seat's reconcile does not carry the background seat's record"
         );
         // The person switches to it: the record comes back with the frame the
-        // park withheld, and the newest page its conversation makes.
+        // park withheld, its own page riding the same snapshot.
         bridge.showing(Some(other["session"].clone()));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
@@ -3500,13 +3495,9 @@ mod tests {
             json!(0.5),
             "with the parked frame folded into the record it hands over"
         );
-        let ClientEvent::Inbound(page) = event(&mut rx, is_inbound_kind("page")).await else {
-            unreachable!("filtered to inbound");
-        };
-        assert_eq!(page["reconciled"], json!(true), "the page is the catch-up it is");
-        assert_eq!(page["conversation"], other["session"], "under the seat switched to");
+        assert_eq!(caught["reconciled"], json!(true), "the snapshot is the catch-up it is");
         assert_eq!(
-            page["turns"][0]["messages"][0]["uuid"],
+            caught["data"]["conversation"]["turns"][0]["messages"][0]["uuid"],
             json!("u1"),
             "and it carries the chat row the park withheld"
         );

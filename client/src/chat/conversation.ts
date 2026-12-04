@@ -2425,23 +2425,7 @@ export class Chat {
     switch (message.kind) {
       case 'page': {
         if (!sameSlot(message.conversation, this.slot)) return;
-        // **A page the client's own half reconciled is the catch-up after a
-        // park, not an answer.** It is always the newest window, and nothing
-        // is waiting on it - while an older ask that died with the park
-        // would otherwise have this spliced as an older page and the order
-        // scrambled (the ask's side of the connection was gone; only this
-        // mark can tell the two apart).
-        const reconciled = message.reconciled === true;
-        if (reconciled) {
-          this.abandoned = 0;
-          this.inFlight = null;
-          this.askedBefore = null;
-        }
-        this.takePage(
-          message.turns,
-          message.cursor,
-          reconciled ? 'newest' : (this.inFlight ?? 'newest'),
-        );
+        this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest');
         return;
       }
       case 'error':
@@ -2544,7 +2528,21 @@ export class Chat {
           // rather than by a handle the record does not have.
           const named = Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
-          if (sameOccupant && fresh) {
+          if (message.reconciled === true) {
+            // **The desktop's catch-up, whose record carries its own page.**
+            // It is always the newest window, and nothing is waiting on it -
+            // while an older ask that died with the park would otherwise have
+            // this spliced as an older page and the order scrambled (the ask's
+            // side of the connection was gone; only this mark can tell the two
+            // apart). **The record's turns are folded HERE, not sent twice**:
+            // the store holds the same parse, so a second page event would be
+            // a second copy of every message retained beside this one.
+            this.abandoned = 0;
+            this.inFlight = null;
+            this.askedBefore = null;
+            if (fresh && !named) this.ask(null);
+            this.takePage(rows, cursor, 'newest');
+          } else if (sameOccupant && fresh) {
             if (rows.length === 0 || !named) this.ask(null);
             else this.takePage(rows, cursor, 'newest');
           } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
