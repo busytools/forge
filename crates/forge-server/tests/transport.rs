@@ -4212,6 +4212,12 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
     };
     assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
     assert_eq!(why, "that is not a message this server knows");
+
+    // The refusal is not a disconnect: the next frame is answered.
+    send(&mut socket, ClientMessage::Ping).await;
+    let ServerMessage::Pong = next_server(&mut socket).await else {
+        panic!("the connection stayed open after the unknown message");
+    };
 }
 
 /// A command aimed at a seat forge holds no session for is answered with an
