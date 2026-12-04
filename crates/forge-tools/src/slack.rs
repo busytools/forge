@@ -2132,11 +2132,11 @@ async fn sweep_pass(
     // the mark names the conversation the last pass aborted on, so this pass
     // starts there and the conversations already served wait for the wrap.
     //
-    // **A mark that cannot be read is not "no mark".** Sweeping from the
-    // head on a failed read is the starvation the mark exists to prevent, so
-    // the pass keeps the mark's place rather than starting over, and the
-    // failure says so once per episode - a store that cannot answer would
-    // otherwise report itself every pass.
+    // **A mark that cannot be read sweeps from the head for this pass.** The
+    // failure is reported once per episode - a store that cannot answer
+    // would otherwise report itself every pass - and the mark is left
+    // untouched: the write below skips a failed read, so this pass's stop
+    // does not overwrite a position it could not see.
     let mut conversation_mark_read_failed = false;
     let mut stored_conversation_mark: Option<String> = None;
     let resume = match host.sweep_resume(workspace, scope.name()) {
