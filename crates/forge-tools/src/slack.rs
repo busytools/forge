@@ -2453,9 +2453,9 @@ async fn sweep_pass(
                 Ok(walk) => {
                     history_spent += walk.pages;
                     calls.history += walk.pages;
-                    if let Some(resume) = walk.resume {
+                    if let Some(resume) = walk.resume.as_deref() {
                         if let Err(error) =
-                            host.set_history_resume(workspace, &conversation.id, Some(&resume))
+                            host.set_history_resume(workspace, &conversation.id, Some(resume))
                             && host.first_sweep_mark_failure(
                                 workspace,
                                 scope.name(),
@@ -2484,7 +2484,13 @@ async fn sweep_pass(
                         // finishes the backlog.
                         history_incomplete = true;
                     }
-                    if resume_page.is_some()
+                    // **The clear belongs to a COMPLETED walk.** Guarding it
+                    // on the stored cursor alone cleared the cursor this
+                    // same pass had just advanced after, so a backlog
+                    // needing three or more resumed passes oscillated at its
+                    // first page forever.
+                    if walk.resume.is_none()
+                        && resume_page.is_some()
                         && let Err(error) =
                             host.set_history_resume(workspace, &conversation.id, None)
                         && host.first_sweep_mark_failure(workspace, scope.name(), "history-write")
@@ -9664,6 +9670,60 @@ mod tests {
             host.history_resume("acme", "C1").expect("the resume mark"),
             None,
             "a completed walk clears its page cursor",
+        );
+    }
+
+    /// **A backlog needing three resumed passes advances every pass.** The
+    /// clear used to run whenever a stored cursor existed, so a resumed
+    /// incomplete walk wrote its next cursor and deleted it in the same
+    /// pass: the walk oscillated at its first pages forever and the
+    /// conversations behind it were never swept.
+    #[tokio::test]
+    async fn a_six_page_backlog_advances_across_three_resumed_passes() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        // Six pages, newest first. The window read returns the newest page
+        // and spends one of the three-call slice; each cursor walk then gets
+        // two pages.
+        host.seed_history_pages(
+            "C1",
+            (0..6)
+                .map(|n| vec![history_message(&format!("{}.0", 600 - n * 100), "U9", "page")])
+                .collect(),
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first pass");
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            Some("2".to_owned()),
+            "the first pass resumes at the third page",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the second pass");
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            Some("4".to_owned()),
+            "the resumed pass advances beyond the cursor it just wrote",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the third pass");
+        assert_eq!(
+            host.history_resume("acme", "C1").expect("the resume mark"),
+            None,
+            "the last pass completes the backlog and clears the cursor",
+        );
+        let delivered: Vec<String> =
+            host.delivered().into_iter().map(|message| message.ts).collect();
+        assert!(
+            delivered.contains(&"100.0".to_owned()),
+            "the oldest page's message was delivered by the end: {delivered:?}",
         );
     }
 
