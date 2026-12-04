@@ -340,6 +340,31 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::reply_resume(db, workspace, conversation, parent_ts)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_reply_resume(db, workspace, conversation, parent_ts, cursor)
+            .map_err(|error| error.to_string())
+    }
+
     fn own_post_by(
         &self,
         workspace: &str,

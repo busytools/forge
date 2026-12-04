@@ -269,6 +269,24 @@ pub trait SlackStore: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<(), String>;
 
+    /// The page cursor one thread's reply walk stopped at, or `None` when
+    /// the last walk completed. A thread wider than a pass's slice either
+    /// resumes here or re-reads its first page every pass and never
+    /// completes, pinning every thread behind it.
+    fn reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Result<Option<String>, String>;
+    fn set_reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String>;
+
     /// Whether forge posted this message, and whether `owner` is the session
     /// that posted it. A row recorded with no owner refuses every session;
     /// one recorded by a session refuses only that session, so the thread's
@@ -2671,6 +2689,27 @@ impl SlackHost for SlackSubsystemHost {
         slack.store.set_history_resume(workspace, conversation, cursor)
     }
 
+    fn reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Result<Option<String>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.store.reply_resume(workspace, conversation, parent_ts)
+    }
+
+    fn set_reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(slack) = self.0.upgrade() else { return Ok(()) };
+        slack.store.set_reply_resume(workspace, conversation, parent_ts, cursor)
+    }
+
     fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
         let Some(slack) = self.0.upgrade() else { return 0 };
         slack.note_thread_walk_stalled(workspace, scope)
@@ -3688,6 +3727,45 @@ mod tests {
         ) -> Result<(), String> {
             let mut inner = self.inner.lock();
             let key = (workspace.to_owned(), conversation.to_owned(), "history".to_owned());
+            match cursor {
+                Some(cursor) => {
+                    inner.sweep_marks.insert(key, cursor.to_owned());
+                }
+                None => {
+                    inner.sweep_marks.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        fn reply_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .sweep_marks
+                .get(&(
+                    workspace.to_owned(),
+                    format!("{conversation}/{parent_ts}"),
+                    "reply".to_owned(),
+                ))
+                .cloned())
+        }
+
+        fn set_reply_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            cursor: Option<&str>,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            let key =
+                (workspace.to_owned(), format!("{conversation}/{parent_ts}"), "reply".to_owned());
             match cursor {
                 Some(cursor) => {
                     inner.sweep_marks.insert(key, cursor.to_owned());

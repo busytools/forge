@@ -335,6 +335,12 @@ pub fn remove_thread(
             deliveries.remove(key.as_str())?;
         }
     }
+    {
+        // A reply page cursor belongs to the row: left behind, a re-followed
+        // thread would resume at a page of a thread that no longer exists.
+        let mut marks = txn.open_table(SWEEP_MARKS)?;
+        marks.remove(reply_key(workspace, conversation, parent_ts).as_str())?;
+    }
     txn.commit()?;
     Ok(existed)
 }
@@ -501,6 +507,36 @@ pub fn set_history_resume(
     cursor: Option<&str>,
 ) -> anyhow::Result<()> {
     write_mark(db, &format!("history\u{0}{workspace}\u{0}{conversation}"), cursor)
+}
+
+/// The page cursor one THREAD's reply walk stopped at, keyed under its own
+/// `reply` prefix with the parent in the key. A thread wider than a pass's
+/// slice either resumes here or re-reads its first page on every pass and
+/// never completes - and a walk that never completes pins the threads
+/// behind it.
+pub fn reply_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<Option<String>> {
+    read_mark(db, &reply_key(workspace, conversation, parent_ts))
+}
+
+/// Record a reply walk's page cursor, or clear it with `None` when the walk
+/// completed.
+pub fn set_reply_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    cursor: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &reply_key(workspace, conversation, parent_ts), cursor)
+}
+
+fn reply_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
+    format!("reply\u{0}{workspace}\u{0}{conversation}\u{0}{parent_ts}")
 }
 
 fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {

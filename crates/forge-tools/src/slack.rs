@@ -323,6 +323,24 @@ pub trait SlackHost: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<(), String>;
 
+    /// The page cursor one thread's reply walk stopped at, or `None` when
+    /// the last walk completed. A thread wider than a pass's slice either
+    /// resumes here or re-reads its first page every pass and never
+    /// completes, pinning every thread behind it.
+    fn reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Result<Option<String>, String>;
+    fn set_reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String>;
+
     /// Record one mention hit as handed over. Bounded by the host: only the
     /// newest entries are kept, since anything older than the overlap's
     /// worth of mentions is behind the cursor and cannot be re-offered.
@@ -1726,6 +1744,10 @@ struct ReplyWalk {
     /// thread's cursor and retries it on a later pass; a partial read is
     /// never treated as the whole thread.
     incomplete: bool,
+    /// The page cursor to resume at when `incomplete`: without it the next
+    /// pass re-reads the thread's first page and a thread wider than the
+    /// slice never completes.
+    resume: Option<String>,
 }
 
 /// Every reply in a thread, following the cursor, up to `max_pages` calls
@@ -1743,9 +1765,10 @@ async fn fetch_replies(
     ts: &str,
     oldest: Option<&str>,
     max_pages: usize,
+    start: Option<&str>,
 ) -> Result<ReplyWalk, SlackError> {
     let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
+    let mut cursor: Option<String> = start.map(str::to_owned);
     let mut pages = 0;
     loop {
         let page = api.replies(channel, ts, oldest, SWEEP_LIMIT, cursor.as_deref()).await?;
@@ -1753,8 +1776,13 @@ async fn fetch_replies(
         pages += 1;
         match page.next_cursor {
             Some(next) if pages < MAX_REPLY_PAGES && pages < max_pages => cursor = Some(next),
-            Some(_) if pages < MAX_REPLY_PAGES => {
-                return Ok(ReplyWalk { messages: out, pages, incomplete: true });
+            Some(next) if pages < MAX_REPLY_PAGES => {
+                return Ok(ReplyWalk {
+                    messages: out,
+                    pages,
+                    incomplete: true,
+                    resume: Some(next),
+                });
             }
             Some(_) => {
                 tracing::warn!(
@@ -1772,7 +1800,9 @@ async fn fetch_replies(
                     pages,
                 });
             }
-            None => return Ok(ReplyWalk { messages: out, pages, incomplete: false }),
+            None => {
+                return Ok(ReplyWalk { messages: out, pages, incomplete: false, resume: None });
+            }
         }
     }
 }
@@ -2650,6 +2680,7 @@ async fn sweep_pass(
                 parent,
                 None,
                 remaining,
+                None,
             )
             .await
             {
@@ -2935,6 +2966,7 @@ async fn sweep_pass(
                 && host
                     .thread_full_read_at(workspace, &conversation.id, &thread.parent_ts)
                     .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
+            let whole_read = full_due || first_walk;
             if !full_due
                 && let Some(latest) = latest_replies.get(thread.parent_ts.as_str())
                 && cursor.as_deref().is_some_and(|cursor| *latest <= cursor)
@@ -2957,18 +2989,44 @@ async fn sweep_pass(
             // would skip it until the cycle wrapped. The window-skip and
             // interval branches above and the error arm below mark
             // completion; the success path does so once its hand-off lands.
-            if full_due || first_walk {
+            if whole_read {
                 full_reads += 1;
-                // A first walk is a whole read too, so the interval starts
-                // there. The attempt is stamped before the call: an error or
-                // a page cap must back off too, or a thread past the cap
-                // walks its 200 pages on every tick. A failed delivery still
-                // holds the cursor, and the cheap tick re-offers what it did
-                // not hand over.
-                host.mark_thread_full_read(workspace, &conversation.id, &thread.parent_ts, now);
+                // **The interval stamp is written on completion.** It used
+                // to be written before the call, so a whole read the slice
+                // cut short (or a first walk that never finished) backed the
+                // thread off for ten minutes without ever reading it whole:
+                // an edit below the newest page then never arrived. The
+                // stamp is written where the read completes, and on an error
+                // or page cap (the arms below), which are the failures the
+                // backoff is for.
             }
             let read_from: Option<String> =
                 if full_due || first_walk { None } else { cursor.as_deref().map(just_below) };
+            // **A thread wider than the slice resumes at its page.** The
+            // cursor is per thread and persisted: without it the next pass
+            // re-reads the same first page and the thread never completes,
+            // and a walk that breaks on it starves every thread behind it.
+            let reply_page = match host.reply_resume(workspace, &conversation.id, &thread.parent_ts)
+            {
+                Ok(resume) => resume,
+                Err(error) => {
+                    if host.first_sweep_mark_failure(workspace, scope.name(), "reply-read") {
+                        tracing::debug!(
+                            target: "forge_tools::slack::budget",
+                            event_name = "slack_sweep_mark_failed",
+                            workspace,
+                            scope = scope.name(),
+                            kind = "reply-read",
+                            conversation = %conversation.id,
+                            parent = %thread.parent_ts,
+                            %error,
+                            "reading a reply page cursor failed; the walk starts at the thread's \
+                             first page",
+                        );
+                    }
+                    None
+                }
+            };
             // The slice is in calls: the read gets what the walk has left,
             // and the pages it pages through are what it spends.
             let remaining = thread_walk.budget.saturating_sub(thread_walk.spent);
@@ -2979,6 +3037,7 @@ async fn sweep_pass(
                 &thread.parent_ts,
                 read_from.as_deref(),
                 remaining,
+                reply_page.as_deref(),
             )
             .await
             {
@@ -2993,6 +3052,14 @@ async fn sweep_pass(
                 // retries there. The largest wait wins, so the pump backs off
                 // for the longest ask.
                 Err(SlackError::RateLimited { retry_after, .. }) => {
+                    if whole_read {
+                        host.mark_thread_full_read(
+                            workspace,
+                            &conversation.id,
+                            &thread.parent_ts,
+                            now,
+                        );
+                    }
                     rate_limited =
                         Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
                     thread_walk.exhausted = true;
@@ -3004,6 +3071,14 @@ async fn sweep_pass(
                 // where it was. A thread past the page cap refuses too, so a
                 // partial read cannot advance the cursor.
                 Err(error) => {
+                    if whole_read {
+                        host.mark_thread_full_read(
+                            workspace,
+                            &conversation.id,
+                            &thread.parent_ts,
+                            now,
+                        );
+                    }
                     tracing::warn!(
                         target: "forge_tools::slack",
                         event_name = "slack_thread_walk_failed",
@@ -3022,11 +3097,56 @@ async fn sweep_pass(
             };
             if walk.incomplete {
                 // The slice ran out inside this thread. The partial read is
-                // not handed over and the cursor holds; the thread is not
-                // marked complete, so the next pass resumes at it.
+                // not handed over; its page cursor is persisted and the
+                // reply cursor holds, so the next pass reads the pages
+                // behind it instead of restarting the thread.
+                if let Some(resume) = walk.resume.as_deref()
+                    && let Err(error) = host.set_reply_resume(
+                        workspace,
+                        &conversation.id,
+                        &thread.parent_ts,
+                        Some(resume),
+                    )
+                    && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+                {
+                    tracing::debug!(
+                        target: "forge_tools::slack::budget",
+                        event_name = "slack_sweep_mark_failed",
+                        workspace,
+                        scope = scope.name(),
+                        kind = "reply-write",
+                        conversation = %conversation.id,
+                        parent = %thread.parent_ts,
+                        %error,
+                        "writing a reply page cursor failed; the next pass restarts this thread",
+                    );
+                }
                 thread_walk.exhausted = true;
                 calls.deferred = true;
                 break;
+            }
+            if reply_page.is_some()
+                && let Err(error) =
+                    host.set_reply_resume(workspace, &conversation.id, &thread.parent_ts, None)
+                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+            {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "reply-write",
+                    conversation = %conversation.id,
+                    parent = %thread.parent_ts,
+                    %error,
+                    "clearing a completed reply page cursor failed; the next walk restarts at it",
+                );
+            }
+            // The whole read completed: the interval starts here, not at the
+            // attempt. A slice-cut read returns above without stamping, so
+            // the next pass resumes the whole read instead of backing off.
+            if whole_read {
+                host.mark_thread_full_read(workspace, &conversation.id, &thread.parent_ts, now);
             }
             let replies = walk.messages;
             if first_walk {
@@ -5869,6 +5989,8 @@ mod tests {
         /// History page cursors a budget-stopped walk left, keyed
         /// `workspace/conversation`.
         history_resumes: std::sync::Mutex<HashMap<String, String>>,
+        /// Reply page cursors, keyed `workspace/conversation/parent`.
+        reply_resumes: std::sync::Mutex<HashMap<String, String>>,
         /// Set to make every mark read and write answer an error, the shape
         /// a store that cannot open takes.
         fail_sweep_marks: std::sync::atomic::AtomicBool,
@@ -6417,6 +6539,10 @@ mod tests {
                             .lock()
                             .expect("lock")
                             .retain(|delivery, _| !delivery.starts_with(&format!("{key}/")));
+                        self.reply_resumes
+                            .lock()
+                            .expect("lock")
+                            .retain(|resume, _| !resume.starts_with(&format!("{key}/")));
                         continue;
                     }
                 }
@@ -6597,6 +6723,40 @@ mod tests {
         ) -> Result<(), String> {
             let key = format!("{workspace}/{conversation}");
             let mut resumes = self.history_resumes.lock().expect("lock");
+            match cursor {
+                Some(cursor) => {
+                    resumes.insert(key, cursor.to_owned());
+                }
+                None => {
+                    resumes.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        fn reply_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(self
+                .reply_resumes
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .cloned())
+        }
+
+        fn set_reply_resume(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            cursor: Option<&str>,
+        ) -> Result<(), String> {
+            let key = format!("{workspace}/{conversation}/{parent_ts}");
+            let mut resumes = self.reply_resumes.lock().expect("lock");
             match cursor {
                 Some(cursor) => {
                     resumes.insert(key, cursor.to_owned());
@@ -8999,7 +9159,7 @@ mod tests {
             .collect();
         host.seed_replies_pages("C1", "100.0", pages);
 
-        let err = fetch_replies(&host, "acme", "C1", "100.0", None, usize::MAX)
+        let err = fetch_replies(&host, "acme", "C1", "100.0", None, usize::MAX, None)
             .await
             .expect_err("the walk must not read as complete");
 
@@ -9275,6 +9435,63 @@ mod tests {
             host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
             Some("500.0"),
             "a row with no stamp reads its cursor, as the real host does",
+        );
+    }
+
+    /// **A whole read the slice cuts short is not stamped.** The interval
+    /// stamp used to be written before the call, so a long thread's whole
+    /// read never completed and backed off for ten minutes without finishing
+    /// - an edit below the newest page could never arrive. The read resumes
+    /// across passes and the correction lands.
+    #[tokio::test]
+    async fn a_sliced_whole_read_completes_across_passes_and_finds_the_edit() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        // A cheap tick has already moved the cursor to the newest reply, so
+        // only a WHOLE read can see the correction below it, and the row's
+        // first walk is behind it - the interval's whole read is the one
+        // that must find the edit.
+        host.set_thread_watermark("acme", "C1", "100.0", "600.0");
+        host.clear_thread_first_walk("acme", "C1", "100.0");
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
+        let mut corrected = reply("200.0", "100.0", "U8", "the corrected old reply");
+        corrected.edited = Some("700.0".to_owned());
+        host.seed_replies_pages(
+            "C1",
+            "100.0",
+            vec![
+                vec![parent_with_replies("100.0", 5), reply("600.0", "100.0", "U8", "newest")],
+                vec![reply("500.0", "100.0", "U8", "second")],
+                vec![reply("400.0", "100.0", "U8", "third")],
+                vec![reply("300.0", "100.0", "U8", "fourth")],
+                vec![corrected],
+            ],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first slice");
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some("3".to_owned()),
+            "the whole read stopped at its page cursor",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed whole read");
+        assert!(
+            host.delivered().iter().any(|message| message.text == "the corrected old reply"),
+            "the completed whole read hands the correction over: {:?}",
+            host.delivered(),
         );
     }
 
@@ -9724,6 +9941,64 @@ mod tests {
         assert!(
             delivered.contains(&"100.0".to_owned()),
             "the oldest page's message was delivered by the end: {delivered:?}",
+        );
+    }
+
+    /// **A thread wider than the slice resumes its reply read at a page.**
+    /// The read used to restart at page one every pass, so a thread with
+    /// more pages than the slice never completed and the walk broke on it
+    /// every pass, starving every thread behind it. The partial read's page
+    /// cursor is persisted, and the next pass reads the pages behind it.
+    #[tokio::test]
+    async fn a_long_thread_resumes_its_reply_read_across_passes() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        host.seed_replies_pages(
+            "C1",
+            "100.0",
+            vec![
+                vec![parent_with_replies("100.0", 5), reply("200.0", "100.0", "U8", "one")],
+                vec![reply("300.0", "100.0", "U8", "two")],
+                vec![reply("400.0", "100.0", "U8", "three")],
+                vec![reply("500.0", "100.0", "U8", "four")],
+                vec![reply("600.0", "100.0", "U8", "five")],
+            ],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first pass");
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some("3".to_owned()),
+            "the pass persisted the reply page it could not reach",
+        );
+        assert!(
+            !host.delivered().iter().any(|message| message.ts == "600.0"),
+            "the slice stopped inside the thread: {:?}",
+            host.delivered(),
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "600.0"),
+            "the resumed pass reads the pages behind the first slice: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            None,
+            "a completed reply read clears its page cursor",
         );
     }
 
@@ -10437,10 +10712,13 @@ mod tests {
         );
     }
 
-    /// A thread past the page cap cannot advance its cursor: the partial read
-    /// is a refusal, so the replies past the cap are not skipped for good.
+    /// **A thread wider than the slice resumes by page.** It used to restart
+    /// at page one every pass and be refused at the page cap, backing off for
+    /// ten minutes without ever completing; the reply page cursor makes
+    /// progress instead, holding the delivery cursor until the whole read
+    /// finishes.
     #[tokio::test]
-    async fn a_thread_past_the_page_cap_holds_its_cursor() {
+    async fn a_thread_wider_than_the_slice_resumes_without_advancing_its_cursor() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
             "acme",
             "forge",
@@ -10456,31 +10734,39 @@ mod tests {
         host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
         host.mark_thread_participating("acme", "C1", "100.0");
 
-        sweep(&host, &host, "acme").await.expect("a truncated walk is not a sweep error");
+        sweep(&host, &host, "acme").await.expect("a sliced walk is not a sweep error");
 
         assert_eq!(
             host.thread_cursor("acme", "C1", "100.0").as_deref(),
             Some("050.0"),
-            "a partial read cannot advance the cursor",
+            "a partial read cannot advance the delivery cursor",
         );
         assert!(host.delivered().is_empty(), "nothing from a partial read is delivered");
         assert!(
             host.thread_first_walks.lock().expect("lock").contains("acme/C1/100.0"),
-            "and the first walk is not spent on a refusal",
+            "and the first walk is not spent on a partial read",
         );
         assert!(
-            host.thread_full_read_at("acme", "C1", "100.0").is_some(),
-            "the failed attempt is stamped, so the next tick does not walk 200 pages again",
+            host.thread_full_read_at("acme", "C1", "100.0").is_none(),
+            "an unfinished whole read is not stamped, or it would back off without ever finishing",
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some("3".to_owned()),
+            "the pass persisted the reply page it could not reach",
         );
 
-        // The first-walk mark is still set, so the next tick would read whole
-        // again without the stamp gating it; with the stamp it costs nothing.
+        // The next tick resumes from the page cursor rather than page one.
         let calls = host.replies_calls();
-        sweep(&host, &host, "acme").await.expect("the tick after the refusal");
+        sweep(&host, &host, "acme").await.expect("the tick after the slice");
+        assert!(
+            host.replies_calls() > calls,
+            "the resumed read continues past the pages it already read",
+        );
         assert_eq!(
-            host.replies_calls(),
-            calls,
-            "a refused first walk backs off instead of re-walking 200 pages",
+            host.thread_cursor("acme", "C1", "100.0").as_deref(),
+            Some("050.0"),
+            "and the delivery cursor still holds until the whole thread is read",
         );
     }
 
