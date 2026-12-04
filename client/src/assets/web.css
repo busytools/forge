@@ -3114,8 +3114,8 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    the line box away, so the ring is the only box the flex centres and no
    wrapper moves the row. **The span, never a bare `.st`** - the finished mark
    IS the `.st` element (an `svg.ic.st`), and a bare name would take its box
-   away and break the check (W1, the maintainer, 2026-12-04). The drawing's
-   own `#lv-mark` rule is the drawing's; no app element carries that id (W2). */
+   away and break the check (the maintainer, 2026-12-04). The drawing's own
+   `#lv-mark` rule is the drawing's; no app element carries that id. */
 .live-row .live-fig > span.st { display: contents; }
 /* **The promoted ring keeps its 10px basis.** `display: contents` makes the
    ring the flex item, and a default `flex: 0 1 auto` with an automatic

@@ -3139,7 +3139,7 @@ export function fold(
               facts(
                 fact('tool', str(frame, 'tool_name')),
                 fact('call', str(frame, 'tool_use_id')),
-                // The same first-non-blank find the title takes (W5, the
+                // The same first-non-blank find the title takes (the
                 // maintainer, 2026-12-04): `decision_reason ?? message` kept
                 // an empty-string decision_reason over a message that says
                 // the reason, which the title then drew.
