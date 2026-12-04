@@ -3401,11 +3401,16 @@ export class Chat {
         // for can have moved since the cut (new turns pushed its window on),
         // and the held cursor names the place above the OLD page - taking it
         // would start the walk above the cut's oldest rows and skip them.
+        // **A held cursor of `null` is no handle at all**, so the answer's
+        // own is taken instead: a fresh record can carry rows and no
+        // `conversation.cursor` (an older server, a cut page), and keeping
+        // the null would leave `older()` refusing forever with the history
+        // above unreachable.
         cursor: emptied
           ? held.cursor
           : direction === 'older' || !held.loaded || !reachesHeld || paysCut
             ? cursor
-            : held.cursor,
+            : (held.cursor ?? cursor),
         prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),
       });
     });

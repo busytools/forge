@@ -2152,6 +2152,30 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **The answer's handle fills a record that named none.** A fresh record
+   * with rows and no `conversation.cursor` folds with a null held cursor;
+   * keeping it would leave `older()` refusing forever. The page the record's
+   * own ask brings carries the handle, and the walk above starts from it.
+   */
+  it('takes the answer cursor when a fresh record names no handle', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: LEAD },
+      reconciled: true,
+      data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
+    });
+    expect(server.more().at(-1)?.before, 'the page is asked').toBe(null);
+    server.send(page([turn('t1', 'words'), turn('t0', 'older words')], 'c7'));
+    expect(get(chat.value).cursor, "the answer's handle is kept").toBe('c7');
+    expect(chat.older(), 'the history above is reachable').toBe(true);
+    expect(server.more().at(-1)?.before, 'from the answer handle').toBe('c7');
+    stop();
+  });
+
+  /**
    * **A swap clears a standing cut.** The cut named a row of the conversation
    * that is going; carried over, its re-fetch would ask for the successor's
    * page with no cursor instead of walking from the successor's own handle.
