@@ -1094,8 +1094,9 @@ fn frames_record() -> Value {
     );
     // **The settings document's own field names.** The client parses this
     // payload by hand with no compile link, so a rename of `document`,
-    // `totals`, `areas`, `keys`, `path`, `kind`, `value` or `class` would
-    // leave the shell's axes unset while every census line stayed green.
+    // `totals`, `areas`, `keys`, `path`, `kind` or `value` would leave the
+    // shell's axes unset while every census line stayed green; `class` and
+    // `edit` are carried for the settings tools' readers.
     payload_sampled.insert(
         "Settings".to_owned(),
         shape_of(&ServerMessage::Settings {
@@ -1163,7 +1164,7 @@ fn frames_record() -> Value {
     // **The vault's own frames.** The client reads `refresh_token` by hand to
     // rewrite its sealed blob, `locked` to drop the material, and the
     // enrolment list's ids to detect a revocation; a rename would fail no
-    // census line and silently stop both.
+    // census line and silently stop any of the three.
     payload_sampled.insert(
         "VaultRotated".to_owned(),
         shape_of(&an_update(SessionUpdate::VaultRotated {
@@ -1184,8 +1185,8 @@ fn frames_record() -> Value {
                 purposes: vec![forge_primitives::biometric::BiometricPurpose {
                     purpose: "vault".to_owned(),
                     created_at: std::time::SystemTime::UNIX_EPOCH,
-                    // Sampled as a set stamp: the card draws it, and a rename
-                    // here would draw `never used` for ever.
+                    // Sampled as a set stamp: it rides the list, and a rename
+                    // here would make every row read as never used.
                     last_used_at: Some(
                         std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60),
                     ),
