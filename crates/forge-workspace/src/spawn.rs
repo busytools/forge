@@ -1033,7 +1033,7 @@ pub(crate) fn deliver_slack_message(
     // after the dispatch would let both pass and both deliver. A failed
     // hand-off below releases its claim.
     let pending: Vec<SlackMessage> =
-        workspace.slack.slack_delivery_claim(project, team_role, &messages);
+        workspace.slack.slack_delivery_claim(project, team_role, messages);
     if pending.is_empty() {
         tracing::debug!(
             target: "forge_workspace::spawn",

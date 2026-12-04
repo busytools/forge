@@ -1042,57 +1042,58 @@ async fn resolve_author(
     // A bot names itself in the payload, but an empty name there is no name:
     // it falls through to the lookup rather than being kept as one.
     let inline = message.bot_name.as_deref().filter(|name| !name.is_empty()).map(str::to_owned);
-    let name = match inline {
-        Some(name) => Some(name),
-        None => match {
+    let name = if let Some(name) = inline {
+        Some(name)
+    } else {
+        {
             // The attempt is the call, whether or not it lands: a 429 or a
             // transport failure still spent a users.info from the tier.
             calls.users_info += 1;
-            api.user_info(user).await
-        } {
-            Ok(found) => Some(found.name).filter(|name| !name.is_empty()),
-            // A rate limit belongs to the sweep: the pump has to back off
-            // the way it does for every other call.
-            Err(error @ SlackError::RateLimited { .. }) => return Err(error),
-            // Slack says there is no such user, which is settled: asking
-            // again would spend a call on every message from them forever.
-            Err(SlackError::Api { error, .. }) if error == "user_not_found" => {
-                tracing::debug!(
-                    target: "forge_tools::slack",
-                    workspace,
-                    user,
-                    error = %error,
-                    "slack knows no user by this id; the message carries no name",
-                );
-                None
-            }
-            // Anything else is forge's own call failing, and the reader
-            // sees it as a message with no author at all - so it is
-            // reported where the default log shows it, and nothing about
-            // the user is remembered. Once per author: a failure that
-            // persists would otherwise say so for every author on every
-            // tick, and the retry is what recovers it, not the line.
-            Err(error) => {
-                if host.first_author_failure(workspace, user) {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        workspace,
-                        user,
-                        %error,
-                        "resolving a slack author failed; the message carries no name this time",
-                    );
-                } else {
+            match api.user_info(user).await {
+                Ok(found) => Some(found.name).filter(|name| !name.is_empty()),
+                // A rate limit belongs to the sweep: the pump has to back off
+                // the way it does for every other call.
+                Err(error @ SlackError::RateLimited { .. }) => return Err(error),
+                // Slack says there is no such user, which is settled: asking
+                // again would spend a call on every message from them forever.
+                Err(SlackError::Api { error, .. }) if error == "user_not_found" => {
                     tracing::debug!(
                         target: "forge_tools::slack",
                         workspace,
                         user,
-                        %error,
-                        "resolving a slack author failed again",
+                        error = %error,
+                        "slack knows no user by this id; the message carries no name",
                     );
+                    None
                 }
-                return Ok(None);
+                // Anything else is forge's own call failing, and the reader
+                // sees it as a message with no author at all - so it is
+                // reported where the default log shows it, and nothing about
+                // the user is remembered. Once per author: a failure that
+                // persists would otherwise say so for every author on every
+                // tick, and the retry is what recovers it, not the line.
+                Err(error) => {
+                    if host.first_author_failure(workspace, user) {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            workspace,
+                            user,
+                            %error,
+                            "resolving a slack author failed; the message carries no name this time",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_tools::slack",
+                            workspace,
+                            user,
+                            %error,
+                            "resolving a slack author failed again",
+                        );
+                    }
+                    return Ok(None);
+                }
             }
-        },
+        }
     };
     host.set_user_name(workspace, user, name.as_deref().unwrap_or_default());
     Ok(name)
@@ -1502,10 +1503,10 @@ fn parse_thread_mark(mark: &str) -> Option<(String, String)> {
 /// starts after it.** Resuming ON the mark re-walked the very thread the
 /// slice stopped on, so at the default 5 s clock - a slice of three calls
 /// with two reserved for the walk - the walk spent its whole floor on that
-/// one thread and never advanced: `rows / slice` was really `rows / (slice
-/// - batch share - resume)`, and one membership's cycle was unbounded.
-/// Skipping the completed thread makes every pass advance at least one new
-/// thread.
+/// one thread and never advanced: `rows / slice` was really the rows
+/// divided by the slice minus the batch share and the resume, and one
+/// membership's cycle was unbounded. Skipping the completed thread makes
+/// every pass advance at least one new thread.
 ///
 /// A mark whose row was pruned, whose subscription went, or whose
 /// conversation left the scope is stepped over the same way: the first key
@@ -3913,6 +3914,7 @@ pub mod testing {
             replies: 24,
             search: 0,
             auth_test: 0,
+            users_info: 0,
             window_skips: 3,
             deferred: true,
             replies_share_per_min: 36,
@@ -3920,6 +3922,7 @@ pub mod testing {
             history_slice_budget: 18,
             conversation_resume: Some("C1".to_owned()),
             thread_resume: Some("C1\u{0}400.0".to_owned()),
+            followed: 0,
         };
         calls.report("acme", super::SweepScope::Conversations, None);
     }
@@ -8114,13 +8117,13 @@ mod tests {
         // The cursor now sits at the hit, and the floor is five minutes
         // below it, so the same hit is still inside the overlap.
         sweep_mentions(&host, &host, "acme").await.expect("a second pass");
-        assert_eq!(host.delivered().len(), 1, "the overlap does not hand the same hit over again",);
+        assert_eq!(host.delivered().len(), 1, "the overlap does not hand the same hit over again");
 
         // A restart empties the in-memory delivery memory; the durable seen
         // set must still hold the hit.
         host.restart();
         sweep_mentions(&host, &host, "acme").await.expect("a pass after a restart");
-        assert_eq!(host.delivered().len(), 1, "and a restart does not re-dispatch it",);
+        assert_eq!(host.delivered().len(), 1, "and a restart does not re-dispatch it");
     }
 
     /// **One budget record per pass, and its counts are the calls.** A
@@ -8206,7 +8209,7 @@ mod tests {
             "the failed pass still writes one record: {log}",
         );
         assert!(log.contains("scope=\"threads-probe\""), "the record names the probe: {log}");
-        assert!(log.contains("auth_test=1"), "the attempt is counted even though it failed: {log}",);
+        assert!(log.contains("auth_test=1"), "the attempt is counted even though it failed: {log}");
     }
 
     /// **The production wiring hands each task its own clock.** A pump that
@@ -8266,7 +8269,7 @@ mod tests {
 
         probe_threads(&host, &host, "acme").await.expect("the probe");
 
-        assert_eq!(host.count_for("search.messages"), 0, "no destination, no search call",);
+        assert_eq!(host.count_for("search.messages"), 0, "no destination, no search call");
     }
 
     /// **The probe reads only the newest page.** A thread it is for was just
@@ -8282,7 +8285,7 @@ mod tests {
 
         probe_threads(&host, &host, "acme").await.expect("the probe");
 
-        assert_eq!(host.count_for("search.messages"), 1, "the probe stops at the newest page",);
+        assert_eq!(host.count_for("search.messages"), 1, "the probe stops at the newest page");
     }
 
     /// The mention stream's clock is its own task, not the conversation
@@ -12447,7 +12450,7 @@ mod tests {
             }
         }
         tx.send(()).expect("signal shutdown");
-        let _ = tokio::time::timeout(Duration::from_secs(2), pump)
+        tokio::time::timeout(Duration::from_secs(2), pump)
             .await
             .expect("the pump must not outlive its shutdown")
             .expect("no panic");
