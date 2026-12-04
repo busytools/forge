@@ -117,19 +117,34 @@ pub(crate) enum MoveError {
     /// A completion claim carries no evidence at all: absence is never
     /// success, so there is nothing for forge to check.
     EvidenceMissing,
+    /// The same absence on a move no session authored - the board's own
+    /// drag or a system pass. There is no session and no tool catalogue
+    /// behind it, so the refusal names the row's owner to move it with a
+    /// claim instead of talking about a catalogue to restart. The label
+    /// is the owner's, absent when the row has none.
+    EvidenceMissingBoard(Option<String>),
+    /// The move carried an `evidence` object that named no claim: no
+    /// commit and no path, so there is nothing for the gate to read. The
+    /// block arrived, which is why this is its own refusal rather than
+    /// the missing one.
+    EvidenceClaimless,
     /// The same absence on the project lead's own move. The refusal names
-    /// `lead_verified` and the stale-catalogue respawn: a session resumed
-    /// from before the field existed drops it before forge sees it, so a
-    /// lead who stated it hears why it never arrived.
+    /// `lead_verified`, shows the exact object the call must carry, and
+    /// scopes the stale-catalogue case to a resumed session whose
+    /// catalogue predates the field (#3194: a fresh session always
+    /// carries it, and the refusal used to say otherwise).
     EvidenceMissingLead,
+    /// The same claimless object on the project lead's own move; the
+    /// block names none of the three claim forms, `lead_verified`
+    /// included.
+    EvidenceClaimlessLead,
     /// The evidence names an artifact the repository it names does not
     /// hold, or the check could not run. The reason is the check's own.
     EvidenceUnverified(String),
     /// A completion moved by the project's own lead failed the artifact
-    /// check. The refusal carries a conditional stale-catalogue hint: a
-    /// session resumed from before `lead_verified` existed keeps its
-    /// spawn-time tool schema, so a stated field can be dropped before
-    /// forge sees it. The reason is the check's own, and it leads.
+    /// check. The claim arrived, so no stale-catalogue hint applies - the
+    /// refusal names `evidence.repo` and `lead_verified` and leads with
+    /// the check's own reason.
     EvidenceUnverifiedLead(String),
     /// A row whose claim is the project lead's verification was moved by
     /// a session that is not the project's lead: only the lead may
@@ -548,35 +563,74 @@ impl std::fmt::Display for MoveError {
             }
             Self::EvidenceMissing => write!(
                 f,
-                "this row names no evidence for its completion; state `evidence` with the commit \
-                 (sha) or the path the work left, so forge can check it"
+                "this row names no evidence for its completion: the move stated no `evidence` \
+                 object, so there is nothing for forge to check. Move the row again stating \
+                 one, for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute \
+                 repository path>\", \"excerpt\": \"<a line of the check's output>\"}}`; `path` \
+                 names a file that must exist at that commit, and `excerpt` is a sample, never \
+                 the claim. If this session's catalogue does not offer `evidence` at all, it \
+                 was resumed across the field's addition and resends the tool list its \
+                 transcript recorded: the lead can complete the row with the claim, or the \
+                 user can restart the session to bring the current schema"
+            ),
+            Self::EvidenceMissingBoard(owner) => {
+                let mover = match owner {
+                    Some(owner) => format!("its owner `{owner}` moves it again with a claim"),
+                    None => {
+                        "the project lead moves it again, since the row has no owner".to_owned()
+                    }
+                };
+                write!(
+                    f,
+                    "this row names no evidence for its completion: the move stated no \
+                     `evidence` object, so there is nothing for forge to check, and a board \
+                     move cannot state one; {mover}: a `commit` the repository holds, a `path` \
+                     at that commit, or, from the project lead, `lead_verified`"
+                )
+            }
+            Self::EvidenceClaimless => write!(
+                f,
+                "this row's `evidence` object named no claim: it carried no `commit` and no \
+                 `path`, so there is nothing for forge to check. Move the row again with one, \
+                 for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute \
+                 repository path>\", \"excerpt\": \"<a line of the check's output>\"}}`; `path` \
+                 names a file that must exist at that commit, and `excerpt` is a sample, never \
+                 the claim"
             ),
             Self::EvidenceUnverified(reason) => write!(
                 f,
                 "the completion's evidence did not verify: {reason}. Fix the artifact or the \
                  evidence and move the row again. If the artifact lives in another repository, \
-                 state it in `evidence.repo` as an absolute path; a session spawned before that \
-                 field existed carries its spawn-time tool schema and drops it, resumed or not: \
-                 have the user restart the session so it picks up the new schema, then state it \
-                 and move the row again"
+                 state it in `evidence.repo` as an absolute path"
             ),
             Self::EvidenceMissingLead => write!(
                 f,
-                "this row names no evidence for its completion; state `evidence` with the \
-                 commit (sha), the path the work left, or `lead_verified`, your own \
-                 verification of an artifact the repository check cannot reach. If you meant \
-                 to state `lead_verified`, a session spawned before that field existed \
-                 carries its spawn-time tool schema and drops it, resumed or not: have the \
-                 user restart the session so it picks up the new schema, then state it and \
-                 move the row again"
+                "this row names no evidence for its completion: the move stated no `evidence` \
+                 object, so there is nothing for forge to check. Move the row again stating \
+                 one - the commit (sha), the path the work left, or `lead_verified`, your own \
+                 verification of an artifact the repository check cannot reach - for example \
+                 `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute repository \
+                 path>\", \"excerpt\": \"<a line of the check's output>\"}}`. If this \
+                 session's catalogue does not offer `evidence` at all, it was resumed across \
+                 the field's addition and resends the tool list its transcript recorded: have \
+                 the user restart the session, then state it and move the row again"
+            ),
+            Self::EvidenceClaimlessLead => write!(
+                f,
+                "this row's `evidence` object named no claim: it carried no `commit`, no `path` \
+                 and no `lead_verified`, so there is nothing for forge to check. Move the row \
+                 again with one - the commit (sha), the path the work left, or \
+                 `lead_verified`, your own verification of an artifact the repository check \
+                 cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \
+                 \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
+                 output>\"}}`"
             ),
             Self::EvidenceUnverifiedLead(reason) => write!(
                 f,
                 "the completion's evidence did not verify: {reason}. Fix the artifact or the \
-                 evidence and move the row again. If you meant to state `lead_verified`, a \
-                 session spawned before that field existed carries its spawn-time tool \
-                 schema and drops it, resumed or not: have the user restart the session so \
-                 it picks up the new schema, then state it and move the row again"
+                 evidence and move the row again. If the artifact lives in another repository, \
+                 state it in `evidence.repo` as an absolute path; a lead's `lead_verified` \
+                 stands for an artifact the check cannot reach"
             ),
             Self::LeadVerificationLeadOnly => write!(
                 f,
@@ -1134,13 +1188,19 @@ impl Workspace {
     ) -> Result<(), MoveError> {
         let lead = moved_by_project_lead(by, project_name);
         let Some(evidence) = task.evidence.as_mut() else {
-            // A row with no block at all is the same absence as an empty
-            // one, and the lead hears the same thing: the field it stated
-            // can be dropped before forge sees it.
+            // No block at all: nothing arrived for the gate to read. Only
+            // a seat-authored move has a session behind it, so only that
+            // refusal talks about the tool catalogue (and the resumed
+            // session whose recorded list predates the field); a board or
+            // system move names the row's owner instead.
             return Err(if lead {
                 MoveError::EvidenceMissingLead
-            } else {
+            } else if matches!(by, By::Seat(_)) {
                 MoveError::EvidenceMissing
+            } else {
+                MoveError::EvidenceMissingBoard(
+                    task.owner.as_ref().map(|owner| owner.label().to_owned()),
+                )
             });
         };
         // A blank quote is no claim at all: the write seams drop it, and
@@ -1167,20 +1227,21 @@ impl Workspace {
                 evidence.commit.as_deref().map(str::trim).filter(|value| !value.is_empty());
             let path = evidence.path.as_deref().map(str::trim).filter(|value| !value.is_empty());
             if commit.is_none() && path.is_none() {
-                // The lead's own missing claim names `lead_verified` and
-                // the respawn: the field can be dropped before forge sees
-                // it, and "state the commit or the path" cannot work for
-                // a sibling-repo artifact.
+                // The block arrived and named no claim of its own - an
+                // excerpt alone, a repo alone, an empty object - so the
+                // refusal says that rather than claiming the object never
+                // came. The lead's version also names `lead_verified`,
+                // which "state the commit or the path" cannot offer for a
+                // sibling-repo artifact.
                 return Err(if lead {
-                    MoveError::EvidenceMissingLead
+                    MoveError::EvidenceClaimlessLead
                 } else {
-                    MoveError::EvidenceMissing
+                    MoveError::EvidenceClaimless
                 });
             }
-            // The lead's own failure carries the stale-catalogue hint: a
-            // session resumed from before `lead_verified` existed drops
-            // the field before forge sees it, and would otherwise read a
-            // plain missing-artifact refusal.
+            // A claim that arrived and failed its check is never a
+            // catalogue case: nothing was dropped, so the refusal carries
+            // the check's reason alone.
             let refused = |reason: String| {
                 if lead {
                     MoveError::EvidenceUnverifiedLead(reason)
@@ -6386,6 +6447,58 @@ mod tests {
         );
     }
 
+    /// **A board move is the person's own drag.** No session and no tool
+    /// catalogue stands behind it, so its refusal names the row's owner to
+    /// move it with a claim, never a session to restart; the board draws
+    /// this line as a service status, and the seat-authored refusal's
+    /// catalogue paragraph would be nonsense there.
+    #[test]
+    fn a_board_move_without_evidence_names_the_owner_not_a_session() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-gate-board");
+        ws.push_task(Task {
+            owner: Some(SessionSlot::worker("TestOrg", "proj", "w-1")),
+            evidence: None,
+            ..sample_task("t-1", "proj")
+        });
+
+        let refused = ws
+            .update_task("proj", &TaskId::from("t-1"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("a board move carries no claim");
+        assert_eq!(
+            refused,
+            MoveError::EvidenceMissingBoard(Some("w-1".to_owned())),
+            "the board's refusal names the row's owner",
+        );
+        let said = refused.to_string();
+        assert!(
+            said.contains("cannot state one; its owner `w-1` moves it again with a claim"),
+            "the line points the owner at the fix, mid-sentence: {said}",
+        );
+        assert!(
+            !said.contains("this session's catalogue") && !said.contains("restart the session"),
+            "a board move has no session to restart: {said}",
+        );
+
+        ws.push_task(Task { evidence: None, ..sample_task("t-2", "proj") });
+        let unowned = ws
+            .update_task("proj", &TaskId::from("t-2"), By::User, |task| {
+                task.status = TaskStatus::Completed;
+            })
+            .expect_err("still no claim");
+        assert_eq!(unowned, MoveError::EvidenceMissingBoard(None));
+        let unowned_said = unowned.to_string();
+        assert!(
+            unowned_said.contains(
+                "cannot state one; the project lead moves it again, since the row has no owner"
+            ),
+            "an unowned row names the lead, mid-sentence: {unowned_said}",
+        );
+    }
+
     /// Absence is never success: a row with no evidence at all cannot
     /// claim completion, whatever door it is moved through.
     #[test]
@@ -6432,12 +6545,21 @@ mod tests {
             ..sample_task("t-1", "proj")
         });
 
-        assert_eq!(
-            ws.update_task("proj", &TaskId::from("t-1"), By::User, |task| {
+        let refused = ws
+            .update_task("proj", &TaskId::from("t-1"), By::User, |task| {
                 task.status = TaskStatus::Completed;
-            }),
-            Err(MoveError::EvidenceMissing),
-            "an excerpt is the reader's evidence, never the claim",
+            })
+            .expect_err("an excerpt is the reader's evidence, never the claim");
+        assert_eq!(
+            refused,
+            MoveError::EvidenceClaimless,
+            "the block arrived, so the refusal is the claimless one rather than the missing one",
+        );
+        let said = refused.to_string();
+        assert!(
+            said.contains("this row's `evidence` object named no claim")
+                && said.contains("\"evidence\": {"),
+            "the refusal says the object arrived and named no claim, and shows the shape: {said}",
         );
     }
 
@@ -7264,12 +7386,14 @@ mod tests {
         );
     }
 
-    /// The absent field changes nothing for a worker, and the lead's own
-    /// failure carries the stale-catalogue hint: a session resumed from
-    /// before the field existed drops it, and would otherwise read a plain
-    /// missing-commit refusal with no way to learn why.
+    /// A claim that ARRIVED and failed its check is not a catalogue case:
+    /// the field reached forge, so the refusal names the repository path
+    /// for an artifact that lives elsewhere and never claims the session
+    /// dropped the field (#3194: the parameter reaches every catalogue,
+    /// and a false stale-schema hint sent a fresh lead chasing a serving
+    /// bug that was not there).
     #[test]
-    fn the_leads_failed_check_carries_the_stale_catalogue_hint() {
+    fn the_leads_failed_check_names_the_repo_not_a_stale_catalogue() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         let project_repo = dir.path().join("project");
@@ -7299,9 +7423,15 @@ mod tests {
             "today's text is unchanged: {said}",
         );
         assert!(
-            said.contains("If you meant to state `lead_verified`")
-                && said.contains("have the user restart the session"),
-            "the lead's refusal ends with the conditional stale-catalogue hint: {said}",
+            said.contains(
+                "If the artifact lives in another repository, state it in `evidence.repo` as \
+                 an absolute path"
+            ),
+            "the refusal names the one field that fixes a foreign-repo claim: {said}",
+        );
+        assert!(
+            !said.contains("resumed or not") && !said.contains("spawn-time tool schema"),
+            "a claim that arrived is never a stale-catalogue case: {said}",
         );
 
         let worker_refused = ws
@@ -7318,19 +7448,28 @@ mod tests {
             matches!(&worker_refused, MoveError::EvidenceUnverified(_)),
             "a worker's refusal keeps today's variant: {worker_refused}",
         );
+        let worker_said = worker_refused.to_string();
         assert!(
-            !worker_refused.to_string().contains("lead_verified"),
-            "a worker's refusal does not carry the hint: {worker_refused}",
+            !worker_said.contains("lead_verified"),
+            "a worker's refusal does not carry the hint: {worker_said}",
+        );
+        assert!(
+            !worker_said.contains("resumed or not")
+                && !worker_said.contains("spawn-time tool schema"),
+            "a worker's claim that arrived is never a stale-catalogue case: {worker_said}",
         );
     }
 
     /// A quote-only claim whose field was dropped arrives as NO claim at
-    /// all, in any of the three shapes: no block, a block naming nothing,
-    /// and a block whose quote is blank (the write seams drop blank
-    /// words, so a stored one reads the same). The lead's own refusal has
-    /// to name `lead_verified` and the respawn - "state the commit or the
-    /// path" cannot work for a sibling-repo artifact, which is the case
-    /// this exists for.
+    /// all, in three shapes: no block carries the missing refusal, while a
+    /// block naming nothing and a block whose quote is blank (the write
+    /// seams drop blank words, so a stored one reads the same) carry the
+    /// claimless one - the object arrived, so the refusal must not say it
+    /// never did. The lead's refusals name `lead_verified` - "state the
+    /// commit or the path" cannot work for a sibling-repo artifact - and
+    /// all of them show the exact shape to send, since a model that read
+    /// the schema and still omitted the object has nothing else to copy
+    /// (#3194).
     #[test]
     fn a_lead_whose_quote_was_dropped_is_told_about_the_field() {
         let dir = tempdir().expect("tempdir");
@@ -7364,7 +7503,7 @@ mod tests {
             ..sample_task("t-blank", "proj")
         });
 
-        for id in ["t-absent", "t-empty", "t-blank"] {
+        for (id, claimless) in [("t-absent", false), ("t-empty", true), ("t-blank", true)] {
             let refused = ws
                 .update_task(
                     "proj",
@@ -7375,13 +7514,53 @@ mod tests {
                     },
                 )
                 .expect_err("there is nothing to check");
-            assert_eq!(refused, MoveError::EvidenceMissingLead, "the shape of {id}");
+            if claimless {
+                assert_eq!(refused, MoveError::EvidenceClaimlessLead, "the shape of {id}");
+            } else {
+                assert_eq!(refused, MoveError::EvidenceMissingLead, "the shape of {id}");
+            }
             let said = refused.to_string();
             assert!(
-                said.contains("`lead_verified`")
-                    && said.contains("have the user restart the session"),
-                "the lead hears the field and the restart it needs on {id}: {said}",
+                said.contains("`lead_verified`") && said.contains("\"evidence\": {"),
+                "the lead hears every claim form and the shape to send on {id}: {said}",
             );
+            assert!(
+                !said.contains("resumed or not") && !said.contains("spawn-time tool schema"),
+                "no refusal claims a fresh session drops the field (#3194) on {id}: {said}",
+            );
+            if claimless {
+                assert!(
+                    said.contains("this row's `evidence` object named no claim"),
+                    "the lead's claimless refusal says the object arrived and named no claim \
+                     on {id}: {said}",
+                );
+                assert!(
+                    !said.contains("resumed across the field's addition"),
+                    "a claimless block means the field was offered, so no catalogue case \
+                     applies on {id}: {said}",
+                );
+            } else {
+                assert!(
+                    said.contains(
+                        "this row names no evidence for its completion: the move stated no \
+                         `evidence` object"
+                    ),
+                    "the lead's missing refusal names the absent object on {id}: {said}",
+                );
+                assert!(
+                    said.contains("If this session's catalogue does not offer `evidence` at all")
+                        && said.contains("then state it and move the row again"),
+                    "the catalogue condition and its follow-through are pinned on {id}: {said}",
+                );
+                assert!(
+                    said.contains(
+                        "it was resumed across the field's addition and resends the tool list \
+                         its transcript recorded: have the user restart the session"
+                    ),
+                    "the lead's missing refusal carries the scoped stale-catalogue case on \
+                     {id}: {said}",
+                );
+            }
         }
 
         let worker_refused = ws
@@ -7396,12 +7575,60 @@ mod tests {
             .expect_err("the same absence, from a worker");
         assert_eq!(
             worker_refused,
-            MoveError::EvidenceMissing,
-            "a worker's refusal keeps today's text",
+            MoveError::EvidenceClaimless,
+            "a worker's claimless block gets the claimless refusal",
+        );
+        let worker_said = worker_refused.to_string();
+        assert!(
+            worker_said.contains("\"evidence\": {") && !worker_said.contains("lead_verified"),
+            "a worker hears the shape and not the lead's hint: {worker_said}",
         );
         assert!(
-            !worker_refused.to_string().contains("lead_verified"),
-            "and does not carry the lead's hint: {worker_refused}",
+            worker_said.contains("this row's `evidence` object named no claim"),
+            "a worker's claimless refusal says the object arrived and named no claim: \
+             {worker_said}",
+        );
+        assert!(
+            !worker_said.contains("If this session's catalogue does not offer `evidence` at all"),
+            "a claimless block means the field was offered, so no catalogue case applies: \
+             {worker_said}",
+        );
+    }
+
+    /// A worker whose move carries no `evidence` at all hears the same
+    /// scoped catalogue case the lead does, worded for a worker: the field
+    /// it never sent is the one a resumed session's recorded tool list
+    /// lacks, and the doors out are the lead completing the row or a
+    /// restart. Deleting the paragraph must fail here, not leave the suite
+    /// green.
+    #[test]
+    fn a_workers_missing_evidence_refusal_names_the_catalogue_case() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-worker-missing");
+        ws.install_evidence_verifier(std::sync::Arc::new(crate::env::evidence::GitEvidence));
+        ws.push_task(Task { evidence: None, ..sample_task("t-1", "proj") });
+
+        let refused = ws
+            .update_task(
+                "proj",
+                &TaskId::from("t-1"),
+                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                |task| {
+                    task.status = TaskStatus::Completed;
+                },
+            )
+            .expect_err("there is nothing to check");
+        assert_eq!(refused, MoveError::EvidenceMissing);
+        let said = refused.to_string();
+        assert!(
+            said.contains(
+                "If this session's catalogue does not offer `evidence` at all, it was resumed \
+                 across the field's addition and resends the tool list its transcript recorded: \
+                 the lead can complete the row with the claim, or the user can restart the \
+                 session to bring the current schema"
+            ),
+            "a worker's missing refusal names the scoped catalogue case: {said}",
         );
     }
 

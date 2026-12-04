@@ -2274,6 +2274,69 @@ mod tests {
         }
     }
 
+    /// **The JSON seam classifies a claimless block as claimless.** Three
+    /// shapes a model actually sends - a repo alone, a whitespace-only
+    /// commit or path, and a misspelled key serde ignores - carry an
+    /// `evidence` object that names no claim. Each must reach the real
+    /// gate as the claimless refusal (the object arrived and named
+    /// nothing), not as the missing one and not as a parse error. Driven
+    /// through `Update::call` and the production facade, so the serde
+    /// seam, the trim in `EvidenceDraft::to_evidence` and the gate's own
+    /// classification are all exercised.
+    #[tokio::test]
+    async fn the_json_seam_classifies_claimless_blocks_as_claimless() {
+        fn plain_draft(subject: String) -> TaskDraft {
+            TaskDraft {
+                subject,
+                active_form: None,
+                detail: None,
+                status: None,
+                owner: None,
+                parent: None,
+                estimate: None,
+                kind: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+            }
+        }
+
+        let (ws, _rx) = crate::workspace::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/claimless-seam");
+        ws.record_connected_session("/tmp/claimless-seam", "lead-uuid", None);
+        let slot = lead_slot();
+        let facade: Arc<dyn TasksFacade> = ProdTasksFacade::from_arc(&ws);
+
+        for (name, evidence) in [
+            ("repo only", serde_json::json!({ "repo": "/tmp/claimless-seam" })),
+            ("blank commit", serde_json::json!({ "commit": "   " })),
+            ("blank path", serde_json::json!({ "path": "\t " })),
+            ("misspelled key", serde_json::json!({ "committ": "abc1234" })),
+        ] {
+            let row = facade
+                .create_task(&slot, plain_draft(format!("claimless seam: {name}")))
+                .expect("the row is created");
+            let out = Update { facade: facade.clone(), slot: slot.clone() }
+                .call(input(serde_json::json!({
+                    "id": row.id.as_str(),
+                    "version": row.version,
+                    "status": "completed",
+                    "evidence": evidence,
+                })))
+                .await;
+            assert!(out.is_error, "{name} is refused: {out:?}");
+            let said = text_of(&out);
+            assert!(
+                said.contains("this row's `evidence` object named no claim"),
+                "{name} classifies as the claimless refusal: {said}",
+            );
+            assert!(!said.contains("invalid arguments"), "{name} is not a parse error: {said}");
+        }
+    }
+
     fn sample_task() -> Task {
         Task {
             id: TaskId::from("t-1"),

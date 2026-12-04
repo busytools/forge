@@ -564,6 +564,48 @@ mod tests {
         );
     }
 
+    /// **The served catalogue carries the completion claim (#3194).** A
+    /// session can only state `evidence` if the `tools/list` it receives
+    /// offers the field, so what the spawn's own builder serves is pinned
+    /// here for both write tools and both session kinds: the description
+    /// prose naming `evidence` while the schema omits it would leave every
+    /// completion refused with nowhere to put the claim.
+    #[tokio::test]
+    async fn the_served_catalogue_offers_evidence_on_both_task_write_tools() {
+        for kind in [SessionKind::Worker, SessionKind::Lead] {
+            let server = forge_server(kind);
+            let request: forge_sdk::mcp::protocol::JsonRpcRequest =
+                serde_json::from_value(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                }))
+                .expect("a tools/list request");
+            let response =
+                server.dispatch(&request).await.expect("an id-bearing request is answered");
+            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
+                .expect("serializes");
+            for name in ["tasks__update", "tasks__create"] {
+                let entry = result["tools"]
+                    .as_array()
+                    .expect("a tools array")
+                    .iter()
+                    .find(|entry| entry["name"] == name)
+                    .unwrap_or_else(|| panic!("{name} is served for {kind:?}"));
+                let properties = &entry["inputSchema"]["properties"];
+                let evidence = properties
+                    .get("evidence")
+                    .unwrap_or_else(|| panic!("{name} serves `evidence` for {kind:?}: {entry}"));
+                for field in ["commit", "repo", "path", "lead_verified", "excerpt"] {
+                    assert!(
+                        evidence["properties"].get(field).is_some(),
+                        "{name}'s served `evidence` carries `{field}` for {kind:?}: {evidence}",
+                    );
+                }
+            }
+        }
+    }
+
     /// The board contract is where a session first learns that
     /// `kind: user` routes to the person, so the test for parking there
     /// rides the same line: without it the contract teaches the route and
