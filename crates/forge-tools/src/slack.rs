@@ -6943,6 +6943,66 @@ mod tests {
         );
     }
 
+    /// **One budget record per pass, and its counts are the calls.** A
+    /// record that zeroed every count would still read as a healthy pass.
+    #[tokio::test]
+    async fn a_sweep_records_one_budget_line_whose_counts_are_the_calls() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_mentions("acme"),
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_replies("200.0", 2);
+        host.seed_history("C1", vec![parent.clone()]);
+        host.seed_replies("C1", "200.0", vec![parent, reply("250.0", "200.0", "U8", "the answer")]);
+        host.seed_search(vec![search_match("1700000000.000100", "C1", "ping <@U1>")]);
+
+        let list_before = host.list_calls();
+        let history_before = host.history_calls();
+        let replies_before = host.replies_calls();
+        let (outcome, log) = captured(sweep_scope(
+            &host,
+            &host,
+            "acme",
+            SweepScope::Conversations,
+            DEFAULT_POLL_SECONDS,
+        ))
+        .await;
+        outcome.expect("the pass");
+
+        assert_eq!(log.matches("slack_sweep_budget").count(), 1, "one record per pass: {log}");
+        assert!(log.contains("scope=\"conversations\""), "the record names its scope: {log}");
+        for (name, count) in [
+            ("users_conversations", host.list_calls() - list_before),
+            ("conversations_history", host.history_calls() - history_before),
+            ("conversations_replies", host.replies_calls() - replies_before),
+        ] {
+            assert!(
+                log.contains(&format!("{name}={count}")),
+                "the record's {name} is the calls the pass made: {log}",
+            );
+        }
+        assert!(log.contains("thread_slice_budget="), "the record names its slice: {log}");
+
+        let search_before = host.count_for("search.messages");
+        let (outcome, log) = captured(sweep_mentions(&host, &host, "acme")).await;
+        outcome.expect("the mention pass");
+
+        assert_eq!(
+            log.matches("slack_sweep_budget").count(),
+            1,
+            "one record per mention pass: {log}",
+        );
+        assert!(log.contains("scope=\"mentions\""), "the record names its scope: {log}");
+        assert!(
+            log.contains(&format!(
+                "search_messages={}",
+                host.count_for("search.messages") - search_before
+            )),
+            "the record's search_messages is the calls the pass made: {log}",
+        );
+    }
+
     /// **The mention task runs on `mention_poll_seconds`, not the
     /// conversation clock.** Passed a 1 s conversation tick and a 5 s
     /// mention clock, one search lands in the first two and a half seconds;
