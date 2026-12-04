@@ -3749,9 +3749,9 @@ fix the parser, then the client row.";
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
-                "where it carries an auto-push/auto-merge override, the reviewed SHA is pushed \
-                 exactly",
-                "the auto-push class carries the reviewed SHA",
+                "where it carries a push-and-merge override recorded in its CLAUDE.md or its \
+                 project memory (forge does), the reviewed SHA is pushed exactly",
+                "the push-and-merge class is named, defined and carries the reviewed SHA",
             ),
             (
                 "where it carries none, the cut stays local and the push waits for the user's \
@@ -3813,6 +3813,7 @@ fix the parser, then the client row.";
             "pushes to the PR head branch",
             "no push follows that read without a new read",
             "a push after the read makes that head unreviewed",
+            "a public repo with outside maintainers is the clear case",
         ] {
             assert!(
                 !REVIEW_LOOP_SKILL.contains(retired),

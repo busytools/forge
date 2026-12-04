@@ -11101,12 +11101,12 @@ mod lead_charter_tests {
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
-                "where the project carries an auto-push/auto-merge override",
-                "the auto-push class is named",
+                "where the project carries a push-and-merge override recorded in its CLAUDE.md \
+                 or its project memory (forge does)",
+                "the push-and-merge class is named and defined",
             ),
             (
-                "where it carries none - a public repo with outside maintainers is the clear \
-                 case - the cut stays local after convergence",
+                "where it carries none, the cut stays local after convergence",
                 "the no-override class stays local",
             ),
             (
@@ -11117,7 +11117,7 @@ mod lead_charter_tests {
             (
                 "you push exactly the reviewed SHA (`git -C <repo> push origin \
                  <sha>:refs/heads/<branch>`)",
-                "the auto-push carries the reviewed SHA",
+                "the override carries the reviewed SHA",
             ),
             (
                 "open the PR with its body from a file recording that SHA (`gh -R`/cwd \
@@ -11134,7 +11134,7 @@ mod lead_charter_tests {
                  re-runs before merge",
                 "a change after the push re-runs the loop",
             ),
-            ("never a merge-by-merge narration", "the auto-push class reports only a failure"),
+            ("never a merge-by-merge narration", "the override class reports only a failure"),
         ] {
             assert!(
                 DEFAULT_LEAD_CHARTER.contains(clause),
@@ -11147,6 +11147,11 @@ mod lead_charter_tests {
                  ping the lead"
             ),
             "the old push-first mission must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER
+                .contains("a public repo with outside maintainers is the clear case"),
+            "public is an example, never the criterion",
         );
     }
 

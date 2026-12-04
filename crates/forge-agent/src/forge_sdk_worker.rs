@@ -246,13 +246,13 @@ finding you cannot reproduce comes back to the lead. \
 The gate is still not yours to run. The lead reads every local head \
 substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
-push policy decides - where the project carries an auto-push/auto-merge \
-override (its CLAUDE.md or project memory names it), the reviewed SHA is \
-pushed exactly (`git -C <repo> push origin <sha>:refs/heads/<branch>`), \
-the PR opened with its body from a file recording that SHA (`gh -R`/cwd \
-accordingly), and CI watched at it; where it carries none (a public repo \
-with outside maintainers is the clear case), the cut stays local and the \
-push waits for the user's review or word. The push carries exactly the reviewed SHA, so the \
+push policy decides - where the project carries a push-and-merge \
+override recorded in its CLAUDE.md or its project memory (forge does), \
+the reviewed SHA is pushed exactly (`git -C <repo> push origin \
+<sha>:refs/heads/<branch>`), the PR opened with its body from a file \
+recording that SHA (`gh -R`/cwd accordingly), and CI watched at it; \
+where it carries none, the cut stays local and the push waits for the \
+user's review or word. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. A child of \
@@ -4489,7 +4489,7 @@ mod tests {
     /// reads as "review your own work carefully" without them. The order
     /// is pinned with it: the worker commits locally and does not push,
     /// reports the local head SHA, and the project's push policy decides
-    /// after convergence - the auto-push override pushes exactly the
+    /// after convergence - the push-and-merge override pushes exactly the
     /// reviewed SHA, and a project without one stays local and waits for
     /// the user's word. The other half is pinned too: when the lead sends
     /// findings, the worker fixes every one at the SHA the lead named on
@@ -4587,17 +4587,22 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "where the project carries an auto-push/auto-merge override (its CLAUDE.md or \
-                 project memory names it)"
+                "where the project carries a push-and-merge override recorded in its CLAUDE.md \
+                 or its project memory (forge does)"
             ),
-            "the per-project push authority is pinned",
+            "the per-project push authority is named and defined",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "where it carries none (a public repo with outside maintainers is the clear \
-                 case), the cut stays local and the push waits for the user's review or word"
+                "where it carries none, the cut stays local and the push waits for the user's \
+                 review or word"
             ),
             "the no-override class stays local and waits for the user",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("a public repo with outside maintainers is the clear case"),
+            "public is an example, never the criterion",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
