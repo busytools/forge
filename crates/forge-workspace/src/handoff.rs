@@ -3879,6 +3879,11 @@ fix the parser, then the client row.";
                 "the ledger's row is named, not defined by itself",
             ),
             (
+                "The presentation is a short block written on the cut's row now, and in the PR \
+                 body or draft body file when one exists",
+                "the cap block lands on the row now, the PR body once it exists",
+            ),
+            (
                 "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
                 "the push names its repo and its branch",
             ),

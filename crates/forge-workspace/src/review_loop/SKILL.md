@@ -141,7 +141,7 @@ One commit per finding while the loop runs; squash at hand-over, before the fina
 
 ## The cap
 
-Round three ends the ordinary rounds. When it ends with any finding open or any axis not run, the lead presents the state: every open finding with its severity, what still fails, why the fixes are not converging, the proposed fix for each, and every axis not run with its attempts. The presentation is a short block written on the cut's row and in the PR body, and the presentation reaches the user when anything remains after the final round, or when what remains is an ask-changing disposition.
+Round three ends the ordinary rounds. When it ends with any finding open or any axis not run, the lead presents the state: every open finding with its severity, what still fails, why the fixes are not converging, the proposed fix for each, and every axis not run with its attempts. The presentation is a short block written on the cut's row now, and in the PR body or draft body file when one exists, and the presentation reaches the user when anything remains after the final round, or when what remains is an ask-changing disposition.
 
 Then one final round runs: the authoring worker, or the worker spawned for a lead-authored fix, fixes every remaining finding, the filing axes verify the fix hunks, and each not-run axis re-runs its original brief, as the Rounds section states. No judge runs. The final round is clean only when every re-dispatched axis reported with its axis covered, no filing axis reopened a finding, and no new finding stands.
 
