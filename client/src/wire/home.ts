@@ -741,9 +741,9 @@ export interface BiometricEnrolment {
 }
 
 /**
- * The shared vault session as the client's vault card draws it: whether it
- * holds its keys open and the idle bound the config set. No token or key is
- * here.
+ * The shared vault session: whether it holds its keys open and the idle bound
+ * the config set. No token or key is here, and no shipped client draws it
+ * since the settings page's removal.
  */
 export interface VaultWire {
   locked: boolean;
@@ -1341,8 +1341,7 @@ function vaultFrom(value: unknown): VaultWire | null {
  * A server older than the field states none, which reads as no device
  * enrolled - nothing could have enrolled there. A read whose value is not a
  * list is the failed half rather than an empty one: "no device is enrolled"
- * and "the list could not be read" are different sentences on the settings
- * page.
+ * and "the list could not be read" are different sentences on the home read.
  */
 function biometricFrom(value: unknown): HomeWire['biometric'] {
   const held =

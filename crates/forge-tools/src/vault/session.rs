@@ -142,7 +142,7 @@ impl VaultSession {
         &self.reveal
     }
 
-    /// The idle bound the config set, for the client's vault card.
+    /// The idle bound the config set.
     pub fn idle_minutes(&self) -> Option<u64> {
         self.idle_minutes
     }
