@@ -111,6 +111,18 @@ pub trait SlackHost: Send + Sync {
     /// cursor instead of reading the thread whole to find out again.
     fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str);
 
+    /// Record the class a listing named for the conversation, on one thread
+    /// row. Durable so a learned class outlives the listing's TTL: the
+    /// directory is a cache, and a class read only from it made a followed
+    /// DM walk as a channel while the cache lacked it.
+    fn mark_thread_dm_class(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        dm_class: bool,
+    );
+
     /// When this thread was last read whole, if it ever was. **The attempt
     /// is stamped whether or not the read lands**, so a thread that errors or
     /// is past the page cap backs off instead of retrying every tick.
@@ -335,12 +347,16 @@ pub trait SlackHost: Send + Sync {
         conversation: &str,
         parent_ts: &str,
     ) -> Result<Option<String>, String>;
+    /// Record or clear one thread's reply page cursor, but only on the row
+    /// the caller listed: `generation` is the row's generation as the walk
+    /// read it, and a row pruned and re-created since refuses the write.
     fn set_reply_resume(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
         cursor: Option<&str>,
+        generation: u64,
     ) -> Result<(), String>;
 
     /// Record a pass's handed-over mention hits in one write. Bounded by the
@@ -2012,11 +2028,20 @@ struct WalkContext {
 struct WalkThread {
     conversation: String,
     parent_ts: String,
-    /// Whether the conversation is a DM (`is_im` or `is_mpim`), carried
-    /// from the listing rather than from what the window pass reached: the
-    /// walk delivers every DM-thread reply whoever wrote it, and the
-    /// history slice can stop the pass before the conversation's turn.
-    dm_class: bool,
+    /// The row's generation as this walk listed it. The page-cursor write
+    /// carries it, and a row pruned and re-created mid-walk refuses the
+    /// stale cursor instead of inheriting it.
+    generation: u64,
+    /// The class the listing named this pass, when it named the conversation
+    /// at all: `Some(true)` for a DM (`is_im` or `is_mpim`), `Some(false)`
+    /// for a channel. A followed conversation the cached listing does not
+    /// carry is synthesized with no class, and "no class" is not "channel" -
+    /// the conversation may be a DM created since the last directory fill.
+    listed_dm_class: Option<bool>,
+    /// The class a previous pass learned and wrote on the row. The walk
+    /// classifies from `listed_dm_class.or(stored)` and persists a fresh
+    /// listing verdict, so a learned class survives the listing's TTL.
+    stored_dm_class: Option<bool>,
     /// The label a delivered reply's block carries, from the
     /// conversation's name or its DM partner; empty when the listing named
     /// neither, and the walk falls back to the conversation id.
@@ -2093,6 +2118,11 @@ async fn sweep_pass(
         }
         Err(error) => return Err(error),
     };
+    // **The listing's own answers, before any synthetic entry joins them.**
+    // A conversation appended below was not named by the directory, so its
+    // class is unknown rather than "channel": the walk leaves a thread in an
+    // unnamed conversation untouched until a listing names its class.
+    let listed: HashSet<String> = conversations.iter().map(|held| held.id.clone()).collect();
     // A subscription can name a conversation the token's user never joined:
     // a mention pulled us into a public channel, and users.conversations is
     // membership-scoped. Those arrive from the subscription set itself, or
@@ -3078,7 +3108,11 @@ async fn sweep_pass(
             followed_walk.push(WalkThread {
                 conversation: conversation.id.clone(),
                 parent_ts: thread.parent_ts,
-                dm_class: conversation.is_im || conversation.is_mpim,
+                generation: thread.generation,
+                listed_dm_class: listed
+                    .contains(&conversation.id)
+                    .then_some(conversation.is_im || conversation.is_mpim),
+                stored_dm_class: thread.dm_class,
                 label: conversation
                     .name
                     .clone()
@@ -3159,7 +3193,17 @@ async fn sweep_pass(
                 .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
         let whole_read = full_due || first_walk;
         let context = walk_contexts.get(conversation_id);
-        let dm_class = walked.dm_class;
+        // **A class the listing did not name is not "channel".** The listing
+        // is a TTL cache, so a DM created since the last fill arrives here
+        // synthesized with no class. A stored class answers when the cache
+        // lacks the conversation, and a fresh listing verdict is written on
+        // the row so a later cache gap cannot unlearn it.
+        let dm_class = walked.listed_dm_class.or(walked.stored_dm_class);
+        if let Some(listed) = walked.listed_dm_class
+            && walked.stored_dm_class != Some(listed)
+        {
+            host.mark_thread_dm_class(workspace, conversation_id, parent_ts, listed);
+        }
         let label =
             if walked.label.is_empty() { conversation_id.to_owned() } else { walked.label.clone() };
         if !full_due
@@ -3290,7 +3334,13 @@ async fn sweep_pass(
         }
         if !hold_cursor
             && stored_reply_page.is_some()
-            && let Err(error) = host.set_reply_resume(workspace, conversation_id, parent_ts, None)
+            && let Err(error) = host.set_reply_resume(
+                workspace,
+                conversation_id,
+                parent_ts,
+                None,
+                walked.generation,
+            )
             && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
         {
             tracing::debug!(
@@ -3325,7 +3375,7 @@ async fn sweep_pass(
         if participated && !walked.participating {
             host.mark_thread_participating(workspace, conversation_id, parent_ts);
         }
-        let delivers = dm_class || participated;
+        let delivers = dm_class == Some(true) || participated;
         // **An edit is judged against the edit watermark, never the reply
         // cursor.** The cheap tick moves the cursor to the newest reply,
         // so an edit below it would sit behind the cursor forever. A
@@ -3370,6 +3420,14 @@ async fn sweep_pass(
             _ => None,
         };
         if !delivers {
+            if hold_cursor && dm_class.is_none() {
+                // A partial read of a thread whose class no listing has
+                // named is not handed over, and no cursor may move: a page
+                // cursor would resume behind the undelivered replies once
+                // the class arrives.
+                thread_walk.last = Some(key);
+                continue;
+            }
             if hold_cursor {
                 // Nothing is delivered to a non-participating thread, so the
                 // partial read's page cursor is safe to keep as it is; the
@@ -3379,6 +3437,7 @@ async fn sweep_pass(
                     conversation_id,
                     parent_ts,
                     reply_resume_pending.as_deref(),
+                    walked.generation,
                 ) && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
                 {
                     tracing::debug!(
@@ -3397,7 +3456,9 @@ async fn sweep_pass(
                 calls.deferred = true;
                 break;
             }
-            if let Some(newest) = next_cursor {
+            if dm_class.is_some()
+                && let Some(newest) = next_cursor
+            {
                 host.set_thread_watermark(workspace, conversation_id, parent_ts, &newest);
             }
             thread_walk.last = Some(key);
@@ -3464,7 +3525,7 @@ async fn sweep_pass(
         // DM row anchored by a mention's follow carries only the mention
         // owner - but a DirectMessages subscriber asked for every DM, so
         // it is a destination of every DM thread, row or no row.
-        if dm_class {
+        if dm_class == Some(true) {
             for subscription in subscriptions
                 .iter()
                 .filter(|sub| matches!(sub.target, SlackSubscriptionTarget::DirectMessages))
@@ -3590,9 +3651,13 @@ async fn sweep_pass(
             // re-reads the pages whose messages did not arrive. Either way
             // the delivery cursor above held, and the walk stops here.
             let position = if walk_failed { None } else { reply_resume_pending.as_deref() };
-            if let Err(error) =
-                host.set_reply_resume(workspace, conversation_id, parent_ts, position)
-                && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
+            if let Err(error) = host.set_reply_resume(
+                workspace,
+                conversation_id,
+                parent_ts,
+                position,
+                walked.generation,
+            ) && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
             {
                 tracing::debug!(
                     target: "forge_tools::slack::budget",
@@ -6415,6 +6480,8 @@ mod tests {
                 format!("{workspace}/{conversation}/{parent}"),
                 SlackThreadRecord {
                     cursor: cursor.to_owned(),
+                    generation: 0,
+                    dm_class: None,
                     edit_watermark: Some(cursor.to_owned()),
                     owners,
                     participants,
@@ -6819,6 +6886,8 @@ mod tests {
                         .next()
                         .expect("the parent is the last part")
                         .to_owned(),
+                    generation: record.generation,
+                    dm_class: record.dm_class,
                     owners: record.owners.clone(),
                     participants: record.participants.clone(),
                     participating: record.participating,
@@ -7031,6 +7100,7 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             cursor: Option<&str>,
+            _generation: u64,
         ) -> Result<(), String> {
             if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("the store is down".to_owned());
@@ -7091,6 +7161,8 @@ mod tests {
                 .entry(format!("{workspace}/{conversation}/{parent_ts}"))
                 .or_insert_with(|| SlackThreadRecord {
                     cursor: String::new(),
+                    generation: 0,
+                    dm_class: None,
                     edit_watermark: None,
                     owners: Vec::new(),
                     participants: Vec::new(),
@@ -7105,6 +7177,21 @@ mod tests {
                 threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
             {
                 record.participating = true;
+            }
+        }
+
+        fn mark_thread_dm_class(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            dm_class: bool,
+        ) {
+            let mut threads = self.threads.lock().expect("lock");
+            if let Some(record) =
+                threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
+            {
+                record.dm_class = Some(dm_class);
             }
         }
 
@@ -7233,6 +7320,8 @@ mod tests {
                     // after the message that anchored it.
                     SlackThreadRecord {
                         cursor: since.to_owned(),
+                        generation: 0,
+                        dm_class: None,
                         edit_watermark: Some(since.to_owned()),
                         owners: Vec::new(),
                         participants: Vec::new(),
@@ -12473,6 +12562,74 @@ mod tests {
             host.thread_cursor("acme", "D13", "200.0").as_deref(),
             Some("250.0"),
             "and the cursor advances over what was handed over",
+        );
+    }
+
+    /// **An unnamed conversation's class is unknown, not "channel".** A DM
+    /// created since the last directory fill is followed by its thread row
+    /// but absent from the cached listing. Walking it as a channel used to
+    /// take the non-delivering arm and advance its cursor over the reply,
+    /// so the next listing's DM verdict could not recover it. The walk must
+    /// leave the thread untouched until a listing names the class, then
+    /// deliver from the cursor it held.
+    #[tokio::test]
+    async fn a_followed_dm_absent_from_the_listing_keeps_its_cursor_until_listed() {
+        // A DM-class subscription keeps the followed row alive (an owner with
+        // no remaining subscription is pruned on the listing) without naming
+        // D9, which the directory does not carry yet. The ts values are
+        // ten-digit on purpose: `just_below` re-prints seconds without their
+        // padding, and a short fixture ts then sorts below its own floor.
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        host.seed_replies(
+            "D9",
+            "1700000200.0",
+            vec![reply("1700000250.0", "1700000200.0", "U8", "the answer")],
+        );
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+
+        sweep(&host, &host, "acme").await.expect("the unlisted pass");
+        assert!(
+            host.delivered().is_empty(),
+            "nothing is delivered on a guess: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "D9", "1700000200.0").as_deref(),
+            Some("1700000050.0"),
+            "the cursor does not advance over a thread whose class is unknown",
+        );
+        assert_eq!(host.replies_calls(), 1, "the thread is fetched once to judge it");
+        assert_eq!(
+            host.threads
+                .lock()
+                .expect("lock")
+                .get("acme/D9/1700000200.0")
+                .expect("the row survives")
+                .dm_class,
+            None,
+            "and no class is learned from its absence in the listing",
+        );
+
+        // The next directory fill names the DM: the same cursor classifies,
+        // fetches, and delivers.
+        host.seed_history("D9", vec![]);
+        *host.conversations_cache.lock().expect("lock") = None;
+        sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await
+            .expect("the classified pass");
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.conversation == "D9" && message.ts == "1700000250.0"),
+            "the reply lands once the listing names the DM: {:?}",
+            host.delivered(),
         );
     }
 

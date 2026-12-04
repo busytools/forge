@@ -370,11 +370,19 @@ impl SlackStore for SlackPorts {
         conversation: &str,
         parent_ts: &str,
         cursor: Option<&str>,
+        generation: u64,
     ) -> Result<(), String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
-        crate::store::slack::set_reply_resume(db, workspace, conversation, parent_ts, cursor)
-            .map_err(|error| error.to_string())
+        crate::store::slack::set_reply_resume(
+            db,
+            workspace,
+            conversation,
+            parent_ts,
+            cursor,
+            generation,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn own_post_by(
@@ -905,6 +913,8 @@ mod tests {
         let ports = Arc::clone(&ws.slack_ports);
         let record = forge_primitives::slack::SlackThreadRecord {
             cursor: "100.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: Vec::new(),
             participants: vec![forge_primitives::slack::SlackThreadOwner {
@@ -1046,6 +1056,8 @@ mod tests {
         let ports = Arc::clone(&ws.slack_ports);
         let record = forge_primitives::slack::SlackThreadRecord {
             cursor: "100.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: vec![forge_primitives::slack::SlackThreadOwner {
                 project: "forge".to_owned(),
@@ -1406,6 +1418,8 @@ mod tests {
         assert_eq!(ports.thread("acme", "C1", "100.0").expect("default"), None);
         let record = SlackThreadRecord {
             cursor: "1.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: Vec::new(),
             participants: Vec::new(),

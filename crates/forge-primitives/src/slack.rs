@@ -343,6 +343,14 @@ pub struct SlackThreadOwner {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlackThreadRecord {
     pub cursor: String,
+    /// Which instantiation of this row it is. A pruned thread re-created
+    /// under the same key carries a new value, so a walk that listed the old
+    /// row cannot write its reply page cursor onto the new one: the store
+    /// compares the generation the walk read against the row's inside the
+    /// write's own transaction. Zero is a row written before this field
+    /// existed.
+    #[serde(default)]
+    pub generation: u64,
     /// The newest edit stamp this thread has already handed over. Durable
     /// with the row: held in memory only, a restart re-offers every
     /// correction in the thread on the next whole read. A row written before
@@ -365,6 +373,13 @@ pub struct SlackThreadRecord {
     /// the cursor instead of reading the thread whole.
     #[serde(default)]
     pub participating: bool,
+    /// The conversation's class as a listing named it: `Some(true)` for a DM,
+    /// `Some(false)` for a channel, `None` until a listing classifies the
+    /// conversation. Durable so a learned class outlives the listing's TTL:
+    /// the directory is a cache and a TTL-sized gap is how a followed DM was
+    /// once walked as a channel and its replies skipped.
+    #[serde(default)]
+    pub dm_class: Option<bool>,
 }
 
 /// One followed thread as the pump sees it, minus the cursor it reads
@@ -372,6 +387,12 @@ pub struct SlackThreadRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackFollowedThread {
     pub parent_ts: String,
+    /// The row's generation, so a page cursor written from this listing only
+    /// lands on the row it was read from.
+    pub generation: u64,
+    /// The class a listing has already named for this row's conversation,
+    /// `None` until one does.
+    pub dm_class: Option<bool>,
     pub owners: Vec<SlackThreadOwner>,
     /// The sessions that posted into the thread; delivery is
     /// owners ∪ participants. Not the `participating` flag below: that one

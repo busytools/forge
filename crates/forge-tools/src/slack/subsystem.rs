@@ -41,6 +41,14 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+/// A fresh thread row generation. In memory on purpose: a generation is only
+/// compared by a walk in flight in this process, and a restart has no
+/// in-flight walk to protect.
+fn next_thread_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 use crate::slack::{
     AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi,
     SlackClient, SlackError, SlackHost,
@@ -293,12 +301,16 @@ pub trait SlackStore: Send + Sync {
         conversation: &str,
         parent_ts: &str,
     ) -> Result<Option<String>, String>;
+    /// Record or clear one thread's reply page cursor, but only on the row
+    /// the caller listed: `generation` is the row's generation as the walk
+    /// read it, and a row pruned and re-created since refuses the write.
     fn set_reply_resume(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
         cursor: Option<&str>,
+        generation: u64,
     ) -> Result<(), String>;
 
     /// Whether forge posted this message, and whether `owner` is the session
@@ -1332,6 +1344,8 @@ impl Slack {
             created = true;
             *record = Some(SlackThreadRecord {
                 cursor: since.to_owned(),
+                generation: next_thread_generation(),
+                dm_class: None,
                 edit_watermark: Some(since.to_owned()),
                 owners: vec![owner.clone()],
                 participants: Vec::new(),
@@ -1392,6 +1406,8 @@ impl Slack {
                 // rather than at the thread's beginning.
                 *record = Some(SlackThreadRecord {
                     cursor: posted_ts.to_owned(),
+                    generation: next_thread_generation(),
+                    dm_class: None,
                     edit_watermark: None,
                     owners: Vec::new(),
                     participants: vec![owner.clone()],
@@ -1679,6 +1695,8 @@ impl Slack {
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
+                            generation: existing.generation,
+                            dm_class: existing.dm_class,
                             owners: existing.owners.clone(),
                             participants: existing.participants.clone(),
                             participating: existing.participating,
@@ -1745,6 +1763,39 @@ impl Slack {
             .map(|record| record.map(|record| record.cursor))
     }
 
+    /// Record the class a listing named for a conversation on one thread
+    /// row, so the verdict outlives the listing's TTL. A DM the directory
+    /// later stops carrying stays classified as a DM.
+    pub fn mark_slack_thread_dm_class(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        dm_class: bool,
+    ) {
+        if !self.store.available() {
+            return;
+        }
+        let mut update = |record: &mut Option<SlackThreadRecord>| {
+            if let Some(record) = record.as_mut() {
+                record.dm_class = Some(dm_class);
+            }
+        };
+        if let Err(error) =
+            self.store.update_thread(workspace, conversation, parent_ts, &mut update)
+        {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_thread_class_write_failed",
+                workspace,
+                conversation,
+                parent = %parent_ts,
+                %error,
+                "recording a Slack thread's conversation class failed",
+            );
+        }
+    }
+
     /// Advance a thread's reply cursor, through the store so it survives a
     /// restart.
     pub fn set_slack_thread_watermark(
@@ -1764,6 +1815,8 @@ impl Slack {
             }
             *record = Some(SlackThreadRecord {
                 cursor: ts.to_owned(),
+                generation: next_thread_generation(),
+                dm_class: None,
                 edit_watermark: None,
                 owners: Vec::new(),
                 participants: Vec::new(),
@@ -2848,9 +2901,10 @@ impl SlackHost for SlackSubsystemHost {
         conversation: &str,
         parent_ts: &str,
         cursor: Option<&str>,
+        generation: u64,
     ) -> Result<(), String> {
         let Some(slack) = self.0.upgrade() else { return Ok(()) };
-        slack.store.set_reply_resume(workspace, conversation, parent_ts, cursor)
+        slack.store.set_reply_resume(workspace, conversation, parent_ts, cursor, generation)
     }
 
     fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
@@ -2903,6 +2957,17 @@ impl SlackHost for SlackSubsystemHost {
     fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
         let Some(slack) = self.0.upgrade() else { return };
         slack.mark_slack_thread_participating(workspace, conversation, parent_ts);
+    }
+
+    fn mark_thread_dm_class(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        dm_class: bool,
+    ) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.mark_slack_thread_dm_class(workspace, conversation, parent_ts, dm_class);
     }
 
     fn thread_full_read_at(
@@ -3937,8 +4002,17 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             cursor: Option<&str>,
+            generation: u64,
         ) -> Result<(), String> {
             let mut inner = self.inner.lock();
+            // The write lands only on the row it was read from.
+            let current = inner
+                .threads
+                .get(&(workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()))
+                .map(|record| record.generation);
+            if current != Some(generation) {
+                return Ok(());
+            }
             let key =
                 (workspace.to_owned(), format!("{conversation}/{parent_ts}"), "reply".to_owned());
             match cursor {
@@ -4892,6 +4966,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: parent.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: None,
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
@@ -4934,6 +5010,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: parent.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: Some("900.0".to_owned()),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
@@ -4997,6 +5075,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: parent.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: Some(parent.clone()),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
@@ -5027,6 +5107,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: parent.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: None,
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
@@ -5060,6 +5142,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: "400.0".to_owned(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: None,
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
@@ -5196,6 +5280,8 @@ mod tests {
         // takes.
         let row = |cursor: &str, participating: bool| SlackThreadRecord {
             cursor: cursor.to_owned(),
+            generation: 1,
+            dm_class: None,
             edit_watermark: Some(cursor.to_owned()),
             owners: vec![owner("forge", None)],
             participants: Vec::new(),
@@ -5288,6 +5374,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), parent.clone()),
             SlackThreadRecord {
                 cursor: "140.0".to_owned(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: Some("140.0".to_owned()),
                 owners: vec![anchored.clone()],
                 participants: Vec::new(),
@@ -5320,6 +5408,8 @@ mod tests {
             ("acme".to_owned(), "C1".to_owned(), live.clone()),
             SlackThreadRecord {
                 cursor: live.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: None,
                 owners: vec![owner("forge", None)],
                 participants: vec![seat.clone()],
@@ -5338,6 +5428,8 @@ mod tests {
             ("acme".to_owned(), "C2".to_owned(), old.clone()),
             SlackThreadRecord {
                 cursor: old.clone(),
+                generation: 0,
+                dm_class: None,
                 edit_watermark: None,
                 owners: Vec::new(),
                 participants: vec![owner("forge", Some("tester"))],

@@ -620,17 +620,26 @@ pub fn set_reply_resume(
     conversation: &str,
     parent_ts: &str,
     cursor: Option<&str>,
+    generation: u64,
 ) -> anyhow::Result<()> {
     let key = reply_key(workspace, conversation, parent_ts);
     let thread = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     {
+        // **The write belongs to the row the walk listed.** A row pruned and
+        // re-created under the same key is a different thread with a new
+        // generation, and the old walk's page would start the new row's
+        // first whole read mid-thread. A row written before generations
+        // existed reads as zero, which matches only a zero caller.
         let threads = txn.open_table(THREADS)?;
-        if threads.get(thread.as_str())?.is_none() {
-            drop(threads);
+        let row = threads.get(thread.as_str())?.map(|value| value.value().to_owned());
+        drop(threads);
+        let Some(row) = row else { return Ok(()) };
+        let same_row = serde_json::from_str::<SlackThreadRecord>(&row)
+            .is_ok_and(|record| record.generation == generation);
+        if !same_row {
             return Ok(());
         }
-        drop(threads);
         write_mark_txn(&txn, &key, cursor)?;
     }
     txn.commit()?;
@@ -946,6 +955,8 @@ mod tests {
     fn thread_record(cursor: &str, owners: &[(&str, Option<&str>)]) -> SlackThreadRecord {
         SlackThreadRecord {
             cursor: cursor.to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             participating: false,
             participants: Vec::new(),
@@ -973,7 +984,7 @@ mod tests {
             .expect("seed the row");
 
         set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("write");
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("5")).expect("write the page cursor");
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5"), 0).expect("write the page cursor");
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
             Some("150.0".to_owned()),
@@ -1033,7 +1044,7 @@ mod tests {
 
         set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
             .expect("seed the thread the page cursor belongs to");
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("5")).expect("reply write");
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5"), 0).expect("reply write");
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("reply read"),
             Some("5".to_owned()),
@@ -1043,7 +1054,7 @@ mod tests {
             None,
             "a reply cursor is keyed by its parent",
         );
-        set_reply_resume(&db, "acme", "C1", "300.0", Some("9")).expect("a rowless write");
+        set_reply_resume(&db, "acme", "C1", "300.0", Some("9"), 0).expect("a rowless write");
         assert_eq!(
             reply_resume(&db, "acme", "C1", "300.0").expect("the rowless thread"),
             None,
@@ -1080,6 +1091,40 @@ mod tests {
         assert!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0").expect("a later ts"),
             "a newer ts writes",
+        );
+    }
+
+    /// **A page cursor lands only on the row it was read from.** A walk that
+    /// listed a thread before a prune must not write its page onto the row
+    /// that replaced it: the new row's first whole read would resume
+    /// mid-thread and skip the replies its seed was chosen to deliver.
+    #[test]
+    fn a_reply_page_cursor_from_a_replaced_row_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the first row");
+        // The walk listed generation 0. The row is pruned and a re-follow
+        // creates it again under the same key with a new generation.
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("prune"));
+        let mut fresh = thread_record("250.0", &[("forge", None)]);
+        fresh.generation = 7;
+        set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
+
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0).expect("the stale walk's write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
+            None,
+            "the stale generation's page cursor is refused",
+        );
+
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
+            .expect("the current row's write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
+            Some("3".to_owned()),
+            "the row's own generation writes",
         );
     }
 
