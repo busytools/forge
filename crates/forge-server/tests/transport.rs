@@ -2691,7 +2691,7 @@ async fn an_unchanged_reload_pushes_no_settings_frame() {
     let reload = fleet.workspace().reload_config().expect("the same file is valid");
     assert!(
         reload.changed.is_empty() && reload.restart_only.is_empty(),
-        "an unchanged save moves nothing: {reload:?}",
+        "an unchanged reload moves nothing: {reload:?}",
     );
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(500), first.next()).await.is_err(),
