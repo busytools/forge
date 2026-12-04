@@ -1087,9 +1087,10 @@ inspected.
     book. A new config key, a removed key, a new or removed model, voice,
     provider, connector, or any other setting-shaped fact arrives with the
     surface that names it to the agent and the reader: `settings__index`
-    carries its type, state and effect class, `settings__get` its current
-    value (null when the file does not set it), `settings__set` and
-    `settings__unset` state its refusal in the loader's own words, and
+    carries its type, state and effect class, `settings__get` its effective
+    value (the built-in included when the file does not set it),
+    `settings__set` and `settings__unset` state its refusal in the loader's
+    own words, and
     `configuration.md` carries the key, its Default column and its error
     string, with a removed key taken off both. A key that exists only in
     `forge.toml` is half-shipped.
