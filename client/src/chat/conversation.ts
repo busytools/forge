@@ -238,6 +238,21 @@ export function inFlight(turn: Turn): boolean {
   return beingWritten(turn) && turn.running !== false;
 }
 
+/**
+ * Whether a row is in play: a turn the frames built, a running mark, or the
+ * pile's held send.
+ *
+ * **The trim's cut may not take one.** None of the three has a page behind it,
+ * so `more` with no cursor cannot restore it; the cut stops above the first
+ * in-play row after the newest page's floor. The same three flags are what the
+ * merge keeps out of a page's `rest` (`inPlay` there).
+ */
+export function inPlayRow(
+  row: { live?: boolean; running?: boolean; held?: boolean } | undefined,
+): boolean {
+  return row !== undefined && (row.live === true || row.running === true || row.held === true);
+}
+
 /** What the chat draws from. */
 export interface Conversation {
   /** Whole turns, oldest first: the order the list draws them in. */
@@ -2391,8 +2406,7 @@ export class Chat {
       // one after the page's floor.
       let cutStop = Math.min(keep < 0 ? rows.length : keep, newest);
       for (let index = cutFrom; index < cutStop; index += 1) {
-        const row = rows[index];
-        if (row !== undefined && (row.live === true || row.running === true || row.held === true)) {
+        if (inPlayRow(rows[index])) {
           cutStop = index;
           break;
         }

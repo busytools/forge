@@ -15,6 +15,7 @@ import {
   HISTORY_WINDOW_BYTES,
   beingWritten,
   headMoved,
+  inPlayRow,
   type PageTurn,
 } from './conversation';
 import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resume-2503';
@@ -2345,6 +2346,14 @@ describe('the conversation the chat draws', () => {
    * above the first one after the page's floor even when the window is still
    * over budget.
    */
+  it('the cut guard reads live, running and held rows as in play', () => {
+    expect(inPlayRow({ live: true }), 'a frame-built turn').toBe(true);
+    expect(inPlayRow({ running: true }), 'a running mark').toBe(true);
+    expect(inPlayRow({ held: true }), 'the pile held send').toBe(true);
+    expect(inPlayRow({}), 'a settled page row').toBe(false);
+    expect(inPlayRow(undefined), 'no row').toBe(false);
+  });
+
   it('does not cut an in-play row', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);

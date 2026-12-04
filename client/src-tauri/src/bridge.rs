@@ -3575,6 +3575,14 @@ mod tests {
         assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
     }
 
+    /// **The catch-up bound is 1 MiB.** The number is a contract with the
+    /// page's window and the server's page cap; a change to it is a change to
+    /// what a return costs, not a tuning knob.
+    #[test]
+    fn the_catch_up_bound_is_one_mib() {
+        assert_eq!(CATCH_UP_BOUND_BYTES, 1024 * 1024, "the catch-up bound is 1 MiB");
+    }
+
     /// **A REPLACES frame during a catch-up read defers.** The read predates
     /// it (the catch-up clears the seat's replacement mark), so the frame
     /// cannot join it; it is asked once the catch-up's answer lands.
