@@ -136,6 +136,26 @@ const MENTION_DELIVERED: TableDefinition<&str, &str> =
 /// window is five minutes, so 256 is far past a real workspace's rate.
 const MENTION_DELIVERED_KEEP: usize = 256;
 
+/// One workspace's delivered-mention set, or an empty set when it never
+/// wrote one. **An undecodable set is reported, not silently reset**: a
+/// decode failure starts the set fresh, which can re-offer a hit the
+/// overlap still shows, and the operator should know why.
+fn read_mention_set(value: Option<&str>) -> Vec<(String, String)> {
+    let Some(value) = value else { return Vec::new() };
+    match serde_json::from_str(value) {
+        Ok(seen) => seen,
+        Err(err) => {
+            tracing::warn!(
+                target: "forge_workspace::store::slack",
+                event_name = "slack_mention_set_decode_failed",
+                error = %err,
+                "an undecodable delivered-mention set was reset",
+            );
+            Vec::new()
+        }
+    }
+}
+
 pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String, String)>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(MENTION_DELIVERED) {
@@ -143,10 +163,11 @@ pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    match table.get(workspace)? {
-        Some(value) => Ok(serde_json::from_str(value.value()).unwrap_or_default()),
-        None => Ok(Vec::new()),
-    }
+    let seen = match table.get(workspace)? {
+        Some(value) => read_mention_set(Some(value.value())),
+        None => Vec::new(),
+    };
+    Ok(seen)
 }
 
 /// Record one mention hit as handed over, keeping the newest entries.
@@ -161,10 +182,10 @@ pub fn mark_mentions_delivered(
     let txn = db.database().begin_write()?;
     {
         let mut table = txn.open_table(MENTION_DELIVERED)?;
-        let mut seen: Vec<(String, String)> = table
-            .get(workspace)?
-            .map(|value| serde_json::from_str(value.value()).unwrap_or_default())
-            .unwrap_or_default();
+        let mut seen = match table.get(workspace)? {
+            Some(value) => read_mention_set(Some(value.value())),
+            None => Vec::new(),
+        };
         for (conversation, ts) in hits {
             if !seen.iter().any(|(held, held_ts)| held == conversation && held_ts == ts) {
                 seen.push((conversation.clone(), ts.clone()));
