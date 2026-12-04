@@ -3811,6 +3811,17 @@ async fn sweep_mentions_pass(
             }
         }
 
+        // **The overlap floor stops the walk.** Hits come newest-first, so a
+        // page whose oldest hit is at or below the floor means every page
+        // behind it is too: paging on would walk the workspace's whole
+        // mention history - up to MAX_SEARCH_PAGES calls against Tier 2's
+        // 20+ - for hits the floor already refuses.
+        if let Some(floor) = floor.as_deref()
+            && let Some(oldest) = page.matches.last()
+            && !is_newer(&oldest.ts, Some(floor))
+        {
+            break;
+        }
         match page.next_cursor {
             Some(next) if pages < MAX_SEARCH_PAGES => cursor = Some(next),
             Some(_) => {
@@ -8619,6 +8630,33 @@ mod tests {
             Some(oldest),
             "nothing is skipped"
         );
+    }
+
+    /// **The overlap floor stops the mention paging.** Hits are
+    /// newest-first, so a page whose oldest hit is at or below the floor
+    /// means nothing behind it can pass the floor: paging on would walk the
+    /// workspace's whole mention history - up to 200 search calls a pass -
+    /// for hits already refused.
+    #[tokio::test]
+    async fn the_mention_walk_stops_at_the_overlap_floor() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_watermark("acme", MENTION_CURSOR, "1700001000.000000");
+        host.seed_search_pages(vec![
+            vec![search_match("1700000900.000000", "C1", "newer <@U1>")],
+            vec![search_match("1700000650.000000", "C1", "below the floor <@U1>")],
+            vec![search_match("1700000600.000000", "C1", "older still <@U1>")],
+        ]);
+
+        let outcome = sweep_mentions(&host, &host, "acme").await.expect("sweep");
+
+        assert_eq!(
+            host.count_for("search.messages"),
+            2,
+            "the walk stops on the page whose oldest hit is below the floor",
+        );
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(texts, vec!["newer <@U1>".to_owned()], "only the hit above the floor arrives");
+        assert_eq!(outcome.delivered, 1);
     }
 
     /// The search query is the literal mention token, so it matches the
