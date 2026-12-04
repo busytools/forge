@@ -1167,9 +1167,10 @@ impl Workspace {
     ) -> Result<(), MoveError> {
         let lead = moved_by_project_lead(by, project_name);
         let Some(evidence) = task.evidence.as_mut() else {
-            // A row with no block at all is the same absence as an empty
-            // one, and the lead hears the same thing: the field it stated
-            // can be dropped before forge sees it.
+            // No block at all: nothing arrived for the gate to read. The
+            // refusal shows the shape to send; a resumed session whose
+            // transcript recorded the older tool list is the one case
+            // where the field was never offered.
             return Err(if lead {
                 MoveError::EvidenceMissingLead
             } else {
@@ -1212,10 +1213,9 @@ impl Workspace {
                     MoveError::EvidenceClaimless
                 });
             }
-            // The lead's own failure carries the stale-catalogue hint: a
-            // session resumed from before `lead_verified` existed drops
-            // the field before forge sees it, and would otherwise read a
-            // plain missing-artifact refusal.
+            // A claim that arrived and failed its check is never a
+            // catalogue case: nothing was dropped, so the refusal carries
+            // the check's reason alone.
             let refused = |reason: String| {
                 if lead {
                     MoveError::EvidenceUnverifiedLead(reason)
