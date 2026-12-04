@@ -1200,10 +1200,14 @@ fn replies_share(scope: SweepScope) -> usize {
 }
 
 /// One pass's slice of a per-minute allowance: the share scaled to the
-/// pass's interval. A pass always spends at least one call.
+/// pass's interval, never more than one minute's share. A pass longer than
+/// a minute - a 150 s DM clock, a slowed workspace - must not spend the
+/// whole interval's allowance as one burst past the tier, so the cap holds
+/// the burst at a minute and the cycle lengthens instead. A pass always
+/// spends at least one call.
 fn pass_budget(per_minute: usize, interval_secs: u64) -> usize {
     let interval = usize::try_from(interval_secs).unwrap_or(usize::MAX);
-    per_minute.saturating_mul(interval).saturating_div(60).max(1)
+    per_minute.saturating_mul(interval).saturating_div(60).clamp(1, per_minute)
 }
 
 /// How many followed threads one pass may walk, from its scope's share.
@@ -7683,6 +7687,16 @@ mod tests {
             thread_walk_budget(0, SweepScope::Conversations),
             1,
             "a pass always walks at least one thread",
+        );
+        assert_eq!(
+            thread_walk_budget(150, SweepScope::DirectMessages),
+            DM_REPLIES_SHARE_PER_MIN,
+            "a 150 s DM pass bursts at most one minute's DM share",
+        );
+        assert_eq!(
+            thread_walk_budget(900, SweepScope::Conversations),
+            CONVERSATION_REPLIES_SHARE_PER_MIN,
+            "a pass longer than a minute bursts at most one minute's share",
         );
     }
 
