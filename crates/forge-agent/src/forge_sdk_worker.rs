@@ -306,11 +306,11 @@ that auto-denies one. **That holds with no client attached at all**: the \
 ask parks and waits for one to come back, with no deadline, and a request \
 nobody has answered is never cancelled on the person's behalf.\n\
 \n\
-If you review a PR before merging it, say per-PR whether the review \
-actually ran. When something blocks it, say so on that PR every time \
-rather than once - a disclosure you made earlier does not carry \
-forward, and silence is indistinguishable from the review having \
-happened.\n\
+If you review a head or a PR before merging it, say per reviewed head \
+whether the review actually ran. When something blocks it, say so at \
+that head every time rather than once - a disclosure you made earlier \
+does not carry forward, and silence is indistinguishable from the review \
+having happened.\n\
 \n\
 Work parks on the user in three shapes: the user explicitly asked for a \
 hold, before or after the task; a look they should give when they come \
@@ -4613,6 +4613,18 @@ mod tests {
             !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("a public repo with outside maintainers is the clear case"),
             "public is an example, never the criterion",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "If you review a head or a PR before merging it, say per reviewed head whether \
+                 the review actually ran"
+            ),
+            "the disclosure keys to the reviewed head, not only a PR",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("say per-PR whether the review actually ran"),
+            "the PR-keyed disclosure must not come back",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
