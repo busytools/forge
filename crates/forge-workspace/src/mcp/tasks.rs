@@ -521,7 +521,9 @@ impl Tool for Update {
          word, and a refusal closes the cut. A child of an epic completes when its \
          deliverable is out - for a change, the worker's hand-over is the local head, and \
          the lead completes the child at that merge or close, with the evidence; for a \
-         report or a sweep, concluded means it is handed over. **A move to \
+         report or a sweep, concluded means it is handed over. A child the cut abandons or \
+         supersedes is canceled by the lead with the close's verdict, named on the row. \
+         **A move to \
          `completed` needs `evidence`**: a `commit` the repository `repo` names holds - the \
          commit alone is a claim forge checks - or a `path` at that commit (at HEAD when no \
          commit is named), with an `excerpt` for the reader; `repo` is an absolute path to the \
@@ -596,7 +598,9 @@ impl Tool for Update {
                                     change, the worker's hand-over is the local head, and \
                                     the lead completes the child at that merge or close, \
                                     with the evidence; for a report or a sweep, concluded \
-                                    means it is handed over. \
+                                    means it is handed over. A child the cut abandons or \
+                                    supersedes is canceled by the lead with the close's \
+                                    verdict, named on the row. \
                                     Being committed is not the claim; the `evidence` this move \
                                     states is.",
                 },
@@ -2840,6 +2844,8 @@ mod tests {
                 "for a change, the worker's hand-over is the local head, and the lead \
                  completes the child at that merge or close, with the evidence",
                 "for a report or a sweep, concluded means it is handed over",
+                "A child the cut abandons or supersedes is canceled by the lead with the \
+                 close's verdict, named on the row",
                 "Being committed is not the claim",
             ] {
                 assert!(
