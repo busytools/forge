@@ -533,6 +533,18 @@ describe('the home page as it draws', () => {
   });
 
   /**
+   * **The band has five cards and no settings door.** The settings page is
+   * gone; a card left behind would draw a dead link, and the count is what
+   * catches one added or dropped without the page behind it.
+   */
+  it('draws five band cards and no settings door', () => {
+    const body = draw();
+
+    expect(body.match(/class="svc/g), 'the band cards').toHaveLength(5);
+    expect(body, 'no settings card').not.toContain('href="/settings"');
+  });
+
+  /**
    * The row's mark reaches the page, which the view test cannot see: it
    * asserts the mapping, not that a component draws what the mapping says.
    */
