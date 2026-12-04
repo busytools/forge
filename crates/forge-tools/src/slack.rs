@@ -1907,6 +1907,13 @@ async fn sweep_pass(
         {
             continue;
         }
+        // **A DM is participation-agnostic.** Ved's rule for DMs is every
+        // message, unlike channels where thread participation is the gate: a
+        // 1:1 thread the other person starts and replies in must land, and
+        // the DM subscriber is the destination. The conversation type is
+        // already here, so both the batch's replies and the thread walk
+        // below bypass the participation gate on it.
+        let dm_class = conversation.is_im || conversation.is_mpim;
         // A message can reach history before the post call returns and its
         // ts is ledgered. Skipping the conversation for this tick, and not
         // moving its cursor, is what keeps that window from delivering a
@@ -2219,9 +2226,10 @@ async fn sweep_pass(
                     continue;
                 }
             };
-            // The same rule the walk applies: a thread the user is not in is
-            // not theirs to read, however recently its parent landed.
-            if !participating(&replies, &user_id) {
+            // The same rule the walk applies, and the same DM bypass: a
+            // channel thread the user is not in is not theirs to read, but
+            // every DM-thread reply is, whoever started it.
+            if !dm_class && !participating(&replies, &user_id) {
                 continue;
             }
             for reply in replies {
@@ -2522,7 +2530,8 @@ async fn sweep_pass(
             if first_walk {
                 host.clear_thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
             }
-            let participated = thread.participating || participating(&replies, &user_id);
+            let participated =
+                dm_class || thread.participating || participating(&replies, &user_id);
             if participated && !thread.participating {
                 host.mark_thread_participating(workspace, &conversation.id, &thread.parent_ts);
             }
@@ -9219,6 +9228,37 @@ mod tests {
             delivered.iter().any(|message| message.ts == "250.0"),
             "and the thread keeps delivering: {delivered:?}",
         );
+    }
+
+    /// **Every DM-thread reply lands, whoever started the thread.** In a 1:1
+    /// DM the other person's thread reply carries no mention and no user
+    /// message, which the participation gate reads as a thread they are not
+    /// in; the DM half of the definition says every DM, so the gate is
+    /// bypassed for `is_im`/`is_mpim` on both the batch and the thread walk.
+    #[tokio::test]
+    async fn a_dm_thread_the_other_person_starts_is_delivered() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_watermark("acme", "D1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 2, "150.0");
+        host.seed_history("D1", vec![parent.clone()]);
+        host.seed_replies("D1", "100.0", vec![parent, reply("150.0", "100.0", "U8", "the answer")]);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+                .await
+                .expect("the DM pass");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "150.0"),
+            "the other person's DM-thread reply arrives: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.delivered().iter().filter(|message| message.ts == "150.0").count(),
+            1,
+            "the batch and the thread walk do not hand it over twice",
+        );
+        assert_eq!(outcome.delivered, 1, "one block, not one per path");
     }
 
     /// Delivering every thread that had a message would deliver replies from
