@@ -858,6 +858,20 @@ fn covers(subscription: &SlackSubscription, conversation: &SlackConversation) ->
     }
 }
 
+/// Whether a delivered block's thread-ts high-water belongs to this
+/// subscription. **Only a subscription that wants every reply may keep
+/// one.** A `mentions`-mode subscription receives the messages that named
+/// it; recording their thread ts as the destination's high-water makes the
+/// thread walk skip every non-mention reply below that ts, which the
+/// subscription would otherwise have been handed once it is in the thread.
+fn records_thread_high_water(subscription: &SlackSubscription) -> bool {
+    match &subscription.target {
+        SlackSubscriptionTarget::DirectMessages => true,
+        SlackSubscriptionTarget::Conversation { mode, .. } => matches!(mode, SlackWatchMode::All),
+        SlackSubscriptionTarget::Mentions => false,
+    }
+}
+
 /// Whether this subscription wants a thread's replies. Watching a
 /// conversation is not the same as wanting everything in it: a
 /// `mentions`-mode subscription asked to be told when it is named, and it is
@@ -2859,10 +2873,13 @@ async fn sweep_pass(
                 );
                 if let Some(parent_ts) = followed_parent_of(message)
                     && message.ts != parent_ts
+                    && records_thread_high_water(subscription)
                 {
                     // The newest reply ts, not an edit stamp: the walk
                     // compares this against reply `ts`, so an edit above it
-                    // would filter out a reply below.
+                    // would filter out a reply below. Only an all-replies
+                    // subscription keeps a high-water: a mention-mode one
+                    // would skip every non-mention reply below its mention.
                     let stamp = thread_delivered.entry(parent_ts).or_default();
                     if message.ts.as_str() > stamp.as_str() {
                         message.ts.clone_into(stamp);
@@ -11262,6 +11279,41 @@ mod tests {
             host.thread_cursor("acme", "C1", "100.0"),
             Some("105.0".to_owned()),
             "the cursor stays below a reply that did not reach every owner",
+        );
+    }
+
+    /// **Only an all-replies subscription keeps a block high-water.** A
+    /// mention-mode subscription's delivered mention set the destination's
+    /// thread high-water, and the thread walk then skipped every
+    /// non-mention reply below that mention.
+    #[tokio::test]
+    async fn a_mentions_only_subscription_keeps_no_block_high_water() {
+        let mut mentions_only = sub_for(SlackSubscriptionTarget::Conversation {
+            id: "C1".to_owned(),
+            name: None,
+            mode: SlackWatchMode::MentionsOnly,
+        });
+        mentions_only.project = "mentions-project".to_owned();
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            mentions_only,
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_replies("100.0", 1);
+        host.seed_history("C1", vec![parent.clone()]);
+        host.seed_replies("C1", "100.0", vec![parent, reply("500.0", "100.0", "U8", "ping <@U1>")]);
+
+        sweep(&host, &host, "acme").await.expect("the pass");
+
+        assert_eq!(
+            host.thread_delivery("acme", "C1", "100.0", &thread_owner("forge", None)),
+            Some("500.0".to_owned()),
+            "the all-replies subscriber's high-water moves with its block",
+        );
+        assert_eq!(
+            host.thread_delivery("acme", "C1", "100.0", &thread_owner("mentions-project", None)),
+            None,
+            "the mention subscriber's high-water does not: it only saw the mention",
         );
     }
 
