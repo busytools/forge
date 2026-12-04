@@ -970,6 +970,30 @@ impl Slack {
                 "clearing a Slack conversation cursor failed",
             );
         }
+        // **The history page cursor goes with the watermark.** A cursor
+        // left behind resumes a re-subscribed conversation at a page of the
+        // previous subscription's backlog, skipping everything before it.
+        self.clear_history_resume(workspace, conversation);
+    }
+
+    /// Drop a conversation's history page cursor. Called wherever the
+    /// conversation's sweep cursor is cleared, and when a baseline seeds a
+    /// fresh one: either way a stored page belongs to a walk that no longer
+    /// applies.
+    pub fn clear_history_resume(&self, workspace: &str, conversation: &str) {
+        if !self.store.available() {
+            return;
+        }
+        if let Err(error) = self.store.set_history_resume(workspace, conversation, None) {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_history_resume_clear_failed",
+                workspace,
+                conversation,
+                %error,
+                "clearing a Slack history page cursor failed",
+            );
+        }
     }
 
     /// Record a message forge posted, so the sweep refuses it by identity
@@ -1926,6 +1950,9 @@ impl Slack {
         // itself was delivered through search, not this cursor.
         if !self.slack_has_cursor(workspace, conversation) {
             self.set_slack_watermark(workspace, conversation, since);
+            // A fresh baseline means any stored page cursor is the previous
+            // subscription's: it would resume past everything before it.
+            self.clear_history_resume(workspace, conversation);
         }
 
         self.add_slack_subscription(
@@ -2135,22 +2162,24 @@ impl Slack {
                     }
             })
         };
-        let drop_cursor = |conversation: &str| match self
-            .store
-            .remove_watermark(&removed.workspace, conversation)
-        {
-            Ok(true) => tracing::debug!(
-                target: "forge_tools::slack",
-                workspace = %removed.workspace,
-                conversation,
-                "cleared a sweep cursor with no watcher left",
-            ),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                target: "forge_tools::slack",
-                %error,
-                "clearing a Slack sweep cursor failed",
-            ),
+        let drop_cursor = |conversation: &str| {
+            match self.store.remove_watermark(&removed.workspace, conversation) {
+                Ok(true) => tracing::debug!(
+                    target: "forge_tools::slack",
+                    workspace = %removed.workspace,
+                    conversation,
+                    "cleared a sweep cursor with no watcher left",
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    target: "forge_tools::slack",
+                    %error,
+                    "clearing a Slack sweep cursor failed",
+                ),
+            }
+            // The page cursor belongs to the same walk: a re-subscribed
+            // conversation must not resume at a page of the old backlog.
+            self.clear_history_resume(&removed.workspace, conversation);
         };
         match &removed.target {
             SlackSubscriptionTarget::Conversation { id, .. } => {

@@ -1105,6 +1105,9 @@ mod tests {
         );
         ws.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
         ws.slack.set_slack_watermark("acme", "C1", "100.0");
+        ws.slack_ports
+            .set_history_resume("acme", "C1", Some("3"))
+            .expect("seed a history page cursor");
 
         let id = ws.slack.slack_subscriptions_for_project("forge")[0].id;
         assert!(ws.slack.remove_slack_subscription_owned_by("forge", id, None).is_some());
@@ -1115,6 +1118,13 @@ mod tests {
                 .expect("read"),
             None,
             "a cursor with no watcher is a stale backlog waiting to replay",
+        );
+        assert_eq!(
+            crate::store::slack::history_resume(db.as_ref().expect("db installed"), "acme", "C1")
+                .expect("read"),
+            None,
+            "and the history page cursor goes with it: a re-subscriber must not resume at a \
+             page of the old backlog",
         );
     }
 

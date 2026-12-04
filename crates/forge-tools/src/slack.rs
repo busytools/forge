@@ -2420,6 +2420,24 @@ async fn sweep_pass(
                 "no cursor for this conversation; baselining at its start",
             );
             host.set_watermark(workspace, &conversation.id, &seed);
+            // **A baseline clears any stored history page.** The cursor
+            // belonged to a walk under a previous subscription (or a
+            // pre-restart state); resuming at its page would skip every
+            // page before it in the conversation just baselined.
+            if let Err(error) = host.set_history_resume(workspace, &conversation.id, None)
+                && host.first_sweep_mark_failure(workspace, scope.name(), "history-write")
+            {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_sweep_mark_failed",
+                    workspace,
+                    scope = scope.name(),
+                    kind = "history-write",
+                    conversation = %conversation.id,
+                    %error,
+                    "clearing a stale history page cursor at baseline failed",
+                );
+            }
             // The local read position moves with the store's, or the batch
             // below filters against "never swept" and hands the back
             // catalogue over as new.
