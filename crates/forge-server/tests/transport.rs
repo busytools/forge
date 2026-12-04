@@ -2700,7 +2700,7 @@ async fn an_unchanged_save_pushes_no_settings_frame() {
 }
 
 /// **The settings frame carries the file's own values, and none of them reach
-/// the log.** The frame is the page's read, not a diagnostic: a token in it
+/// the log.** The frame is a client's read, not a diagnostic: a token in it
 /// must never be written to the tracing log by the push that carries it.
 #[tokio::test]
 async fn the_settings_frame_never_writes_its_values_to_the_log() {
@@ -4188,6 +4188,30 @@ async fn an_unreadable_command_is_answered_as_a_dispatch_refusal() {
         why.contains("still waiting"),
         "with the fact that the prompt survives the failed answer: {why}",
     );
+}
+
+/// **A v41 client's settings save is refused as an unknown message.** The
+/// save wire is gone at v42, so the frame decodes as nothing this server
+/// knows: the refusal names `client_message`, the one a client's console
+/// reports, and the connection stays up for the save the client no longer
+/// has a page to send from.
+#[tokio::test]
+async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
+    let mut socket = connected().await;
+    // The v41 shape: a batched save the page loaded from its document.
+    let sent = serde_json::json!({
+        "kind": "settings_edit",
+        "fingerprint": "0123456789abcdef",
+        "id": 7,
+        "edits": [],
+    });
+    socket.send(Message::Text(sent.to_string().into())).await.expect("send");
+
+    let ServerMessage::Error { what, why, .. } = next_server(&mut socket).await else {
+        panic!("an unknown client message is answered, not dropped");
+    };
+    assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
+    assert_eq!(why, "that is not a message this server knows");
 }
 
 /// A command aimed at a seat forge holds no session for is answered with an

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * This client's own gate state, as the settings card reads it: unavailable
+ * This client's own gate state, as the client's vault card reads it: unavailable
  * with the platform's reason, enrolled with the gesture it answers, or ready
  * to enrol.
  *

@@ -50,7 +50,7 @@ describe('the settings frame store', () => {
     takeSettings(document('spine'), person);
     ownSettingsFrame(person);
     const frame = get(settingsFrame);
-    expect(frame.status, 'the page never waits for a push that already arrived').toBe('ready');
+    expect(frame.status, 'the shell never waits for a push that already arrived').toBe('ready');
   });
 
   it('draws an unreadable frame as a failed read', () => {

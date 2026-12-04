@@ -6320,7 +6320,7 @@ mod tests {
     /// **The unlock answers through the reply route.** Missing from
     /// `dispatch_answering` it falls to the fire-and-forget arm with no
     /// sender; missing from `answers_through_a_reply` the transport refuses
-    /// it before dispatch. Either omission leaves the settings dialog busy
+    /// it before dispatch. Either omission leaves the vault dialog busy
     /// until its bound with nothing saying why - the same double omission
     /// the rewrite's test names, and the one the live dialog hit.
     #[tokio::test]

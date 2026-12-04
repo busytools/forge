@@ -259,7 +259,7 @@ const NOT_NEWS: readonly string[] = [
   // and no home field carries it.
   'vault_rotated',
   // The vault's lock state moves no fleet row; the home re-reads for it,
-  // because its snapshot carries the state the settings card draws.
+  // because its snapshot carries the state the client's vault card draws.
   'vault_lock_changed',
 ];
 

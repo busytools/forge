@@ -741,8 +741,9 @@ export interface BiometricEnrolment {
 }
 
 /**
- * The shared vault session as the settings card draws it: whether it holds
- * its keys open and the idle bound the config set. No token or key is here.
+ * The shared vault session as the client's vault card draws it: whether it
+ * holds its keys open and the idle bound the config set. No token or key is
+ * here.
  */
 export interface VaultWire {
   locked: boolean;
@@ -798,9 +799,11 @@ export interface HomeWire {
   /** The words of the core's last fatal, which the view this client replaced printed on exit. */
   fatal_error: string | null;
   /**
-   * The device enrolments the client lists and its unlock flow reads. The
-   * two halves fail apart on the server, so a page can tell "no device is
-   * enrolled" from "the list could not be read".
+   * The device enrolments the home read carries. No shipped client draws
+   * them since the settings page's removal; the list stays because the home
+   * snapshot is the read and the two halves fail apart on the server, so a
+   * reader can tell "no device is enrolled" from "the list could not be
+   * read".
    */
   biometric:
     { outcome: 'read'; value: BiometricEnrolment[] } | { outcome: 'failed'; value: string };
@@ -1354,9 +1357,8 @@ function biometricFrom(value: unknown): HomeWire['biometric'] {
       value: 'the enrolment list arrived in a shape this build cannot read',
     };
   }
-  // The elements are the server's own records; their fields are read by the
-  // client's enrolment list, which is where a malformed row is worth failing
-  // over.
+  // The elements are the server's own records; their fields are the home
+  // read's, which is where a malformed row is worth failing over.
   return { outcome: 'read', value: held['value'] as BiometricEnrolment[] };
 }
 

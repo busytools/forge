@@ -162,9 +162,9 @@ pub struct HomeWire {
     /// The last fatal error, held by the core: an App-level event with no
     /// state behind it reaches only whoever was subscribed when it fired.
     pub fatal_error: Option<Value>,
-    /// The device enrolments the client lists and its unlock flow reads.
-    /// **No wrapped blob is here**: the list is read by every client, and the
-    /// bytes stay behind a release.
+    /// The device enrolments the home read carries. **No wrapped blob is
+    /// here**: no shipped client draws the list since the settings page's
+    /// removal, and the bytes stay behind a release.
     pub biometric: ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>,
     /// The shared vault session's lock state and idle bound, for the
     /// client's vault card. **No token or key is here**: the card draws
@@ -172,7 +172,7 @@ pub struct HomeWire {
     pub vault: Option<VaultWire>,
 }
 
-/// The shared vault session as the settings card draws it.
+/// The shared vault session as the client's vault card draws it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct VaultWire {

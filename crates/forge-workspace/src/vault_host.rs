@@ -413,7 +413,7 @@ mod tests {
         session
     }
 
-    /// **The settings card's lock press is a command**, so its dispatch arm is
+    /// **The client's vault card's lock press is a command**, so its dispatch arm is
     /// pinned: `VaultLock` locks the shared session and announces the change
     /// every view redraws on.
     #[test]

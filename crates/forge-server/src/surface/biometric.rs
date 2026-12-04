@@ -1,5 +1,5 @@
-//! `biometric_enrolments()`: the device enrolments the client lists and its
-//! unlock flow reads.
+//! `biometric_enrolments()`: the device enrolments the home read carries. No
+//! shipped client draws them since the settings page's removal.
 
 use forge_primitives::biometric::BiometricEnrolment;
 

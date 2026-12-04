@@ -452,8 +452,8 @@ describe('releasing the material', () => {
   /// **The gate is the authority on this device.** A gate that holds no item
   /// answers not_enrolled even while the core still lists the row; the id
   /// goes with the gate's item, or every later card would draw a gesture that
-  /// silently falls to the password and the settings card would keep saying
-  /// this client is enrolled.
+  /// silently falls to the password and a client would keep saying this
+  /// client is enrolled.
   it('drops the record and the id when the gate holds no item, row or not', async () => {
     enrolmentId();
     gateRelease.mockResolvedValue({ outcome: 'not_enrolled' });

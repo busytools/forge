@@ -631,7 +631,7 @@ provider = "anthropic"
         assert_eq!(read.pattern, "orgs[].projects[].handoff.enabled");
 
         // The real watcher, not a hand-called reload: the save is one the
-        // server's watch has to see and apply, exactly as the page's save is.
+        // server's watch has to see and apply, exactly as a client's save is.
         let (changed, mut edits) = tokio::sync::mpsc::unbounded_channel();
         let _watch = crate::env::config_watch::watch(ws.config_path(), changed).expect("the watch");
         let watching = tokio::spawn({

@@ -49,7 +49,7 @@ fn resolve_existing_prefix(path: &Path) -> PathBuf {
 /// Why a settings save did not write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsSaveError {
-    /// The file's raw text moved since the page loaded it.
+    /// The file's raw text moved since it was read.
     Stale,
     /// An edit or the candidate failed validation, or the file on disk moved
     /// and cannot be loaded. `key_path` anchors the first edit that fails on
@@ -65,7 +65,7 @@ pub enum SettingsSaveError {
 impl std::fmt::Display for SettingsSaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Stale => f.write_str("forge.toml has changed since this page loaded it"),
+            Self::Stale => f.write_str("forge.toml has changed since it was read"),
             Self::Invalid { message, .. } | Self::Refused { message, .. } | Self::Io(message) => {
                 f.write_str(message)
             }
@@ -79,9 +79,9 @@ impl From<crate::settings_write::WriteError> for SettingsSaveError {
     }
 }
 
-/// The sentence both written surfaces use when the file on disk has moved
-/// and the loader refuses it: the loader's own words, then a recovery the
-/// caller actually has. One function so the MCP tool and the save path
+/// The sentence the write path uses when the file on disk has moved and the
+/// loader refuses it: the loader's own words, then a recovery the caller
+/// actually has. One function so the MCP tool and the save path
 /// cannot drift apart on the one message that must not lie about what a
 /// retry will do.
 pub(crate) fn on_disk_unloadable(error: &WorkspaceError) -> String {
@@ -237,7 +237,7 @@ fn departures_from_edits(
 /// Why a config write did not land.
 #[derive(Debug)]
 enum WriteRefusal {
-    /// The file moved after the page's fingerprint was checked.
+    /// The file moved after the caller's fingerprint was checked.
     Stale,
     Io(std::io::Error),
 }
@@ -268,7 +268,7 @@ fn write_atomically(
         }
         file.write_all(contents.as_bytes()).map_err(WriteRefusal::Io)?;
         file.sync_all().map_err(WriteRefusal::Io)?;
-        // **The file may have moved since the page's fingerprint was
+        // **The file may have moved since the caller's fingerprint was
         // checked.** Reading it here, after the temp is written and before
         // the rename, is the last moment the check can run.
         if let Some(expected) = expected {
@@ -699,8 +699,9 @@ pub struct Workspace {
     /// dispatch hold a `Weak<Workspace>`, which does not exist while the
     /// value is still being constructed.
     pub(crate) voice: std::sync::OnceLock<Arc<crate::voice::VoiceService>>,
-    /// The last voice preview's render failure, for the settings card to
-    /// draw. Cleared when the next preview is asked for.
+    /// The last voice preview's render failure, for a client to draw. Cleared
+    /// when the next preview is asked for, and no shipped client draws it
+    /// since the settings page's removal.
     pub(crate) voice_preview_error: std::sync::Mutex<Option<String>>,
     /// Catalog of sessions per project. Populated by the background
     /// catalog scan once [`Workspace::start_catalog_scan`] runs;
@@ -2881,7 +2882,7 @@ impl Workspace {
             *self.config.write() = Arc::new(next);
             self.reload_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
-        // The page reads the same catalogue the reload summary does, so its
+        // A client reads the same catalogue the reload summary does, so its
         // frame follows every applied edit; a save that moved no drawn value
         // publishes nothing.
         self.publish_settings();
@@ -2933,7 +2934,7 @@ impl Workspace {
 
     /// Apply a batched settings save to `forge.toml`.
     ///
-    /// The file is read under the write lock, the page's fingerprint is
+    /// The file is read under the write lock, the caller's fingerprint is
     /// compared with it, the edits are applied to its text, and the candidate
     /// is validated with the boot loader before an atomic replace. A save
     /// that fails validation writes nothing; the reload and its push are the
@@ -2941,7 +2942,7 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// The file moved since the page loaded it, an edit or the candidate is
+    /// The file moved since the caller read it, an edit or the candidate is
     /// not valid, the file on disk cannot be loaded, a guard refused it, or
     /// the write failed.
     pub fn save_settings(
@@ -2950,8 +2951,8 @@ impl Workspace {
         edits: &[SettingsEditRequest],
     ) -> Result<(), SettingsSaveError> {
         let _one_at_a_time = self.settings_write.lock();
-        // **The adopt is what makes a stale page recoverable.** A save whose
-        // page loaded an older file adopts the file first, which reloads and
+        // **The adopt is what makes a stale caller recoverable.** A save whose
+        // caller loaded an older file adopts the file first, which reloads and
         // pushes the fresh document; the caller's own fingerprint is then
         // compared below and refused once, and its next save lands. A file
         // the loader refuses is named with the loader's words and a recovery
@@ -3173,7 +3174,7 @@ impl Workspace {
     /// live config where the server has not published one yet (a test
     /// workspace, or the first moments before the greeting). The settings
     /// MCP tools read this one document, so a key they report and the value
-    /// the page draws cannot disagree.
+    /// a client draws cannot disagree.
     pub(crate) fn settings_snapshot(&self) -> Arc<forge_primitives::SettingsDocument> {
         if let Some(document) = self.settings.borrow().clone() {
             return document;
@@ -8391,7 +8392,7 @@ impl Workspace {
                 }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the press is answered by the re-stamped cards and
-                // the settings card's next read.
+                // the client's vault card's next read.
                 Command::VaultLock => {
                     self.lock_vault();
                 }
@@ -16510,16 +16511,16 @@ provider = "anthropic"
         );
     }
 
-    /// The page's save keeps its own guard: a page that loaded the older file
+    /// The save keeps its own guard: a caller that loaded the older file
     /// is refused once, but the save adopts first and pushes the fresh
-    /// document, so the page's retry lands without a restart.
+    /// document, so the caller's retry lands without a restart.
     #[tokio::test]
-    async fn a_page_save_after_a_renamed_over_file_refuses_once_then_lands() {
+    async fn a_save_after_a_renamed_over_file_refuses_once_then_lands() {
         let dir = make_workspace_dir();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         let path = workspace.config_path();
         let mut settings = workspace.subscribe_settings();
-        let page = workspace.settings_snapshot().fingerprint.clone();
+        let fingerprint = workspace.settings_snapshot().fingerprint.clone();
         rename_over(&path, |raw| {
             raw.replace(
                 "model = \"claude-sonnet-5\"",
@@ -16530,8 +16531,8 @@ provider = "anthropic"
             set_edit(&workspace, "orgs.Default.projects.forge.max_workers", serde_json::json!(7));
 
         let refused = workspace
-            .save_settings(&page, std::slice::from_ref(&edit))
-            .expect_err("a page that loaded the older file is refused");
+            .save_settings(&fingerprint, std::slice::from_ref(&edit))
+            .expect_err("a caller that loaded the older file is refused");
 
         assert_eq!(refused, SettingsSaveError::Stale);
         let pushed =
@@ -16539,9 +16540,9 @@ provider = "anthropic"
         assert_eq!(
             pushed.fingerprint,
             settings_fingerprint(&workspace),
-            "the page now holds the file's document",
+            "the caller now holds the file's document",
         );
-        workspace.save_settings(&pushed.fingerprint, &[edit]).expect("the page's retry lands");
+        workspace.save_settings(&pushed.fingerprint, &[edit]).expect("the caller's retry lands");
         let saved = fs::read_to_string(&path).expect("read the saved file");
         assert!(saved.contains("max_workers = 7"), "the retry landed: {saved}");
         assert!(
@@ -16594,12 +16595,13 @@ provider = "anthropic"
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         let unloadable = "this is not toml = [";
         rename_over(&workspace.config_path(), |_| unloadable.to_owned());
-        let page = workspace.settings_snapshot().fingerprint.clone();
+        let fingerprint = workspace.settings_snapshot().fingerprint.clone();
         let edit =
             set_edit(&workspace, "orgs.Default.projects.forge.max_workers", serde_json::json!(7));
 
-        let refused =
-            workspace.save_settings(&page, &[edit]).expect_err("the file on disk cannot be loaded");
+        let refused = workspace
+            .save_settings(&fingerprint, &[edit])
+            .expect_err("the file on disk cannot be loaded");
         let SettingsSaveError::Invalid { message, key_path } = refused else {
             panic!("expected the file's own refusal, got {refused:?}");
         };

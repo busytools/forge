@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { settingsDocumentFrom } from './settings';
 
-/** A wire frame with one key of each shape the page draws. */
+/** A wire frame with one key of each shape the document carries. */
 function frame(): unknown {
   return {
     version: 'v1.1.34',

@@ -1445,7 +1445,7 @@ token = "xoxp-example"
         assert!(out.contains("[accounts.env]"), "the empty table stays: {out}");
     }
 
-    /// A new project is added under its org with the fields the page sent.
+    /// A new project is added under its org with the fields the caller sent.
     #[test]
     fn a_project_is_added_under_its_org() {
         let document = document(FIXTURE);

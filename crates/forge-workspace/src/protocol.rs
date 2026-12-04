@@ -405,7 +405,8 @@ pub enum Command {
     /// [`SessionUpdate::BiometricEnrolmentsChanged`].
     BiometricEnrol {
         enrolment: uuid::Uuid,
-        /// The device's own name for itself, as the client draws it.
+        /// The device's own name for itself. No shipped client draws it since
+        /// the settings page's removal.
         device: String,
         /// The consumer the blob belongs to (`"vault"` in v1).
         purpose: String,
@@ -2563,8 +2564,9 @@ pub enum SessionUpdate {
     },
     /// The device enrolments moved, as the whole set the core holds. Pushed
     /// rather than read: an enrol, a release's stamp and a revoke each leave a
-    /// set a client draws, and the card reads the same set - so a
-    /// second client redraws without asking. No wrapped blob rides here; see
+    /// set a client can draw, and the home read carries the same set - so a
+    /// second client redraws without asking. No shipped client draws the list
+    /// since the settings page's removal. No wrapped blob rides here; see
     /// [`forge_primitives::biometric::BiometricEnrolment`].
     BiometricEnrolmentsChanged {
         enrolments: Vec<forge_primitives::biometric::BiometricEnrolment>,

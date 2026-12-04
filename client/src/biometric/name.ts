@@ -1,5 +1,5 @@
 /**
- * A device's own name for the settings list.
+ * A device's own name for the vault card's device list.
  *
  * **The platform plus this enrolment's own serial** is what tells two devices
  * of one platform apart, because a page has no hostname on any client. On the

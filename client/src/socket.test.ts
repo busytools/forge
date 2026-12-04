@@ -2159,7 +2159,7 @@ describe('frames this client draws', () => {
         warned.mock.calls.flat().join(' '),
         'it is not a frame the client does not know',
       ).not.toContain('does not know');
-      expect(get(settingsFrame).status, 'the page holds the document').toBe('ready');
+      expect(get(settingsFrame).status, 'the shell holds the document').toBe('ready');
       expect(mockSnapshot, 'a settings frame writes no perf record').not.toHaveBeenCalled();
     } finally {
       warned.mockRestore();

@@ -1,5 +1,6 @@
 /**
- * This device's own gate state for the vault, as the settings card draws it.
+ * This device's own gate state for the vault, as the client's vault card
+ * draws it.
  *
  * **The core's device list is not this.** That list is every device the
  * server holds; this is whether *this* client can answer the gesture, which

@@ -23,7 +23,7 @@ pub enum EffectClass {
 }
 
 impl EffectClass {
-    /// The word the page draws and the class catalogue's own name.
+    /// The word a client draws and the class catalogue's own name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Live => "live",
@@ -70,7 +70,8 @@ pub enum SettingsEditOp {
 /// One edit a client asks the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
-    /// The area the page was drawing when the edit was made.
+    /// The catalogue area the edit belongs to; it selects the entry strategy
+    /// for a repeated table.
     pub area: String,
     /// The key's concrete path for a set or a leaf's removal, and the
     /// entry's path for an entry's add or removal.
@@ -148,7 +149,7 @@ pub enum SettingsWriteEnding {
     Abandoned,
 }
 
-/// One area of the config, as the page's sub-nav lists it.
+/// One area of the config, as a client's sub-nav lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsArea {
     pub id: String,
@@ -160,7 +161,7 @@ pub struct SettingsArea {
 /// One key's effective value and the class that says when a change lands.
 ///
 /// Hand-written `Debug`: a key's value can be an account token, and the frame
-/// is the page's read rather than a diagnostic. The class and path stay
+/// is a client's read rather than a diagnostic. The class and path stay
 /// legible; the value never prints.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsKey {
@@ -241,7 +242,7 @@ impl SettingsDocument {
 mod tests {
     use super::*;
 
-    /// The frame is the page's read, not a diagnostic: a token that rides in
+    /// The frame is a client's read, not a diagnostic: a token that rides in
     /// it must not print through a debug log.
     #[test]
     fn a_keys_debug_never_prints_its_value() {

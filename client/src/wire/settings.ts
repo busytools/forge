@@ -2,10 +2,10 @@
  * The effective-config document, as `crates/forge-primitives/src/settings.rs`
  * writes it and `crates/forge-workspace/src/settings.rs` builds it.
  *
- * Narrowed once here, where it enters: the shell's settings frame reads these
- * types and never the raw frame. A kind this client does not know is kept as
- * `other` with its own text, so a value the server adds draws plainly rather
- * than disappearing.
+ * Narrowed once here, where it enters: the shell's settings frame decodes
+ * these types and never the raw frame. A kind this client does not know is
+ * kept as `other` with its own text, so a value the server adds is kept
+ * rather than dropped.
  */
 
 export type SettingsValue =

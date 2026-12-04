@@ -20,7 +20,7 @@ use crate::config::{
     DEFAULT_MAX_WORKERS_PER_PROJECT, LoadedConfig, LoadedProject, format_session_duration,
 };
 
-/// One area's fixed identity: the id the page keys on, the name it draws,
+/// One area's fixed identity: the id a client keys on, the name it draws,
 /// and the line under it.
 pub struct AreaSpec {
     pub id: &'static str,
@@ -102,7 +102,7 @@ fn text(path: impl Into<String>, value: impl Into<String>) -> KeyRow {
 }
 
 /// An optional setting's raw value: the value when the file set it, and
-/// `null` when it did not. The effective built-in is the page's to draw, so
+/// `null` when it did not. The effective built-in is a client's to draw, so
 /// the client's axes path never reads a display default back as a setting.
 fn text_set(path: impl Into<String>, value: Option<String>) -> KeyRow {
     KeyRow {
@@ -756,7 +756,7 @@ const PROJECT_KEYS: &[ConfigKey] = &[
                 .iter()
                 .map(|project| {
                     // The project's own key, not the resolved engine: an
-                    // unset row crosses as null and the page draws what it
+                    // unset row crosses as null and a client draws what it
                     // inherits.
                     text_set(
                         project_path(project, "engine"),
@@ -1875,8 +1875,8 @@ pub(crate) fn index_text(
     out
 }
 
-/// The reload summary, derived from the same rows the page draws: a key
-/// reported as moved and the class the page chips it with are one table's.
+/// The reload summary, derived from the same rows a client draws: a key
+/// reported as moved and the class a client chips it with are one table's.
 pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload {
     let mut reload = ConfigReload::default();
     for key in all_keys() {
@@ -1886,7 +1886,7 @@ pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload
             match key.class {
                 EffectClass::Restart => reload.restart_only.push(path),
                 // Nothing reads it, so a change applies nothing and is not
-                // reported as applied. The page still draws the new value.
+                // reported as applied. A client still draws the new value.
                 EffectClass::NotReadYet => {}
                 EffectClass::Live | EffectClass::NextSession => reload.changed.push(path),
             }
@@ -2478,7 +2478,7 @@ models = ["m"]
         assert_eq!(model.leaf, "model");
     }
 
-    /// Each class the page can draw has at least one key, so a class cannot
+    /// Each class a client can draw has at least one key, so a class cannot
     /// become a legend entry nothing ever wears.
     #[test]
     fn every_effect_class_has_a_key() {
@@ -2506,7 +2506,7 @@ models = ["m"]
         }
     }
 
-    /// The page's engine choices are the loader's accepted set, both ways:
+    /// A client's engine choices are the loader's accepted set, both ways:
     /// every choice parses, and every engine the type carries is offered.
     #[test]
     fn the_engine_choices_are_the_loaders_accepted_set() {
@@ -2514,20 +2514,20 @@ models = ["m"]
         for value in ENGINES {
             assert!(
                 Engine::from_stored(value).is_some(),
-                "the page offers '{value}' and the loader must accept it",
+                "a client offers '{value}' and the loader must accept it",
             );
         }
         for engine in Engine::ALL {
             assert!(
                 ENGINES.contains(&engine.as_stored()),
-                "the loader accepts '{}' and the page must offer it",
+                "the loader accepts '{}' and a client must offer it",
                 engine.as_stored(),
             );
         }
     }
 
     /// The engine rows carry each level's own value - a project shows what
-    /// its own key sets, and an unset one crosses as null so the page draws
+    /// its own key sets, and an unset one crosses as null so a client draws
     /// what it inherits - and both levels are choice edits over the same
     /// accepted set.
     #[test]
@@ -2580,7 +2580,7 @@ models = ["m"]
         assert_eq!(
             org.edit.allowed,
             vec!["default".to_owned(), "forge".to_owned()],
-            "the page's choices are the loader's accepted set",
+            "a client's choices are the loader's accepted set",
         );
         assert_eq!(org.group, vec!["Org".to_owned()]);
 
@@ -2590,13 +2590,13 @@ models = ["m"]
         assert_eq!(
             inherits.value,
             serde_json::Value::Null,
-            "an unset project key crosses as null, so the page can draw what it inherits",
+            "an unset project key crosses as null, so a client can draw what it inherits",
         );
         assert_eq!(inherits.edit.allowed, org.edit.allowed, "one accepted set for both levels");
         assert_eq!(inherits.group, vec!["Org".to_owned(), "inherits".to_owned()]);
 
         // **An org that sets no engine still draws its row**, as null with
-        // the same choices: filtering the row away would leave the page with
+        // the same choices: filtering the row away would leave a client with
         // no door to set an org engine for the first time.
         let bare = find("orgs.Bare.engine");
         assert_eq!(
@@ -2628,7 +2628,7 @@ models = ["m"]
     }
 
     /// An axis the file does not set crosses as `null`, not as the display
-    /// default: the page draws the built-in, and the client's axes path never
+    /// default: a client draws the built-in, and the client's axes path never
     /// applies a name it would resolve to nothing.
     #[test]
     fn an_unset_client_axis_is_null_in_the_document() {
@@ -2709,7 +2709,7 @@ models = ["m"]
         assert_eq!(
             key.value,
             serde_json::json!(536_870_912),
-            "the page shows the default the transport runs with",
+            "a client shows the default the transport runs with",
         );
     }
 
@@ -2818,7 +2818,7 @@ models = ["m"]
     }
 
     /// A key nothing reads still changes the document, which is what makes
-    /// the page show its new value even though the reload applies nothing.
+    /// a client show its new value even though the reload applies nothing.
     #[test]
     fn an_unread_key_changes_the_document_but_not_the_reload() {
         let previous = load(EVERY_KEY);
@@ -2829,7 +2829,7 @@ models = ["m"]
         assert_ne!(
             document(&previous, "v", Path::new("/tmp/forge.toml")),
             document(&next, "v", Path::new("/tmp/forge.toml")),
-            "the page's value moved even though nothing applies it",
+            "a client's value moved even though nothing applies it",
         );
     }
 
