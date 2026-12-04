@@ -2146,6 +2146,49 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **The cut does not take an in-play row.** A turn the frames built has no
+   * page behind it: `more` with no cursor cannot restore it, so the cut stops
+   * above the first one after the page's floor even when the window is still
+   * over budget.
+   */
+  it('does not cut an in-play row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const live = (id: string, mb: number): unknown => ({
+      chat_appended: {
+        key: LEAD,
+        msg: {
+          type: 'user',
+          uuid: id,
+          message: { role: 'user', content: [{ type: 'text', text: big(id, mb) }] },
+        },
+      },
+    });
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 1)), turn('n2', big('n2', 1))], 'c1'));
+    // Two frames open turns of their own: the first is in play, the second is
+    // the live turn the floor already keeps. The first settles so the second
+    // opens a row of its own rather than joining it.
+    server.update(live('u-live1', 5));
+    server.update({ chat_appended: { key: LEAD, msg: endedAs('r-live1') } });
+    server.update(live('u-live2', 5));
+    const before = get(chat.value).turns.map((row) => row.key);
+    expect(before, 'the page and both live turns are held').toHaveLength(4);
+
+    chat.trim();
+
+    const kept = get(chat.value).turns.map((row) => row.key);
+    expect(kept[0], 'the page rows are cut').not.toBe('n1');
+    expect(kept, 'and the in-play row is not').toContain(before[2]);
+    stop();
+  });
+
+  /**
    * **The kept floor takes the newest page's own cursor.** A repeated row is
    * handed back as the object already held, so its `before` still names the
    * page that first fetched it - and after a refresh that page is stale. The

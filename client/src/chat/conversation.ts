@@ -2352,6 +2352,18 @@ export class Chat {
       const cutFrom = this.pageFloor !== null && floor >= 0 ? floor : rows.length;
       const floors = [indexOf(this.seedFloor), indexOf(keepFrom)];
       const stop = Math.min(...floors.map((index) => (index < 0 ? rows.length : index)), newest);
+      // **An in-play row is not the cut's to take.** A turn the frames built,
+      // a running mark or the pile's held send has no page behind it: `more`
+      // with no cursor cannot restore it, so the cut stops above the first
+      // one after the page's floor.
+      let cutStop = stop;
+      for (let index = cutFrom; index < stop; index += 1) {
+        const row = rows[index];
+        if (row !== undefined && (row.live === true || row.running === true || row.held === true)) {
+          cutStop = index;
+          break;
+        }
+      }
       let bytes = size;
       let at = 0;
       let cutPage = false;
@@ -2361,6 +2373,7 @@ export class Chat {
         // to the live turn; everything older is dropped by its whole landing
         // run.
         if (at >= cutFrom) {
+          if (at >= cutStop) break;
           if (row !== undefined) bytes -= turnBytes(row);
           at += 1;
           cutPage = true;
