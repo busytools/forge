@@ -154,8 +154,11 @@ pub trait SlackStore: Send + Sync {
     /// `update` runs once, with the row as it stands (`None` when there is
     /// none) and may change it in place: leaving `None` deletes the row (or
     /// does nothing when there was none), leaving `Some` writes it. The
-    /// return is the record now stored, `None` when the row was deleted or
-    /// never existed.
+    /// return is the record now stored (`None` when the row was deleted or
+    /// never existed) and whether the write landed. **An unchanged row is
+    /// not written**: every write is a redb commit, an fsync on the async
+    /// executor, and the probe re-runs its follow over the newest page every
+    /// minute.
     ///
     /// **One critical section, not two.** A per-call read followed by a
     /// per-call write lets a teardown's prune read before a delivery's write
@@ -173,7 +176,7 @@ pub trait SlackStore: Send + Sync {
         conversation: &str,
         parent_ts: &str,
         update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
-    ) -> Result<Option<SlackThreadRecord>, String>;
+    ) -> Result<(Option<SlackThreadRecord>, bool), String>;
 
     fn threads_for(
         &self,
@@ -3412,14 +3415,14 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
-        ) -> Result<Option<SlackThreadRecord>, String> {
+        ) -> Result<(Option<SlackThreadRecord>, bool), String> {
             if let Some(before) = self.before_thread_update.lock().take() {
                 before();
             }
             let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
             let mut inner = self.inner.lock();
             if !inner.available {
-                return Ok(None);
+                return Ok((None, false));
             }
             // A guarded update's read and write are one critical section, so
             // a follow that lands on this read is in the store before the
@@ -3427,18 +3430,25 @@ mod tests {
             if self.follow_now() {
                 self.inject_follow(&mut inner, workspace);
             }
-            let mut record = inner.threads.get(&key).cloned();
+            let before = inner.threads.get(&key).cloned();
+            let mut record = before.clone();
             update(&mut record);
+            // An unchanged row is not written, the real port's own rule: a
+            // probe re-follows its newest page every minute and must not pay
+            // a commit for an owner the row already holds.
+            if record == before {
+                return Ok((record, false));
+            }
             self.thread_writes.fetch_add(1, Ordering::SeqCst);
             if self.fail_thread_writes.load(Ordering::SeqCst) {
                 return Err("the thread write failed".to_owned());
             }
             if let Some(record) = record {
                 inner.threads.insert(key, record.clone());
-                Ok(Some(record))
+                Ok((Some(record), true))
             } else {
                 inner.threads.remove(&key);
-                Ok(None)
+                Ok((None, true))
             }
         }
 
@@ -4634,6 +4644,35 @@ mod tests {
             0,
             "a stamp the row already carries must not be written back",
         );
+    }
+
+    /// **An update that changes nothing is not written.** The probe
+    /// re-follows its newest page every minute; each of those is a redb
+    /// commit and an fsync on the async executor unless an unchanged row is
+    /// skipped.
+    #[test]
+    fn a_thread_update_that_changes_nothing_writes_nothing() {
+        let h = harness();
+        let parent = recent_ts();
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), parent.clone()),
+            SlackThreadRecord {
+                cursor: parent.clone(),
+                edit_watermark: Some(parent.clone()),
+                owners: vec![owner("forge", Some("a"))],
+                participants: Vec::new(),
+                participating: false,
+            },
+        );
+
+        let (record, changed) = h
+            .store
+            .update_thread("acme", "C1", &parent, &mut |_record: &mut Option<SlackThreadRecord>| {})
+            .expect("the update succeeds");
+
+        assert!(record.is_some(), "the existing row is handed back");
+        assert!(!changed, "an unchanged row reports no write");
+        assert_eq!(h.store.thread_writes.load(Ordering::SeqCst), 0, "and pays no commit for it",);
     }
 
     /// A seed whose write fails answers the stamp its closure read, the

@@ -162,24 +162,32 @@ impl SlackStore for SlackPorts {
         conversation: &str,
         parent_ts: &str,
         update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
-    ) -> Result<Option<SlackThreadRecord>, String> {
+    ) -> Result<(Option<SlackThreadRecord>, bool), String> {
         // **The guard spans the read and the write.** The subsystem's other
         // store calls lock per call; a thread's read-modify-write must not,
         // or a prune can read before a delivery's write and drop the owner it
         // added.
         let db = self.db.lock();
-        let Some(db) = db.as_ref() else { return Ok(None) };
-        let mut record = crate::store::slack::thread(db, workspace, conversation, parent_ts)
+        let Some(db) = db.as_ref() else { return Ok((None, false)) };
+        let before = crate::store::slack::thread(db, workspace, conversation, parent_ts)
             .map_err(|error| error.to_string())?;
+        let mut record = before.clone();
         update(&mut record);
+        // **An unchanged row is not written.** Every write is a redb commit
+        // and an fsync on the async executor; the probe re-follows its
+        // newest page every minute, and without this each of those paid a
+        // commit for a row that already held the owner.
+        if record == before {
+            return Ok((record, false));
+        }
         if let Some(record) = record {
             crate::store::slack::set_thread(db, workspace, conversation, parent_ts, &record)
                 .map_err(|error| error.to_string())?;
-            Ok(Some(record))
+            Ok((Some(record), true))
         } else {
             crate::store::slack::remove_thread(db, workspace, conversation, parent_ts)
                 .map_err(|error| error.to_string())?;
-            Ok(None)
+            Ok((None, true))
         }
     }
 
@@ -1048,6 +1056,7 @@ mod tests {
                 .join()
                 .expect("the updater finishes")
                 .expect("the guarded update succeeds")
+                .0
                 .is_some(),
             "the row the update read is written back",
         );
@@ -1358,7 +1367,7 @@ mod tests {
         assert!(ports.set_thread("acme", "C1", "100.0", &record).is_ok());
         assert_eq!(
             ports.update_thread("acme", "C1", "100.0", &mut nothing).expect("default"),
-            None
+            (None, false)
         );
         assert!(ports.threads_for("acme", "C1").expect("default").is_empty());
         assert!(ports.threads_for_workspace("acme").expect("default").is_empty());
