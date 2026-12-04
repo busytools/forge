@@ -1,7 +1,7 @@
 //! Canonical `PermissionMode` enum, used by:
 //!  - `forge_sdk::Options` builder for `--permission-mode` CLI argv.
 //!  - `forge_agent::state` for runtime mode tracking.
-//!  - a view's permission-mode chip and settings.
+//!  - a view's permission-mode chip.
 
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +79,8 @@ impl PermissionMode {
         })
     }
 
-    /// Human-readable display name, used by a view's mode chip.
+    /// Human-readable display name, used in a session's mode answer and the
+    /// worker's tool text.
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Ask => "Ask",
