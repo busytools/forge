@@ -3771,6 +3771,16 @@ fix the parser, then the client row.";
                 "the user round is the feature's look",
             ),
             (
+                "For a cut not yet pushed:",
+                "the push-policy split is scoped to a cut not yet pushed",
+            ),
+            (
+                "For a PR already in hand: with an override the PR exists, the reviewed SHA is \
+                 its head, and the clean step updates its body, never opens one; without one \
+                 the user's word gates the merge, not a push",
+                "a PR in hand is its own case under each policy",
+            ),
+            (
                 "CI at the reviewed head is the verify step, under the project's push policy",
                 "the Verify section is written under the policy",
             ),

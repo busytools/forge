@@ -11112,9 +11112,19 @@ mod lead_charter_tests {
                 "the no-override class puts the reviewed head to the user",
             ),
             (
-                "for a feature cut that answer is the same round as its `verify: user` look, \
-                 and no push, PR or merge exists until it comes",
-                "the user round is the feature's look, no merge before it",
+                "for a feature cut that answer is the same round as its `verify: user` look",
+                "the user round is the feature's look",
+            ),
+            (
+                "That is a cut not yet pushed - no push, PR or merge exists until the answer \
+                 comes",
+                "the no-push rule is scoped to a cut not yet pushed",
+            ),
+            (
+                "A PR already in hand is its own case: with an override the PR exists, the \
+                 reviewed SHA is its head, and the clean step updates its body, never opens \
+                 one; without one the user's word gates the merge, not a push",
+                "a PR in hand is its own case under each policy",
             ),
             (
                 "report the local head SHA with its branch and repo (the default branch is the \
