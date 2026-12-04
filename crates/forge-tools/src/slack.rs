@@ -1741,6 +1741,10 @@ async fn sweep_pass(
     // A throttled thread arms the pump's backoff without ending the sweep;
     // every other step's early return carries its own.
     let mut rate_limited: Option<Duration> = None;
+    // The conversation this pass stopped on: the first one it could not read,
+    // a throttle or the history slice. The mark is written from this one
+    // place, so an arm cannot return without leaving the place it stopped.
+    let mut stopped_at: Option<String> = None;
     let mut conversation_gone = false;
     let mut own = OwnIdentity { id: &user_id, name: None, asked: false };
 
@@ -1842,12 +1846,9 @@ async fn sweep_pass(
                 // The pass stops here; the conversations behind this one were
                 // not read, so the next pass resumes at this conversation
                 // rather than at the head of the listing.
-                let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
-                return Ok(SweepOutcome {
-                    delivered,
-                    rate_limited: Some(retry_after),
-                    ..Default::default()
-                });
+                stopped_at = Some(conversation.id.clone());
+                rate_limited = Some(retry_after);
+                break;
             }
             // One conversation's failure is not the workspace's: the
             // sweep continues with the conversations after it. The cursor
@@ -1940,12 +1941,9 @@ async fn sweep_pass(
                     history
                 }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
-                    let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
-                    return Ok(SweepOutcome {
-                        delivered,
-                        rate_limited: Some(retry_after),
-                        ..Default::default()
-                    });
+                    stopped_at = Some(conversation.id.clone());
+                    rate_limited = Some(retry_after);
+                    break;
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -2044,12 +2042,9 @@ async fn sweep_pass(
                     replies
                 }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
-                    let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
-                    return Ok(SweepOutcome {
-                        delivered,
-                        rate_limited: Some(retry_after),
-                        ..Default::default()
-                    });
+                    stopped_at = Some(conversation.id.clone());
+                    rate_limited = Some(retry_after);
+                    break;
                 }
                 // One conversation's failure is not the workspace's: the
                 // sweep continues with the conversations after it.
@@ -2084,14 +2079,19 @@ async fn sweep_pass(
             match author_of(host, api, workspace, message, &mut names, &mut own).await {
                 Ok(_) => {}
                 Err(SlackError::RateLimited { retry_after, .. }) => {
-                    return Ok(SweepOutcome {
-                        delivered,
-                        rate_limited: Some(retry_after),
-                        ..Default::default()
-                    });
+                    // The author resolution is a `users.info` call in the
+                    // same pass; the conversation it was reading is where the
+                    // pass stopped, and the next pass resumes there rather
+                    // than at the head of the listing.
+                    stopped_at = Some(conversation.id.clone());
+                    rate_limited = Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
+                    break;
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if stopped_at.is_some() {
+            break;
         }
 
         let label =
@@ -2550,9 +2550,10 @@ async fn sweep_pass(
     // clear the mark, so the next pass starts at the head - or ran out
     // mid-set, and the next pass resumes at the last thread walked. **A mark
     // the walk never reached keeps its value**: a resume key the listing no
-    // longer carries, a slice the batch starved before the walk began, is
-    // not the walk finishing, and clearing it would serve the head again.
-    let thread_mark = if thread_walk.exhausted || !thread_walk.started {
+    // longer carries, a slice the batch starved before the walk began, or a
+    // pass a throttle stopped before the walk, is not the walk finishing,
+    // and clearing it would serve the head again.
+    let thread_mark = if thread_walk.exhausted || !thread_walk.started || stopped_at.is_some() {
         thread_walk
             .last
             .as_ref()
@@ -2562,9 +2563,11 @@ async fn sweep_pass(
         None
     };
     let _ = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref());
-    // A pass that reached its end clears the conversation mark; a throttled
-    // one returned above with the conversation it stopped at.
-    let _ = host.set_sweep_resume(workspace, scope.name(), None);
+    // **The conversation mark names where the pass stopped** - a throttle or
+    // the history slice - or clears on a pass that reached the end, so the
+    // next starts at the head of the listing. The arms above all leave here,
+    // so no one of them can return without carrying its place.
+    let _ = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref());
 
     Ok(SweepOutcome { delivered, rate_limited, conversation_gone })
 }
@@ -4685,6 +4688,9 @@ mod tests {
         /// answer 429 with a 1 s Retry-After. Keyed per channel so each
         /// pump's episode does not depend on how the two interleave.
         history_rate_limited_calls: std::sync::Mutex<HashMap<String, usize>>,
+        /// The 0-based `conversations.history` call that answers 429, so a
+        /// test can throttle the cursor walk while the window read lands.
+        history_rate_limit_at: std::sync::Mutex<Option<usize>>,
         /// The next this many `search.messages` calls answer 429 with a 1 s
         /// Retry-After, so the mention sweep's episode is driven too.
         search_rate_limited_calls: std::sync::Mutex<usize>,
@@ -4864,6 +4870,12 @@ mod tests {
         /// normally.
         fn rate_limit_history_calls(&self, channel: &str, calls: usize) {
             self.history_rate_limited_calls.lock().expect("lock").insert(channel.to_owned(), calls);
+        }
+
+        /// Make the nth (0-based) `conversations.history` call answer 429, so
+        /// a test can throttle the cursor walk while the window read lands.
+        fn rate_limit_history_at(&self, call: usize) {
+            *self.history_rate_limit_at.lock().expect("lock") = Some(call);
         }
 
         /// Throttle the next `calls` mention searches, then answer normally.
@@ -5639,8 +5651,19 @@ mod tests {
             _limit: u32,
             cursor: Option<&str>,
         ) -> Result<MessagePage, SlackError> {
-            *self.history_calls.lock().expect("lock") += 1;
+            let call = {
+                let mut calls = self.history_calls.lock().expect("lock");
+                let call = *calls;
+                *calls += 1;
+                call
+            };
             self.history_order.lock().expect("lock").push(channel.to_owned());
+            if *self.history_rate_limit_at.lock().expect("lock") == Some(call) {
+                return Err(SlackError::RateLimited {
+                    method: "conversations.history".to_owned(),
+                    retry_after: Duration::from_secs(1),
+                });
+            }
             {
                 let mut calls = self.history_rate_limited_calls.lock().expect("lock");
                 if let Some(left) = calls.get_mut(channel)
@@ -7911,6 +7934,85 @@ mod tests {
             host.conversation_mark("conversations"),
             None,
             "a pass that finished clears the mark",
+        );
+    }
+
+    /// **The cursor walk's throttle resumes at the conversation it stopped
+    /// on.** The window read lands and the cursor walk is the call that
+    /// throttles; the next pass starts there, not at the head of the listing.
+    #[tokio::test]
+    async fn a_throttled_cursor_walk_resumes_at_the_conversation_it_stopped_on() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        // The window's oldest message is newer than the cursor, so the window
+        // does not reach back and the cursor walk runs; the second history
+        // call is that walk.
+        host.seed_history("C1", vec![history_message("200.0", "U9", "news")]);
+        host.rate_limit_history_at(1);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(outcome.rate_limited, Some(Duration::from_secs(1)));
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass marks the conversation whose cursor walk throttled",
+        );
+    }
+
+    /// **The batch replies read's throttle resumes at the conversation it
+    /// stopped on**, so the parent's replies are re-read on the next pass
+    /// rather than the listing being walked again from its head.
+    #[tokio::test]
+    async fn a_throttled_batch_replies_read_resumes_at_the_conversation_it_stopped_on() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_replies("100.0", 2);
+        host.seed_history("C1", vec![parent.clone()]);
+        host.seed_replies("C1", "100.0", vec![parent, reply("150.0", "100.0", "U8", "the answer")]);
+        host.rate_limit_replies_at(0);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(outcome.rate_limited, Some(Duration::from_secs(5)));
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass marks the conversation whose replies read throttled",
+        );
+    }
+
+    /// **The author lookup's throttle resumes at the conversation it stopped
+    /// on.** The batch is read and the `users.info` call behind its block is
+    /// the one that throttles, which is the arm that had no mark at all.
+    #[tokio::test]
+    async fn a_throttled_author_lookup_resumes_at_the_conversation_it_stopped_on() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_replies("100.0", 2);
+        host.seed_history("C1", vec![parent.clone()]);
+        host.seed_replies("C1", "100.0", vec![parent, reply("150.0", "100.0", "U8", "the answer")]);
+        host.rate_limit_user_info(Duration::from_secs(7));
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(outcome.rate_limited, Some(Duration::from_secs(7)));
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass marks the conversation whose author lookup throttled",
         );
     }
 
