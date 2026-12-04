@@ -54,6 +54,13 @@ describe('the URLs the server serves', () => {
     expect(parseRoute('/connect')).toEqual({ name: 'connect' });
   });
 
+  /** **The settings page is gone, and its URL says so by name.** The
+   *  fallthrough covers it, but a route reintroduced here would take the URL
+   *  back silently without this pin. */
+  it('refuses the removed settings page by name', () => {
+    expect(parseRoute('/settings')).toEqual({ name: 'notFound' });
+  });
+
   it('resolves the models page and round-trips it', () => {
     expect(parseRoute('/models')).toEqual({ name: 'models' });
     expect(parseRoute(hrefFor({ name: 'models' }))).toEqual({ name: 'models' });
