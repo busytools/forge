@@ -11396,29 +11396,43 @@ mod lead_charter_tests {
     }
 
     /// A defect the review or the look of a cut surfaces belongs to that
-    /// cut, not to the board: the lead fixes it in line with the worker
-    /// frozen, and only work outside the cut gets a row. Pinned because
-    /// the charter's filing rule reads as "file everything" without the
-    /// carve-out, which is how a finding of the cut under review was
-    /// filed as a separate issue.
+    /// cut, not to the board: the lead sends it to the authoring worker,
+    /// which fixes it on the cut's branch, and only work outside the cut
+    /// gets a row. Pinned because the charter's filing rule reads as
+    /// "file everything" without the carve-out, and the fix ownership is
+    /// the cut's whole point. The resume-gate line is pinned beside it: a
+    /// PR still in hand on a resume goes through the loop before merge.
     #[test]
-    fn the_charter_fixes_a_cuts_findings_in_line() {
+    fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
         for clause in [
-            "File what is outside the cut; fix what is inside it",
-            "A defect that surfaces in the review or the look of a cut under review is not \
-             filed and not handed to a worker",
-            "fix it in line on that cut's branch, with the worker frozen",
+            "File what is outside the cut; send what is inside it to its fix owner",
+            "A defect in the cut's own scope that surfaces in the review or the look of a cut \
+             under review is not filed: send it to its fix owner",
+            "which fixes it on that cut's branch",
+            "A pre-existing or out-of-scope defect is filed as an issue instead, linked in the \
+             PR body and on the row",
             "let the same branch carry it",
-            "except a finding of a cut under review, which you fix in line with the worker \
-             frozen",
-            "dispatch, except a finding of a cut under review, which is yours to fix in line",
-            "You orchestrate; you don't write code - except a finding of a cut under review, \
-             which you fix in line",
+            "sending every finding to its fix owner - the authoring worker, or the worker \
+             spawned for the fix when the lead authored the cut",
+            "including every fix you send it",
+            "one it cannot reproduce comes back to you",
+            "still present at the head means the cut returns to its plan",
+            "not present means the finding is withdrawn by name",
+            "including the fixes a review finds: those go to the cut's fix owner - the \
+             authoring worker, or the worker spawned for the fix when the lead authored the cut",
+            "A PR still in hand at session start or on a resume goes through the loop before \
+             merge",
             "found anywhere else becomes a row the moment it surfaces",
         ] {
             assert!(
                 DEFAULT_LEAD_CHARTER.contains(clause),
-                "the lead charter does not fix a cut's findings in line: {clause}",
+                "the lead charter does not send a cut's findings to its author: {clause}",
+            );
+        }
+        for retired in ["with the worker frozen", "fix it in line"] {
+            assert!(
+                !DEFAULT_LEAD_CHARTER.contains(retired),
+                "the retired lead-fixes-in-line model must not come back: {retired}",
             );
         }
         assert!(
@@ -11469,9 +11483,10 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_verifies_a_finding_against_the_branch() {
         for clause in [
-            "Before a finding goes to a worker, grep the pushed branch for the exact symbol, \
+            "Before a finding goes to a worker, grep the reviewed head for the exact symbol, \
              string or file it names and point at the line",
-            "one you cannot point at is not sent",
+            "one you cannot point at is not sent: an in-scope finding you cannot point at \
+             returns the cut to its plan - never filed, never withdrawn",
             "withdrawn immediately and named as withdrawn",
             "a plausible list written without reading costs the worker a round and teaches it \
              to discount the rest",
