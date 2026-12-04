@@ -11084,6 +11084,62 @@ mod lead_charter_tests {
         );
     }
 
+    /// The order is universal: the worker commits locally and does not
+    /// push while the review loop runs, and the push comes after
+    /// convergence. The push authority is per-project: an auto-push
+    /// override pushes the reviewed SHA exactly, and a project without
+    /// one stays local and waits for the user's word. The reviewed-SHA
+    /// invariant holds in both classes, and the old mission - an
+    /// unreviewed PR opened as the worker's hand-over - must not come
+    /// back.
+    #[test]
+    fn the_charter_reviews_before_the_push() {
+        for (clause, why) in [
+            (
+                "commit locally with every commit GPG-signed and do NOT push",
+                "the worker's hand-over is a local head, not a pushed branch",
+            ),
+            ("Nothing is pushed while the loop runs", "the universal order is stated"),
+            (
+                "where the project carries an auto-push/auto-merge override",
+                "the auto-push class is named",
+            ),
+            (
+                "where it carries none - a public repo with outside maintainers is the clear \
+                 case - the cut stays local after convergence",
+                "the no-override class stays local",
+            ),
+            (
+                "you push exactly the reviewed SHA (`git push origin \
+                 <sha>:refs/heads/<branch>`)",
+                "the auto-push carries the reviewed SHA",
+            ),
+            (
+                "The push carries exactly the reviewed SHA, so the approval stays anchored to \
+                 the commit it read",
+                "the approval's anchor is the reviewed SHA",
+            ),
+            (
+                "Anything that changes after the push makes that head unreviewed, and the loop \
+                 re-runs before merge",
+                "a change after the push re-runs the loop",
+            ),
+            ("never a merge-by-merge narration", "the auto-push class reports only a failure"),
+        ] {
+            assert!(
+                DEFAULT_LEAD_CHARTER.contains(clause),
+                "the lead charter does not state the review-before-push order ({why}): {clause}",
+            );
+        }
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains(
+                "open a PR with its body from a file rather than inline so it isn't mangled, \
+                 ping the lead"
+            ),
+            "the old push-first mission must not come back",
+        );
+    }
+
     /// A plan, spec or design the lead writes for the USER's own review
     /// reaches them as a document, not as a path in chat. Pinned on the
     /// plan step, which is the moment the file is written - a lead reads
@@ -11461,13 +11517,16 @@ mod lead_charter_tests {
     }
 
     /// A review round builds in the same checkout the worker handed
-    /// over, so reviewers read the pushed branch and a mutation pass
-    /// runs in a detached throwaway worktree, never the live checkout.
+    /// over, so reviewers read the local head from the shared object
+    /// database and a mutation pass runs in a detached throwaway worktree
+    /// at that SHA, never the live checkout.
     #[test]
     fn the_charter_scopes_reviewers_away_from_the_live_worktree() {
         for clause in [
-            "Reviewers read the pushed branch",
-            "a mutation pass runs in a detached throwaway worktree, never the live checkout",
+            "reviewers read the local head from the shared object database (`git show \
+             <sha>:<path>`)",
+            "a mutation pass runs in a detached throwaway worktree at that SHA, never the live \
+             checkout",
         ] {
             assert!(
                 DEFAULT_LEAD_CHARTER.contains(clause),
@@ -11476,7 +11535,7 @@ mod lead_charter_tests {
         }
     }
 
-    /// A finding is a claim about the pushed branch: one written
+    /// A finding is a claim about the reviewed head: one written
     /// without reading costs the worker a round and teaches it to
     /// discount the rest of the list. The grep and its point-at-the-line
     /// bar are pinned, with the withdrawal for one that goes out wrong.
@@ -11545,7 +11604,8 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_pulls_the_merge_queue_from_github() {
         for clause in [
-            "a worker's \"PR #N ready\" ping is a prompt, not the source of truth",
+            "a worker's local-head ping is a prompt, not the source of truth, and neither is a \
+             \"PR #N ready\" one",
             "on every health check and resume",
             "pull `gh pr list --state open` and `gh pr checks <N>` and reconcile them against \
              the loops you ran",
@@ -11645,8 +11705,11 @@ mod lead_charter_tests {
             "the honest cleanup instruction is pinned: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("commit and push what is in flight"),
-            "the dirty bar is commit AND push, not either: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_LEAD_CHARTER.contains(
+                "a push carries only a reviewed SHA, so an unreviewed branch stays local - never \
+                 push an unreviewed commit to get past the check"
+            ),
+            "the wind-down never pushes an unreviewed commit: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains("the despawn reaps the worktree branch"),
@@ -11683,8 +11746,8 @@ mod lead_charter_tests {
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
-                "under disk pressure, have live workers push their branches and clean their \
-                 build targets inside their own trees"
+                "under disk pressure, have live workers clean their build targets inside their \
+                 own trees, and push only a reviewed SHA"
             ),
             "the reclaim that survives a live worker is pinned with what it cleans: \
              {DEFAULT_LEAD_CHARTER}",

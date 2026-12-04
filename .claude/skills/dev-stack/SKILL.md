@@ -8,7 +8,7 @@ description: Invoke for feature-scale web work - client, server, or both - when 
 One feature, one self-contained setup: a scratch `forge` under `/tmp` with a
 dev client pointed at it (the deep depth), or the dev client alone against
 the live forge (the shallow one), the maintainer's verification, the usual
-PR + review loop, one post-review re-look for feature-scale work, merge,
+review loop, then the PR, one post-review re-look for feature-scale work, merge,
 teardown. The
 live forge, the live client and `~/.claude` are never mutated or restarted,
 at any depth.
@@ -70,8 +70,10 @@ history is the record.
    (`client/src/perf.ts` into `client/src-tauri/src/perf.rs`) writes only
    inside Tauri - so a seat cut's look runs in the app shell, not a browser
    tab. A checklist of clicks is not a look.
-5. **PR + the lead's review loop.** Fixes land on the branch; the stack
-   rebuilds and restarts from it.
+5. **The lead's review loop, then the PR.** Fixes land on the branch; the
+   stack rebuilds and restarts from it; the loop runs on the local head, and
+   under the project's push policy only the reviewed SHA is pushed and its PR
+   opened.
 6. **For feature-scale work, the post-review re-look** (the maintainer's ruling): after
    the loop's fixes, the maintainer looks once more before merge, so a fix
    round cannot change what was already approved. Small one-liners merge after

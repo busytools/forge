@@ -940,7 +940,8 @@ impl Tool for Despawn {
          worktree is removed as \
          part of the despawn; a DIRTY one (uncommitted/untracked changes \
          or unpushed commits) BLOCKS the despawn and returns a reason - \
-         clean it up (commit + push, or reset) and retry, or pass \
+         clean it up (commit what is in flight, push only a reviewed SHA, \
+         or reset) and retry, or pass \
          force=true to tear down and discard the worktree. force does NOT \
          override a worktree shared with another project: because a \
          repository's workers share one `<main>/.claude/worktrees/<label>` \

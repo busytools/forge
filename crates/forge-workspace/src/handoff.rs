@@ -3730,6 +3730,59 @@ fix the parser, then the client row.";
         }
     }
 
+    /// The review loop runs before the push: the reviewed head is a local
+    /// commit, reviewers read it from the shared object database, and the
+    /// push comes after convergence - exactly the reviewed SHA, under the
+    /// project's push policy, with a change after it making the head
+    /// unreviewed. Pinned so a revert to the pushed-branch order fails here.
+    #[test]
+    fn the_review_loop_skill_reviews_before_the_push() {
+        for (clause, why) in [
+            (
+                "A lead runs the loop on every worker's local head before its push",
+                "the loop's moment is the local head",
+            ),
+            (
+                "Reviewers read the local head from the shared object database (`git show \
+                 <sha>:<path>`)",
+                "reviewers read the local head",
+            ),
+            ("Nothing is pushed while the loop runs", "the universal order is stated"),
+            (
+                "where it carries an auto-push/auto-merge override, the reviewed SHA is pushed \
+                 exactly",
+                "the auto-push class carries the reviewed SHA",
+            ),
+            (
+                "where it carries none, the cut stays local and the push waits for the user's \
+                 review or word",
+                "the no-override class waits for the user",
+            ),
+            (
+                "The push carries exactly the reviewed SHA, so the approval stays anchored to \
+                 the commit it read",
+                "the reviewed-SHA invariant is stated",
+            ),
+            (
+                "Anything that changes after the push makes that head unreviewed, and the loop \
+                 re-runs before merge",
+                "a change after the push re-runs the loop",
+            ),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the review-loop skill does not state the review-before-push order ({why}): \
+                 {clause}",
+            );
+        }
+        for retired in ["Reviewers read the pushed branch", "pushes to the PR head branch"] {
+            assert!(
+                !REVIEW_LOOP_SKILL.contains(retired),
+                "the retired pushed-branch order must not come back: {retired}",
+            );
+        }
+    }
+
     /// A trailing colon ends a label or a namespace; the name before it is
     /// still the name.
     #[test]
