@@ -11141,7 +11141,11 @@ mod lead_charter_tests {
                  re-runs before merge",
                 "a change after the push re-runs the loop",
             ),
-            ("never a merge-by-merge narration", "the override class reports only a failure"),
+            (
+                "report only a failure to converge at the cap or a failed check",
+                "the override class reports only a failure or a failed check",
+            ),
+            ("never a merge-by-merge narration", "the override class narrates no merges"),
         ] {
             assert!(
                 DEFAULT_LEAD_CHARTER.contains(clause),
