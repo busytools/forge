@@ -2409,13 +2409,17 @@ async fn sweep_pass(
                     calls.replies += pages;
                     replies
                 }
-                // One thread must not spend the whole sweep: a throttle arms
-                // the pump's backoff and the walk moves on. The largest wait
-                // wins, so the pump backs off for the longest ask.
+                // **The slice stops on its first 429.** The rest of the
+                // slice would spend calls that answer 429 too, and the
+                // thread the walk stopped on is the mark: the resumed pass
+                // retries there. The largest wait wins, so the pump backs off
+                // for the longest ask.
                 Err(SlackError::RateLimited { retry_after, .. }) => {
                     rate_limited =
                         Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
-                    continue;
+                    thread_walk.exhausted = true;
+                    calls.deferred = true;
+                    break;
                 }
                 // One thread's failure is not the workspace's: the walk
                 // continues with the threads after it, and the cursor stays
@@ -2532,7 +2536,12 @@ async fn sweep_pass(
                 }
             }
             if thread_throttled {
-                continue;
+                // The author lookup's 429 stops the slice the same way: the
+                // thread the walk stopped on is the mark, and the rest of
+                // the slice would answer 429 too.
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
             }
             // Delivery is owners ∪ participants, deduped: an owner is a seat
             // a delivered message anchored here and is pruned with its
@@ -7399,7 +7408,7 @@ mod tests {
     /// read arms the pump's backoff and the walk moves on, so the threads
     /// behind it still deliver.
     #[tokio::test]
-    async fn a_throttled_thread_does_not_starve_the_threads_after_it() {
+    async fn a_throttled_thread_stops_the_slice_at_its_mark() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
             "acme",
             "forge",
@@ -7409,32 +7418,61 @@ mod tests {
         // Past both parents, so only the thread walk can see either reply.
         host.set_watermark("acme", "C1", "300.0");
         host.seed_history("C1", vec![]);
-        for (parent, reply_ts) in [("100.0", "150.0"), ("200.0", "250.0")] {
-            host.seed_replies("C1", parent, vec![reply(reply_ts, parent, "U8", "the answer")]);
+        // A ten-digit cursor: the row's `oldest` comparison is string order,
+        // and a short fixture ts would floor below the reply it should reach.
+        for parent in ["100.0", "200.0"] {
             host.follow_thread(
                 "acme",
                 "C1",
                 parent,
                 thread_owner("forge", Some("tester")),
-                "050.0",
+                "1700000000.000000",
             );
             host.mark_thread_participating("acme", "C1", parent);
         }
-        host.rate_limit_replies_at(0);
+        // The first walk spends the first-walk gate; the retry below is a
+        // cheap tick, so the attempt stamp does not hold it back.
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first walks");
 
-        let outcome = sweep(&host, &host, "acme").await.expect("a 429 is not an error");
+        for (parent, reply_ts) in [("100.0", "1700000500.000000"), ("200.0", "1700000900.000000")] {
+            host.seed_replies("C1", parent, vec![reply(reply_ts, parent, "U8", "the answer")]);
+        }
+        let next = host.replies_calls();
+        host.rate_limit_replies_at(next);
+
+        let first =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
 
         assert_eq!(
-            outcome.rate_limited,
+            first.rate_limited,
             Some(Duration::from_secs(5)),
             "the throttle still reaches the pump",
         );
-        assert_eq!(host.replies_calls(), 2, "the throttled thread did not end the walk");
         assert_eq!(
-            host.delivered().len(),
-            1,
-            "the thread after the throttled one still delivered: {:?}",
-            host.delivered(),
+            host.replies_calls(),
+            next + 1,
+            "the slice stopped on its first 429 and did not spend its rest",
+        );
+        assert_eq!(
+            host.thread_mark("conversations"),
+            Some(("C1".to_owned(), "100.0".to_owned())),
+            "the mark names the thread the 429 stopped on, so the retry starts there",
+        );
+        assert!(host.delivered().is_empty(), "nothing behind the 429 was handed over");
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the retry");
+
+        let delivered_messages = host.delivered();
+        let delivered: Vec<&str> = delivered_messages.iter().map(|m| m.ts.as_str()).collect();
+        assert!(
+            delivered.contains(&"1700000500.000000") && delivered.contains(&"1700000900.000000"),
+            "the retry reads both threads from the mark: {delivered:?}",
         );
     }
 
