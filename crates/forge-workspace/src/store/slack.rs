@@ -521,6 +521,37 @@ pub fn set_thread_resume(
     write_mark(db, &thread_mark_key(workspace, scope), position)
 }
 
+/// Clear a scope's thread resume mark only while it still names
+/// `conversation`, in one transaction. A read-then-clear pair raced the
+/// pump's own `set_thread_resume`: a mark a pass had just written for
+/// another conversation could land between the two calls and be erased,
+/// sending that pass back to the head of the walked set. Returns whether
+/// the mark named the conversation and was cleared.
+pub fn clear_thread_resume_if_names(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    conversation: &str,
+) -> anyhow::Result<bool> {
+    let key = thread_mark_key(workspace, scope);
+    let txn = db.database().begin_write()?;
+    let cleared = {
+        let mut table = txn.open_table(SWEEP_MARKS)?;
+        let names = match table.get(key.as_str())? {
+            Some(value) => {
+                value.value().split_once('\u{0}').is_some_and(|(marked, _)| marked == conversation)
+            }
+            None => false,
+        };
+        if names {
+            table.remove(key.as_str())?;
+        }
+        names
+    };
+    txn.commit()?;
+    Ok(cleared)
+}
+
 /// When a scope's previous pass started, as a Slack `ts`, keyed
 /// `workspace\0scope\0instant` in the same table. The first-sight DM seed
 /// reads it: the pass instant is the boundary between "existed before the
@@ -1081,6 +1112,37 @@ mod tests {
             mention_delivered(&db, "acme").expect("the healed read"),
             vec![("C1".to_owned(), "100.0".to_owned())],
             "the healed set holds the new hit and decodes",
+        );
+    }
+
+    /// **A thread resume mark is cleared only while it still names the
+    /// conversation.** The compare and the clear are one transaction, so a
+    /// mark a pass writes for another conversation between them cannot be
+    /// erased.
+    #[test]
+    fn a_thread_resume_mark_is_cleared_only_while_it_names_the_conversation() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        set_thread_resume(&db, "acme", "dms", Some("C1\u{0}100.0")).expect("seed the mark");
+        assert!(
+            !clear_thread_resume_if_names(&db, "acme", "dms", "C2")
+                .expect("a different conversation"),
+            "a mark naming another conversation is left alone",
+        );
+        assert_eq!(
+            thread_resume(&db, "acme", "dms").expect("the mark"),
+            Some("C1\u{0}100.0".to_owned()),
+            "and it still names the thread the walk needs",
+        );
+        assert!(
+            clear_thread_resume_if_names(&db, "acme", "dms", "C1").expect("the named conversation"),
+            "the mark naming the conversation is cleared",
+        );
+        assert_eq!(thread_resume(&db, "acme", "dms").expect("the mark"), None);
+        assert!(
+            !clear_thread_resume_if_names(&db, "acme", "dms", "C1").expect("an absent mark"),
+            "a second clear has nothing to do",
         );
     }
 

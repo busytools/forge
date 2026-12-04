@@ -252,6 +252,18 @@ pub trait SlackStore: Send + Sync {
         position: Option<&str>,
     ) -> Result<(), String>;
 
+    /// Clear a scope's thread resume mark when it still names
+    /// `conversation`, in one compare-and-clear transaction. Returns whether
+    /// the mark named the conversation and was cleared. A read-then-clear
+    /// pair would race the pump's own `set_thread_resume`: a mark a pass
+    /// wrote between the two calls could be erased.
+    fn clear_thread_resume_if_names(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: &str,
+    ) -> Result<bool, String>;
+
     /// When a scope's previous pass started, as a Slack `ts`. The DM scope's
     /// first-sight seed reads it as the boundary between "existed at the
     /// last pass" and "created while forge was down", which neither a
@@ -1439,31 +1451,18 @@ impl Slack {
     /// top of the at-or-after compare that already steps over one.
     fn clear_thread_resume_naming(&self, workspace: &str, conversation: &str) {
         for scope in ["conversations", "dms"] {
-            let mark = match self.store.thread_resume(workspace, scope) {
-                Ok(mark) => mark,
-                Err(error) => {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        event_name = "slack_thread_resume_cleanup_read_failed",
-                        workspace,
-                        scope,
-                        %error,
-                        "reading a Slack thread resume mark for cleanup failed",
-                    );
-                    continue;
-                }
-            };
-            let Some(mark) = mark else { continue };
-            let Some((marked_conversation, _)) = mark.split_once('\u{0}') else { continue };
-            if marked_conversation != conversation {
-                continue;
-            }
-            if let Err(error) = self.store.set_thread_resume(workspace, scope, None) {
+            // **The compare and the clear are one transaction.** Reading the
+            // mark and then clearing it let a pass write a mark for another
+            // conversation between the two calls, and the clear erased it.
+            if let Err(error) =
+                self.store.clear_thread_resume_if_names(workspace, scope, conversation)
+            {
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_resume_cleanup_failed",
                     workspace,
                     scope,
+                    conversation,
                     %error,
                     "clearing a Slack thread resume mark failed",
                 );
@@ -3838,6 +3837,23 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn clear_thread_resume_if_names(
+            &self,
+            workspace: &str,
+            scope: &str,
+            conversation: &str,
+        ) -> Result<bool, String> {
+            let mut inner = self.inner.lock();
+            let key = (workspace.to_owned(), scope.to_owned(), "thread".to_owned());
+            let names = inner.sweep_marks.get(&key).is_some_and(|mark| {
+                mark.split_once('\u{0}').is_some_and(|(marked, _)| marked == conversation)
+            });
+            if names {
+                inner.sweep_marks.remove(&key);
+            }
+            Ok(names)
         }
 
         fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {

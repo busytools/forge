@@ -304,6 +304,18 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn clear_thread_resume_if_names(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: &str,
+    ) -> Result<bool, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(false) };
+        crate::store::slack::clear_thread_resume_if_names(db, workspace, scope, conversation)
+            .map_err(|error| error.to_string())
+    }
+
     fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(None) };
