@@ -3167,15 +3167,18 @@ async fn sweep_mentions_pass(
 /// mention sweep's Tier 2 allowance.
 pub(crate) const THREAD_PROBE_SECONDS: u64 = 60;
 
-/// Search pages one probe may read: the same guard the mention walk carries,
-/// so a cursor that keeps handing itself back cannot spin the probe.
-const MAX_PROBE_PAGES: usize = 20;
-
 /// **The polling approximation of push for a thread the user started in an
 /// unwatched channel.** No window read reaches it, and no mention names him,
 /// so the only polling signal is a `from:@me is:thread` search: each hit's
 /// parent is followed for the sessions that asked to be told, and the thread
 /// walk delivers the replies after the user's own message.
+///
+/// **The newest page only.** The probe is for a story's creation, not a
+/// backlog: a thread it is for was just started, so it sorts at the top of
+/// the search. Paging to the end would re-read every own-thread hit every
+/// minute and spend the search tier; a burst of more than one page of
+/// own-thread hits in a minute is the one creation the probe can miss, and
+/// that is polling's limit rather than a cursor's.
 ///
 /// The hit -> follow -> delivery path is measured against the fake. The
 /// live half - whether Slack's search index returns a thread started in a
@@ -3228,61 +3231,37 @@ async fn probe_threads(
     let mut calls = SweepCalls { auth_test: 1, ..Default::default() };
     let query = format!("from:@{handle} is:thread");
 
+    calls.search += 1;
+    let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, None).await {
+        Ok(page) => page,
+        Err(SlackError::RateLimited { retry_after, .. }) => {
+            calls.report_probe(workspace, Some(retry_after), 0);
+            return Ok(SweepOutcome {
+                delivered: 0,
+                rate_limited: Some(retry_after),
+                ..Default::default()
+            });
+        }
+        Err(error) => return Err(error),
+    };
+
     let mut followed = 0;
-    let mut cursor: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        if pages >= MAX_PROBE_PAGES {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                workspace,
-                pages,
-                "threads probe kept handing back a cursor; stopping the probe",
-            );
-            break;
+    for hit in &page.matches {
+        // The probe's own posts are the user's words only because forge
+        // posts as him; a hit ledgered there must not put the thread back
+        // on the walk it came from.
+        if host.own_post_any(workspace, &hit.conversation_id, &hit.ts) {
+            continue;
         }
-        calls.search += 1;
-        let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, cursor.as_deref()).await
-        {
-            Ok(page) => page,
-            Err(SlackError::RateLimited { retry_after, .. }) => {
-                calls.report_probe(workspace, Some(retry_after), followed);
-                return Ok(SweepOutcome {
-                    delivered: followed,
-                    rate_limited: Some(retry_after),
-                    ..Default::default()
-                });
-            }
-            Err(error) => return Err(error),
+        let Some(parent_ts) = hit.thread_ts.clone() else {
+            // `is:thread` should only return thread rows; a hit with no
+            // parent names no thread to follow.
+            continue;
         };
-        pages += 1;
-        for hit in &page.matches {
-            // The probe's own posts are the user's words only because forge
-            // posts as him; a hit ledgered there must not put the thread back
-            // on the walk it came from.
-            if host.own_post_any(workspace, &hit.conversation_id, &hit.ts) {
-                continue;
-            }
-            let Some(parent_ts) = hit.thread_ts.clone() else {
-                // `is:thread` should only return thread rows; a hit with no
-                // parent names no thread to follow.
-                continue;
-            };
-            for owner in &owners {
-                host.follow_thread(
-                    workspace,
-                    &hit.conversation_id,
-                    &parent_ts,
-                    owner.clone(),
-                    &hit.ts,
-                );
-            }
-            followed += 1;
+        for owner in &owners {
+            host.follow_thread(workspace, &hit.conversation_id, &parent_ts, owner.clone(), &hit.ts);
         }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
+        followed += 1;
     }
 
     calls.report_probe(workspace, None, followed);
