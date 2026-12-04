@@ -11101,6 +11101,10 @@ mod lead_charter_tests {
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
+                "an open cut - one not yet merged, closed or returned to plan",
+                "the open-cut class is defined where the margin line uses it",
+            ),
+            (
                 "where the project carries a push-and-merge override - an explicit override the \
                  user recorded in the project's CLAUDE.md or its project memory that lets you \
                  push and merge without a per-action ask",

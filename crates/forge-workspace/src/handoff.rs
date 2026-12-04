@@ -3871,6 +3871,11 @@ fix the parser, then the client row.";
                 "the branch default is scoped by authorship and by a PR in hand",
             ),
             (
+                "The ledger lives on the cut's task row - the board row the lead mints for the \
+                 cut",
+                "the ledger's row is named, not defined by itself",
+            ),
+            (
                 "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
                 "the push names its repo and its branch",
             ),
