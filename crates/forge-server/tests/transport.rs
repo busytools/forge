@@ -2522,7 +2522,7 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
 
 /// The document a connection is handed after its greeting is the effective
 /// config: the same source path the workspace loaded, and every key with the
-/// class the page chips it with.
+/// effect class the loader gives it.
 #[tokio::test]
 async fn the_settings_frame_follows_the_greeting_and_carries_the_effective_config() {
     let (url, fleet) = a_server().await;

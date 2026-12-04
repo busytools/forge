@@ -1,6 +1,5 @@
 //! The `[tts]` section: what the speaking role runs, the Hugging Face
-//! install that supplies it, and the read the models page and the settings
-//! card draw.
+//! install that supplies it, and the read the models page draws.
 
 use std::path::PathBuf;
 

@@ -324,9 +324,9 @@ impl Workspace {
         let password = password.map(Zeroizing::new);
         let two_factor = two_factor.map(Zeroizing::new);
         let session = self.vault.read().clone();
-        // **A settings unlock reaches the cards parked behind it**: each is
-        // an ordinary approve card from here, and a client that already drew
-        // one merges the restamped frame by id.
+        // **A direct unlock reaches the cards parked behind it**: each is an
+        // ordinary approve card from here, and a client that already drew one
+        // merges the restamped frame by id.
         let asks = Arc::clone(&self.vault_asks);
         let Some(session) = session else {
             if let Some(respond) = respond {
@@ -487,8 +487,8 @@ mod tests {
         assert!(claim.refresh_token.is_none(), "a locked session holds no token to hand out");
     }
 
-    /// Serve the settings unlock's HTTP flow in order: the prelogin answer,
-    /// the token and the sync.
+    /// Serve the direct unlock's HTTP flow in order: the prelogin answer, the
+    /// token and the sync.
     async fn serve_unlock(token: String) -> std::net::SocketAddr {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -569,7 +569,7 @@ mod tests {
                 break draft.clone();
             }
         };
-        assert!(!restamped.needs_unlock, "the settings unlock makes it an ordinary card");
+        assert!(!restamped.needs_unlock, "the direct unlock makes it an ordinary card");
     }
 
     /// Enrol, release and revoke round-trip through the store the way the
@@ -649,8 +649,10 @@ mod tests {
         );
     }
 
-    /// **The revoke is a command the page sends**, so its dispatch arm is
-    /// pinned: a revoke through `dispatch` drops that purpose's row.
+    /// **The revoke is a command a client sends**, so its dispatch arm is
+    /// pinned: a revoke through `dispatch` drops that purpose's row. No
+    /// shipped client has the control since the settings page's removal; the
+    /// arm stays for the surface that returns.
     #[test]
     fn the_revoke_command_drops_the_purpose() {
         let (workspace, _dir) = workspace();

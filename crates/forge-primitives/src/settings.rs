@@ -34,8 +34,8 @@ impl EffectClass {
     }
 }
 
-/// The shape of a key's value, so a client picks a drawing without guessing
-/// from the text.
+/// The shape of a key's value, carried on the document so a reader never has
+/// to guess it from the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingKind {
@@ -47,7 +47,8 @@ pub enum SettingKind {
     Set,
 }
 
-/// The control a key's value is edited with.
+/// The kind of control a key's value would be edited with. The document still
+/// carries it; no shipped client draws one since the settings page's removal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditKind {
@@ -149,7 +150,7 @@ pub enum SettingsWriteEnding {
     Abandoned,
 }
 
-/// One area of the config, as a client's sub-nav lists it.
+/// One area of the config, in the order the document carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsArea {
     pub id: String,
@@ -168,11 +169,11 @@ pub struct SettingsKey {
     /// The concrete key path, with the instance where the table repeats:
     /// `server.port`, `accounts.Subspace.token`.
     pub path: String,
-    /// The key's own name as a row draws it: the catalogue key's leaf, or
-    /// the slug or flag a repeated key names. A name may contain dots, so
-    /// a reader cannot cut it from `path`.
+    /// The key's own name as the document carries it: the catalogue key's
+    /// leaf, or the slug or flag a repeated key names. A name may contain
+    /// dots, so a reader cannot cut it from `path`.
     pub leaf: String,
-    /// The instance names the row belongs to, from the table's repeat keys:
+    /// The instance names the key belongs to, from the table's repeat keys:
     /// an account, an org and a project, a Slack table and workspace, a
     /// model, a server table. Empty when the area's keys do not repeat.
     pub group: Vec<String>,
@@ -203,7 +204,7 @@ impl std::fmt::Debug for SettingsKey {
     }
 }
 
-/// The header's own totals, built with the document so a client does not
+/// The header's own totals, built with the document so a reader does not
 /// count for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsTotals {

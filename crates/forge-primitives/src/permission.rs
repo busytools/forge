@@ -79,8 +79,7 @@ impl PermissionMode {
         })
     }
 
-    /// Human-readable display name (used by a view's mode chip
-    /// + settings UI).
+    /// Human-readable display name, used by a view's mode chip.
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Ask => "Ask",

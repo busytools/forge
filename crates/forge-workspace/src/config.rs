@@ -1957,8 +1957,8 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
 }
 
 /// A stable 64-bit fingerprint of the file's raw text, in hex. The settings
-/// page carries the fingerprint it loaded and a save is refused when the file
-/// has moved since.
+/// document carries the fingerprint it was built from, and a save is refused
+/// when the file has moved since.
 pub(crate) fn fingerprint_of(raw: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in raw.as_bytes() {

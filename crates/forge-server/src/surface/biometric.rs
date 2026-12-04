@@ -11,7 +11,7 @@ impl ViewSurface {
     /// the bytes stay behind a release.
     ///
     /// A store that cannot be read is an error rather than an empty list, so
-    /// the page can tell "no device is enrolled" from "the list could not be
+    /// a reader can tell "no device is enrolled" from "the list could not be
     /// read".
     pub fn biometric_enrolments(&self) -> Result<Vec<BiometricEnrolment>, String> {
         self.workspace.biometric_enrolments()

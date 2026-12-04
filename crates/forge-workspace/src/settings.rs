@@ -1,6 +1,6 @@
 //! The class catalogue and the effective-config document.
 //!
-//! One table lists every key the loader accepts, the area it draws in and
+//! One table lists every key the loader accepts, the area it belongs to and
 //! when an edit to it takes effect; each entry also resolves its own value
 //! from a `LoadedConfig`. The reload summary and the settings document both
 //! read that table, so a key cannot be live in one and next-session in the
@@ -28,7 +28,7 @@ pub struct AreaSpec {
     pub note: &'static str,
 }
 
-/// The sub-nav's areas, in the order it draws them. `[browser]` rides with
+/// The document's areas, in the order it carries them. `[browser]` rides with
 /// the server that hosts it; `[dictate]` and `[tts]` share the voice area,
 /// because they are the two directions of one conversation.
 pub const AREAS: &[AreaSpec] = &[
@@ -174,7 +174,7 @@ const fn required(mut spec: EditSpec) -> EditSpec {
 
 /// The control and the entry a catalogued key belongs to. The default is a
 /// plain text field; a numeric, boolean, list or choice key is named here, and
-/// a test holds each edit kind to the value kind the resolver draws.
+/// a test holds each edit kind to the value kind the resolver produces.
 fn edit_spec(path: &str) -> EditSpec {
     match path {
         // accounts
@@ -279,7 +279,7 @@ fn edit_wire(spec: EditSpec) -> SettingsEdit {
     }
 }
 
-/// One accepted key: its pattern, the area it draws in, its class, and the
+/// One accepted key: its pattern, the area it belongs to, its class, and the
 /// rows it resolves to for a load.
 pub struct ConfigKey {
     pub path: &'static str,
@@ -1764,7 +1764,7 @@ pub(crate) fn owning_org<'a>(config: &'a LoadedConfig, path: &str) -> Option<&'a
         })
 }
 
-/// The name of a value's edit control, as the index states its type.
+/// The name of a value's edit control, as the document carries it.
 fn edit_kind_name(kind: forge_primitives::EditKind) -> &'static str {
     match kind {
         forge_primitives::EditKind::String => "string",
@@ -2368,14 +2368,14 @@ models = ["m"]
     }
 
     /// **The socket's origin list edits as a list.** It is the one list key
-    /// whose control the default text fallback would draw wrong.
+    /// whose control the default text fallback would describe wrong.
     #[test]
     fn the_allowed_origins_edit_is_a_list() {
         assert_eq!(edit_spec("server.allowed_origins").kind, EditKind::List);
     }
 
-    /// Every catalogued key names an area the sub-nav draws, so no key is
-    /// silently dropped from the document.
+    /// Every catalogued key names an area the document carries, so no key is
+    /// silently dropped from it.
     #[test]
     fn every_key_names_a_drawn_area() {
         let drawn: std::collections::BTreeSet<&str> = AREAS.iter().map(|area| area.id).collect();
@@ -2478,8 +2478,8 @@ models = ["m"]
         assert_eq!(model.leaf, "model");
     }
 
-    /// Each class a client can draw has at least one key, so a class cannot
-    /// become a legend entry nothing ever wears.
+    /// Each effect class has at least one key, so the document cannot carry a
+    /// class no key ever wears.
     #[test]
     fn every_effect_class_has_a_key() {
         for class in [
@@ -2608,20 +2608,20 @@ models = ["m"]
         assert_eq!(bare.edit.allowed, org.edit.allowed, "and offers the same accepted set");
     }
 
-    /// The document covers the thirteen areas and counts what it draws.
+    /// The document covers the thirteen areas and counts what it carries.
     #[test]
     fn the_document_covers_every_area_and_counts_its_keys() {
         let config = load(EVERY_KEY);
         let document = document(&config, "1.2.3", Path::new("/tmp/forge.toml"));
-        assert_eq!(document.areas.len(), AREAS.len(), "every area is drawn");
-        assert_eq!(document.areas.len(), 13, "the sub-nav's thirteen areas");
+        assert_eq!(document.areas.len(), AREAS.len(), "every area is carried");
+        assert_eq!(document.areas.len(), 13, "the document's thirteen areas");
         assert_eq!(
             document.totals.keys,
             document.areas.iter().map(|area| area.keys.len()).sum::<usize>(),
             "the header's count is what the areas hold",
         );
         for area in &document.areas {
-            assert!(!area.keys.is_empty(), "area {} drew no key", area.id);
+            assert!(!area.keys.is_empty(), "area {} carries no key", area.id);
         }
         assert_eq!(document.version, "1.2.3");
         assert_eq!(document.source, "/tmp/forge.toml");
