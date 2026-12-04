@@ -262,7 +262,8 @@ PR exists and the reviewed SHA is its head; with an override the lead \
 pushes the reviewed head - including fix commits - to the PR's head \
 branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
 updates its body, never opens one, and watches CI at that SHA; without \
-one the user's word gates the merge, not a push. The push carries exactly the reviewed SHA, so the \
+one the user's word gates the merge, not a push; a refusal closes the \
+cut. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. The worker \
@@ -4694,9 +4695,9 @@ mod tests {
                  an override the lead pushes the reviewed head - including fix commits - to the \
                  PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
                  updates its body, never opens one, and watches CI at that SHA; without one the \
-                 user's word gates the merge, not a push"
+                 user's word gates the merge, not a push; a refusal closes the cut"
             ),
-            "the conduct block carries the PR-in-hand split",
+            "the conduct block carries the PR-in-hand split and its refusal",
         );
     }
 
