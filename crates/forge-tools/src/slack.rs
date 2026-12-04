@@ -9104,10 +9104,12 @@ mod tests {
         );
     }
 
-    /// An author lookup throttled inside a thread does not end the sweep:
-    /// the walk moves on and the threads behind it still deliver.
+    /// **A 429 inside a thread stops the slice at its mark.** The author
+    /// lookup behind the first thread's block is the call that throttles;
+    /// the rest of the slice would answer 429 too, so the walk stops rather
+    /// than spending it, and the resumed pass starts at the mark.
     #[tokio::test]
-    async fn a_throttled_author_lookup_inside_a_thread_does_not_end_the_sweep() {
+    async fn a_throttled_author_lookup_inside_a_thread_stops_the_slice() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
             "acme",
             "forge",
@@ -9131,18 +9133,29 @@ mod tests {
         }
         host.rate_limit_user_info(Duration::from_secs(7));
 
-        let outcome = sweep(&host, &host, "acme").await.expect("a 429 is not an error");
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
 
         assert_eq!(
             outcome.rate_limited,
             Some(Duration::from_secs(7)),
             "the throttle reaches the pump",
         );
-        assert_eq!(host.replies_calls(), 2, "the walk moved on to the second thread");
         assert_eq!(
-            host.delivered().len(),
+            host.replies_calls(),
             1,
-            "the thread whose author is known still delivered: {:?}",
+            "the slice stopped on its first 429 instead of spending its rest",
+        );
+        assert_eq!(
+            host.thread_mark("conversations"),
+            Some(("C1".to_owned(), "100.0".to_owned())),
+            "the mark names the thread the 429 stopped on",
+        );
+        assert!(
+            host.delivered().is_empty(),
+            "nothing behind the 429 was handed over: {:?}",
             host.delivered(),
         );
     }
@@ -11055,7 +11068,10 @@ mod tests {
         );
         host.rate_limit_history_calls("C1", 2);
         host.rate_limit_history_calls("D1", 2);
-        host.rate_limit_search_calls(2);
+        // The mentions probe and the threads probe share the search bucket,
+        // so two mention throttles take three seeded calls: the first is the
+        // probe's own.
+        host.rate_limit_search_calls(3);
 
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -11163,11 +11179,13 @@ mod tests {
         );
     }
 
-    /// A DM-class subscription cannot be pre-seeded per conversation, so
-    /// first sight baselines: the newest fetched ts becomes the cursor
-    /// and the existing DM history is not delivered as new.
+    /// **A first-seen DM delivers its opening from the window start.** The
+    /// class cannot be pre-seeded per conversation, so the seed is the
+    /// class's own reach: the messages that made the DM exist are the news
+    /// that brought it in, delivered oldest last as the wire sent them, and
+    /// the cursor starts at the newest so what follows arrives once.
     #[tokio::test]
-    async fn a_dm_class_subscription_baselines_on_first_sight_instead_of_replaying() {
+    async fn a_dm_class_subscription_delivers_a_first_seen_dms_opening() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
         // The class covers D1, which the fake registers when history is
         // seeded; its cursor is unset, the shape a fresh DM arrives in.
@@ -11181,17 +11199,20 @@ mod tests {
         );
 
         sweep(&host, &host, "acme").await.expect("first sweep");
-        assert!(
-            host.delivered().is_empty(),
-            "the DM's existing history is baselined, not replayed: {:?}",
+        let texts: Vec<_> = host.delivered().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            texts,
+            vec!["old one".to_owned(), "older two".to_owned()],
+            "the DM's opening is delivered, not baselined away: {:?}",
             host.delivered(),
         );
         assert_eq!(
             host.watermark("acme", "D1").expect("watermark"),
             Some("300.1".to_owned()),
-            "the cursor starts at the newest message seen",
+            "and the cursor starts at the newest message seen",
         );
 
+        let seen = host.delivered().len();
         host.seed_history(
             "D1",
             vec![
@@ -11200,8 +11221,9 @@ mod tests {
             ],
         );
         sweep(&host, &host, "acme").await.expect("second sweep");
-        let texts: Vec<_> = host.delivered().into_iter().map(|m| m.text).collect();
-        assert_eq!(texts, vec!["new one".to_owned()], "only what follows the baseline arrives");
+        let delivered = host.delivered();
+        let texts: Vec<_> = delivered[seen..].iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, vec!["new one"], "only what follows the cursor arrives");
     }
 
     /// A record written before names were captured holds none, so the

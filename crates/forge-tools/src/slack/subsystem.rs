@@ -4666,7 +4666,9 @@ mod tests {
 
     /// The listing is where a pump learns its last row aged out: after a
     /// join started the pump, listing an aged-out row must stop it, or a
-    /// subscription-less workspace wakes for the process lifetime.
+    /// subscription-less workspace wakes for the process lifetime. The row
+    /// is a non-participating one - a participating row is exempt from the
+    /// idle clock, pinned by its own test.
     #[tokio::test]
     async fn an_idle_row_aging_out_stops_the_pump() {
         let h = harness();
@@ -4675,7 +4677,8 @@ mod tests {
         h.slack.join_slack_thread("acme", "C1", &parent, &seat, &parent);
         assert_eq!(h.slack.pump_labels(), vec!["acme".to_owned()], "the join started it");
 
-        // Age the row past the window, then let the sweep's listing prune it.
+        // Age the row past the window and leave it a participant the user is
+        // not in: the shape a row written before the flag existed takes.
         {
             let mut inner = h.store.inner.lock();
             let record = inner
@@ -4683,6 +4686,7 @@ mod tests {
                 .get_mut(&("acme".to_owned(), "C1".to_owned(), parent.clone()))
                 .expect("the row exists");
             record.cursor = "100.0".to_owned();
+            record.participating = false;
         }
         assert!(h.slack.slack_followed_threads("acme", "C1").is_empty(), "the idle row is dropped");
         assert!(h.slack.pump_labels().is_empty(), "and the pump it started goes with it");
