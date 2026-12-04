@@ -719,8 +719,8 @@ did before the key existed. A number of minutes locks the shared session on
 the first vault read after that much time without one, and the next vault call
 asks for the master password or a device gesture again; `0` refuses the load
 with ``[vault] `idle_minutes` must be at least 1; omit it for no idle lock``,
-because a zero bound would lock instantly and no one means that. The
-`vault` subject carries the session's `locked` state.
+because a zero bound would lock instantly and no one means that. The home
+read's `vault` field carries the session's `locked` state.
 
 One session serves every agent and every session. It holds the derived keys
 in memory only, zeroized, and never stores the master password: the first
