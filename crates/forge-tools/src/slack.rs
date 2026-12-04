@@ -11807,6 +11807,64 @@ mod tests {
         );
     }
 
+    /// **A non-participating thread wider than the slice keeps its page
+    /// cursor and stops the walk on it.** The thread delivers nothing, so
+    /// its partial read is not handed over - but the pages still cost the
+    /// slice, and without the persisted cursor the walk would re-read page
+    /// one every pass and never reach the end.
+    #[tokio::test]
+    async fn a_non_participating_thread_wider_than_the_slice_persists_its_page_and_stops() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| vec![reply(&format!("{}.0", 200 + n), "100.0", "U8", "a reply")])
+            .collect();
+        host.seed_replies_pages("C1", "100.0", pages);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+
+        sweep(&host, &host, "acme").await.expect("the sliced pass");
+
+        assert!(
+            host.delivered().is_empty(),
+            "a thread the user is not in delivers nothing: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
+            "the pass persisted the page it could not reach",
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "100.0").as_deref(),
+            Some("050.0"),
+            "the partial read does not advance the delivery cursor",
+        );
+        assert_eq!(
+            host.replies_calls(),
+            thread_walk_budget(5, SweepScope::Conversations),
+            "the walk stops on the thread when the slice runs out",
+        );
+
+        let before = host.replies_calls();
+        sweep(&host, &host, "acme").await.expect("the resumed pass");
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_WHOLE, "6")),
+            "the next pass resumes from the persisted page, not page one",
+        );
+        assert_eq!(
+            host.replies_calls() - before,
+            thread_walk_budget(5, SweepScope::Conversations),
+            "and spends only its slice behind that page",
+        );
+    }
+
     /// The mention sweep's own-name lookup is a call like any other: a 429
     /// arms the pump's backoff rather than delivering the app's name.
     #[tokio::test]
