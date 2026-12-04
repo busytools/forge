@@ -196,10 +196,7 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
     'biometric_enrolments_changed',
     'HomeWire.biometric, the device enrolments the home read carries',
   ],
-  [
-    'vault_lock_changed',
-    'HomeWire.vault, the lock state and idle bound the home read carries',
-  ],
+  ['vault_lock_changed', 'HomeWire.vault, the lock state and idle bound the home read carries'],
 ]);
 
 /**
