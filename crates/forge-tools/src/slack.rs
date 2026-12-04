@@ -1752,6 +1752,23 @@ async fn fetch_recent(
     Ok(api.history(channel, None, None, SWEEP_LIMIT, None).await?.messages)
 }
 
+/// The two ways a thread read starts, as the reply page cursor keys them.
+/// A cursor belongs to the mode that stored it: applying a tail read's page
+/// to the interval's whole read would begin that read mid-thread, and
+/// applying a whole read's page to a tail read would read the thread's whole
+/// history on the cheap tick.
+const REPLY_MARK_WHOLE: &str = "whole";
+const REPLY_MARK_TAIL: &str = "tail";
+
+/// A reply page cursor as the store keeps it: the read mode, then the page.
+fn reply_mark(mode: &str, cursor: &str) -> String {
+    format!("{mode}\u{1}{cursor}")
+}
+
+fn parse_reply_mark(mark: &str) -> Option<(&str, &str)> {
+    mark.split_once('\u{1}')
+}
+
 /// What one paged read of a thread's replies got through: the messages, the
 /// calls it spent, and whether the pass's budget cut it short.
 #[derive(Debug)]
@@ -3133,7 +3150,13 @@ async fn sweep_pass(
         // **A thread wider than the slice resumes at its page.** The cursor
         // is per thread and persisted: without it the next pass re-reads the
         // same first page and the thread never completes.
-        let reply_page = match host.reply_resume(workspace, conversation_id, parent_ts) {
+        //
+        // **The stored page belongs to the read mode that stored it.** A
+        // cursor from a tail read is not a whole read's start page (that
+        // read exists to re-judge the pages above it), and a whole read's
+        // is not a tail read's lower bound.
+        let read_mode = if whole_read { REPLY_MARK_WHOLE } else { REPLY_MARK_TAIL };
+        let stored_reply_page = match host.reply_resume(workspace, conversation_id, parent_ts) {
             Ok(resume) => resume,
             Err(error) => {
                 if host.first_sweep_mark_failure(workspace, scope.name(), "reply-read") {
@@ -3153,6 +3176,11 @@ async fn sweep_pass(
                 None
             }
         };
+        let reply_page = stored_reply_page
+            .as_deref()
+            .and_then(parse_reply_mark)
+            .filter(|(mode, _)| *mode == read_mode)
+            .map(|(_, cursor)| cursor.to_owned());
         // The slice is in calls: the read gets what the walk has left, and
         // the pages it pages through are what it spends.
         let remaining = thread_walk.budget.saturating_sub(thread_walk.spent);
@@ -3216,10 +3244,11 @@ async fn sweep_pass(
         let mut reply_resume_pending: Option<String> = None;
         if walk.incomplete {
             hold_cursor = true;
-            reply_resume_pending = walk.resume.clone();
+            reply_resume_pending =
+                walk.resume.as_deref().map(|resume| reply_mark(read_mode, resume));
         }
         if !hold_cursor
-            && reply_page.is_some()
+            && stored_reply_page.is_some()
             && let Err(error) = host.set_reply_resume(workspace, conversation_id, parent_ts, None)
             && host.first_sweep_mark_failure(workspace, scope.name(), "reply-write")
         {
@@ -9769,7 +9798,7 @@ mod tests {
             .expect("the first slice");
         assert_eq!(
             host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
-            Some("3".to_owned()),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
             "the whole read stopped at its page cursor",
         );
 
@@ -9779,6 +9808,77 @@ mod tests {
         assert!(
             host.delivered().iter().any(|message| message.text == "the corrected old reply"),
             "the completed whole read hands the correction over: {:?}",
+            host.delivered(),
+        );
+    }
+
+    /// **A whole read ignores a tail read's page cursor.** The page cursor
+    /// belongs to the tail read that stored it; applying it to the interval's
+    /// whole read would begin that read mid-thread and skip the pages it
+    /// exists to re-judge for edits.
+    #[tokio::test]
+    async fn a_whole_read_ignores_a_tail_reads_page_cursor() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        host.set_thread_watermark("acme", "C1", "100.0", "600.0");
+        host.clear_thread_first_walk("acme", "C1", "100.0");
+        // A recent whole read makes the next pass a cheap TAIL read, which is
+        // the mode whose page cursor the interval's whole read must ignore.
+        host.mark_thread_full_read("acme", "C1", "100.0", std::time::Instant::now());
+        // The tail read's pages: the first three are read on this pass and
+        // the read is cut, leaving a page cursor.
+        host.seed_replies_pages(
+            "C1",
+            "100.0",
+            vec![
+                vec![reply("900.0", "100.0", "U8", "newest"), reply("200.0", "100.0", "U8", "old")],
+                vec![reply("800.0", "100.0", "U8", "second")],
+                vec![reply("700.0", "100.0", "U8", "third")],
+                vec![reply("650.0", "100.0", "U8", "fourth")],
+                vec![reply("640.0", "100.0", "U8", "fifth")],
+            ],
+        );
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the tail read");
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_TAIL, "3")),
+            "premise: the tail read was cut and stored its page cursor",
+        );
+
+        // The interval's whole read is due, and the old reply carries an
+        // edit - only a read from page one can see it.
+        let mut corrected = reply("200.0", "100.0", "U8", "the corrected old reply");
+        corrected.edited = Some("1200.0".to_owned());
+        host.seed_replies_pages(
+            "C1",
+            "100.0",
+            vec![
+                vec![reply("900.0", "100.0", "U8", "newest"), corrected],
+                vec![reply("800.0", "100.0", "U8", "second")],
+                vec![reply("700.0", "100.0", "U8", "third")],
+                vec![reply("650.0", "100.0", "U8", "fourth")],
+                vec![reply("640.0", "100.0", "U8", "fifth")],
+            ],
+        );
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the whole read");
+
+        assert!(
+            host.delivered().iter().any(|message| message.text == "the corrected old reply"),
+            "the whole read started at page one and found the edit: {:?}",
             host.delivered(),
         );
     }
@@ -10536,7 +10636,7 @@ mod tests {
             .expect("the first pass");
         assert_eq!(
             host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
-            Some("3".to_owned()),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
             "the pass persisted the reply page it could not reach",
         );
         assert!(
@@ -11529,7 +11629,7 @@ mod tests {
         );
         assert_eq!(
             host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
-            Some("3".to_owned()),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
             "the pass persisted the reply page it could not reach",
         );
 
