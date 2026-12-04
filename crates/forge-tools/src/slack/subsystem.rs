@@ -729,7 +729,30 @@ impl Slack {
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
             )
         };
-        let _walk = walk.lock().await;
+        // **The lock wait and the walk inside it are bounded here, not by
+        // the caller's client.** The facade reaches this method with the
+        // shared client that carries no timeout, so a stalled
+        // `users.conversations` request would otherwise hold this
+        // workspace's lock - and both pumps block on it at the head of
+        // every pass - for as long as the stall lasts. The walk is bounded
+        // by [`REQUEST_TIMEOUT`] whatever client asked, and the wait for a
+        // walker one second longer, so a waiter cannot outlast the walk it
+        // waits behind.
+        let Ok(_walk) =
+            tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(1), walk.lock()).await
+        else {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversation_walk_lock_timeout",
+                workspace,
+                timeout_secs = REQUEST_TIMEOUT.as_secs() + 1,
+                "waiting for the shared directory walk timed out",
+            );
+            return Err(SlackError::Transport {
+                method: "users.conversations".to_owned(),
+                detail: "timed out waiting for the shared directory walk".to_owned(),
+            });
+        };
         // Re-check inside the lock: the caller this one waited behind may
         // have just filled the cache.
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
@@ -737,7 +760,23 @@ impl Slack {
         {
             return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
         }
-        let (conversations, pages) = api.list_conversations().await?;
+        let (conversations, pages) = if let Ok(result) =
+            tokio::time::timeout(REQUEST_TIMEOUT, api.list_conversations()).await
+        {
+            result?
+        } else {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversation_walk_timeout",
+                workspace,
+                timeout_secs = REQUEST_TIMEOUT.as_secs(),
+                "the shared users.conversations walk timed out",
+            );
+            return Err(SlackError::Transport {
+                method: "users.conversations".to_owned(),
+                detail: "the directory walk timed out".to_owned(),
+            });
+        };
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
@@ -4250,6 +4289,28 @@ mod tests {
 
         assert_eq!(api.calls(), 1, "one users.conversations walk, not one per caller");
         assert_eq!(first.pages + second.pages, 1, "one caller walks and the other reads the cache");
+    }
+
+    /// **A stalled listing walk cannot hold the pumps.** The facade enters
+    /// this method with the shared client that has no timeout, so the
+    /// method bounds the walk itself: the lock is released at the request
+    /// timeout and the next caller proceeds.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_listing_walk_releases_the_lock_at_the_timeout() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        *api.delay.lock().expect("lock") = Some(REQUEST_TIMEOUT + Duration::from_secs(60));
+
+        let stalled = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        assert!(stalled.is_err(), "the walk is bounded by the request timeout");
+
+        *api.delay.lock().expect("lock") = None;
+        let walk = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the lock was released and the next walk succeeds");
+        assert_eq!(walk.pages, 1, "the next walk is a real walk");
     }
 
     /// A worker's draft must not surface in the lead's dock prompt: the
