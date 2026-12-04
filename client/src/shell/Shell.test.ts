@@ -15,6 +15,7 @@ import { noteSeatClick } from '../perf';
 import { PROTOCOL_VERSION, subjectKey, type Subject } from '../protocol';
 import { closeSeat, closingSeat } from '../session/close';
 import { pendingShare } from '../share/pending';
+import { settingsFrame } from './settings-frame';
 import { SILENCE_MS } from '../silence';
 import { MAX_RETRY_MS, RETRY_MS, type Connection } from '../socket';
 import { fontStack } from '../theme';
@@ -466,6 +467,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   Reflect.deleteProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__');
   pendingShare.set(null);
+  settingsFrame.set({ status: 'waiting' });
   localStorage.clear();
   history.replaceState(null, '', '/');
 });
