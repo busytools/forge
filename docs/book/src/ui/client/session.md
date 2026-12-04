@@ -421,13 +421,13 @@ own item of about thirty rows, so the list draws the slices around the reader
 and the rest stays data. A turn under the frame count is handed over whole
 and drawn as before. Each slice of those rows is the part, the item the list
 virtualises, and the slices keep the turn's own spacing at its head and foot.
-A split turn's part zeroes the `.leaves` run's margin and the `.leaf.nrow`
-notice rule on every unit, so its head and foot pay the `.work` block's own
-two-pixel cushion and nothing else - the same one edge a whole turn draws,
-never the cushion and a run's margin together - while a card or a compaction
-point keeps its own margin at the seam (the maintainer, 2026-12-04). The
-turn's head is usually the reader's own `.mine` card: it keeps the card's
-4px, paying 6.00 with the cushion (the maintainer, 2026-12-04). Nothing is
+A split turn's part zeroes the `.leaves` run's margins on every unit, and the
+work's own seam rules zero the first and last unit's outer margin, the same
+edge a whole turn draws. A card or a compaction point keeps its own margin at
+the seam, and the reader's own `.mine` card keeps its 4px at the first and
+last part, against the work's 2px cushion (the maintainer, 2026-12-04). A
+settled turn's report row `details.turninfo` (margin 6px 0 2px) matches no
+seam rule, so its foot pays 2px margin and 2px cushion, 4px. Nothing is
 dropped: the same rows in the same order, however tall the turn.
 
 **A running turn's report row is stood aside before the split.** The pin
