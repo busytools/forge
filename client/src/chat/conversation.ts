@@ -324,7 +324,9 @@ export interface Conversation {
   send_armed: boolean;
   /**
    * How many landings have put rows ABOVE the held top: an older page, or a
-   * cut's re-fetch restoring the turns a trim took from the newest page.
+   * cut's re-fetch restoring the turns a trim took from the newest page -
+   * **an empty one included**, because the column's ask it answers was still
+   * one the column is holding.
    *
    * A count rather than a flag because one landing has to be told from the
    * next, and a flag that goes back to `false` reads the same twice. It is what
@@ -1725,8 +1727,10 @@ export class Chat {
    * **The cut's re-fetch is the page itself.** `more` with no cursor returns
    * the newest page, and the merge restores the dropped turns in their place
    * - so a newest page is no longer an untrimmable floor, and a long seat's
-   * window can bound it. Cleared when a newest page lands (the page as it
-   * stands then is whole), or when the occupant changes.
+   * window can bound it. Cleared when a newest page lands whole (the page as
+   * it stands then is whole), or when the occupant changes. **An empty answer
+   * does not clear it**: it restored nothing, and the empty-page beat paces
+   * the retry instead.
    */
   private pageCut: string | null = null;
   /**
@@ -2186,7 +2190,9 @@ export class Chat {
    * and a page of three turns would turn a far jump into dozens of round
    * trips. **A cut inside the newest page always asks the full page**: the cut
    * lies inside it, and the column's measured one-and-a-half viewports would
-   * answer with the kept suffix alone.
+   * answer with the kept suffix alone. **The landing takes the page's own
+   * handle** (see `paysCut`), so a page that moved on between the cut and its
+   * re-fetch still leaves the walk above the cut's oldest rows.
    *
    * The answer is what the list turns its compensation on with, and it has to
    * be on BEFORE the page lands: the compensation is applied as the rows
