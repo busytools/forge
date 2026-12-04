@@ -137,13 +137,29 @@ const MENTION_DELIVERED: TableDefinition<&str, &str> =
 const MENTION_DELIVERED_KEEP: usize = 256;
 
 /// One workspace's delivered-mention set, or an empty set when it never
-/// wrote one. **An undecodable set is reported, not silently reset**: a
-/// decode failure starts the set fresh, which can re-offer a hit the
-/// overlap still shows, and the operator should know why.
-fn read_mention_set(workspace: &str, value: Option<&str>) -> Vec<(String, String)> {
-    let Some(value) = value else { return Vec::new() };
-    match serde_json::from_str(value) {
-        Ok(seen) => seen,
+/// wrote one. **An undecodable set is reported and healed, not silently
+/// reset**: a decode failure starts the set fresh, which can re-offer a
+/// hit the overlap still shows, and the operator should know why. The
+/// reset set is persisted on the spot, or the value would stay unreadable
+/// forever: the mention pass re-reads this set every fifteen seconds, and
+/// its write path skips empty passes before touching the row.
+fn decode_mention_set(value: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
+    serde_json::from_str(value)
+}
+
+pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let value = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(MENTION_DELIVERED) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        table.get(workspace)?.map(|value| value.value().to_owned())
+    };
+    let Some(value) = value else { return Ok(Vec::new()) };
+    match decode_mention_set(&value) {
+        Ok(seen) => Ok(seen),
         Err(err) => {
             tracing::warn!(
                 target: "forge_workspace::store::slack",
@@ -152,23 +168,15 @@ fn read_mention_set(workspace: &str, value: Option<&str>) -> Vec<(String, String
                 error = %err,
                 "an undecodable delivered-mention set was reset",
             );
-            Vec::new()
+            let txn = db.database().begin_write()?;
+            {
+                let mut table = txn.open_table(MENTION_DELIVERED)?;
+                table.insert(workspace, "[]")?;
+            }
+            txn.commit()?;
+            Ok(Vec::new())
         }
     }
-}
-
-pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String, String)>> {
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(MENTION_DELIVERED) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let seen = match table.get(workspace)? {
-        Some(value) => read_mention_set(workspace, Some(value.value())),
-        None => Vec::new(),
-    };
-    Ok(seen)
 }
 
 /// Record one mention hit as handed over, keeping the newest entries.
@@ -184,7 +192,7 @@ pub fn mark_mentions_delivered(
     {
         let mut table = txn.open_table(MENTION_DELIVERED)?;
         let mut seen = match table.get(workspace)? {
-            Some(value) => read_mention_set(workspace, Some(value.value())),
+            Some(value) => decode_mention_set(value.value()).unwrap_or_default(),
             None => Vec::new(),
         };
         for (conversation, ts) in hits {
@@ -975,6 +983,38 @@ mod tests {
             reply_resume(&db, "acme", "C1", "200.0").expect("another thread"),
             None,
             "a reply cursor is keyed by its parent",
+        );
+    }
+
+    /// **An undecodable mention set is healed, not re-read forever.** The
+    /// mention pass reads this set every fifteen seconds and its write path
+    /// skips empty passes, so a reset that is not persisted would make the
+    /// warn repeat for the life of the process and leave the durable set
+    /// unreadable.
+    #[test]
+    fn an_undecodable_mention_set_is_healed_on_the_first_read() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("write txn");
+            let mut table = txn.open_table(MENTION_DELIVERED).expect("the mention table");
+            table.insert("acme", "not json").expect("seed an undecodable set");
+            drop(table);
+            txn.commit().expect("commit");
+        }
+
+        assert!(
+            mention_delivered(&db, "acme").expect("the reset read").is_empty(),
+            "the undecodable set reads as empty",
+        );
+        // The reset was persisted: a new hit appends to a valid set rather
+        // than replacing an unreadable one, and the next read decodes.
+        mark_mentions_delivered(&db, "acme", &[("C1".to_owned(), "100.0".to_owned())])
+            .expect("write after the heal");
+        assert_eq!(
+            mention_delivered(&db, "acme").expect("the healed read"),
+            vec![("C1".to_owned(), "100.0".to_owned())],
+            "the healed set holds the new hit and decodes",
         );
     }
 
