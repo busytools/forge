@@ -84,7 +84,7 @@
   </details>
 {:else}
   <!-- The one plain carrier allowed the frame's breaks: a skill body with no
-       call to claim it is a body, not a one-line summary (Ved's ruling,
+       call to claim it is a body, not a one-line summary (the maintainer,
        2026-12-04). Every other plain notice is trimmed to its line. -->
   <div class="leaf nrow" class:multiline={notice.multiline === true}>
     <div class="rrow">{@render head()}</div>
