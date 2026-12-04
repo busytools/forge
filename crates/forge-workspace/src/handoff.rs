@@ -3804,7 +3804,21 @@ fix the parser, then the client row.";
                 "the override class pushes the reviewed SHA and reads CI at it",
             ),
             (
-                "Where it carries none, the loop ends clean at the local head and the push, the \
+                "For a PR already in hand: the PR exists and the reviewed SHA is its head; \
+                 with an override the reviewed head - including fix commits - is pushed to the \
+                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+                 the clean step updates its body, never opens one, and the checks are read at \
+                 that SHA; without one the user's word gates the merge, not a push",
+                "the Verify section carries the PR-in-hand split",
+            ),
+            (
+                "to the branch the worker reported for a cut not yet pushed, opening its PR \
+                 (`gh -R` names the repo, or the cwd where the checkout is), and to the PR's \
+                 head branch for a PR already in hand, updating its body, never opening one",
+                "the fix's push targets the reported branch or the PR's head, never a new PR",
+            ),
+            (
+                "where it carries none, the loop ends clean at the local head and the push, the \
                  PR and CI wait for the user's review or word - the lead puts the reviewed head \
                  and its evidence to the user, the cut's board row or the look door where the \
                  cut has one, and for a feature cut that answer is the same ask as its \

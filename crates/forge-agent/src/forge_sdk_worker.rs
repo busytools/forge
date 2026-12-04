@@ -246,18 +246,23 @@ finding you cannot reproduce comes back to the lead. \
 The gate is still not yours to run. The lead reads every local head \
 substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
-push policy decides - where the project carries a push-and-merge \
-override - an explicit override the user recorded in the project's \
-CLAUDE.md or its project memory that lets the lead push and merge \
-without a per-action ask - the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
-<sha>:refs/heads/<branch>`), opens the PR with its body from a file \
-recording that SHA (`gh -R` names the repo, or the cwd where the checkout \
-is), and watches CI at it; \
-where it carries none, the cut stays local: the lead puts the reviewed \
-head and its evidence to the user - the cut's board row, or the look \
-door where the cut has one - and the push waits on that answer; for a \
-feature cut that answer is the same ask as its `verify: user` look - one \
-ask, not two, and the same user answer serves both. The push carries exactly the reviewed SHA, so the \
+push policy decides. For a cut not yet pushed: where the project carries \
+a push-and-merge override - an explicit override the user recorded in \
+the project's CLAUDE.md or its project memory that lets the lead push and \
+merge without a per-action ask - the lead pushes exactly the reviewed \
+SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`), opens the \
+PR with its body from a file recording that SHA (`gh -R` names the repo, \
+or the cwd where the checkout is), and watches CI at it; where it \
+carries none, the cut stays local: the lead puts the reviewed head and \
+its evidence to the user - the cut's board row, or the look door where \
+the cut has one - and the push waits on that answer; for a feature cut \
+that answer is the same ask as its `verify: user` look - one ask, not \
+two, and the same user answer serves both. For a PR already in hand: the \
+PR exists and the reviewed SHA is its head; with an override the lead \
+pushes the reviewed head - including fix commits - to the PR's head \
+branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+updates its body, never opens one, and watches CI at that SHA; without \
+one the user's word gates the merge, not a push. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. The worker \
@@ -4677,6 +4682,16 @@ mod tests {
                  word, and a refusal closes the cut"
             ),
             "one endpoint: the carrying PR's merge or the cut's close",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "For a PR already in hand: the PR exists and the reviewed SHA is its head; with \
+                 an override the lead pushes the reviewed head - including fix commits - to the \
+                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+                 updates its body, never opens one, and watches CI at that SHA; without one the \
+                 user's word gates the merge, not a push"
+            ),
+            "the conduct block carries the PR-in-hand split",
         );
     }
 
