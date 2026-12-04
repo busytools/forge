@@ -7613,6 +7613,98 @@ mod tests {
         assert_eq!(outcome.delivered, 1, "one block for the one DM subscriber");
     }
 
+    /// **A class subscription newer than the last pass is the reach.** The
+    /// seed takes the LATER of the stored pass instant and the class
+    /// subscription's `created_at`, so a subscription created after the last
+    /// pass does not replay a DM that predates it.
+    #[tokio::test]
+    async fn a_first_sight_dm_takes_a_newer_class_subscription_as_its_reach() {
+        let created_at = SystemTime::now() - Duration::from_secs(1_800);
+        let mut sub = sub_dm("acme");
+        sub.created_at = created_at;
+        let host = FakeHost::with_subscriptions(vec![sub]);
+        host.set_sweep_instant("acme", "dms", &slack_ts_ago(7_200)).expect("seed the instant");
+        let hour_ago = slack_ts_ago(3_600);
+        let ten_minutes_ago = slack_ts_ago(600);
+        host.seed_history(
+            "D1",
+            vec![
+                history_message(&ten_minutes_ago, "U9", "after the subscription"),
+                history_message(&hour_ago, "U9", "before the subscription"),
+            ],
+        );
+
+        sweep(&host, &host, "acme").await.expect("sweep");
+
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(
+            texts,
+            vec!["after the subscription".to_owned()],
+            "only what arrived after the subscription was created is news: {texts:?}",
+        );
+    }
+
+    /// **A NAMED DM keeps the newest-message baseline.** The class reach is
+    /// for conversations no subscription names; a DM someone explicitly
+    /// watches has a backlog that is not news, and seeding it at the reach
+    /// would replay it.
+    #[tokio::test]
+    async fn a_named_dm_baselines_at_its_newest_message_not_the_class_reach() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_dm("acme"),
+            sub_channel("acme", "D1", SlackWatchMode::All),
+        ]);
+        let hour_ago = slack_ts_ago(3_600);
+        host.seed_history("D1", vec![history_message(&hour_ago, "U9", "past")]);
+
+        let outcome = sweep(&host, &host, "acme").await.expect("sweep");
+
+        assert_eq!(outcome.delivered, 0, "a named conversation's backlog is not news");
+        assert_eq!(
+            host.watermark("acme", "D1").expect("watermark"),
+            Some(hour_ago.clone()),
+            "the named path seeds at the newest message",
+        );
+    }
+
+    /// **The DM scope resumes at the conversation a throttle stopped it
+    /// on.** The listing is served in a stable order, so a pass that always
+    /// restarted at the head would starve the tail.
+    #[tokio::test]
+    async fn a_throttled_dm_pass_resumes_at_the_conversation_it_stopped_on() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        for channel in ["D1", "D2", "D3"] {
+            host.set_watermark("acme", channel, "050.0");
+            host.seed_history(
+                channel,
+                vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+            );
+        }
+        // D2's first read is throttled; D3 is behind it.
+        host.rate_limit_history_calls("D2", 1);
+
+        let first =
+            sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+        assert_eq!(first.rate_limited, Some(Duration::from_secs(1)));
+        assert_eq!(
+            host.conversation_mark("dms").as_deref(),
+            Some("D2"),
+            "the mark names the DM the pass stopped on",
+        );
+
+        let start = host.history_order().len();
+        sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+        assert_eq!(
+            &host.history_order()[start..][..2],
+            ["D2", "D3"],
+            "the resumed pass starts at the DM it stopped on and reaches the tail",
+        );
+    }
+
     /// The DM class runs on its own clock rather than the conversation
     /// tick's: with a 1-second conversation tick and a 100-second DM one, a
     /// DM is read exactly once and then not again while the fast clock keeps
