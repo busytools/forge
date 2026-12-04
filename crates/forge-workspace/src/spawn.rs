@@ -1028,10 +1028,12 @@ pub(crate) fn deliver_slack_message(
     let Some(head) = messages.first() else { return true };
     let conversation = head.conversation.clone();
     let workspace_label = head.workspace.clone();
-    let pending: Vec<SlackMessage> = messages
-        .into_iter()
-        .filter(|message| !workspace.slack.slack_delivery_seen(project, team_role, message))
-        .collect();
+    // **Claim in one lock.** The mention sweep and a conversation walk can
+    // hold the same message at the same moment; a check here and a record
+    // after the dispatch would let both pass and both deliver. A failed
+    // hand-off below releases its claim.
+    let pending: Vec<SlackMessage> =
+        workspace.slack.slack_delivery_claim(project, team_role, &messages);
     if pending.is_empty() {
         tracing::debug!(
             target: "forge_workspace::spawn",
@@ -1069,20 +1071,19 @@ pub(crate) fn deliver_slack_message(
                     "slack deliver to running team worker failed",
                 );
                 send_dispatch_turn_error(workspace, worker_key, &err);
+                workspace.slack.slack_delivery_release(project, team_role, &pending);
                 return false;
             }
             // Echo only once the dispatch lands: a failed one returns false so
             // the sweep re-runs the batch, and an echo pushed before it would
             // paint the block twice for a turn the LLM sees once.
             push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
-            workspace.slack.slack_delivery_commit(project, team_role, &pending);
         } else {
-            // Still spawning: commit the dedupe (the sweep must not
-            // re-run it) and park it for the worker's slot, drained by
-            // its own first `Connected`. The slot carries the worker's
-            // own org and project, so a project dropped from forge.toml
-            // since its spawn still keys correctly.
-            workspace.slack.slack_delivery_commit(project, team_role, &pending);
+            // Still spawning: the claim already records it (the sweep must
+            // not re-run it), and it is parked for the worker's slot,
+            // drained by its own first `Connected`. The slot carries the
+            // worker's own org and project, so a project dropped from
+            // forge.toml since its spawn still keys correctly.
             workspace.park_slack(&worker_key, pending);
         }
         return true;
@@ -1109,30 +1110,30 @@ pub(crate) fn deliver_slack_message(
                 "slack deliver to running project failed",
             );
             send_dispatch_turn_error(workspace, target_key, &err);
+            workspace.slack.slack_delivery_release(project, team_role, &pending);
             return false;
         }
         // Echo after the dispatch lands, so the sweep's re-run of a failed
         // delivery does not paint a second block for the same batch.
         push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
-        workspace.slack.slack_delivery_commit(project, team_role, &pending);
         return true;
     }
 
     // Asleep: park it for the project's lead and spawn the project (only
     // if it's a real forge.toml project). A target missing from
-    // forge.toml returns false uncommitted: the sweep re-runs it, and
-    // delivery resumes if the project returns or the subscription is
-    // removed - the pump sees a decision, not a silent drop.
+    // forge.toml returns false having released its claim: the sweep re-runs
+    // it, and delivery resumes if the project returns or the subscription
+    // is removed - the pump sees a decision, not a silent drop.
     let Some(view) = workspace.find_project_view_by_name(project) else {
         tracing::warn!(
             target: "forge_workspace::spawn",
             project = %project,
             "slack delivery target gone from forge.toml; leaving it for the next sweep",
         );
+        workspace.slack.slack_delivery_release(project, team_role, &pending);
         return false;
     };
 
-    workspace.slack.slack_delivery_commit(project, team_role, &pending);
     workspace.park_slack(&crate::SessionSlot::lead(&view.org, &view.name), pending);
 
     if let Err(err) = workspace.dispatch(Command::SpawnProject {

@@ -667,50 +667,60 @@ impl Slack {
         self.emit.subscriptions_changed(&project);
     }
 
-    /// Whether this exact message has already been handed to its
-    /// destination. The owner is part of the key: a lead and a worker in
-    /// one project are two destinations, and one key would starve the
-    /// second as "already delivered". The edit ts is part of it too: a
-    /// correction is a new delivery, while a sweep re-run is not.
-    pub fn slack_delivery_seen(
-        &self,
+    /// The dedupe key for one message handed to one destination. The owner
+    /// is part of it: a lead and a worker in one project are two
+    /// destinations, and one key would starve the second as "already
+    /// delivered". The edit ts is part of it too: a correction is a new
+    /// delivery, while a sweep re-run is not.
+    fn slack_delivery_key(
         project: &str,
         team_role: Option<&str>,
         message: &SlackMessage,
-    ) -> bool {
-        let key = (
+    ) -> SlackDeliveryKey {
+        (
             project.to_owned(),
             team_role.map(str::to_owned),
             message.conversation.clone(),
             message.ts.clone(),
             message.edited.clone(),
-        );
-        let mut seen = self.slack_recently_delivered.lock();
-        seen.retain(|_, seen_at| seen_at.elapsed() < DELIVERY_REMEMBER);
-        seen.contains_key(&key)
+        )
     }
 
-    /// Record a hand-off so a sweep re-run drops it. Committed only after
-    /// a successful hand-off: a failed dispatch leaves the keys
-    /// unrecorded, so the next sweep re-delivers instead of losing the
-    /// messages behind a cursor that moved on.
-    pub fn slack_delivery_commit(
+    /// **Claim the messages this batch has not already handed over, in one
+    /// lock.** The check and the record are one operation: two pumps (the
+    /// mention sweep and a conversation walk) can hold the same message at
+    /// once, and a check-then-commit pair lets both pass and both dispatch.
+    /// A failed hand-off returns its claim through
+    /// [`Self::slack_delivery_release`], so the next sweep re-delivers
+    /// instead of losing the messages behind a cursor that moved on.
+    pub fn slack_delivery_claim(
+        &self,
+        project: &str,
+        team_role: Option<&str>,
+        messages: &[SlackMessage],
+    ) -> Vec<SlackMessage> {
+        let mut seen = self.slack_recently_delivered.lock();
+        seen.retain(|_, seen_at| seen_at.elapsed() < DELIVERY_REMEMBER);
+        let mut claimed = Vec::new();
+        for message in messages {
+            let key = Self::slack_delivery_key(project, team_role, message);
+            if seen.insert(key, Instant::now()).is_none() {
+                claimed.push(message.clone());
+            }
+        }
+        claimed
+    }
+
+    /// Give back a claim whose hand-off failed, so a later sweep retries it.
+    pub fn slack_delivery_release(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
     ) {
         let mut seen = self.slack_recently_delivered.lock();
-        seen.retain(|_, seen_at| seen_at.elapsed() < DELIVERY_REMEMBER);
         for message in messages {
-            let key = (
-                project.to_owned(),
-                team_role.map(str::to_owned),
-                message.conversation.clone(),
-                message.ts.clone(),
-                message.edited.clone(),
-            );
-            seen.insert(key, Instant::now());
+            seen.remove(&Self::slack_delivery_key(project, team_role, message));
         }
     }
 
@@ -5169,19 +5179,54 @@ mod tests {
     }
 
     #[test]
-    fn a_redelivered_message_is_dropped_once() {
+    fn a_redelivered_message_is_claimed_once() {
         let h = harness();
         let message = message("C1", "200.1");
+        let batch = std::slice::from_ref(&message);
 
-        assert!(
-            !h.slack.slack_delivery_seen("forge", None, &message),
-            "the first delivery is unseen",
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch).len(),
+            1,
+            "the first delivery is claimed",
         );
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
         assert!(
-            h.slack.slack_delivery_seen("forge", None, &message),
+            h.slack.slack_delivery_claim("forge", None, batch).is_empty(),
             "the same ts in the same conversation to the same owner is a re-run",
         );
+
+        // A failed hand-off gives the claim back, so the sweep retries it.
+        h.slack.slack_delivery_release("forge", None, batch);
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch).len(),
+            1,
+            "a released claim is retried, not lost",
+        );
+    }
+
+    /// **The check and the record are one lock.** Two pumps holding the same
+    /// message at once - the mention sweep and a conversation walk - must
+    /// not both pass a check-then-commit pair and both dispatch it.
+    #[test]
+    fn concurrent_claims_of_one_message_have_one_winner() {
+        let h = std::sync::Arc::new(harness());
+        let message = message("C1", "200.2");
+        let batch = std::slice::from_ref(&message);
+
+        let mut winners = 0usize;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let h = std::sync::Arc::clone(&h);
+                    let batch = batch;
+                    scope.spawn(move || h.slack.slack_delivery_claim("forge", None, batch).len())
+                })
+                .collect();
+            for handle in handles {
+                winners += handle.join().expect("the claim thread finishes");
+            }
+        });
+
+        assert_eq!(winners, 1, "exactly one pump may claim the message");
     }
 
     /// **The delivery memory outlasts the mention overlap.** The overlap
@@ -5192,7 +5237,8 @@ mod tests {
     fn the_delivery_memory_outlasts_the_mention_overlap_by_a_pass() {
         let h = harness();
         let message = message("C1", "1700000000.000100");
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
+        let batch = std::slice::from_ref(&message);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch).len(), 1);
 
         // Age the memory to the overlap plus one mention pass: the overlap
         // still offers the hit there, so the memory has to hold it.
@@ -5203,7 +5249,7 @@ mod tests {
         }
 
         assert!(
-            h.slack.slack_delivery_seen("forge", None, &message),
+            h.slack.slack_delivery_claim("forge", None, batch).is_empty(),
             "a hit the overlap still offers is a repeat, not a fresh delivery",
         );
     }
@@ -5217,7 +5263,8 @@ mod tests {
     fn the_delivery_memory_outlasts_the_thread_slice_cycle() {
         let h = harness();
         let message = message("C1", "1700000000.000100");
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
+        let batch = std::slice::from_ref(&message);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch).len(), 1);
 
         // The measured 725-thread cycle is about 20 minutes; age the memory
         // past that, and the held replies are still a repeat, not news.
@@ -5229,7 +5276,7 @@ mod tests {
         }
 
         assert!(
-            h.slack.slack_delivery_seen("forge", None, &message),
+            h.slack.slack_delivery_claim("forge", None, batch).is_empty(),
             "a thread the slice revisits after 20 minutes is a re-run, not a redelivery",
         );
     }
@@ -5242,20 +5289,24 @@ mod tests {
     fn a_correction_is_a_new_delivery_while_a_re_run_is_not() {
         let h = harness();
         let message = message("C1", "200.1");
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, std::slice::from_ref(&message)).len(),
+            1,
+        );
 
         let corrected = SlackMessage {
             text: "deploy is RED".to_owned(),
             edited: Some("250.1".to_owned()),
             ..message
         };
-        assert!(
-            !h.slack.slack_delivery_seen("forge", None, &corrected),
+        let batch = std::slice::from_ref(&corrected);
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch).len(),
+            1,
             "an edit past the delivered version is a new delivery, not a duplicate",
         );
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&corrected));
         assert!(
-            h.slack.slack_delivery_seen("forge", None, &corrected),
+            h.slack.slack_delivery_claim("forge", None, batch).is_empty(),
             "and the same edit re-run is the duplicate the memory is for",
         );
     }
@@ -5266,10 +5317,12 @@ mod tests {
     fn a_delivery_to_one_owner_never_dedupes_another_owners() {
         let h = harness();
         let message = message("C1", "200.1");
+        let batch = std::slice::from_ref(&message);
 
-        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
-        assert!(
-            !h.slack.slack_delivery_seen("forge", Some("tester"), &message),
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch).len(), 1);
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", Some("tester"), batch).len(),
+            1,
             "the worker's delivery is its own, never the lead's duplicate",
         );
     }
