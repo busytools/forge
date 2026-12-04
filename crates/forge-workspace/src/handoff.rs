@@ -3884,6 +3884,11 @@ fix the parser, then the client row.";
                 "the cap block lands on the row now, the PR body once it exists",
             ),
             (
+                "the user's explicit acceptance is recorded in the cut's row now and in the PR \
+                 body or draft body file when one exists",
+                "an accepted risk lands on the row now, the PR body once it exists",
+            ),
+            (
                 "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
                 "the push names its repo and its branch",
             ),
