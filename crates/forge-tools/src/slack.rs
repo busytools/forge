@@ -2579,7 +2579,13 @@ const MENTION_OVERLAP: Duration = Duration::from_secs(300);
 fn mention_floor(cursor: &str) -> String {
     let (seconds, micros) = cursor.split_once('.').unwrap_or((cursor, "0"));
     let seconds: u64 = seconds.parse().unwrap_or(0);
-    format!("{}.{micros}", seconds.saturating_sub(MENTION_OVERLAP.as_secs()))
+    // **The borrow keeps the cursor's width.** The floor is compared as a
+    // string, so a test fixture's four-digit `1000` must not floor to the
+    // three-digit `700`: a ten-digit hit starts with a digit above `7` and
+    // would sort BELOW the floor and be dropped. A real Slack ts is ten
+    // seconds wide, so its floor keeps that width either way.
+    let width = seconds.to_string().len();
+    format!("{:0width$}.{micros}", seconds.saturating_sub(MENTION_OVERLAP.as_secs()), width = width)
 }
 
 /// Mentions fetched per search. The workspace's newest, since the query is
@@ -7609,8 +7615,19 @@ mod tests {
     /// would lose the microsecond and silently move the floor.
     #[test]
     fn the_mention_floor_moves_back_300_seconds_and_keeps_the_fraction() {
-        assert_eq!(mention_floor("1000.545969"), "700.545969");
-        assert_eq!(mention_floor("200.0"), "0.0", "a short cursor borrows nothing");
+        assert_eq!(mention_floor("1700001000.545969"), "1700000700.545969");
+        assert_eq!(
+            mention_floor("200.0"),
+            "000.0",
+            "a cursor below the overlap floors to its own width, not below it",
+        );
+        // A test fixture's short cursor keeps its own width, or its floor
+        // sorts above a ten-digit hit and drops it as "not newer".
+        assert_eq!(mention_floor("1000.545969"), "0700.545969");
+        assert!(
+            "1700000000.545969" > mention_floor("1000.545969").as_str(),
+            "a ten-digit hit must compare newer than a short cursor's floor",
+        );
     }
 
     /// **A thread the user is in is read on its own clock, not every pass.**
