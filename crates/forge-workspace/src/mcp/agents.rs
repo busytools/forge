@@ -699,7 +699,8 @@ impl Tool for Spawn {
          PR that carries the reviewed head merges, or the cut closes; for a cut \
          not yet pushed in a project with no override, the push itself waits on \
          the user's word, and a refusal closes the cut; for a PR already in hand \
-         under no override, the user's word gates the merge), a written report, an answered \
+         under no override, the user's word gates the merge; a refusal closes the cut), a \
+         written report, an answered \
          question, a finished sweep - a worker whose output is not a PR has \
          no merge to wait for and still needs closing. A forgotten worker keeps \
          coming back on every restart. At most one live worker per \
@@ -979,7 +980,7 @@ impl Tool for Despawn {
          merges, or the cut closes; for a cut not yet pushed in a project with \
          no override, the push itself waits on the user's word, and a refusal \
          closes the cut; for a PR already in hand under no override, the \
-         user's word gates the merge; one \
+         user's word gates the merge; a refusal closes the cut; one \
          whose output is not a PR - a written report, an answered question - \
          has no merge to wait for and is done when it hands over. Errors if called from \
          a worker session; only the project lead may despawn."
@@ -1491,7 +1492,7 @@ mod tests {
                  that carries the reviewed head merges, or the cut closes; for a cut not yet \
                  pushed in a project with no override, the push itself waits on the user's \
                  word, and a refusal closes the cut; for a PR already in hand under no \
-                 override, the user's word gates the merge)"
+                 override, the user's word gates the merge; a refusal closes the cut)"
             ),
             "the local-head hand-over waits for the PR that carries the reviewed head, or the \
              cut's close: {}",
@@ -1798,7 +1799,7 @@ mod tests {
                  the reviewed head merges, or the cut closes; for a cut not yet pushed in a \
                  project with no override, the push itself waits on the user's word, and a \
                  refusal closes the cut; for a PR already in hand under no override, the \
-                 user's word gates the merge"
+                 user's word gates the merge; a refusal closes the cut"
             ),
             "a reviewed local head lives until the PR that carries it merges, or the cut \
              closes; without an override its push waits on the user's word: {}",

@@ -3791,7 +3791,8 @@ fix the parser, then the client row.";
             (
                 "For a PR already in hand, the PR exists and the reviewed SHA is its head, \
                  either way; with an override the clean step updates its body, never opens \
-                 one, and without one the user's word gates the merge, not a push",
+                 one, and without one the user's word gates the merge, not a push; a refusal \
+                 closes the cut",
                 "the PR and its head hold either way, the override scopes only the clean step",
             ),
             (
@@ -3808,8 +3809,9 @@ fix the parser, then the client row.";
                  with an override the reviewed head - including fix commits - is pushed to the \
                  PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
                  the clean step updates its body, never opens one, and the checks are read at \
-                 that SHA; without one the user's word gates the merge, not a push",
-                "the Verify section carries the PR-in-hand split",
+                 that SHA; without one the user's word gates the merge, not a push; a refusal \
+                 closes the cut",
+                "the Verify section carries the PR-in-hand split and its refusal",
             ),
             (
                 "to the branch the worker reported for a cut not yet pushed, opening its PR \
@@ -3887,8 +3889,9 @@ fix the parser, then the client row.";
                 "The worker lives until the PR that carries the reviewed head merges, or the \
                  cut closes. For a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge",
-                "one endpoint: the carrying PR's merge or the cut's close",
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut",
+                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
             ),
             (
                 "The lead hands each finding over naming the file and line, the defect, the \

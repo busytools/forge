@@ -269,7 +269,8 @@ merge. The worker \
 lives until the PR that carries the reviewed head merges, or the cut \
 closes. For a cut not yet pushed in a project with no override, the push \
 itself waits on the user's word, and a refusal closes the cut; for a PR \
-already in hand under no override, the user's word gates the merge. A child of \
+already in hand under no override, the user's word gates the merge; a \
+refusal closes the cut. A child of \
 an epic completes when its deliverable is out - for a change, the \
 worker's hand-over is the local head; a verify=user child is completed \
 by the user's approve, before the merge, and a child whose cut carries \
@@ -4682,9 +4683,10 @@ mod tests {
                 "The worker lives until the PR that carries the reviewed head merges, or the \
                  cut closes. For a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge"
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut"
             ),
-            "one endpoint: the carrying PR's merge or the cut's close",
+            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(

@@ -11161,8 +11161,9 @@ mod lead_charter_tests {
                 "The worker lives until the PR that carries the reviewed head merges, or the \
                  cut closes. For a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge",
-                "one endpoint: the carrying PR's merge or the cut's close",
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut",
+                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
             ),
             (
                 "report only a failure to converge at the cap or a failed check",

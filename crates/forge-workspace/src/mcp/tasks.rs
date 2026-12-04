@@ -519,7 +519,8 @@ impl Tool for Update {
          tree. The worker lives until the PR that carries the reviewed head merges, or the \
          cut closes. For a cut not yet pushed in a project with no override, the push \
          itself waits on the user's word, and a refusal closes the cut; for a PR \
-         already in hand under no override, the user's word gates the merge. A child of an epic completes when its \
+         already in hand under no override, the user's word gates the merge; a refusal \
+         closes the cut. A child of an epic completes when its \
          deliverable is out - for a change, the worker's hand-over is the local head; a \
          verify=user child is completed by the user's approve, before the merge, and a \
          child whose cut carries no look gate completes at the cut's merge or close, with \
@@ -2868,9 +2869,10 @@ mod tests {
                 "The worker lives until the PR that carries the reviewed head merges, or the \
                  cut closes. For a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge"
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut"
             ),
-            "the update description does not scope the endpoint: {}",
+            "the update description does not scope the endpoint and its refusal: {}",
             update.description(),
         );
     }
