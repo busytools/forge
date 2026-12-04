@@ -3759,6 +3759,20 @@ fix the parser, then the client row.";
                 "the no-override class waits for the user",
             ),
             (
+                "CI at the reviewed head is the verify step, under the project's push policy",
+                "the Verify section is written under the policy",
+            ),
+            (
+                "then the reviewed SHA is pushed exactly and the PR opened with its body from \
+                 a file recording that SHA, and the checks are read at that SHA",
+                "the override class pushes the reviewed SHA and reads CI at it",
+            ),
+            (
+                "Where it carries none, the loop ends clean at the local head and the push, the \
+                 PR and CI wait for the user's review or word",
+                "the Verify section states the no-override class",
+            ),
+            (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
                  the commit it read",
                 "the reviewed-SHA invariant is stated",
