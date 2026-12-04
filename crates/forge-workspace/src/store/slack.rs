@@ -150,12 +150,14 @@ pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String
 }
 
 /// Record one mention hit as handed over, keeping the newest entries.
-pub fn mark_mention_delivered(
+pub fn mark_mentions_delivered(
     db: &Db,
     workspace: &str,
-    conversation: &str,
-    ts: &str,
+    hits: &[(String, String)],
 ) -> anyhow::Result<()> {
+    if hits.is_empty() {
+        return Ok(());
+    }
     let txn = db.database().begin_write()?;
     {
         let mut table = txn.open_table(MENTION_DELIVERED)?;
@@ -163,8 +165,10 @@ pub fn mark_mention_delivered(
             .get(workspace)?
             .map(|value| serde_json::from_str(value.value()).unwrap_or_default())
             .unwrap_or_default();
-        if !seen.iter().any(|(held, held_ts)| held == conversation && held_ts == ts) {
-            seen.push((conversation.to_owned(), ts.to_owned()));
+        for (conversation, ts) in hits {
+            if !seen.iter().any(|(held, held_ts)| held == conversation && held_ts == ts) {
+                seen.push((conversation.clone(), ts.clone()));
+            }
         }
         seen.sort_by(|a, b| a.1.cmp(&b.1));
         if seen.len() > MENTION_DELIVERED_KEEP {

@@ -341,10 +341,11 @@ pub trait SlackHost: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<(), String>;
 
-    /// Record one mention hit as handed over. Bounded by the host: only the
-    /// newest entries are kept, since anything older than the overlap's
-    /// worth of mentions is behind the cursor and cannot be re-offered.
-    fn mark_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str);
+    /// Record a pass's handed-over mention hits in one write. Bounded by the
+    /// host: only the newest entries are kept, since anything older than the
+    /// overlap's worth of mentions is behind the cursor and cannot be
+    /// re-offered.
+    fn mark_mentions_delivered(&self, workspace: &str, hits: &[(String, String)]);
 
     /// Count a pass whose followed-thread walk never reached a thread at or
     /// after its resume mark, returning the consecutive streak. The mark is
@@ -3641,6 +3642,23 @@ const MENTION_SEARCH_COUNT: u32 = 20;
 /// forever, the same guard the other walks carry.
 const MAX_SEARCH_PAGES: usize = 200;
 
+/// Write the mention hits this pass handed over in ONE store write, and
+/// clear the pass's buffer. Called on every exit path - a pass that hands
+/// three hits and then throttles must not lose them - so a hit already
+/// delivered is never re-offered. The durable set is rewritten per write,
+/// so a write per hit would pay a commit per mention.
+fn flush_mention_deliveries(
+    host: &dyn SlackHost,
+    workspace: &str,
+    hits: &mut Vec<(String, String)>,
+) {
+    if hits.is_empty() {
+        return;
+    }
+    host.mark_mentions_delivered(workspace, hits);
+    hits.clear();
+}
+
 /// Sweep the workspace's mention stream. Returns at once when no
 /// `Mentions` target exists, so a workspace with only conversation
 /// subscriptions never spends a search call on every tick.
@@ -3724,6 +3742,10 @@ async fn sweep_mentions_pass(
     // memory is empty after a restart - either would re-dispatch it.
     let floor = watermark.as_deref().map(mention_floor);
     let already_delivered = host.mention_delivered(workspace);
+    // The pass's handed-over hits, written to the durable set in one txn:
+    // the set is rewritten per write, so a write per hit pays a commit per
+    // mention.
+    let mut delivered_hits: Vec<(String, String)> = Vec::new();
     let query = format!("<@{user_id}>");
 
     // Follow the search cursor while the page comes back full: a page
@@ -3743,13 +3765,17 @@ async fn sweep_mentions_pass(
                 // The cursor stays where it was: advancing it here would
                 // drop the older undelivered pages behind it. Re-delivery
                 // is the cheap failure.
+                flush_mention_deliveries(host, workspace, &mut delivered_hits);
                 return Ok(SweepOutcome {
                     delivered,
                     rate_limited: Some(retry_after),
                     ..Default::default()
                 });
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                flush_mention_deliveries(host, workspace, &mut delivered_hits);
+                return Err(error);
+            }
         };
         pages += 1;
 
@@ -3788,6 +3814,7 @@ async fn sweep_mentions_pass(
                     age_ms = age.as_millis(),
                     "a post is in flight in this conversation; holding the mention cursor",
                 );
+                flush_mention_deliveries(host, workspace, &mut delivered_hits);
                 return Ok(SweepOutcome { delivered, ..Default::default() });
             }
             // The query is the literal mention token, so it matches the
@@ -3812,13 +3839,17 @@ async fn sweep_mentions_pass(
                         name.or_else(|| hit.username.clone().filter(|name| !name.is_empty()))
                     }
                     Err(SlackError::RateLimited { retry_after, .. }) => {
+                        flush_mention_deliveries(host, workspace, &mut delivered_hits);
                         return Ok(SweepOutcome {
                             delivered,
                             rate_limited: Some(retry_after),
                             ..Default::default()
                         });
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        flush_mention_deliveries(host, workspace, &mut delivered_hits);
+                        return Err(error);
+                    }
                 }
             } else {
                 hit.username.clone().filter(|name| !name.is_empty())
@@ -3857,6 +3888,7 @@ async fn sweep_mentions_pass(
                 // everything behind it is undelivered too: hold the
                 // cursor where it was, skip the auto-subscribe, and let
                 // the next tick retry the whole window.
+                flush_mention_deliveries(host, workspace, &mut delivered_hits);
                 return Ok(SweepOutcome { delivered, ..Default::default() });
             }
             // The maintainer's ask: a mention pulls the agent into the conversation, so
@@ -3880,7 +3912,7 @@ async fn sweep_mentions_pass(
                 }
             }
             delivered += 1;
-            host.mark_mention_delivered(workspace, &hit.conversation_id, &hit.ts);
+            delivered_hits.push((hit.conversation_id.clone(), hit.ts.clone()));
             if newest.as_deref().is_none_or(|current| hit.ts.as_str() > current) {
                 newest = Some(hit.ts.clone());
             }
@@ -3921,6 +3953,7 @@ async fn sweep_mentions_pass(
     {
         host.set_watermark(workspace, MENTION_CURSOR, &newest);
     }
+    flush_mention_deliveries(host, workspace, &mut delivered_hits);
 
     Ok(SweepOutcome { delivered, ..Default::default() })
 }
@@ -6084,6 +6117,9 @@ mod tests {
         thread_deliveries: std::sync::Mutex<HashMap<String, String>>,
         /// Mention hits already handed over, `(conversation, ts)`.
         mention_delivered: std::sync::Mutex<HashSet<(String, String)>>,
+        /// How many batched mention writes landed, so a test can pin one
+        /// write per pass rather than one per hit.
+        mention_writes: std::sync::atomic::AtomicUsize,
         /// History page cursors a budget-stopped walk left, keyed
         /// `workspace/conversation`.
         history_resumes: std::sync::Mutex<HashMap<String, String>>,
@@ -6318,6 +6354,11 @@ mod tests {
         /// prove both scopes and the tool path share one.
         fn list_calls(&self) -> usize {
             self.list_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// How many batched mention-seen writes landed.
+        fn mention_writes(&self) -> usize {
+            self.mention_writes.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         /// The thread-slice resume mark a sweep left, parsed back.
@@ -6793,11 +6834,12 @@ mod tests {
             self.mention_delivered.lock().expect("lock").clone()
         }
 
-        fn mark_mention_delivered(&self, _workspace: &str, conversation: &str, ts: &str) {
-            self.mention_delivered
-                .lock()
-                .expect("lock")
-                .insert((conversation.to_owned(), ts.to_owned()));
+        fn mark_mentions_delivered(&self, _workspace: &str, hits: &[(String, String)]) {
+            self.mention_writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut delivered = self.mention_delivered.lock().expect("lock");
+            for (conversation, ts) in hits {
+                delivered.insert((conversation.clone(), ts.clone()));
+            }
         }
 
         fn history_resume(
@@ -8708,6 +8750,28 @@ mod tests {
             host.watermark("acme", MENTION_CURSOR).expect("watermark"),
             Some(oldest),
             "nothing is skipped"
+        );
+    }
+
+    /// **A pass's delivered mentions are one store write.** The durable set
+    /// is rewritten per write, so a write per hit paid a redb commit per
+    /// mention.
+    #[tokio::test]
+    async fn a_mentions_pass_writes_its_seen_set_once() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.seed_search_pages(vec![
+            vec![search_match("100.1", "C1", "a <@U1>"), search_match("100.2", "C2", "b <@U1>")],
+            vec![search_match("100.3", "C3", "c <@U1>")],
+        ]);
+        let writes = host.mention_writes();
+
+        let outcome = sweep_mentions(&host, &host, "acme").await.expect("the sweep");
+
+        assert_eq!(outcome.delivered, 3, "all three hits are handed over");
+        assert_eq!(
+            host.mention_writes() - writes,
+            1,
+            "the pass's hits are written once, not once per hit",
         );
     }
 

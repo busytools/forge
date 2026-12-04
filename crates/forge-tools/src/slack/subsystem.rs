@@ -220,11 +220,12 @@ pub trait SlackStore: Send + Sync {
     /// restarts. The overlap floor derives from the cursor, so a hit inside
     /// it is re-offered every pass until the cursor moves past.
     fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String>;
-    fn mark_mention_delivered(
+    /// Record a pass's delivered hits in ONE write: the durable set is
+    /// rewritten per write, so a write per hit pays a commit per mention.
+    fn mark_mentions_delivered(
         &self,
         workspace: &str,
-        conversation: &str,
-        ts: &str,
+        hits: &[(String, String)],
     ) -> Result<(), String>;
 
     /// The conversation a throttled pass of `scope` stopped at, so the next
@@ -1469,22 +1470,22 @@ impl Slack {
     }
 
     /// Record one mention hit as handed over.
-    pub fn mark_slack_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str) {
-        if !self.store.available() {
+    pub fn mark_slack_mentions_delivered(&self, workspace: &str, hits: &[(String, String)]) {
+        if !self.store.available() || hits.is_empty() {
             return;
         }
-        if let Err(error) = self.store.mark_mention_delivered(workspace, conversation, ts)
-            // Once per episode: this runs once per delivered hit, so a store
-            // that cannot write would otherwise say so per mention.
+        if let Err(error) = self.store.mark_mentions_delivered(workspace, hits)
+            // Once per episode: the pass's hits are one write, and a store
+            // that cannot write would otherwise say so every pass.
             && self.first_sweep_mark_failure(workspace, "mentions", "delivery-write")
         {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_mention_delivery_write_failed",
                 workspace,
-                conversation,
+                hits = hits.len(),
                 %error,
-                "recording a delivered mention failed; the overlap may offer it again",
+                "recording a pass's delivered mentions failed; the overlap may offer them again",
             );
         }
     }
@@ -2818,9 +2819,9 @@ impl SlackHost for SlackSubsystemHost {
         slack.slack_mention_delivered(workspace)
     }
 
-    fn mark_mention_delivered(&self, workspace: &str, conversation: &str, ts: &str) {
+    fn mark_mentions_delivered(&self, workspace: &str, hits: &[(String, String)]) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.mark_slack_mention_delivered(workspace, conversation, ts);
+        slack.mark_slack_mentions_delivered(workspace, hits);
     }
 
     async fn list_conversations_cached(
@@ -3710,21 +3711,22 @@ mod tests {
                 .collect())
         }
 
-        fn mark_mention_delivered(
+        fn mark_mentions_delivered(
             &self,
             workspace: &str,
-            conversation: &str,
-            ts: &str,
+            hits: &[(String, String)],
         ) -> Result<(), String> {
             let mut inner = self.inner.lock();
             if !inner.available {
                 return Ok(());
             }
-            inner.mention_delivered.insert((
-                workspace.to_owned(),
-                conversation.to_owned(),
-                ts.to_owned(),
-            ));
+            for (conversation, ts) in hits {
+                inner.mention_delivered.insert((
+                    workspace.to_owned(),
+                    conversation.clone(),
+                    ts.clone(),
+                ));
+            }
             Ok(())
         }
 

@@ -256,15 +256,14 @@ impl SlackStore for SlackPorts {
         crate::store::slack::mention_delivered(db, workspace).map_err(|error| error.to_string())
     }
 
-    fn mark_mention_delivered(
+    fn mark_mentions_delivered(
         &self,
         workspace: &str,
-        conversation: &str,
-        ts: &str,
+        hits: &[(String, String)],
     ) -> Result<(), String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
-        crate::store::slack::mark_mention_delivered(db, workspace, conversation, ts)
+        crate::store::slack::mark_mentions_delivered(db, workspace, hits)
             .map_err(|error| error.to_string())
     }
 
