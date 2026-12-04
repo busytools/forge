@@ -251,8 +251,10 @@ override recorded in its CLAUDE.md or its project memory (forge does), \
 the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
 <sha>:refs/heads/<branch>`), opens the PR with its body from a file \
 recording that SHA (`gh -R`/cwd accordingly), and watches CI at it; \
-where it carries none, the cut stays local and the push waits for the \
-user's review or word. The push carries exactly the reviewed SHA, so the \
+where it carries none, the cut stays local: the lead puts the reviewed \
+head and its evidence to the user - the cut's board row, or the look \
+door where the cut has one - and the push waits on that answer; for a \
+feature cut that answer is the same round as its `verify: user` look. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
 merge. A child of \
@@ -4595,10 +4597,17 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "where it carries none, the cut stays local and the push waits for the user's \
-                 review or word"
+                "where it carries none, the cut stays local: the lead puts the reviewed head \
+                 and its evidence to the user - the cut's board row, or the look door where \
+                 the cut has one - and the push waits on that answer"
             ),
-            "the no-override class stays local and waits for the user",
+            "the no-override class puts the reviewed head to the user",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "for a feature cut that answer is the same round as its `verify: user` look"
+            ),
+            "the user round is the feature's look",
         );
         assert!(
             !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT

@@ -3754,9 +3754,14 @@ fix the parser, then the client row.";
                 "the push-and-merge class is named, defined and carries the reviewed SHA",
             ),
             (
-                "where it carries none, the cut stays local and the push waits for the user's \
-                 review or word",
-                "the no-override class waits for the user",
+                "where it carries none, the cut stays local: the lead puts the reviewed head \
+                 and its evidence to the user - the cut's board row, or the look door where \
+                 the cut has one - and the push waits on that answer",
+                "the no-override class puts the reviewed head to the user",
+            ),
+            (
+                "for a feature cut that answer is the same round as its `verify: user` look",
+                "the user round is the feature's look",
             ),
             (
                 "CI at the reviewed head is the verify step, under the project's push policy",
@@ -3769,8 +3774,11 @@ fix the parser, then the client row.";
             ),
             (
                 "Where it carries none, the loop ends clean at the local head and the push, the \
-                 PR and CI wait for the user's review or word",
-                "the Verify section states the no-override class",
+                 PR and CI wait for the user's review or word - the lead puts the reviewed head \
+                 and its evidence to the user, the cut's board row or the look door where the \
+                 cut has one, and for a feature cut that answer is the same round as its \
+                 `verify: user` look",
+                "the Verify section states the no-override class and its user round",
             ),
             (
                 "The merge condition also carries the project's merge policy as its own docs \

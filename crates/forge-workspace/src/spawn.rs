@@ -11106,8 +11106,15 @@ mod lead_charter_tests {
                 "the push-and-merge class is named and defined",
             ),
             (
-                "where it carries none, the cut stays local after convergence",
-                "the no-override class stays local",
+                "where it carries none, the cut stays local after convergence: you put the \
+                 reviewed head and its evidence to the user - the cut's board row, or the look \
+                 door where the cut has one - and the push waits on that answer",
+                "the no-override class puts the reviewed head to the user",
+            ),
+            (
+                "for a feature cut that answer is the same round as its `verify: user` look, \
+                 and no push, PR or merge exists until it comes",
+                "the user round is the feature's look, no merge before it",
             ),
             (
                 "report the local head SHA with its branch and repo (the default branch is the \
