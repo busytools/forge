@@ -2678,10 +2678,10 @@ async fn a_loopback_origin_connects() {
     let _socket = connect_with_origin(&url, "http://localhost:53219").await;
 }
 
-/// An unchanged save publishes nothing: the workspace compares the document
+/// An unchanged reload publishes nothing: the workspace compares the document
 /// it would build with the one the socket holds.
 #[tokio::test]
-async fn an_unchanged_save_pushes_no_settings_frame() {
+async fn an_unchanged_reload_pushes_no_settings_frame() {
     let (url, fleet) = a_server().await;
     let mut first = connect(&url).await;
 
