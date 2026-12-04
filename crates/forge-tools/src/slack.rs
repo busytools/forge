@@ -2566,10 +2566,10 @@ async fn sweep_pass(
 
         // Thread replies never appear in `conversations.history`, so a
         // parent that reports replies is the only way to reach them.
-        let parents: Vec<(String, Option<String>)> = batch
+        let parents: Vec<String> = batch
             .iter()
             .filter(|message| is_thread_parent(message))
-            .map(|message| (message.ts.clone(), message.latest_reply.clone()))
+            .map(|message| message.ts.clone())
             .collect();
         // **A parent the batch could not read is anchored before the
         // watermark moves past it.** The window anchor above only reaches
@@ -2578,11 +2578,19 @@ async fn sweep_pass(
         // lost for good once the conversation cursor advances. The row's
         // first walk reads the thread whole, so they arrive on the thread
         // clock instead.
-        let anchor = |parent: &str, latest: Option<&str>| {
+        //
+        // **The seed is the conversation's read position, not the newest
+        // reply.** These are the replies the batch did NOT read, so
+        // everything after the cursor is unread - including the user's own
+        // earlier reply between the cursor and `latest_reply`, which seeding
+        // at `latest_reply` skipped forever. The thread walk's durable
+        // per-destination high-water absorbs anything the conversation block
+        // already handed over.
+        let anchor = |parent: &str| {
+            let since = watermark.clone().unwrap_or_else(|| parent.to_owned());
             for subscription in
                 subscriptions.iter().filter(|subscription| owns_threads(subscription, conversation))
             {
-                let since = latest.map_or_else(|| parent.to_owned(), just_below);
                 host.follow_thread(
                     workspace,
                     &conversation.id,
@@ -2595,7 +2603,7 @@ async fn sweep_pass(
                 );
             }
         };
-        for (index, (parent, latest)) in parents.iter().enumerate() {
+        for (index, parent) in parents.iter().enumerate() {
             // The batch path's replies reads share the pass's allowance with
             // the followed-thread walk, but only up to its own limit: the
             // walk keeps a floor of the slice, so a busy channel's batch
@@ -2608,8 +2616,8 @@ async fn sweep_pass(
                 // only the one the slice stopped on: the ones behind it were
                 // never reached, and the watermark is about to move past
                 // them all.
-                for (parent, latest) in &parents[index..] {
-                    anchor(parent, latest.as_deref());
+                for parent in &parents[index..] {
+                    anchor(parent);
                 }
                 calls.deferred = true;
                 break;
@@ -2645,7 +2653,7 @@ async fn sweep_pass(
                         %error,
                         "reading a thread's replies failed; skipping them this tick",
                     );
-                    anchor(parent, latest.as_deref());
+                    anchor(parent);
                     continue;
                 }
             };
@@ -2653,8 +2661,8 @@ async fn sweep_pass(
                 // The slice ran out inside this thread: the partial read is
                 // not handed over, and this parent and every one behind it
                 // are anchored so the thread walk's first read delivers them.
-                for (parent, latest) in &parents[index..] {
-                    anchor(parent, latest.as_deref());
+                for parent in &parents[index..] {
+                    anchor(parent);
                 }
                 calls.deferred = true;
                 break;
@@ -9491,10 +9499,13 @@ mod tests {
     }
 
     /// **A parent the batch could not read is anchored before the watermark
-    /// moves past it.** The window anchor only reaches the newest 200; a
-    /// parent from the cursor walk is outside it, so a deferred history
-    /// parent's replies are lost for good unless the deferral leaves a
-    /// thread row behind.
+    /// moves past it, seeded at the conversation cursor.** The window
+    /// anchor only reaches the newest 200; a parent from the cursor walk is
+    /// outside it, so a deferred history parent's replies are lost for good
+    /// unless the deferral leaves a thread row behind. Seeding that row at
+    /// `latest_reply` skipped everything between the cursor and the newest
+    /// reply - including the user's own earlier reply - so the seed is the
+    /// conversation's read position and both replies arrive.
     #[tokio::test]
     async fn a_batch_deferred_history_parents_replies_arrive_on_the_next_pass() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
@@ -9551,6 +9562,14 @@ mod tests {
                 .any(|message| message.ts == "950.0"
                     && message.thread_ts.as_deref() == Some("900.0")),
             "the deferred parent's answer arrives on the thread clock: {:?}",
+            host.delivered(),
+        );
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "910.0"
+                    && message.thread_ts.as_deref() == Some("900.0")),
+            "so does the user's own earlier reply in the gap the batch skipped: {:?}",
             host.delivered(),
         );
     }
