@@ -2128,6 +2128,24 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A recovered swap folds the record's page when its read cannot go out.**
+   * A dead socket would otherwise leave the successor blank until a
+   * reconnect; the record the shell folded is the same newest window.
+   */
+  it('folds the record page when the swap read cannot go out', () => {
+    const server = fakeConnection();
+    const dead = { ...server.connection, more: () => false } as unknown as Connection;
+    const chat = new Chat(dead, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the successor is not blank').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    stop();
+  });
+
+  /**
    * **A plain snapshot naming another occupant is still dropped.** The swap's
    * frame owns the reset; an unannounced occupant is the stale answer the
    * gate exists for, so only a reconciled record recovers the missed swap.
