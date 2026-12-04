@@ -4037,7 +4037,7 @@ where
 fn released_subscribe(what: &Subject) -> ServerMessage {
     ServerMessage::Error {
         what: "subscribe".to_owned(),
-        why: "the seat was released before its read answered".to_owned(),
+        why: forge_primitives::wire::RELEASED_BEFORE_ANSWER.to_owned(),
         seat: match what {
             Subject::Session(slot) => Some(slot.clone()),
             _ => None,

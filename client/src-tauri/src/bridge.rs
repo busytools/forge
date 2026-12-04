@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use forge_primitives::SessionSlot;
+use forge_primitives::wire::RELEASED_BEFORE_ANSWER;
 use serde_json::{Value, json};
 use tauri::Emitter as _;
 use tauri::Manager as _;
@@ -101,14 +102,6 @@ const PARKED_RING: usize = 1024;
 /// stay over this bound, so every return re-reads it. That is the opt-out's
 /// cost, stated rather than hidden.
 const CATCH_UP_BOUND_BYTES: usize = 1024 * 1024;
-
-/// The server's answer to a subscribe released while its read was out.
-///
-/// **The socket's own bookkeeping, never the seat's refusal**: the sentence
-/// is `crates/forge-server/src/transport/connection.rs`'s, and a catch-up
-/// read that meets it has not been refused - its answer may still be on the
-/// way, so the catch-up mark stays for it rather than being spent here.
-const RELEASED_BEFORE_ANSWER: &str = "the seat was released before its read answered";
 
 /// The record's conversation as the bytes the server's page caps, counted
 /// without building the serialized copy the bound exists to avoid.
@@ -261,21 +254,25 @@ struct State {
     ///
     /// **Two kinds of read hold it**: a REPLACES frame's, and an over-bound
     /// catch-up's ([`CATCH_UP_BOUND_BYTES`]). A second ask for the seat while
-    /// one is out coalesces into it rather than subscribing again - the
-    /// socket aborts the first subscribe, and the abort's released sentence
-    /// lands where the answer was owed. **A REPLACES frame during a catch-up
-    /// read defers**: the catch-up read carries no `replace_for` entry, so the
-    /// frame cannot join a read that predates it, and `deferred_replace` asks
-    /// it when the answer lands. Cleared by the answer, a refusal, or a new
-    /// connection.
+    /// one is out coalesces into it rather than subscribing again: a refresh
+    /// is an unsubscribe and a subscribe, and the unsubscribe releases the
+    /// ask already outstanding - the server answers that released ask with
+    /// its own sentence, which lands where the answer was owed. **A REPLACES
+    /// frame during a catch-up read defers**: the catch-up read carries no
+    /// `replace_for` entry, so the frame cannot join a read that predates it,
+    /// and `deferred_replace` asks it when the answer lands. Cleared by the
+    /// answer, a refusal, or a new connection.
     refreshing: HashSet<String>,
-    /// Seats whose catch-up read was refused and never answered.
+    /// Seats whose catch-up read was refused (or released) and never
+    /// answered.
     ///
-    /// **A refused read is retried on the next visible beat**, so the page
+    /// **A failed read is retried on the next visible beat**, so the page
     /// does not keep the pre-park conversation until the seat is left and
-    /// re-shown. The mark goes with the answer that lands or the hand-off
-    /// that replaces it; the released-before-answer sentence never sets it,
-    /// because that seat is gone and the retry would hammer a released seat.
+    /// re-shown. The mark goes with any snapshot that lands for the seat, the
+    /// hand-off that replaces it, or the seat's release; the released-before-
+    /// answer sentence sets it only while a catch-up is pending (the read
+    /// went with the release, so a re-ask is owed), never for a seat with no
+    /// read of its own out.
     catch_up_failed: HashSet<String>,
     /// The occupant a seat's in-flight replacement read was asked for.
     ///
@@ -1021,6 +1018,7 @@ impl Bridge {
             // The marks were about the record that just went; a later
             // subscribe answers a whole one of its own.
             state.behind.remove(&key);
+            state.catch_up_failed.remove(&key);
         }
         if let Some(socket) = &state.socket {
             socket.unsubscribe(what.clone());
@@ -1148,6 +1146,7 @@ impl Bridge {
         state.order.retain(|held| *held != key);
         state.records.release(&key);
         state.behind.remove(&key);
+        state.catch_up_failed.remove(&key);
         // **The socket gives back the wire's count.** A relist raises it
         // above this side's readers, so looping the readers would leave a
         // subscription and its work-watch hold standing.
@@ -1602,13 +1601,12 @@ impl Bridge {
             if let Some(watch) = state.held.get_mut(key) {
                 watch.catch_up = true;
             }
-            // **A read already in flight IS the catch-up.** A second
-            // subscribe for the seat aborts the first (the server answers the
-            // released one with "the seat was released before its read
-            // answered"), and that refusal lands where the answer was owed -
-            // the answer then arrives unmarked and the park's mark is never
-            // spent. So the flag is raised and the in-flight answer marks
-            // itself: one read per seat, whichever asked.
+            // **A read already in flight IS the catch-up.** Issuing another
+            // would unsubscribe the ask already outstanding, and the server's
+            // released-before-answer sentence would land where the answer was
+            // owed - the answer then arrives unmarked and the park's mark is
+            // never spent. So the flag is raised and the in-flight answer
+            // marks itself: one read per seat, whichever asked.
             if !state.refreshing.insert(key.to_owned()) {
                 return;
             }
@@ -1668,29 +1666,23 @@ impl Bridge {
             }
             SocketEvent::Refused { key, why } => {
                 let mut state = self.lock();
+                // **The released-before-answer sentence is socket
+                // bookkeeping, never the seat's refusal.** A refresh's own
+                // unsubscribe releases the ask it was waiting on, and the
+                // server answers that released ask with this sentence. It
+                // says nothing about the seat: the answer owed may still be
+                // on its way (a pending catch-up keeps its flag), and in
+                // every case no record is replaced and no refusal is drawn.
+                let released = why == RELEASED_BEFORE_ANSWER;
                 // **A refusal to a catch-up read is a failed read, not a
                 // record replacement.** The page did not ask for it, and
                 // replacing the record would blank a seat the person is
                 // returning to; the last record stays and the next beat asks
                 // again.
-                //
-                // **The released-before-answer sentence is not that
-                // refusal.** A subscribe a later one aborted is answered with
-                // it, and the answer owed to the seat may still be on its
-                // way: spending the flag here would leave that answer
-                // unmarked and the park's mark unspent. A pending catch-up
-                // therefore keeps its flag - and its record - and the retry
-                // takes it from there.
-                let released = why == RELEASED_BEFORE_ANSWER;
-                let pending = state.held.get(&key).is_some_and(|watch| watch.catch_up);
-                let catch_up = if released {
-                    pending
-                } else {
-                    state
-                        .held
-                        .get_mut(&key)
-                        .is_some_and(|watch| std::mem::take(&mut watch.catch_up))
-                };
+                let catch_up = state
+                    .held
+                    .get_mut(&key)
+                    .is_some_and(|watch| !released && std::mem::take(&mut watch.catch_up));
                 // The refusal IS the answer that read was asked for, so the
                 // coalescing mark comes off with it: left on, a later REPLACES
                 // for the same seat would be skipped as "already being read"
@@ -1700,18 +1692,34 @@ impl Bridge {
                 state.refreshing.remove(&key);
                 state.replace_for.remove(&key);
                 state.deferred_replace.remove(&key);
-                if !released && catch_up {
+                if released {
+                    // **A pending catch-up's read went with the release**, so
+                    // the answer is not coming: the beat re-asks, and the flag
+                    // itself stays for whichever answer does land.
+                    if state.held.get(&key).is_some_and(|watch| watch.catch_up) {
+                        state.catch_up_failed.insert(key.clone());
+                    }
+                    drop(state);
+                    tauri_plugin_log::log::debug!(
+                        "the released ask is not the seat's refusal (event_name \
+                         client_refusal_released, {key}): {why}"
+                    );
+                    return;
+                }
+                if catch_up {
                     // **A refused read is owed a retry.** The answer never
                     // landed, so the page still draws the pre-park
                     // conversation; the next visible beat asks again.
                     state.catch_up_failed.insert(key.clone());
-                }
-                if !catch_up {
+                } else {
                     state.records.refuse(&key, &why);
                 }
                 drop(state);
                 if catch_up {
-                    tauri_plugin_log::log::debug!("bridge_catch_up_refused {key}: {why}");
+                    tauri_plugin_log::log::debug!(
+                        "a catch-up read was refused and is retried (event_name \
+                         client_catch_up_refused, {key}): {why}"
+                    );
                     return;
                 }
                 self.emit(ClientEvent::Refused { key, why });
@@ -1873,10 +1881,12 @@ impl Bridge {
                     .get_mut(&key)
                     .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
                 state.refreshing.remove(&key);
+                // **Any answer ends the retry**: the seat has spoken, whether
+                // this snapshot is the catch-up's or a live read's.
+                state.catch_up_failed.remove(&key);
                 state.records.snapshot(subject, data);
                 if catch_up {
                     state.behind.remove(&key);
-                    state.catch_up_failed.remove(&key);
                 }
                 // **A replacement the answer could not carry is asked now.**
                 // It was latched while the read ran, for an occupant that
@@ -3345,10 +3355,11 @@ mod tests {
         assert_eq!(caught["data"]["conversation"]["cursor"], json!("7"), "the record rides it");
     }
 
-    /// **A catch-up read already in flight is not issued twice.** A second
-    /// subscribe for the seat aborts the first, and the abort's refusal lands
-    /// where the answer was owed - the answer then arrives unmarked. The flag
-    /// is raised for the in-flight answer instead, and one read answers both.
+    /// **A catch-up read already in flight is not issued twice.** A refresh's
+    /// unsubscribe releases the ask already outstanding, and the server's
+    /// released sentence lands where the answer was owed - the answer then
+    /// arrives unmarked. The flag is raised for the in-flight answer instead,
+    /// and one read answers both.
     #[tokio::test]
     async fn a_catch_up_read_in_flight_is_not_issued_twice() {
         let (bridge, mut rx) = bridge();
@@ -3536,6 +3547,63 @@ mod tests {
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&again, &seat()), 1, "the beat retried the read: {again:?}");
+    }
+
+    /// **A released sentence with a pending catch-up is retried.** The read
+    /// went with the release, so the beat asks again; the sentence itself
+    /// draws nothing.
+    #[tokio::test]
+    async fn a_released_sentence_with_a_pending_catch_up_is_retried() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        bridge
+            .socket_event(id, SocketEvent::Refused { key, why: RELEASED_BEFORE_ANSWER.to_owned() });
+        bridge.heartbeat(Some(true));
+        let again = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
+    }
+
+    /// **A live snapshot ends the catch-up retry.** The seat has spoken, so
+    /// the next beat asks nothing.
+    #[tokio::test]
+    async fn a_live_snapshot_ends_the_catch_up_retry() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key, why: "the seat is not running".to_owned() },
+        );
+        // An ordinary answer lands: the retry is no longer owed.
+        sent(&bridge, snapshot(conversation_of(1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        bridge.heartbeat(Some(true));
+        let again = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&again, &seat()), 0, "the answered seat is not re-asked: {again:?}");
     }
 
     /// **The bound measures the conversation, not the record.** A record over
