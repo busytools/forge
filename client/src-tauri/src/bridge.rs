@@ -80,6 +80,19 @@ const FRESH_MS: u64 = 15_000;
 /// whose effects a page would still be meeting.
 const PARKED_RING: usize = 1024;
 
+/// The most a seat's catch-up record may weigh before the hand-off becomes a
+/// read instead.
+///
+/// **The shell's fold of a busy seat grows without bound between reads.** A
+/// conversation that keeps streaming reaches tens of MB, and every switch to
+/// that seat handed the page the whole thing: a multi-MB parse on the
+/// renderer's main thread and a multi-MB copy it then holds. Past this bound
+/// the catch-up asks the server for its own bounded page instead (capped by
+/// `server.first_frame_cap_kb`), which re-seeds the record here and reaches
+/// the page as an ordinary snapshot. A normal record is well under the bound
+/// and is still handed over with no read at all, so a return stays free.
+const CATCH_UP_BOUND_BYTES: usize = 1024 * 1024;
+
 /// One fact for the page, as the app half emits it.
 ///
 /// **The page's model is unchanged**: frames arrive as `Inbound` exactly as
@@ -1453,6 +1466,8 @@ impl Bridge {
     fn catch_up(&self, state: &mut State, key: &str) {
         let Some(watch) = state.held.get(key) else { return };
         let what = watch.what.clone();
+        let answering = watch.answering;
+        let review = watch.review;
         let Some(Ok(record)) = state.records.read(key) else { return };
         // **The record's conversation rides the snapshot, marked as the
         // catch-up it is** (#2420, #2532): the record's conversation is the
@@ -1473,6 +1488,18 @@ impl Bridge {
         // parse is zero.
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
         state.behind.remove(key);
+        // **An over-bound record is a read, not a hand-off.** The stored fold
+        // is the shell's copy of a seat that may have streamed for hours; the
+        // server's page is the same conversation capped at a few hundred KB,
+        // and its answer re-seeds this record. A socket that cannot carry the
+        // read leaves the old hand-off in place rather than a seat with
+        // nothing.
+        if bytes > CATCH_UP_BOUND_BYTES
+            && let Some(socket) = &state.socket
+        {
+            records::refresh(socket, &what, answering, review);
+            return;
+        }
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed { subject: what, bytes, parse_ms: 0.0 });
     }
@@ -2951,6 +2978,62 @@ mod tests {
         assert_eq!(parse_ms, 0.0, "nothing re-parses the record's copy");
         assert!(rx.try_recv().is_err(), "and no second event repeats the record's conversation");
         assert_eq!(bridge.lock().suppressed, 0, "the spell is spent");
+    }
+
+    /// **An over-bound record is read, not handed over.** The shell's fold of
+    /// a busy seat grows without bound between reads; past the bound the
+    /// catch-up asks the server for its bounded page (a refresh is
+    /// unsubscribe + subscribe, and the answer re-seeds the record), so the
+    /// page never parses a multi-MB copy it then holds.
+    #[tokio::test]
+    async fn an_over_bound_catch_up_reads_the_seat_instead_of_handing_it_over() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        // A record at the size a busy seat's fold reaches: one message well
+        // past the catch-up's bound.
+        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": {
+                    "turns": [{
+                        "key": "t1",
+                        "messages": [{
+                            "type": "user",
+                            "uuid": "u1",
+                            "message": {
+                                "role": "user",
+                                "content": [{ "type": "text", "text": big }],
+                            },
+                        }],
+                    }],
+                    "cursor": "7",
+                },
+            })),
+        );
+        drain(&mut rx);
+        // The subscribe and showing this seat already sent are not this
+        // catch-up's: read the wire quiet first.
+        let _ = heard_quiet(&mut server).await;
+        // The page goes away and comes back: the catch-up finds the record
+        // over the bound and asks the server for the seat instead of emitting
+        // it.
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        assert!(replayed(&mut rx).is_empty(), "no synthetic snapshot is handed over");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "the catch-up read the seat: {heard:?}");
+        assert!(
+            heard
+                .iter()
+                .any(|frame| frame["kind"] == json!("unsubscribe") && frame["what"] == seat()),
+            "a refresh gives the subscription up first: {heard:?}"
+        );
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
