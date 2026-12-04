@@ -576,7 +576,10 @@ pub fn reply_resume(
 }
 
 /// Record a reply walk's page cursor, or clear it with `None` when the walk
-/// completed.
+/// completed. **The cursor follows the row.** A write racing a prune (a
+/// read whose thread was just dropped) would otherwise leave an orphan
+/// page cursor behind a thread that no longer exists, and a re-followed
+/// thread would start from a page nobody read.
 pub fn set_reply_resume(
     db: &Db,
     workspace: &str,
@@ -584,7 +587,20 @@ pub fn set_reply_resume(
     parent_ts: &str,
     cursor: Option<&str>,
 ) -> anyhow::Result<()> {
-    write_mark(db, &reply_key(workspace, conversation, parent_ts), cursor)
+    let key = reply_key(workspace, conversation, parent_ts);
+    let thread = thread_key(workspace, conversation, parent_ts);
+    let txn = db.database().begin_write()?;
+    {
+        let threads = txn.open_table(THREADS)?;
+        if threads.get(thread.as_str())?.is_none() {
+            drop(threads);
+            return Ok(());
+        }
+        drop(threads);
+        write_mark_txn(&txn, &key, cursor)?;
+    }
+    txn.commit()?;
+    Ok(())
 }
 
 fn reply_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
@@ -608,18 +624,25 @@ fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
 
 fn write_mark(db: &Db, key: &str, value: Option<&str>) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(SWEEP_MARKS)?;
-        match value {
-            Some(value) => {
-                table.insert(key, value)?;
-            }
-            None => {
-                table.remove(key)?;
-            }
+    write_mark_txn(&txn, key, value)?;
+    txn.commit()?;
+    Ok(())
+}
+
+fn write_mark_txn(
+    txn: &redb::WriteTransaction,
+    key: &str,
+    value: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut table = txn.open_table(SWEEP_MARKS)?;
+    match value {
+        Some(value) => {
+            table.insert(key, value)?;
+        }
+        None => {
+            table.remove(key)?;
         }
     }
-    txn.commit()?;
     Ok(())
 }
 
@@ -974,6 +997,8 @@ mod tests {
         set_history_resume(&db, "acme", "C1", None).expect("history clear");
         assert_eq!(history_resume(&db, "acme", "C1").expect("history read"), None);
 
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the thread the page cursor belongs to");
         set_reply_resume(&db, "acme", "C1", "100.0", Some("5")).expect("reply write");
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("reply read"),
@@ -983,6 +1008,12 @@ mod tests {
             reply_resume(&db, "acme", "C1", "200.0").expect("another thread"),
             None,
             "a reply cursor is keyed by its parent",
+        );
+        set_reply_resume(&db, "acme", "C1", "300.0", Some("9")).expect("a rowless write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "300.0").expect("the rowless thread"),
+            None,
+            "a thread with no row gets no page cursor",
         );
     }
 
