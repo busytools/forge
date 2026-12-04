@@ -3773,6 +3773,11 @@ fix the parser, then the client row.";
                 "the Verify section states the no-override class",
             ),
             (
+                "The merge condition also carries the project's merge policy as its own docs \
+                 state it (its CLAUDE.md, project memory, or README)",
+                "the merge policy names project memory, where forge's override lives",
+            ),
+            (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
                  the commit it read",
                 "the reviewed-SHA invariant is stated",
