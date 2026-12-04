@@ -400,8 +400,20 @@ pub fn set_thread_delivery(
     ts: &str,
 ) -> anyhow::Result<()> {
     let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+    let thread_key = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     {
+        // **The high-water follows the row.** `remove_thread` deletes a
+        // thread's high-waters in its own transaction; a write racing it
+        // (a delivery whose row was just pruned) would otherwise leave an
+        // orphan high-water behind a thread that no longer exists, and a
+        // re-followed thread would inherit it.
+        let threads = txn.open_table(THREADS)?;
+        if threads.get(thread_key.as_str())?.is_none() {
+            drop(threads);
+            return Ok(());
+        }
+        drop(threads);
         let mut table = txn.open_table(THREAD_DELIVERIES)?;
         let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
         if current.as_deref().is_none_or(|current| ts > current) {
@@ -848,6 +860,41 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// **A thread's high-water lives and dies with its row.** The removal
+    /// deletes it in the row's own transaction, and a write that races the
+    /// removal (a hand-off whose row was just pruned) cannot leave an
+    /// orphan behind: a re-followed thread must not inherit the old
+    /// destination's position.
+    #[test]
+    fn a_thread_high_water_lives_and_dies_with_its_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the row");
+
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("write");
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            Some("150.0".to_owned()),
+        );
+
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("remove"));
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            None,
+            "the high-water goes with the row",
+        );
+
+        // A hand-off racing the removal finds no row and writes nothing.
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0").expect("a late write");
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            None,
+            "no row, no high-water",
+        );
     }
 
     #[test]
