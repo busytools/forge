@@ -9629,6 +9629,87 @@ mod tests {
         );
     }
 
+    /// **The anchor exists for the parent the batch never hands off.** The
+    /// batch-deferred test above still passes with the anchor deleted,
+    /// because the delivered parent's own follow anchors the thread. This is
+    /// the case it is for: the deferred parent is the seat's own ledgered
+    /// post, so nothing delivers it or anchors it, the window then moves on
+    /// past it, and a reply arrives afterwards - only the row the deferral
+    /// left behind can reach it.
+    #[tokio::test]
+    async fn a_batch_deferred_parent_that_was_never_handed_off_still_reaches_its_reply() {
+        let owner = thread_owner("forge", Some("tester"));
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        // The window holds only the first parent, so the window anchor never
+        // sees the second. The second comes from the cursor walk and is the
+        // seat's own post, so the block refuses to hand it over and nothing
+        // follows it from the delivery path either: only the deferral's
+        // anchor can leave a row for it.
+        let window_parent = parent_with_replies("600.0", 2);
+        let deferred = parent_with_replies("900.0", 2);
+        host.seed_history_pages("C1", vec![vec![window_parent], vec![deferred]]);
+        host.seed_replies(
+            "C1",
+            "600.0",
+            vec![parent_with_replies("600.0", 2), reply("650.0", "600.0", "U8", "an answer")],
+        );
+        // The user typed this one in the thread before the deferral, which
+        // is what makes the thread theirs - the walk reads it off the
+        // replies.
+        host.seed_replies(
+            "C1",
+            "900.0",
+            vec![
+                parent_with_replies("900.0", 2),
+                reply("910.0", "900.0", "U1", "the user's own reply"),
+            ],
+        );
+        host.record_own_post("acme", "C1", "900.0", Some(owner));
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the deferring pass");
+        assert!(
+            host.thread_cursor("acme", "C1", "900.0").is_some(),
+            "the deferral left a thread row for the parent nothing delivered",
+        );
+        assert!(
+            !host.delivered().iter().any(|message| message.ts == "900.0"),
+            "the parent itself was never handed over: {:?}",
+            host.delivered(),
+        );
+
+        // The window moves on, and a reply arrives afterwards.
+        host.seed_history("C1", vec![]);
+        host.seed_replies(
+            "C1",
+            "900.0",
+            vec![
+                parent_with_replies("900.0", 3),
+                reply("910.0", "900.0", "U1", "the user's own reply"),
+                reply("920.0", "900.0", "U8", "a reply after the window moved"),
+            ],
+        );
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass after the window moved");
+
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "920.0"
+                    && message.thread_ts.as_deref() == Some("900.0")),
+            "the anchored row is the only path to the late reply: {:?}",
+            host.delivered(),
+        );
+    }
+
     /// **A busy channel's batch cannot stop the followed walk advancing.**
     /// The batch parents draw on the same replies slice, and before the walk
     /// kept a floor they could spend all of it and break with the walk's
