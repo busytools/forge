@@ -2074,6 +2074,40 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A failed cut re-fetch keeps the cut and retries after the beat.** An
+   * empty answer restored nothing; if it cleared the cut, the cursor walk
+   * would ask the page above and the dropped turns would be skipped for the
+   * seat's life. The empty-page beat paces the retry, and the retry asks for
+   * the page itself again.
+   */
+  it('keeps the cut when its re-fetch comes back empty and retries after the beat', () => {
+    vi.useFakeTimers();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'the ask is the page itself').toBe(null);
+
+    // The re-fetch fails: an empty page with no handle.
+    server.send(page([], null));
+    expect(chat.older(), 'the failed re-fetch is paced, not repeated at once').toBe(false);
+
+    vi.advanceTimersByTime(2_000);
+    expect(chat.older(), 'the beat asks for the page again').toBe(true);
+    expect(server.more().at(-1)?.before, 'and the ask is still the page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **The kept floor takes the newest page's own cursor.** A repeated row is
    * handed back as the object already held, so its `before` still names the
    * page that first fetched it - and after a refresh that page is stale. The

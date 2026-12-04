@@ -3312,9 +3312,6 @@ export class Chat {
               ]
             : [...drawn, ...rest, ...loose]
           : [...aboveHeld, ...drawn, ...loose];
-      // **The newest page is the trim's floor**: its first row is where the
-      // window may stop, so no row of it is ever dropped. The seed is the
-      // other floor - the one page `more` can never name again.
       // **A newest page that landed whole pays a standing cut.** It was asked
       // for with no cursor (or arrived as the catch-up), so the page as it
       // stands now is the whole newest window and the cut is over - including
@@ -3323,7 +3320,13 @@ export class Chat {
       // the kept top, so the column's outstanding count drains on it like any
       // older page's.
       const paysCut = direction === 'newest' && askedBefore === null && this.pageCut !== null;
-      if (direction === 'newest' && askedBefore === null) this.pageCut = null;
+      // **A failed cut re-fetch keeps the cut.** An empty answer restored
+      // nothing; clearing it here would leave the cursor walk to ask the page
+      // above and skip the dropped turns for the seat's life. The empty-page
+      // beat paces the retry instead.
+      if (direction === 'newest' && askedBefore === null && !(paysCut && emptied)) {
+        this.pageCut = null;
+      }
       if (direction === 'newest' && drawn[0] !== undefined) {
         this.pageFloor = drawn[0].key;
         this.pageCursor = cursor;
