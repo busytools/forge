@@ -557,6 +557,12 @@ pub struct Slack {
     /// same directory; a walk per call is what the audit measured, so the
     /// listing is shared for [`CONVERSATION_TTL`].
     slack_conversations: Mutex<BTreeMap<String, (Instant, Vec<SlackConversation>)>>,
+    /// One in-flight listing walk per workspace. The cache miss is
+    /// single-flight: two callers arriving together - the two pumps at
+    /// boot, or a tool call overlapping a pass - would both see an empty
+    /// cache and each spend a `users.conversations` call; the per-workspace
+    /// lock makes the second wait and read what the first cached.
+    slack_conversation_walks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// `(workspace, user id)` pairs whose failed lookup has been reported, so
     /// a persistent failure says so once rather than on every tick.
     slack_author_failures: Mutex<HashSet<(String, String)>>,
@@ -641,6 +647,7 @@ impl Slack {
             slack_user_ids: Mutex::new(BTreeMap::new()),
             slack_user_names: Mutex::new(BTreeMap::new()),
             slack_conversations: Mutex::new(BTreeMap::new()),
+            slack_conversation_walks: tokio::sync::Mutex::new(HashMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
             slack_sweep_mark_failures: Mutex::new(HashSet::new()),
@@ -679,12 +686,26 @@ impl Slack {
     /// The workspace's conversation listing, from one walk shared by both
     /// sweeps and the tool path. The listing is the same for every caller
     /// and changes slowly, so [`CONVERSATION_TTL`] bounds the walks rather
-    /// than the callers each paying one.
+    /// than the callers each paying one. **The miss is single-flight**: the
+    /// TTL cannot help a cache that is empty for two callers at once, so
+    /// the first walks behind the workspace's lock and the second reads its
+    /// answer instead of spending a second call.
     pub async fn list_conversations_cached(
         &self,
         api: &dyn SlackApi,
         workspace: &str,
     ) -> Result<ConversationWalk, SlackError> {
+        let walk = {
+            let mut walks = self.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry(workspace.to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _walk = walk.lock().await;
+        // Re-check inside the lock: the caller this one waited behind may
+        // have just filled the cache.
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
             && at.elapsed() < CONVERSATION_TTL
         {
@@ -3173,6 +3194,9 @@ mod tests {
     #[derive(Default)]
     struct CountingApi {
         calls: std::sync::atomic::AtomicUsize,
+        /// How long a listing walk takes, so a witness can make two callers
+        /// overlap on the single-flight lock.
+        delay: std::sync::Mutex<Option<Duration>>,
     }
 
     impl CountingApi {
@@ -3188,6 +3212,10 @@ mod tests {
         }
 
         async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
+            let delay = *self.delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok((Vec::new(), 1))
         }
@@ -4107,6 +4135,28 @@ mod tests {
             h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
         assert_eq!(again.pages, 1, "past the TTL the next read walks");
         assert_eq!(api.calls(), 3);
+    }
+
+    /// **A cache miss is single-flight.** Two callers arriving together -
+    /// the two pumps at boot, or a tool call overlapping a pass - would each
+    /// walk the listing, and the TTL cannot help a cache that is empty for
+    /// both. The second waits behind the workspace's walk and reads what
+    /// the first cached, spending no call of its own.
+    #[tokio::test]
+    async fn two_concurrent_listing_misses_share_one_walk() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        *api.delay.lock().expect("lock") = Some(Duration::from_millis(50));
+
+        let (first, second) = tokio::join!(
+            h.slack.list_conversations_cached(api.as_ref(), "acme"),
+            h.slack.list_conversations_cached(api.as_ref(), "acme"),
+        );
+        let first = first.expect("the first caller's walk");
+        let second = second.expect("the waiting caller");
+
+        assert_eq!(api.calls(), 1, "one users.conversations walk, not one per caller");
+        assert_eq!(first.pages + second.pages, 1, "one caller walks and the other reads the cache");
     }
 
     /// A worker's draft must not surface in the lead's dock prompt: the
