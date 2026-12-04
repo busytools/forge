@@ -15951,6 +15951,55 @@ already completed."
             .into_iter()
             .any(|u| matches!(u, crate::protocol::SessionUpdate::SlackMessageAppended { .. }));
         assert!(!echoed, "a failed lead dispatch must not echo a SlackMessageAppended");
+
+        // **The failure released the claim, so the sweep's re-run lands.**
+        // The dead sender goes away, the dispatch takes the test path, and
+        // the same message is delivered rather than read as a duplicate.
+        ws.command_senders.lock().remove(&lead_key);
+        ws.enable_test_dispatch_intercept();
+        assert!(
+            crate::spawn::deliver_slack_message(
+                &ws,
+                "glead",
+                None,
+                vec![slack_message_for("ping")],
+            ),
+            "the retry after a failed dispatch is delivered, not deduped",
+        );
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|cmd| matches!(
+                cmd,
+                crate::protocol::Command::Prompt { key, text, .. }
+                    | crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == lead_key && text.contains("ping")
+            )),
+            "and reaches the running lead as a prompt: {dispatched:?}",
+        );
+    }
+
+    /// **A delivery to a project that is not configured is retried, not
+    /// dropped.** The missing-project arm returns false after releasing its
+    /// claim, so a project that returns (or a subscription that moves) can
+    /// deliver the held message.
+    #[test]
+    fn a_delivery_to_an_unconfigured_project_is_retried_after_it_returns() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.enable_test_dispatch_intercept();
+
+        let message = slack_message_for("held for the project");
+        assert!(
+            !crate::spawn::deliver_slack_message(&ws, "ghost", None, vec![message.clone()],),
+            "a project missing from forge.toml reports a failed delivery",
+        );
+
+        ws.seed_test_project("ghost", "/tmp/slack-ghost-returns");
+        assert!(
+            crate::spawn::deliver_slack_message(&ws, "ghost", None, vec![message]),
+            "the retry lands once the project exists, so the failed claim was released",
+        );
+        assert_eq!(parked_slack_count(&ws, "ghost", None), 1);
     }
 
     /// With no running session, the message parks for the project

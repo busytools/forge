@@ -3907,6 +3907,44 @@ provider = "anthropic"
         );
     }
 
+    /// **A failed dispatch to a connected worker releases its claim too.**
+    /// The worker arm's failure is the one a live-but-wedged session takes;
+    /// the sweep's retry must deliver the message rather than read it as
+    /// already handed over.
+    #[test]
+    fn a_failed_worker_dispatch_releases_its_claim_for_the_retry() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
+        drop(rx);
+        ws.command_senders.lock().insert(worker_key.clone(), tx);
+
+        assert!(
+            !deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
+            "a failed worker dispatch tells the sweep to re-run",
+        );
+
+        ws.command_senders.lock().remove(&worker_key);
+        ws.enable_test_dispatch_intercept();
+        assert!(
+            deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
+            "the retry is delivered, not deduped",
+        );
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::Prompt { key, text, .. }
+                    | crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == worker_key && text.contains("hello")
+            )),
+            "and reaches the worker as a prompt: {dispatched:?}",
+        );
+    }
+
     /// The delivery path reads the workspace's own threshold, in both
     /// directions: a million-hour threshold leaves the 1970 fixture unmarked
     /// where a wrong key would fall back to 24 hours and mark it, and a
