@@ -528,9 +528,10 @@
    * A settings frame this client could not read, said where the skew is.
    *
    * **The frame's failed state is drawn, not swallowed.** The shell's axes
-   * fall back to the built-in sets on a frame it cannot read, and without
-   * this line that fallback is silent - the person's configured mark, theme
-   * and font simply do not apply, with nothing saying why.
+   * keep the last applied sets on a frame it cannot read (the built-in sets
+   * when none has landed), and without this line that is silent - the
+   * person's configured mark, theme and font simply do not apply, with
+   * nothing saying why.
    */
   const settingsFailedLine = $derived(
     $settingsFrame.status === 'failed' ? $settingsFrame.detail : null,

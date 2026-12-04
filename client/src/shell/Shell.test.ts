@@ -1050,10 +1050,10 @@ describe('the shell at launch', () => {
   });
 
   /**
-   * **An unreadable settings frame is drawn, not swallowed.** The axes fall
-   * back to the built-in sets; without the strip's line that fallback is
-   * silent, and the person's configured mark, theme and font simply do not
-   * apply with nothing saying why.
+   * **An unreadable settings frame is drawn, not swallowed.** The axes keep
+   * the last applied sets (the built-in sets when none has landed); without
+   * the strip's line that is silent, and the person's configured mark, theme
+   * and font simply do not apply with nothing saying why.
    */
   it('says when a settings frame could not be read', async () => {
     const forge = await stubForge({ mark: 'klin', theme: null, font: null });
