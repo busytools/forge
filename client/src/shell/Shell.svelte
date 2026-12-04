@@ -567,9 +567,7 @@
    * `100dvh` is a page that scrolls: the stray window scrollbar the maintainer saw over
    * the chat's own. The door's copy stands down the same way.
    */
-  const sessionNotice = $derived(
-    sessionDrawn ? (topLine ?? (stale ? staleLine : null)) : null,
-  );
+  const sessionNotice = $derived(sessionDrawn ? (topLine ?? (stale ? staleLine : null)) : null);
 
   /** The same line with its age kept out of the announcement. */
   const sessionNoticeSpoken = $derived(

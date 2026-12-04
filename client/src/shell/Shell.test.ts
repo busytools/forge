@@ -1219,7 +1219,8 @@ describe('a forge that is not the protocol this client speaks', () => {
     // page is drawn with the home read it needs; wait for the move, not for
     // the first drawing.
     await until(
-      () => document.querySelector('.rfoot .notice')?.textContent?.includes('just install') ?? false,
+      () =>
+        document.querySelector('.rfoot .notice')?.textContent?.includes('just install') ?? false,
       'the skew to reach the rail footer',
     );
 
