@@ -3818,6 +3818,16 @@ fix the parser, then the client row.";
                 "the fix's push targets the reported branch or the PR's head, never a new PR",
             ),
             (
+                "For a cut not yet pushed, under the project's push policy, the lead pushes \
+                 exactly that SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`) and \
+                 opens the PR (`gh -R` names the repo, or the cwd where the checkout is); for \
+                 a PR already in hand, the lead pushes the reviewed head - including fix \
+                 commits - to its `headRefName` (`git -C <repo> push origin \
+                 <sha>:refs/heads/<headRefName>`), updates the body, never opens one; a \
+                 working-tree diff is never pushed, so its WIP commit stays local",
+                "the Rounds close carries the three cut classes",
+            ),
+            (
                 "where it carries none, the loop ends clean at the local head and the push, the \
                  PR and CI wait for the user's review or word - the lead puts the reviewed head \
                  and its evidence to the user, the cut's board row or the look door where the \
