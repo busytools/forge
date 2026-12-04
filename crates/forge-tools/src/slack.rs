@@ -2475,6 +2475,16 @@ async fn sweep_pass(
         } else if reaches_back {
             window.clone()
         } else {
+            // **The window read may have spent the slice's last call.** The
+            // cursor walk waits for the next pass rather than taking one
+            // past the allowance; stopping here is the same deferral a
+            // spent slice takes before the window read.
+            let remaining = history_slice.saturating_sub(history_spent);
+            if remaining == 0 {
+                stopped_at = Some(conversation.id.clone());
+                calls.deferred = true;
+                break;
+            }
             // **A history walk the slice cut short resumes at its page.** The
             // cursor is persisted per conversation, so the next pass reads
             // what was behind it instead of re-reading the same leading page
@@ -2500,7 +2510,6 @@ async fn sweep_pass(
                     None
                 }
             };
-            let remaining = history_slice.saturating_sub(history_spent).max(1);
             match fetch_history(
                 api,
                 workspace,
@@ -10026,6 +10035,45 @@ mod tests {
         );
     }
 
+    /// **The window read cannot take the slice one call past its bound.**
+    /// The allowance had a `.max(1)`, so a conversation whose window read
+    /// spent the last unit still got a cursor-walk call beyond the slice.
+    #[tokio::test]
+    async fn the_history_slice_is_not_exceeded_by_a_window_read() {
+        let host = FakeHost::with_subscriptions(
+            (1..=3).map(|n| sub_channel("acme", &format!("C{n}"), SlackWatchMode::All)).collect(),
+        );
+        for n in 1..=3 {
+            let channel = format!("C{n}");
+            host.set_watermark("acme", &channel, "050.0");
+        }
+        // C1 and C2's window reaches back past the cursor, so each costs one
+        // call and no cursor walk. C3's window does not, so it wants the
+        // cursor walk - and the slice is already spent.
+        for channel in ["C1", "C2"] {
+            host.seed_history(
+                channel,
+                vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+            );
+        }
+        host.seed_history("C3", vec![history_message("200.0", "U9", "news")]);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.history_calls(),
+            3,
+            "three calls: two window reads and C3's - no cursor walk past the slice",
+        );
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C3"),
+            "the pass stops at the conversation whose cursor walk the slice could not fund",
+        );
+    }
+
     /// **A backlog needing three resumed passes advances every pass.** The
     /// clear used to run whenever a stored cursor existed, so a resumed
     /// incomplete walk wrote its next cursor and deleted it in the same
@@ -12056,8 +12104,11 @@ mod tests {
         first.bot_name = Some("Forge".to_owned());
         let mut second = history_message("300.0", "U1", "then production");
         second.bot_name = Some("Forge".to_owned());
-        host.seed_history("C1", vec![first]);
-        host.seed_history("C2", vec![second]);
+        // Each window reaches back past the cursor, so one call covers each
+        // conversation: the history slice is three calls, and a window plus
+        // a cursor walk for the second would defer it.
+        host.seed_history("C1", vec![first, history_message("050.0", "U9", "old")]);
+        host.seed_history("C2", vec![second, history_message("050.0", "U9", "old")]);
 
         sweep(&host, &host, "acme").await.expect("sweep");
 
@@ -12844,8 +12895,16 @@ mod tests {
             },
         );
         // A readable DM beside it, so the tick provably sweeps instead
-        // of passing on an unexercised outcome.
-        host.seed_history("D2", vec![history_message("200.0", "U9", "hello from a dm")]);
+        // of passing on an unexercised outcome. Its window reaches back to
+        // the cursor, so it costs one call - the whole slice at this test's
+        // 1 s clock - and needs no cursor walk.
+        host.seed_history(
+            "D2",
+            vec![
+                history_message("200.0", "U9", "hello from a dm"),
+                history_message("100.0", "U9", "old"),
+            ],
+        );
         host.set_watermark("acme", "D2", "100.0");
 
         let (tx, rx) = oneshot::channel();
