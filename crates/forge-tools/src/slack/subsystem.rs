@@ -706,6 +706,9 @@ impl Slack {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_subscription_persist_failed",
+                workspace = %sub.workspace,
+                project = %sub.project,
+                team_role = ?sub.team_role,
                 %error,
                 "persisting a Slack subscription failed",
             );
@@ -1238,6 +1241,8 @@ impl Slack {
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_conversation_name_write_failed",
+                    workspace,
+                    conversation,
                     %error,
                     "writing a Slack conversation name failed",
                 );
@@ -1304,6 +1309,11 @@ impl Slack {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_follow_thread_write_failed",
+                workspace,
+                conversation,
+                parent = %parent_ts,
+                project = %owner.project,
+                team_role = ?owner.team_role,
                 %error,
                 "reading or writing a Slack thread failed; the thread stays unfollowed",
             );
@@ -1594,6 +1604,8 @@ impl Slack {
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_threads_read_failed",
+                    workspace,
+                    conversation,
                     %error,
                     "reading Slack threads failed",
                 );
@@ -1662,6 +1674,9 @@ impl Slack {
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_prune_failed",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
                     %error,
                     "pruning a Slack thread failed",
                 );
@@ -1800,6 +1815,11 @@ impl Slack {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_thread_delivery_write_failed",
+                workspace,
+                conversation,
+                parent = %parent_ts,
+                project = %owner.project,
+                team_role = ?owner.team_role,
                 %error,
                 "writing a Slack thread delivery high-water failed; a revisit may re-deliver",
             );
@@ -2364,6 +2384,9 @@ impl Slack {
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_prune_failed",
+                    workspace,
+                    conversation = %conversation,
+                    parent = %parent_ts,
                     %error,
                     "pruning a Slack thread failed",
                 );

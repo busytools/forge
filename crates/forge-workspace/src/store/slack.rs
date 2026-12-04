@@ -140,7 +140,7 @@ const MENTION_DELIVERED_KEEP: usize = 256;
 /// wrote one. **An undecodable set is reported, not silently reset**: a
 /// decode failure starts the set fresh, which can re-offer a hit the
 /// overlap still shows, and the operator should know why.
-fn read_mention_set(value: Option<&str>) -> Vec<(String, String)> {
+fn read_mention_set(workspace: &str, value: Option<&str>) -> Vec<(String, String)> {
     let Some(value) = value else { return Vec::new() };
     match serde_json::from_str(value) {
         Ok(seen) => seen,
@@ -148,6 +148,7 @@ fn read_mention_set(value: Option<&str>) -> Vec<(String, String)> {
             tracing::warn!(
                 target: "forge_workspace::store::slack",
                 event_name = "slack_mention_set_decode_failed",
+                workspace,
                 error = %err,
                 "an undecodable delivered-mention set was reset",
             );
@@ -164,7 +165,7 @@ pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String
         Err(e) => return Err(e.into()),
     };
     let seen = match table.get(workspace)? {
-        Some(value) => read_mention_set(Some(value.value())),
+        Some(value) => read_mention_set(workspace, Some(value.value())),
         None => Vec::new(),
     };
     Ok(seen)
@@ -183,7 +184,7 @@ pub fn mark_mentions_delivered(
     {
         let mut table = txn.open_table(MENTION_DELIVERED)?;
         let mut seen = match table.get(workspace)? {
-            Some(value) => read_mention_set(Some(value.value())),
+            Some(value) => read_mention_set(workspace, Some(value.value())),
             None => Vec::new(),
         };
         for (conversation, ts) in hits {
