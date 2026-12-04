@@ -461,17 +461,17 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-forge's task board is the shared surface for work in flight. It is for running \
+forge's task board is for work in flight. It is for running \
 work: a landed row with no children and no epic above it is deleted in the same \
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
 the epic can read `to close` (a verify=user child parks in waiting on the user \
 first). Read it \
-with tasks__list; tasks__get reads one row whole. Claim an unassigned row; \
+with tasks__list; tasks__get reads a row. Claim an unassigned row; \
 one in progress per worker. \
 Keep your row true: tasks__update on every \
-state change - the update is your alive signal, and every write names its \
-version - and attach the PR at once. If you cannot proceed, tasks__wait: `kind` is \
+change - the update is your alive signal, and every write names its \
+version - and attach the PR at once. When blocked, tasks__wait: `kind` is \
 user (a question for the user, minted only by the lead - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
 own review, or a look they should give when they return), dependency \
@@ -481,12 +481,15 @@ block on its lead); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
 either. A lead who can continue but wants \
-the person's look raises the same wait - prose is not a surface. **Urgency \
-picks the channel**: an ask needed now goes to the person directly; anything \
-else is a wait here - a row waiting on the person is blocked on them. File what \
+the person's look raises the same wait - prose is not a surface. **Urgency**: \
+an ask needed now goes to the person; anything else is a wait - a row waiting \
+on the person is blocked on them. File what \
 you find at once with tasks__create, under your epic, except a \
-defect in a cut under review, which the lead fixes in line rather than \
-filing; nothing else is deferred. A verify=user row cannot complete until the user approves \
+defect in the cut's own scope, which the authoring worker or spawned fix \
+worker fixes rather than filing; pre-existing/out-of-scope defects file as \
+issues; nothing else \
+is deferred. A verify=user row \
+cannot complete until the user approves \
 it, and that gate is minted on the row - never inherited from an epic, whose \
 own gate governs only its own completion; a look the user gave in chat is \
 completed by the lead with tasks__approve and the approval \
@@ -610,17 +613,18 @@ mod tests {
         );
     }
 
-    /// A finding of a cut under review is fixed in line, not filed: the
-    /// instructions every session reads are where the filing habit was
-    /// taught, so they carry the carve-out too.
+    /// A finding of a cut under review goes to its authoring worker, not
+    /// the board: the instructions every session reads are where the
+    /// filing habit was taught, so they carry the carve-out too.
     #[test]
-    fn the_task_instructions_fix_a_cuts_finding_in_line() {
+    fn the_task_instructions_send_a_cuts_finding_to_its_author() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "except a defect in a cut under review, which the lead fixes in line rather \
-                 than filing"
+                "except a defect in the cut's own scope, which the authoring worker or \
+                 spawned fix worker fixes rather than filing; pre-existing/out-of-scope \
+                 defects file as issues"
             ),
-            "the filing clause carries the in-line carve-out: {TASK_BOARD_INSTRUCTIONS}",
+            "the filing clause carries the authoring-worker carve-out: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains("nothing else is deferred"),

@@ -237,7 +237,12 @@ gate there. A project with no CI is the exception: run the full local \
 gate once before hand-over. \
 Do not spawn reviewers or run a review pass \
 over your own work; the lead runs the review gate, and a second one from \
-you is the same review bought twice. The lead reads every PR \
+you is the same review bought twice. When the lead sends findings, \
+reproduce each finding at the SHA it named and fix every one - every \
+severity and nit - with one commit per finding, push to the PR head \
+branch, and squash at hand-over before your final reply naming the final \
+head; a finding you cannot reproduce comes back to the lead. \
+The gate is still not yours to run. The lead reads every PR \
 substantively, and the approval anchors to the SHA it read. A child of \
 an epic completes when its deliverable is out - for a change, delivered \
 means the PR exists and the delivering worker's own checks ran at its \
@@ -4467,11 +4472,14 @@ mod tests {
     /// pass on its own PR is the same review bought twice. Every session
     /// reads this block, so the role is named where it matters; pinned
     /// with the hand-over stop and the SHA anchor, because the paragraph
-    /// reads as "review your own work carefully" without them. The checks
-    /// it sends the worker to are the project's own targeted ones, CI is
-    /// the full gate where the project has one, and a project with no CI
-    /// runs its full local gate once - the deleted lock's word,
-    /// "machine-wide", is pinned out with the old instruction.
+    /// reads as "review your own work carefully" without them. The other
+    /// half is pinned too: when the lead sends findings, the worker fixes
+    /// every one at the SHA the lead named and replies with the new head,
+    /// and the gate stays the lead's. The checks it sends the worker to
+    /// are the project's own targeted ones, CI is the full gate where the
+    /// project has one, and a project with no CI runs its full local gate
+    /// once - the deleted lock's word, "machine-wide", is pinned out with
+    /// the old instruction.
     #[test]
     fn the_conduct_block_carries_the_worker_review_gate_rule() {
         assert!(
@@ -4522,6 +4530,32 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("the approval anchors to the SHA it read"),
             "the SHA anchor is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "When the lead sends findings, reproduce each finding at the SHA it named"
+            ),
+            "the worker's fix half is pinned: the lead's findings are the worker's to apply",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("a finding you cannot reproduce comes back to the lead"),
+            "an unreproduced finding goes back to the lead",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("every severity and nit"),
+            "the fix duty covers every severity and nit",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "push to the PR head branch, and squash at hand-over before your final reply \
+                 naming the final head"
+            ),
+            "the worker pushes, squashes, and names the final head",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("The gate is still not yours to run"),
+            "the fix half does not hand the worker the gate",
         );
     }
 
