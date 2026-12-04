@@ -528,15 +528,19 @@ hidden. A long walk
 can still hold more than 8 MiB, and when the reader comes back to the latest,
 the oldest pages are dropped until the held set fits 8 MiB; a seat the reader
 has left settles on each page that lands while it is away. Dropping is by whole
-page and never under the row at the column's top edge: a page's rows share
-the cursor that re-fetches it, so a row cut from inside one would be skipped.
-The newest page
-and the subscribe seed stay whole even when they alone are over the window -
-their rows name the place above themselves, and no `more` can return them.
-The first page left carries the cursor that re-fetches it - the one its page
-was asked with, or the newest page's own handle when the trim kept that page
-whole - so scrolling back into the trimmed stretch asks for it again and the
-column's top-edge pill says it is loading. Nothing is made unreachable.
+page - except the newest page, which may be cut inside down to the live turn -
+and never under the row at the column's top edge: a page's rows share the
+cursor that re-fetches it, so a row cut from inside one would be skipped.
+The subscribe seed stays whole even when it alone is over the window - its
+rows name the place above itself, and no `more` can name it again. The newest
+page may be cut inside, down to the live turn, which is never dropped: `more`
+with no cursor returns the newest page again (bounded by `more_page_cap_kb`
+like any page), so the dropped turns come back in place, and the cursor walk
+above the page reaches the rest. The first page left carries the cursor that
+re-fetches it - the one its page was asked with, or the newest page's own
+handle when the trim kept that page whole - so scrolling back into the
+trimmed stretch asks for it again and the column's top-edge pill says it is
+loading. Nothing is made unreachable.
 
 ## The live row
 
