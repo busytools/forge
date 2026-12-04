@@ -3748,6 +3748,10 @@ fix the parser, then the client row.";
                 "reviewers read the local head",
             ),
             (
+                "`gh pr view <n> --json headRefOid,baseRefOid,headRefName`",
+                "the gh read carries the head branch the next sentence uses",
+            ),
+            (
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
                  @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
                  since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
