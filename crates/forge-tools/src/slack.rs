@@ -3925,6 +3925,30 @@ pub mod testing {
     }
 }
 
+/// The four clocks one workspace's pump runs on: the configured
+/// conversation and DM intervals, and the two fixed ones - the mention
+/// sweep's and the threads probe's. Built in one place so the production
+/// wiring cannot hand a task another clock's interval.
+pub(crate) struct PumpClocks {
+    pub poll: Duration,
+    pub dm: Duration,
+    pub mention: Duration,
+    pub probe: Duration,
+}
+
+/// The clocks a pump runs on. The mention sweep and the probe have their own
+/// constants: the mention clock is [`MENTION_POLL_SECONDS`], not the
+/// conversation tick, and passing `poll_seconds` for it spends the search
+/// tier at the conversation rate.
+pub(crate) fn pump_clocks(poll: Duration, dm: Duration) -> PumpClocks {
+    PumpClocks {
+        poll,
+        dm,
+        mention: Duration::from_secs(MENTION_POLL_SECONDS),
+        probe: Duration::from_secs(THREAD_PROBE_SECONDS),
+    }
+}
+
 /// Sweep one workspace forever, until `shutdown` fires. The first sweep is
 /// delayed by the interval so a boot with many workspaces does not burst.
 pub async fn run_workspace_pump(
@@ -3932,11 +3956,12 @@ pub async fn run_workspace_pump(
     workspace: String,
     poll_seconds: u64,
     dm_poll_seconds: u64,
-    mention_poll_seconds: u64,
     mut shutdown: oneshot::Receiver<()>,
 ) {
-    let interval = Duration::from_secs(poll_seconds);
-    let dm_interval = Duration::from_secs(dm_poll_seconds);
+    let clocks =
+        pump_clocks(Duration::from_secs(poll_seconds), Duration::from_secs(dm_poll_seconds));
+    let interval = clocks.poll;
+    let dm_interval = clocks.dm;
     let Ok(client) = host.client(&workspace, REQUEST_TIMEOUT) else {
         tracing::warn!(
             target: "forge_tools::slack",
@@ -3967,7 +3992,7 @@ pub async fn run_workspace_pump(
         Arc::clone(&host),
         Arc::clone(&client),
         workspace.clone(),
-        Duration::from_secs(mention_poll_seconds),
+        clocks.mention,
         mention_shutdown_rx,
     ));
     // The threads probe is the polling approximation of push: a thread Ved
@@ -3978,7 +4003,7 @@ pub async fn run_workspace_pump(
         Arc::clone(&host),
         Arc::clone(&client),
         workspace.clone(),
-        Duration::from_secs(THREAD_PROBE_SECONDS),
+        clocks.probe,
         probe_shutdown_rx,
     ));
 
@@ -7605,8 +7630,7 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump =
-            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, 100, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if !host.delivered().is_empty() {
@@ -8093,29 +8117,80 @@ mod tests {
         assert!(log.contains("auth_test=1"), "the attempt is counted even though it failed: {log}",);
     }
 
-    /// **The mention task runs on `mention_poll_seconds`, not the
-    /// conversation clock.** Passed a 1 s conversation tick and a 5 s
-    /// mention clock, one search lands in the first two and a half seconds;
-    /// a task handed `poll_seconds` would have searched three times.
-    #[tokio::test]
-    async fn the_mention_pump_uses_its_own_interval() {
-        let host = Arc::new(FakeHost::with_subscriptions(vec![sub_mentions("acme")]));
-        FakeHost::set_api_self(&host);
-        host.seed_search(vec![search_match("1700000000.000100", "C1", "ping <@U1>")]);
-
-        let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, 5, rx));
-        tokio::time::sleep(Duration::from_millis(2_500)).await;
-        // Counted by query: the threads probe's `from:` search shares the
-        // fake's call counter but not the mention clock.
-        let calls = host.search_queries().iter().filter(|query| query.contains("<@U1>")).count();
-        let _ = tx.send(());
-        let _ = pump.await;
+    /// **The production wiring hands each task its own clock.** A pump that
+    /// passed the conversation interval to the mention task - or spawned the
+    /// probe on anything but its constant - spends the Tier 2 search
+    /// allowance at the conversation rate. This pins the composition
+    /// [`run_workspace_pump`] spawns with.
+    #[test]
+    fn the_pump_clocks_are_the_shipped_constants() {
+        let clocks = pump_clocks(Duration::from_secs(30), Duration::from_secs(150));
 
         assert_eq!(
-            calls, 1,
-            "the first mention pass only: a poll-clock mention task would have run three",
+            clocks.poll,
+            Duration::from_secs(30),
+            "the conversation clock is the configured one"
         );
+        assert_eq!(clocks.dm, Duration::from_secs(150), "and so is the DM clock");
+        assert_eq!(
+            clocks.mention,
+            Duration::from_secs(MENTION_POLL_SECONDS),
+            "the mention task gets its own constant, not poll_seconds",
+        );
+        assert_eq!(
+            clocks.probe,
+            Duration::from_secs(THREAD_PROBE_SECONDS),
+            "and the probe its constant",
+        );
+        assert_ne!(
+            MENTION_POLL_SECONDS, 30,
+            "premise: the mention clock differs from the conversation one, or the pin proves \
+             nothing",
+        );
+    }
+
+    /// **The probe's query is its own.** `from:@<handle> is:thread` is the
+    /// own-thread search the audit names; the mention token would return
+    /// every mention instead.
+    #[tokio::test]
+    async fn the_threads_probe_searches_the_users_own_threads() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+
+        probe_threads(&host, &host, "acme").await.expect("the probe");
+
+        assert_eq!(
+            host.search_queries(),
+            vec!["from:@tester is:thread".to_owned()],
+            "the probe's query is the own-thread search, not the mention token",
+        );
+    }
+
+    /// A probe with no destination spends no search: the mention targets are
+    /// the sessions that asked to be told, and none means no one to hand a
+    /// thread to.
+    #[tokio::test]
+    async fn a_probe_with_no_target_spends_no_search() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+
+        probe_threads(&host, &host, "acme").await.expect("the probe");
+
+        assert_eq!(host.count_for("search.messages"), 0, "no destination, no search call",);
+    }
+
+    /// **The probe reads only the newest page.** A thread it is for was just
+    /// started, so it sorts at the top; paging to the end would re-read every
+    /// own-thread hit every minute and spend the search tier.
+    #[tokio::test]
+    async fn the_probe_reads_only_the_newest_page() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.seed_search_pages(vec![
+            vec![search_match("200.0", "C1", "mine")],
+            vec![search_match("100.0", "C2", "older")],
+        ]);
+
+        probe_threads(&host, &host, "acme").await.expect("the probe");
+
+        assert_eq!(host.count_for("search.messages"), 1, "the probe stops at the newest page",);
     }
 
     /// The mention stream's clock is its own task, not the conversation
@@ -12037,7 +12112,7 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
         // The pump's first tick fires after one interval; wait until the
         // glyph write has landed.
         for _ in 0..60 {
@@ -12086,7 +12161,7 @@ mod tests {
         host.set_watermark("acme", "D2", "100.0");
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if host.connected().is_some() {
@@ -12172,14 +12247,14 @@ mod tests {
     }
 
     /// A throttled workspace warns once when the episode starts, not once
-    /// per pass, and says when it recovers. Both pumps and the mention
-    /// sweep carry the rule.
+    /// per pass, and says when it recovers. Both pumps carry the rule; the
+    /// mention stream runs on its own fixed clock now and has its own test
+    /// below.
     #[tokio::test]
     async fn a_throttled_sweep_warns_once_per_episode_and_says_when_it_recovers() {
         let host = Arc::new(FakeHost::with_subscriptions(vec![
             sub_channel("acme", "C1", SlackWatchMode::All),
             sub_dm("acme"),
-            sub_mentions("acme"),
         ]));
         FakeHost::set_api_self(&host);
         // Each window reaches back past its cursor, so one pass costs one
@@ -12197,10 +12272,6 @@ mod tests {
         );
         host.rate_limit_history_calls("C1", 2);
         host.rate_limit_history_calls("D1", 2);
-        // The mentions probe and the threads probe share the search bucket,
-        // so two mention throttles take three seeded calls: the first is the
-        // probe's own.
-        host.rate_limit_search_calls(3);
 
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -12211,13 +12282,12 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
         for _ in 0..160 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let seen = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
             if throttle_lines(&seen, "slack sweep recovered from throttling", "conversation") == 1
                 && throttle_lines(&seen, "slack sweep recovered from throttling", "dm") == 1
-                && throttle_lines(&seen, "slack sweep recovered from throttling", "mentions") == 1
             {
                 break;
             }
@@ -12229,7 +12299,7 @@ mod tests {
             .expect("no panic");
 
         let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
-        for sweep in ["conversation", "dm", "mentions"] {
+        for sweep in ["conversation", "dm"] {
             assert_eq!(
                 throttle_lines(&log, "slack throttled the sweep", sweep),
                 1,
@@ -12245,6 +12315,66 @@ mod tests {
                 "{sweep}: one recovery line per episode: {log}",
             );
         }
+    }
+
+    /// **The mention stream's throttle episode, on its own pump.** Its clock
+    /// is a fixed constant now, so the cross-sweep test above does not wait
+    /// a mention interval to see it; driven directly at 1 s, the warn, the
+    /// per-pass detail and the recovery line are all observable.
+    #[tokio::test]
+    async fn the_mention_pump_reports_its_throttle_episode() {
+        let host = Arc::new(FakeHost::with_subscriptions(vec![sub_mentions("acme")]));
+        FakeHost::set_api_self(&host);
+        // Two throttled searches, so the episode's interior is observable
+        // before the third pass lands.
+        host.rate_limit_search_calls(2);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (tx, rx) = oneshot::channel();
+        let pump_host: Arc<dyn SlackHost> = Arc::clone(&host) as Arc<dyn SlackHost>;
+        let api: Arc<dyn SlackApi> = Arc::clone(&host) as Arc<dyn SlackApi>;
+        let pump = tokio::spawn(run_mention_pump(
+            pump_host,
+            api,
+            "acme".to_owned(),
+            Duration::from_secs(1),
+            rx,
+        ));
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let seen = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+            if throttle_lines(&seen, "slack sweep recovered from throttling", "mentions") == 1 {
+                break;
+            }
+        }
+        tx.send(()).expect("signal shutdown");
+        let _ = tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("the pump must not outlive its shutdown")
+            .expect("no panic");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        assert_eq!(
+            throttle_lines(&log, "slack throttled the sweep", "mentions"),
+            1,
+            "one warning per throttled episode: {log}",
+        );
+        assert!(
+            throttle_lines(&log, "slack sweep still throttled", "mentions") >= 1,
+            "the passes inside the episode are still reported, at debug: {log}",
+        );
+        assert_eq!(
+            throttle_lines(&log, "slack sweep recovered from throttling", "mentions"),
+            1,
+            "one recovery line per episode: {log}",
+        );
     }
 
     /// The per-pass detail sits below the default log floor, so a workspace
@@ -12501,7 +12631,7 @@ mod tests {
         FakeHost::set_api_self(&host);
         let (tx, rx) = oneshot::channel();
         let pump =
-            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, 3600, rx));
+            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, rx));
         tokio::time::sleep(Duration::from_millis(50)).await;
         tx.send(()).expect("signal shutdown");
         tokio::time::timeout(Duration::from_secs(2), pump)

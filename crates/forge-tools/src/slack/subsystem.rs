@@ -2385,7 +2385,6 @@ impl Slack {
                 label,
                 poll_seconds,
                 dm_poll_seconds,
-                crate::slack::MENTION_POLL_SECONDS,
                 shutdown_rx,
             ));
         }

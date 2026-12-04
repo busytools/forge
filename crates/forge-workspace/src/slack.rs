@@ -1671,7 +1671,6 @@ stale_after_hours = {hours}
             LIVE_WORKSPACE.to_owned(),
             1,
             1,
-            1,
             shutdown_rx,
         ));
 
