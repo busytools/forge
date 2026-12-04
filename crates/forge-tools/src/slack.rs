@@ -6847,6 +6847,9 @@ mod tests {
             workspace: &str,
             conversation: &str,
         ) -> Result<Option<String>, String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             Ok(self
                 .history_resumes
                 .lock()
@@ -6861,6 +6864,9 @@ mod tests {
             conversation: &str,
             cursor: Option<&str>,
         ) -> Result<(), String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             let key = format!("{workspace}/{conversation}");
             let mut resumes = self.history_resumes.lock().expect("lock");
             match cursor {
@@ -6880,6 +6886,9 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
         ) -> Result<Option<String>, String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             Ok(self
                 .reply_resumes
                 .lock()
@@ -6895,6 +6904,9 @@ mod tests {
             parent_ts: &str,
             cursor: Option<&str>,
         ) -> Result<(), String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
             let key = format!("{workspace}/{conversation}/{parent_ts}");
             let mut resumes = self.reply_resumes.lock().expect("lock");
             match cursor {
@@ -8550,6 +8562,34 @@ mod tests {
         );
     }
 
+    /// **The pump runs the mention and probe tasks on their own fixed
+    /// clocks.** With a 1 s conversation clock, 2.5 s holds two or three
+    /// conversation passes; a mention task handed `poll_seconds` would
+    /// search two or three times, and a probe spawned on it likewise - each
+    /// exactly once is the wiring holding.
+    #[tokio::test]
+    async fn the_pump_runs_the_mention_and_probe_clock_once() {
+        let host = Arc::new(FakeHost::with_subscriptions(vec![sub_mentions("acme")]));
+        FakeHost::set_api_self(&host);
+        host.seed_search(vec![search_match("1700000000.000100", "C1", "ping <@U1>")]);
+
+        let (tx, rx) = oneshot::channel();
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, rx));
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let mentioned =
+            host.search_queries().iter().filter(|query| query.contains("<@U1>")).count();
+        let probed =
+            host.search_queries().iter().filter(|query| query.starts_with("from:@")).count();
+        tx.send(()).expect("signal shutdown");
+        tokio::time::timeout(Duration::from_secs(2), pump)
+            .await
+            .expect("the pump must not outlive its shutdown")
+            .expect("no panic");
+
+        assert_eq!(mentioned, 1, "the mention task runs once on its 15 s clock, not the 1 s one");
+        assert_eq!(probed, 1, "the probe runs once on its 60 s clock, not the 1 s one");
+    }
+
     /// **The probe's query is its own.** `from:@<handle> is:thread` is the
     /// own-thread search the audit names; the mention token would return
     /// every mention instead.
@@ -9738,6 +9778,18 @@ mod tests {
         );
     }
 
+    /// **The whole-read interval is ten minutes.** The edit contract is a
+    /// ten-minute whole read; the tests age a stamp by 601 s, so a shortened
+    /// interval would still read red-free there. Pin the constant itself.
+    #[test]
+    fn the_full_thread_read_interval_is_ten_minutes() {
+        assert_eq!(
+            FULL_THREAD_READ_INTERVAL,
+            Duration::from_secs(600),
+            "the whole-read interval is the edit contract's ten minutes",
+        );
+    }
+
     /// The whole read runs on its own clock: the tick after a whole read is
     /// the cheap one, and only an aged stamp makes the next read whole.
     #[tokio::test]
@@ -10854,10 +10906,20 @@ mod tests {
     /// of a store that cannot answer.
     #[tokio::test]
     async fn a_failed_mark_read_logs_once_per_kind() {
-        let host =
-            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+            sub_dm("acme"),
+        ]);
         host.set_watermark("acme", "C1", "100.0");
         host.seed_history("C1", vec![history_message("100.0", "U9", "already delivered")]);
+        // C2's window does not reach back, so its cursor walk reads the
+        // history page cursor - the read that fails here.
+        host.set_watermark("acme", "C2", "100.0");
+        host.seed_history("C2", vec![history_message("200.0", "U9", "news")]);
+        // A DM conversation runs the scope whose pass instant is read.
+        host.set_watermark("acme", "D1", "100.0");
+        host.seed_history("D1", vec![history_message("100.0", "U9", "already delivered")]);
         host.fail_sweep_marks();
 
         let (outcomes, log) = captured(async {
@@ -10867,20 +10929,45 @@ mod tests {
             let second =
                 sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
                     .await;
-            (first, second)
+            let dms = sweep_scope(
+                &host,
+                &host,
+                "acme",
+                SweepScope::DirectMessages,
+                DEFAULT_DM_POLL_SECONDS,
+            )
+            .await;
+            (first, second, dms)
         })
         .await;
 
         outcomes.0.expect("the first pass does not fail on a mark");
         outcomes.1.expect("the second pass does not fail on a mark");
+        outcomes.2.expect("the DM pass does not fail on a mark");
+        for kind in ["conversation-read", "thread-read", "history-read", "instant-read"] {
+            assert!(
+                log.contains(kind),
+                "the line names the kind it could not read ({kind}): {log}",
+            );
+        }
+        // One line per kind per scope across the passes, not one per pass.
+        let lines_naming = |kind: &str, scope: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(&format!("kind=\"{kind}\""))
+                        && line.contains(&format!("scope=\"{scope}\""))
+                })
+                .count()
+        };
         assert_eq!(
-            log.matches("slack_sweep_mark_failed").count(),
-            2,
-            "one line per kind across two passes: {log}",
+            lines_naming("conversation-read", "conversations"),
+            1,
+            "the conversation mark's line is once per episode: {log}",
         );
-        assert!(
-            log.contains("conversation-read") && log.contains("thread-read"),
-            "the line names the kind it could not read: {log}",
+        assert_eq!(
+            lines_naming("instant-read", "dms"),
+            1,
+            "the pass instant's line is once per episode: {log}",
         );
         assert_eq!(
             host.sweep_mark_writes(),

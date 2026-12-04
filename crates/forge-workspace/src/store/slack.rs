@@ -866,10 +866,10 @@ mod tests {
         }
     }
 
-    /// **A thread's high-water lives and dies with its row.** The removal
-    /// deletes it in the row's own transaction, and a write that races the
-    /// removal (a hand-off whose row was just pruned) cannot leave an
-    /// orphan behind: a re-followed thread must not inherit the old
+    /// **A thread's high-water and page cursor live and die with its row.**
+    /// The removal deletes both in the row's own transaction, and a write
+    /// that races the removal (a hand-off whose row was just pruned) cannot
+    /// leave an orphan behind: a re-followed thread must not inherit the old
     /// destination's position.
     #[test]
     fn a_thread_high_water_lives_and_dies_with_its_row() {
@@ -880,16 +880,23 @@ mod tests {
             .expect("seed the row");
 
         set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0").expect("write");
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5")).expect("write the page cursor");
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
             Some("150.0".to_owned()),
         );
+        assert_eq!(reply_resume(&db, "acme", "C1", "100.0").expect("read"), Some("5".to_owned()),);
 
         assert!(remove_thread(&db, "acme", "C1", "100.0").expect("remove"));
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
             None,
             "the high-water goes with the row",
+        );
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("read"),
+            None,
+            "and so does the reply page cursor",
         );
 
         // A hand-off racing the removal finds no row and writes nothing.
@@ -898,6 +905,48 @@ mod tests {
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
             None,
             "no row, no high-water",
+        );
+    }
+
+    /// The mention seen set, the scope instant and the two page cursors
+    /// round-trip through the store: each is keyed under its own prefix, so
+    /// a scope, a conversation and a thread cannot read one another's mark.
+    #[test]
+    fn the_new_slack_marks_round_trip() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        mark_mentions_delivered(
+            &db,
+            "acme",
+            &[("C1".to_owned(), "100.0".to_owned()), ("C2".to_owned(), "200.0".to_owned())],
+        )
+        .expect("mention write");
+        let seen = mention_delivered(&db, "acme").expect("mention read");
+        assert_eq!(seen.len(), 2, "both hits are remembered: {seen:?}");
+        assert!(mention_delivered(&db, "beta").expect("other workspace").is_empty());
+
+        set_sweep_instant(&db, "acme", "dms", "1700000000.000000").expect("instant write");
+        assert_eq!(
+            sweep_instant(&db, "acme", "dms").expect("instant read"),
+            Some("1700000000.000000".to_owned()),
+        );
+        assert_eq!(sweep_instant(&db, "acme", "conversations").expect("other scope"), None);
+
+        set_history_resume(&db, "acme", "C1", Some("3")).expect("history write");
+        assert_eq!(history_resume(&db, "acme", "C1").expect("history read"), Some("3".to_owned()));
+        set_history_resume(&db, "acme", "C1", None).expect("history clear");
+        assert_eq!(history_resume(&db, "acme", "C1").expect("history read"), None);
+
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5")).expect("reply write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("reply read"),
+            Some("5".to_owned()),
+        );
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "200.0").expect("another thread"),
+            None,
+            "a reply cursor is keyed by its parent",
         );
     }
 
