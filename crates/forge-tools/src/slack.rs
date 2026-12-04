@@ -2888,7 +2888,18 @@ async fn sweep_pass(
             // are older than that and sit BELOW any advance, so moving the
             // cursor now would skip them for good. The next pass resumes at
             // the saved page and finishes the backlog.
-            if !history_incomplete && let Some(newest) = batch.iter().map(newest_stamp).max() {
+            //
+            // **The completed advance takes the newest message READ.** A
+            // resumed pass's batch holds only the pages it read, while the
+            // newest of the backlog was delivered by an earlier pass and
+            // sits in the window: advancing to the batch's own maximum would
+            // land below it, and the next pass (or a restart) would re-read
+            // and re-deliver everything above.
+            if !baselined
+                && !history_incomplete
+                && let Some(newest) = window.iter().chain(batch.iter()).map(newest_stamp).max()
+                && watermark.as_deref().is_none_or(|cursor| is_newer(newest, Some(cursor)))
+            {
                 host.set_watermark(workspace, &conversation.id, newest);
             }
         }
@@ -10105,6 +10116,40 @@ mod tests {
             host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
             None,
             "a completed reply read clears its page cursor",
+        );
+    }
+
+    /// **A completed backlog advances to the newest message READ, not the
+    /// last page's.** An earlier pass delivered the newest of the backlog
+    /// while the cursor held; the resumed pass's batch holds only the older
+    /// pages it read, so advancing to that batch's maximum left the newest
+    /// below the cursor and the next pass re-read and re-delivered it.
+    #[tokio::test]
+    async fn a_completed_backlog_advances_to_the_newest_message_read() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("500.0", "U9", "newest")],
+                vec![history_message("400.0", "U9", "second")],
+                vec![history_message("300.0", "U9", "third")],
+                vec![history_message("200.0", "U9", "oldest")],
+            ],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first pass");
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+
+        assert_eq!(
+            host.watermark("acme", "C1").expect("watermark"),
+            Some("500.0".to_owned()),
+            "the advance names the newest message read across the whole backlog",
         );
     }
 
