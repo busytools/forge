@@ -1982,14 +1982,14 @@ pub(crate) async fn sweep(
     })
 }
 
-/// Per-conversation context the global thread walk reads: whether the
-/// conversation is a DM, the label a reply's block carries, and the window's
+/// Per-conversation context the global thread walk reads for the window's
 /// parent -> latest-reply proof. A conversation the window pass did not
-/// reach has no context and no proof: its threads are still walked, at a
-/// replies call each.
+/// reach has no proof: its threads are still walked, at a replies call
+/// each. **The conversation's class and label do not live here** - a
+/// conversation the pass never reached has no context either, and reading
+/// the class from this map made a followed thread in an unreached DM walk
+/// as a channel.
 struct WalkContext {
-    dm_class: bool,
-    label: String,
     latest_replies: HashMap<String, String>,
 }
 
@@ -1998,6 +1998,15 @@ struct WalkContext {
 struct WalkThread {
     conversation: String,
     parent_ts: String,
+    /// Whether the conversation is a DM (`is_im` or `is_mpim`), carried
+    /// from the listing rather than from what the window pass reached: the
+    /// walk delivers every DM-thread reply whoever wrote it, and the
+    /// history slice can stop the pass before the conversation's turn.
+    dm_class: bool,
+    /// The label a delivered reply's block carries, from the
+    /// conversation's name or its DM partner; empty when the listing named
+    /// neither, and the walk falls back to the conversation id.
+    label: String,
     owners: Vec<SlackThreadOwner>,
     participants: Vec<SlackThreadOwner>,
     participating: bool,
@@ -2842,8 +2851,6 @@ async fn sweep_pass(
         walk_contexts.insert(
             conversation.id.clone(),
             WalkContext {
-                dm_class,
-                label: label.clone(),
                 latest_replies: latest_replies
                     .iter()
                     .map(|(parent, latest)| ((*parent).to_owned(), (*latest).to_owned()))
@@ -3058,6 +3065,12 @@ async fn sweep_pass(
             followed_walk.push(WalkThread {
                 conversation: conversation.id.clone(),
                 parent_ts: thread.parent_ts,
+                dm_class: conversation.is_im || conversation.is_mpim,
+                label: conversation
+                    .name
+                    .clone()
+                    .or_else(|| conversation.user.clone())
+                    .unwrap_or_default(),
                 owners: thread.owners,
                 participants: thread.participants,
                 participating: thread.participating,
@@ -3133,9 +3146,9 @@ async fn sweep_pass(
                 .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
         let whole_read = full_due || first_walk;
         let context = walk_contexts.get(conversation_id);
-        let dm_class = context.is_some_and(|context| context.dm_class);
+        let dm_class = walked.dm_class;
         let label =
-            context.map_or_else(|| conversation_id.to_owned(), |context| context.label.clone());
+            if walked.label.is_empty() { conversation_id.to_owned() } else { walked.label.clone() };
         if !full_due
             && let Some(context) = context
             && let Some(latest) = context.latest_replies.get(parent_ts)
@@ -12247,6 +12260,53 @@ mod tests {
                 .expect("the row survives")
                 .participating,
             "the DM delivery did not persist the user as in the thread",
+        );
+    }
+
+    /// **The DM verdict travels with the thread, not with what the window
+    /// pass reached.** A history slice can stop a DM pass before a
+    /// conversation's turn, and that conversation then has no window
+    /// context at all. Reading the class from that map made its followed
+    /// thread walk as a channel: the non-participating thread was treated
+    /// as undeliverable and its cursor advanced over the reply, so the
+    /// exact DM case the class rule exists for was never delivered.
+    #[tokio::test]
+    async fn a_followed_thread_in_an_unreached_dm_still_delivers_its_reply() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        // Thirteen DMs against a twelve-call DM pass: the listing sorts by
+        // id, so the zero-padded D13 is the thirteenth and its window read
+        // - and the walk context it used to fill - never happens this tick.
+        for n in 1..=13 {
+            let id = format!("D{n:02}");
+            host.set_watermark("acme", &id, "050.0");
+            host.seed_history(&id, vec![history_message(&format!("100.{n}"), "U9", "a message")]);
+        }
+        host.seed_replies("D13", "200.0", vec![reply("250.0", "200.0", "U8", "the answer")]);
+        host.follow_thread("acme", "D13", "200.0", thread_owner("forge", None), "050.0");
+
+        sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await
+            .expect("the DM pass");
+
+        assert!(
+            !host
+                .delivered()
+                .iter()
+                .any(|message| message.conversation == "D13" && message.ts == "100.13"),
+            "the history slice stopped before D13's window read: {:?}",
+            host.delivered(),
+        );
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.conversation == "D13" && message.ts == "250.0"),
+            "the unreached DM's followed-thread reply still lands: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "D13", "200.0").as_deref(),
+            Some("250.0"),
+            "and the cursor advances over what was handed over",
         );
     }
 
