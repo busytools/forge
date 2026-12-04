@@ -3811,6 +3811,19 @@ fix the parser, then the client row.";
                 "the cap block lands on the row now, the PR body once it exists",
             ),
             (
+                "no changed head is pushed without a new read",
+                "a changed head needs a new read before it is pushed",
+            ),
+            (
+                "a commit after the read makes that head unreviewed",
+                "a commit after the read, not a push, makes the head unreviewed",
+            ),
+            (
+                "Merge only on a head that has been reviewed and whose gates are green, and \
+                 only after asserting the PR head equals the reviewed SHA with CI green at it",
+                "the merge asserts the PR head equals the reviewed SHA",
+            ),
+            (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
                  the commit it read",
                 "the reviewed-SHA invariant is stated",
