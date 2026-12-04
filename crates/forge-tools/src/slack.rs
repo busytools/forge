@@ -2571,7 +2571,7 @@ pub(crate) const MENTION_POLL_SECONDS: u64 = 15;
 /// fails the cursor test forever; the overlap gives the older hit a window
 /// to arrive in. The delivery memory remembers 300 s, so a repeated hit is
 /// absorbed by the same span.
-const MENTION_OVERLAP: Duration = Duration::from_secs(300);
+pub(crate) const MENTION_OVERLAP: Duration = Duration::from_secs(300);
 
 /// The watermark `ts` before which a mention sweep ignores hits: the cursor
 /// moved back by [`MENTION_OVERLAP`], the seconds arithmetic done on the
