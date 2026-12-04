@@ -3119,14 +3119,33 @@ async fn sweep_pass(
             // subscriptions, a participant joined by posting and survives
             // them. Neither needs a subscription lookup - delivery routes by
             // the owner fields alone.
-            let mut destinations: Vec<&SlackThreadOwner> = Vec::new();
+            let mut destinations: Vec<SlackThreadOwner> = Vec::new();
             for owner in thread.owners.iter().chain(thread.participants.iter()) {
-                if !destinations.contains(&owner) {
-                    destinations.push(owner);
+                if !destinations.contains(owner) {
+                    destinations.push(owner.clone());
+                }
+            }
+            // **A DM thread's destination can be a class subscriber that
+            // owns no row.** The walk routes by owners ∪ participants, and a
+            // DM row anchored by a mention's follow carries only the mention
+            // owner - but a DirectMessages subscriber asked for every DM, so
+            // it is a destination of every DM thread, row or no row.
+            if dm_class {
+                for subscription in subscriptions
+                    .iter()
+                    .filter(|sub| matches!(sub.target, SlackSubscriptionTarget::DirectMessages))
+                {
+                    let owner = SlackThreadOwner {
+                        project: subscription.project.clone(),
+                        team_role: subscription.team_role.clone(),
+                    };
+                    if !destinations.contains(&owner) {
+                        destinations.push(owner);
+                    }
                 }
             }
             let mut walk_failed = false;
-            for owner in destinations {
+            for owner in &destinations {
                 // **What this destination already received, durable with
                 // the row.** The reply cursor is shared and holds when a
                 // hand-off fails for another destination, so a revisit -
@@ -10549,6 +10568,39 @@ mod tests {
                 .expect("the row survives")
                 .participating,
             "the DM delivery did not persist the user as in the thread",
+        );
+    }
+
+    /// **A DirectMessages subscriber is a destination of every DM thread.**
+    /// A DM row anchored by a mention's follow carries only the mention
+    /// owner; the walk routes by owners ∪ participants, so without unioning
+    /// the DM class in, the subscriber that asked for every DM would never
+    /// see the thread's replies.
+    #[tokio::test]
+    async fn a_dm_class_subscriber_receives_a_thread_row_anchored_by_a_mention() {
+        let mut mention_owner = sub_mentions("acme");
+        mention_owner.project = "mentions-project".to_owned();
+        let host = FakeHost::with_subscriptions(vec![mention_owner, sub_dm("acme")]);
+        host.set_watermark("acme", "D1", "300.0");
+        host.seed_history("D1", vec![]);
+        host.seed_replies("D1", "100.0", vec![reply("250.0", "100.0", "U8", "a reply")]);
+        host.seed_thread(
+            "acme",
+            "D1",
+            "100.0",
+            "050.0",
+            vec![thread_owner("mentions-project", None)],
+            Vec::new(),
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await
+            .expect("the DM pass");
+
+        let owners = host.delivered_owners();
+        assert!(
+            owners.iter().any(|owner| owner.project == "forge" && owner.team_role.is_none()),
+            "the DM subscriber receives the thread even though it owns no row: {owners:?}",
         );
     }
 
