@@ -215,6 +215,44 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::sweep_mark(db, workspace, scope, "conversation")
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_sweep_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_sweep_mark(db, workspace, scope, "conversation", conversation)
+            .map_err(|error| error.to_string())
+    }
+
+    fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::sweep_mark(db, workspace, scope, "thread")
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_thread_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        position: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_sweep_mark(db, workspace, scope, "thread", position)
+            .map_err(|error| error.to_string())
+    }
+
     fn own_post_by(
         &self,
         workspace: &str,
@@ -1503,6 +1541,7 @@ stale_after_hours = {hours}
         let pump = tokio::spawn(forge_tools::slack::run_workspace_pump(
             host,
             LIVE_WORKSPACE.to_owned(),
+            1,
             1,
             1,
             shutdown_rx,

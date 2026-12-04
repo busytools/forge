@@ -31,8 +31,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::slack::{
     DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
-    DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, SlackConfig, SlackDraft, SlackDraftAnswer,
-    SlackDraftEnding, SlackFollowedThread, SlackMessage, SlackSubscription,
+    DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, SlackConfig, SlackConversation, SlackDraft,
+    SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread, SlackMessage, SlackSubscription,
     SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord, SlackWatchMode,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
@@ -40,7 +40,10 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::slack::{AuthTest, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi, SlackClient, SlackHost};
+use crate::slack::{
+    AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi,
+    SlackClient, SlackError, SlackHost,
+};
 
 /// What ended a held draft, as the registry resolves it: the reader's
 /// answer, or nothing at all when the asking session went away.
@@ -187,6 +190,31 @@ pub trait SlackStore: Send + Sync {
         conversation: &str,
         parent_ts: &str,
     ) -> Result<bool, String>;
+
+    /// The conversation a throttled pass of `scope` stopped at, so the next
+    /// pass resumes there instead of restarting at the head of the listing.
+    /// A pass that finishes cleanly clears it.
+    fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+    fn set_sweep_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Option<&str>,
+    ) -> Result<(), String>;
+
+    /// The followed thread a pass's replies slice stopped before, as
+    /// `conversation\u{0}parent ts`. The thread walk is sliced across passes
+    /// so a large followed set cycles in about fifteen minutes rather than
+    /// costing one call per thread every pass; this is where the slice
+    /// resumes.
+    fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+    fn set_thread_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        position: Option<&str>,
+    ) -> Result<(), String>;
+
     /// Whether forge posted this message, and whether `owner` is the session
     /// that posted it. A row recorded with no owner refuses every session;
     /// one recorded by a session refuses only that session, so the thread's
@@ -401,6 +429,11 @@ pub struct Slack {
     /// Display names resolved per `(workspace, user id)`, so a message from
     /// a known author costs no `users.info` call.
     slack_user_names: Mutex<BTreeMap<(String, String), String>>,
+    /// The conversation listing per workspace, with when it was walked.
+    /// Both sweeps and every tool call that names a conversation read the
+    /// same directory; a walk per call is what the audit measured, so the
+    /// listing is shared for [`CONVERSATION_TTL`].
+    slack_conversations: Mutex<BTreeMap<String, (Instant, Vec<SlackConversation>)>>,
     /// `(workspace, user id)` pairs whose failed lookup has been reported, so
     /// a persistent failure says so once rather than on every tick.
     slack_author_failures: Mutex<HashSet<(String, String)>>,
@@ -475,6 +508,7 @@ impl Slack {
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
             slack_user_names: Mutex::new(BTreeMap::new()),
+            slack_conversations: Mutex::new(BTreeMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
             slack_thread_failures: Mutex::new(HashSet::new()),
@@ -506,6 +540,27 @@ impl Slack {
     /// or upload is not a pump request.
     pub fn api_client(&self, label: &str) -> Option<Arc<dyn SlackApi>> {
         self.clients.client(label)
+    }
+
+    /// The workspace's conversation listing, from one walk shared by both
+    /// sweeps and the tool path. The listing is the same for every caller
+    /// and changes slowly, so [`CONVERSATION_TTL`] bounds the walks rather
+    /// than the callers each paying one.
+    pub async fn list_conversations_cached(
+        &self,
+        api: &dyn SlackApi,
+        workspace: &str,
+    ) -> Result<ConversationWalk, SlackError> {
+        if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
+            && at.elapsed() < CONVERSATION_TTL
+        {
+            return Ok(ConversationWalk { conversations: conversations.clone(), walked: false });
+        }
+        let conversations = api.list_conversations().await?;
+        self.slack_conversations
+            .lock()
+            .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
+        Ok(ConversationWalk { conversations, walked: true })
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -2077,6 +2132,7 @@ impl Slack {
                 label,
                 poll_seconds,
                 dm_poll_seconds,
+                crate::slack::MENTION_POLL_SECONDS,
                 shutdown_rx,
             ));
         }
@@ -2227,6 +2283,7 @@ impl SlackSubsystemHost {
     }
 }
 
+#[async_trait::async_trait]
 impl SlackHost for SlackSubsystemHost {
     fn client(&self, workspace: &str, timeout: Duration) -> Result<Arc<dyn SlackApi>, String> {
         let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
@@ -2287,6 +2344,48 @@ impl SlackHost for SlackSubsystemHost {
     fn followed_conversations(&self, workspace: &str) -> Vec<String> {
         let Some(slack) = self.0.upgrade() else { return Vec::new() };
         slack.slack_followed_conversations(workspace)
+    }
+
+    fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.store.sweep_resume(workspace, scope)
+    }
+
+    fn set_sweep_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(slack) = self.0.upgrade() else { return Ok(()) };
+        slack.store.set_sweep_resume(workspace, scope, conversation)
+    }
+
+    fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.store.thread_resume(workspace, scope)
+    }
+
+    fn set_thread_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        position: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(slack) = self.0.upgrade() else { return Ok(()) };
+        slack.store.set_thread_resume(workspace, scope, position)
+    }
+
+    async fn list_conversations_cached(
+        &self,
+        api: &dyn SlackApi,
+        workspace: &str,
+    ) -> Result<ConversationWalk, SlackError> {
+        let slack = self.0.upgrade().ok_or_else(|| SlackError::Transport {
+            method: "users.conversations".to_owned(),
+            detail: "the slack subsystem is gone".to_owned(),
+        })?;
+        slack.list_conversations_cached(api, workspace).await
     }
 
     fn thread_watermark(
@@ -2616,6 +2715,8 @@ mod tests {
         /// without an owner, which refuses every session - the shape the
         /// durable store's old rows take.
         own_posts: std::collections::BTreeMap<(String, String, String), Option<SlackThreadOwner>>,
+        /// The per-scope resume marks, keyed `(workspace, scope, kind)`.
+        sweep_marks: std::collections::BTreeMap<(String, String, String), String>,
     }
 
     impl TestStore {
@@ -2911,6 +3012,62 @@ mod tests {
                 .threads
                 .remove(&(workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()))
                 .is_some())
+        }
+
+        fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .sweep_marks
+                .get(&(workspace.to_owned(), scope.to_owned(), "conversation".to_owned()))
+                .cloned())
+        }
+
+        fn set_sweep_resume(
+            &self,
+            workspace: &str,
+            scope: &str,
+            conversation: Option<&str>,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            let key = (workspace.to_owned(), scope.to_owned(), "conversation".to_owned());
+            match conversation {
+                Some(conversation) => {
+                    inner.sweep_marks.insert(key, conversation.to_owned());
+                }
+                None => {
+                    inner.sweep_marks.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .sweep_marks
+                .get(&(workspace.to_owned(), scope.to_owned(), "thread".to_owned()))
+                .cloned())
+        }
+
+        fn set_thread_resume(
+            &self,
+            workspace: &str,
+            scope: &str,
+            position: Option<&str>,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            let key = (workspace.to_owned(), scope.to_owned(), "thread".to_owned());
+            match position {
+                Some(position) => {
+                    inner.sweep_marks.insert(key, position.to_owned());
+                }
+                None => {
+                    inner.sweep_marks.remove(&key);
+                }
+            }
+            Ok(())
         }
 
         fn own_post_by(

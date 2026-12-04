@@ -37,6 +37,7 @@ pub use subsystem::{
 /// the subscription set and the liveness flag live on [`Slack`], and the
 /// durable watermarks and followed threads live in the store behind it.
 /// This is the port the pump drives them through.
+#[async_trait::async_trait]
 pub trait SlackHost: Send + Sync {
     /// A ready API for this workspace, or an error when the workspace is
     /// not configured. The subsystem builds it from its own config entry,
@@ -229,6 +230,45 @@ pub trait SlackHost: Send + Sync {
     /// mention sweep refuses such a hit outright: a mention in forge's own
     /// words must not pull a seat into the conversation it came from.
     fn own_post_any(&self, workspace: &str, conversation: &str, ts: &str) -> bool;
+
+    /// The conversation a throttled pass of `scope` stopped at, so the next
+    /// pass resumes there rather than restarting at the head of the listing
+    /// and starving the tail. `None` when the last pass finished cleanly.
+    fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+
+    /// Record where a throttled pass stopped, or clear it with `None` when
+    /// the pass finished.
+    fn set_sweep_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Option<&str>,
+    ) -> Result<(), String>;
+
+    /// The followed thread a pass's replies slice stopped before, as
+    /// `conversation\u{0}parent ts`, so the next pass picks up where the
+    /// slice left off. `None` when the last slice reached the end of the
+    /// followed set.
+    fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+
+    /// Record where a pass's replies slice stopped, or clear it with `None`
+    /// when the slice reached the end of the followed set.
+    fn set_thread_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        position: Option<&str>,
+    ) -> Result<(), String>;
+
+    /// The conversation listing a sweep reads, from one `users.conversations`
+    /// walk shared by both scopes and the tool path for [`CONVERSATION_TTL`].
+    /// A per-pass-per-scope walk plus one per tool call is what the audit
+    /// measured; the cache is the cut.
+    async fn list_conversations_cached(
+        &self,
+        api: &dyn SlackApi,
+        workspace: &str,
+    ) -> Result<ConversationWalk, SlackError>;
 
     /// How long the oldest live post call in `conversation` has been in
     /// flight, or `None` when none is. A message can reach history before
@@ -1123,10 +1163,10 @@ const MAX_HISTORY_PAGES: usize = 200;
 /// forever, the same guard the conversation walk carries.
 const MAX_REPLY_PAGES: usize = 200;
 
-/// How often a participating thread is read whole. The per-tick walk is
-/// cheap - it re-reads from the newest reply - so this is the only pass that
-/// finds a correction to a reply below that one, and reading every long
-/// thread whole on every tick would spend the sweep's rate budget.
+/// How often a followed thread is read whole. The per-tick walk is cheap -
+/// it re-reads from the newest reply - so this is the only pass that finds a
+/// correction to a reply below that one, and reading every long thread whole
+/// on every tick would spend the sweep's rate budget.
 const FULL_THREAD_READ_INTERVAL: Duration = Duration::from_secs(600);
 
 /// Whole-thread reads one conversation may spend per sweep. Each pages
@@ -1134,11 +1174,116 @@ const FULL_THREAD_READ_INTERVAL: Duration = Duration::from_secs(600);
 /// the rest of the sweep needs.
 const MAX_FULL_THREAD_READS_PER_SWEEP: usize = 2;
 
+/// The replies allowance the followed-thread walk slices itself to: Tier 3
+/// is 50+ per minute per method, and the batch path's parent reads and the
+/// tool traffic share it. A pass spends `REPLIES_BUDGET_PER_MIN * interval
+/// / 60` calls, so a 30 s clock walks 24 threads a pass and the 725-row
+/// followed set cycles in about fifteen minutes.
+pub(crate) const REPLIES_BUDGET_PER_MIN: usize = 48;
+
+/// How many followed threads one pass may walk, from its clock's interval:
+/// the per-minute allowance scaled to that pass.
+fn thread_walk_budget(interval_secs: u64) -> usize {
+    let interval = usize::try_from(interval_secs).unwrap_or(usize::MAX);
+    REPLIES_BUDGET_PER_MIN.saturating_mul(interval).saturating_div(60).max(1)
+}
+
+/// One directory walk as the sweep reads it: the conversations, and whether
+/// this call hit Slack rather than the cache both scopes and the tool path
+/// share.
+pub struct ConversationWalk {
+    pub conversations: Vec<SlackConversation>,
+    /// Whether this walk spent a `users.conversations` call, which is what
+    /// the per-method budget counts.
+    pub walked: bool,
+}
+
+/// What one pass spent, per Web API method, so the operator reads the fit
+/// against Slack's per-method tiers instead of inferring it from 429s.
+#[derive(Debug, Default)]
+struct SweepCalls {
+    conversations: usize,
+    history: usize,
+    replies: usize,
+    search: usize,
+    /// Followed threads the window proved quiet, which cost no call.
+    window_skips: usize,
+    /// Set when the replies slice ran out before the followed set did, so
+    /// the walk resumes there next pass.
+    deferred: bool,
+}
+
+impl SweepCalls {
+    fn report(&self, workspace: &str, scope: SweepScope, rate_limited: Option<Duration>) {
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_budget",
+            workspace,
+            scope = scope.name(),
+            users_conversations = self.conversations,
+            conversations_history = self.history,
+            conversations_replies = self.replies,
+            thread_window_skips = self.window_skips,
+            thread_slice_deferred = self.deferred,
+            retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
+            "slack sweep spent its calls",
+        );
+    }
+
+    fn report_mentions(&self, workspace: &str, rate_limited: Option<Duration>) {
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_budget",
+            workspace,
+            scope = "mentions",
+            search_messages = self.search,
+            retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
+            "slack sweep spent its calls",
+        );
+    }
+}
+
+/// One pass's slice of the followed-thread walk: where it resumes, how many
+/// replies calls it may spend, and where it got to.
+struct ThreadWalk {
+    /// Replies calls this pass may spend, from its clock's interval.
+    budget: usize,
+    /// Replies calls spent so far, the batch path's included.
+    spent: usize,
+    /// The `(conversation, parent ts)` the last pass stopped at, or `None`
+    /// when it finished the set.
+    resume: Option<(String, String)>,
+    /// Whether the walk has reached the resume point in this pass.
+    started: bool,
+    /// The last thread this pass walked, the mark it leaves.
+    last: Option<(String, String)>,
+    /// Whether the budget ran out before the set did.
+    exhausted: bool,
+}
+
+/// A thread mark as the store keeps it: `conversation\u{0}parent ts`.
+/// Neither part can carry one: a conversation id is alphanumeric and a ts
+/// is Slack's own fixed shape.
+fn thread_mark_key(conversation: &str, parent_ts: &str) -> String {
+    format!("{conversation}\u{0}{parent_ts}")
+}
+
+fn parse_thread_mark(mark: &str) -> Option<(String, String)> {
+    let (conversation, parent_ts) = mark.split_once('\u{0}')?;
+    Some((conversation.to_owned(), parent_ts.to_owned()))
+}
+
 /// How long one Web API call gets. The pump waits this long, and every
 /// Web API request carries it, so a post that stalls cannot pin its
 /// in-flight mark past it. File bodies are not Web API calls and keep
 /// their own transfer behaviour.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long one `users.conversations` walk is shared. Both sweeps and every
+/// tool call that names a conversation read the same directory, and a walk
+/// per call is what the audit measured; a minute is long enough for a burst
+/// of calls and short enough that a channel joined in the Slack UI appears.
+pub const CONVERSATION_TTL: Duration = Duration::from_secs(60);
 
 /// What one sweep did.
 #[derive(Debug, Default)]
@@ -1169,9 +1314,14 @@ fn just_below(ts: &str) -> String {
     let micros: u64 = micros.parse().unwrap_or(0);
     // Borrowing from the seconds on a zero fraction, because the cursor is
     // compared as a string: `150.000000` sorts AFTER `150.0`, the same
-    // instant written shorter.
+    // instant written shorter. **The borrow keeps the cursor's width**: a
+    // Slack ts is ten seconds wide, so `1700000000` borrows to
+    // `1699999999`, but a test fixture's `100` must not borrow to the
+    // shorter `99`, which sorts ABOVE it as a string and would move the
+    // read position up instead of down.
     if micros == 0 {
-        format!("{}.{:06}", seconds.saturating_sub(1), 999_999)
+        let width = seconds.to_string().len();
+        format!("{:0width$}.{:06}", seconds.saturating_sub(1), 999_999, width = width)
     } else {
         format!("{seconds}.{:06}", micros - 1)
     }
@@ -1235,7 +1385,7 @@ async fn fetch_history(
     workspace: &str,
     channel: &str,
     oldest: Option<&str>,
-) -> Result<Vec<SlackHistoryMessage>, SlackError> {
+) -> Result<(Vec<SlackHistoryMessage>, usize), SlackError> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -1260,7 +1410,7 @@ async fn fetch_history(
                     pages,
                 });
             }
-            None => return Ok(out),
+            None => return Ok((out, pages)),
         }
     }
 }
@@ -1288,7 +1438,7 @@ async fn fetch_replies(
     channel: &str,
     ts: &str,
     oldest: Option<&str>,
-) -> Result<Vec<SlackHistoryMessage>, SlackError> {
+) -> Result<(Vec<SlackHistoryMessage>, usize), SlackError> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -1314,7 +1464,7 @@ async fn fetch_replies(
                     pages,
                 });
             }
-            None => return Ok(out),
+            None => return Ok((out, pages)),
         }
     }
 }
@@ -1394,6 +1544,17 @@ pub(crate) enum SweepScope {
     DirectMessages,
 }
 
+impl SweepScope {
+    /// The stable name a resume mark and the budget record key on: a name
+    /// that moves would strand every persisted position under the old one.
+    fn name(self) -> &'static str {
+        match self {
+            SweepScope::Conversations => "conversations",
+            SweepScope::DirectMessages => "dms",
+        }
+    }
+}
+
 /// Whether this pass is for this conversation. `targets` has already said the
 /// conversation is watched by someone or holds a followed thread; this
 /// narrows that to the clock the sweep is running on. `followed` is the
@@ -1434,8 +1595,12 @@ pub(crate) async fn sweep(
     api: &dyn SlackApi,
     workspace: &str,
 ) -> Result<SweepOutcome, SlackError> {
-    let conversations = sweep_scope(host, api, workspace, SweepScope::Conversations).await?;
-    let dms = sweep_scope(host, api, workspace, SweepScope::DirectMessages).await?;
+    use forge_primitives::slack::{DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS};
+    let conversations =
+        sweep_scope(host, api, workspace, SweepScope::Conversations, DEFAULT_POLL_SECONDS).await?;
+    let dms =
+        sweep_scope(host, api, workspace, SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+            .await?;
     Ok(SweepOutcome {
         delivered: conversations.delivered + dms.delivered,
         rate_limited: conversations.rate_limited.or(dms.rate_limited),
@@ -1451,6 +1616,24 @@ pub(crate) async fn sweep_scope(
     api: &dyn SlackApi,
     workspace: &str,
     scope: SweepScope,
+    poll_seconds: u64,
+) -> Result<SweepOutcome, SlackError> {
+    let mut calls = SweepCalls::default();
+    let outcome = sweep_pass(host, api, workspace, scope, poll_seconds, &mut calls).await;
+    let rate_limited = outcome.as_ref().ok().and_then(|outcome| outcome.rate_limited);
+    calls.report(workspace, scope, rate_limited);
+    outcome
+}
+
+/// One pass's body, so [`sweep_scope`] can report what every path spent -
+/// the early returns included - through one record.
+async fn sweep_pass(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+    scope: SweepScope,
+    poll_seconds: u64,
+    calls: &mut SweepCalls,
 ) -> Result<SweepOutcome, SlackError> {
     let subscriptions = host.subscriptions(workspace);
     // A followed thread outlives the subscription that anchored it, so the
@@ -1475,8 +1658,13 @@ pub(crate) async fn sweep_scope(
         return Ok(SweepOutcome { delivered: 0, ..Default::default() });
     }
 
-    let mut conversations = match api.list_conversations().await {
-        Ok(conversations) => conversations,
+    let mut conversations = match host.list_conversations_cached(api, workspace).await {
+        Ok(walk) => {
+            if walk.walked {
+                calls.conversations += 1;
+            }
+            walk.conversations
+        }
         Err(SlackError::RateLimited { retry_after, .. }) => {
             return Ok(SweepOutcome {
                 delivered: 0,
@@ -1550,6 +1738,32 @@ pub(crate) async fn sweep_scope(
     let mut rate_limited: Option<Duration> = None;
     let mut conversation_gone = false;
     let mut own = OwnIdentity { id: &user_id, name: None, asked: false };
+
+    // **A throttled pass resumes where it stopped, never at the head of the
+    // listing.** A stable call order under a fixed budget serves the same
+    // prefix every pass and starves the tail, which is what #3191 measured:
+    // the mark names the conversation the last pass aborted on, so this pass
+    // starts there and the conversations already served wait for the wrap.
+    let resume = host.sweep_resume(workspace, scope.name()).ok().flatten();
+    if let Some(resume) = &resume
+        && let Some(at) = conversations.iter().position(|conversation| &conversation.id == resume)
+    {
+        conversations.rotate_left(at);
+    }
+
+    // The followed-thread walk's slice: its own clock, resumed where the last
+    // pass stopped, spending at most this pass's share of the replies
+    // allowance. A mark that is absent means the last pass finished the set.
+    let thread_resume = host.thread_resume(workspace, scope.name()).ok().flatten();
+    let mut thread_walk = ThreadWalk {
+        budget: thread_walk_budget(poll_seconds),
+        spent: 0,
+        resume: thread_resume.as_deref().and_then(parse_thread_mark),
+        started: thread_resume.is_none(),
+        last: None,
+        exhausted: false,
+    };
+
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
         if !(targets(&subscriptions, conversation) || holds_thread)
@@ -1610,8 +1824,15 @@ pub(crate) async fn sweep_scope(
         }
 
         let window = match fetch_recent(api, &conversation.id).await {
-            Ok(window) => window,
+            Ok(window) => {
+                calls.history += 1;
+                window
+            }
             Err(SlackError::RateLimited { retry_after, .. }) => {
+                // The pass stops here; the conversations behind this one were
+                // not read, so the next pass resumes at this conversation
+                // rather than at the head of the listing.
+                let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
                 return Ok(SweepOutcome {
                     delivered,
                     rate_limited: Some(retry_after),
@@ -1704,8 +1925,12 @@ pub(crate) async fn sweep_scope(
             window.clone()
         } else {
             match fetch_history(api, workspace, &conversation.id, watermark.as_deref()).await {
-                Ok(history) => history,
+                Ok((history, pages)) => {
+                    calls.history += pages;
+                    history
+                }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
+                    let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
                     return Ok(SweepOutcome {
                         delivered,
                         rate_limited: Some(retry_after),
@@ -1791,10 +2016,24 @@ pub(crate) async fn sweep_scope(
             .map(|m| m.ts.clone())
             .collect();
         for parent in parents {
+            // The batch path's replies reads share the pass's allowance with
+            // the followed-thread walk. The parent was anchored as a followed
+            // thread above, so a read the slice cannot afford this pass still
+            // reaches its destination on the next.
+            if thread_walk.spent >= thread_walk.budget {
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
+            }
+            thread_walk.spent += 1;
             let replies = match fetch_replies(api, workspace, &conversation.id, &parent, None).await
             {
-                Ok(replies) => replies,
+                Ok((replies, pages)) => {
+                    calls.replies += pages;
+                    replies
+                }
                 Err(SlackError::RateLimited { retry_after, .. }) => {
+                    let _ = host.set_sweep_resume(workspace, scope.name(), Some(&conversation.id));
                     return Ok(SweepOutcome {
                         delivered,
                         rate_limited: Some(retry_after),
@@ -1959,11 +2198,34 @@ pub(crate) async fn sweep_scope(
             }
         }
 
-        // Threads followed from earlier deliveries. Replies never appear
-        // in history and the parent ages past the conversation watermark,
-        // so each tracked thread is walked on its own cursor.
+        // Threads followed from earlier deliveries. Replies never appear in
+        // history and the parent ages past the conversation watermark, so
+        // each tracked thread is walked on its own cursor - but the walk is
+        // sliced: a pass spends at most its share of the replies allowance
+        // and resumes where the last one stopped, so the whole followed set
+        // cycles in about fifteen minutes instead of costing one call per
+        // thread every pass.
         let mut full_reads = 0usize;
-        for thread in host.followed_threads(workspace, &conversation.id) {
+        // Parent order, not the store's: the slice resumes by key, and a
+        // walk whose order moved under it would serve one thread twice and
+        // skip another. The store's range is ordered too, but the sweep does
+        // not depend on which store answered.
+        let mut followed_here = host.followed_threads(workspace, &conversation.id);
+        followed_here.sort_by(|a, b| a.parent_ts.cmp(&b.parent_ts));
+        for thread in followed_here {
+            if thread_walk.exhausted {
+                break;
+            }
+            let key = (conversation.id.clone(), thread.parent_ts.clone());
+            if !thread_walk.started {
+                // The last pass stopped mid-set: walk nothing until its mark,
+                // then continue from there.
+                if thread_walk.resume.as_ref() == Some(&key) {
+                    thread_walk.started = true;
+                } else {
+                    continue;
+                }
+            }
             let cursor = match host.thread_watermark(workspace, &conversation.id, &thread.parent_ts)
             {
                 Ok(cursor) => cursor,
@@ -1980,9 +2242,12 @@ pub(crate) async fn sweep_scope(
                 }
             };
             // A parent the window still shows says whether the thread moved
-            // at all, and one that did not costs no call. A parent the window
-            // has lost has to be fetched to find out - which is the one call
-            // per sweep the aged-out case has always cost.
+            // at all, and one that did not costs no call - **whether or not
+            // the user is in it**. The participation exclusion this replaces
+            // cost one replies call per participating thread per pass, which
+            // at this workspace's row count is the overrun #3191 measured. A
+            // parent the window has lost has to be fetched to find out, and
+            // that is the cost the thread clock exists to bound.
             let first_walk = host.thread_first_walk(workspace, &conversation.id, &thread.parent_ts);
             let now = std::time::Instant::now();
             // A first walk refused by the page cap keeps its mark, and the
@@ -1994,33 +2259,43 @@ pub(crate) async fn sweep_scope(
                     .thread_full_read_at(workspace, &conversation.id, &thread.parent_ts)
                     .is_some_and(|at| at + FULL_THREAD_READ_INTERVAL > now)
             {
+                thread_walk.last = Some(key);
                 continue;
             }
-            if !thread.participating
-                && !first_walk
-                && let Some(latest) = latest_replies.get(thread.parent_ts.as_str())
-                && cursor.as_deref().is_some_and(|cursor| *latest <= cursor)
-            {
-                continue;
-            }
-            // **Cheap every tick, whole on a slower clock.** A correction
-            // keeps its reply's `ts`, so only a whole read finds one below
-            // the newest reply; reading every long thread whole every tick
-            // would spend the sweep's rate budget, so the whole pass runs
-            // once per `FULL_THREAD_READ_INTERVAL` and at most
-            // `MAX_FULL_THREAD_READS_PER_SWEEP` times a sweep. Whether the
-            // user is in a thread is read off the replies, so a first walk
-            // and a thread they are not in still read whole.
-            let full_due = thread.participating
-                && !first_walk
+            // **Whole on the interval, tail otherwise.** An edit keeps its
+            // reply's `ts`, so only a whole read finds one below the newest
+            // reply; every other read starts below the cursor and pages
+            // through only what is new. Whether the user is in the thread no
+            // longer decides the read, only how much of it the edit contract
+            // re-reads on the interval.
+            let full_due = !first_walk
                 && full_reads < MAX_FULL_THREAD_READS_PER_SWEEP
                 && host
                     .thread_full_read_at(workspace, &conversation.id, &thread.parent_ts)
                     .is_none_or(|at| at + FULL_THREAD_READ_INTERVAL <= now);
-            if full_due {
-                full_reads += 1;
+            if !full_due
+                && let Some(latest) = latest_replies.get(thread.parent_ts.as_str())
+                && cursor.as_deref().is_some_and(|cursor| *latest <= cursor)
+            {
+                calls.window_skips += 1;
+                thread_walk.last = Some(key);
+                continue;
             }
+            // The slice is this pass's share of the replies allowance. A
+            // thread past it waits for the next pass's turn, and the walk
+            // resumes here rather than at the head of the set.
+            if thread_walk.spent >= thread_walk.budget {
+                thread_walk.exhausted = true;
+                calls.deferred = true;
+                break;
+            }
+            thread_walk.spent += 1;
+            // The mark names this thread whichever branch below hands its
+            // news over or finds none: a slice that stopped on a quiet
+            // thread must still resume past it next pass.
+            thread_walk.last = Some(key);
             if full_due || first_walk {
+                full_reads += 1;
                 // A first walk is a whole read too, so the interval starts
                 // there. The attempt is stamped before the call: an error or
                 // a page cap must back off too, or a thread past the cap
@@ -2029,11 +2304,8 @@ pub(crate) async fn sweep_scope(
                 // not hand over.
                 host.mark_thread_full_read(workspace, &conversation.id, &thread.parent_ts, now);
             }
-            let read_from: Option<String> = if full_due || first_walk || !thread.participating {
-                None
-            } else {
-                cursor.as_deref().map(just_below)
-            };
+            let read_from: Option<String> =
+                if full_due || first_walk { None } else { cursor.as_deref().map(just_below) };
             let replies = match fetch_replies(
                 api,
                 workspace,
@@ -2043,7 +2315,10 @@ pub(crate) async fn sweep_scope(
             )
             .await
             {
-                Ok(replies) => replies,
+                Ok((replies, pages)) => {
+                    calls.replies += pages;
+                    replies
+                }
                 // One thread must not spend the whole sweep: a throttle arms
                 // the pump's backoff and the walk moves on. The largest wait
                 // wins, so the pump backs off for the longest ask.
@@ -2260,6 +2535,23 @@ pub(crate) async fn sweep_scope(
         }
     }
 
+    // The thread walk's slice either reached the end of the followed set -
+    // clear the mark, so the next pass starts at the head - or ran out
+    // mid-set, and the next pass resumes at the last thread walked.
+    let thread_mark = if thread_walk.exhausted {
+        thread_walk
+            .last
+            .as_ref()
+            .or(thread_walk.resume.as_ref())
+            .map(|(conversation, parent_ts)| thread_mark_key(conversation, parent_ts))
+    } else {
+        None
+    };
+    let _ = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref());
+    // A pass that reached its end clears the conversation mark; a throttled
+    // one returned above with the conversation it stopped at.
+    let _ = host.set_sweep_resume(workspace, scope.name(), None);
+
     Ok(SweepOutcome { delivered, rate_limited, conversation_gone })
 }
 
@@ -2267,6 +2559,28 @@ pub(crate) async fn sweep_scope(
 /// not one per conversation: both sides share this constant so a typo
 /// cannot silently reset it and re-deliver everything.
 pub const MENTION_CURSOR: &str = "__mentions__";
+
+/// How often the mention stream is swept. Its own clock rather than the
+/// conversation tick's: one search covers the workspace, so at 15 s it
+/// costs 4 calls a minute against Tier 2's 20+, and a fast conversation
+/// clock cannot spend its allowance.
+pub(crate) const MENTION_POLL_SECONDS: u64 = 15;
+
+/// How far behind the mention cursor a sweep re-reads. Slack's search index
+/// lags, so a hit indexed after a newer one has already advanced the cursor
+/// fails the cursor test forever; the overlap gives the older hit a window
+/// to arrive in. The delivery memory remembers 300 s, so a repeated hit is
+/// absorbed by the same span.
+const MENTION_OVERLAP: Duration = Duration::from_secs(300);
+
+/// The watermark `ts` before which a mention sweep ignores hits: the cursor
+/// moved back by [`MENTION_OVERLAP`], the seconds arithmetic done on the
+/// string Slack sent so the fraction survives.
+fn mention_floor(cursor: &str) -> String {
+    let (seconds, micros) = cursor.split_once('.').unwrap_or((cursor, "0"));
+    let seconds: u64 = seconds.parse().unwrap_or(0);
+    format!("{}.{micros}", seconds.saturating_sub(MENTION_OVERLAP.as_secs()))
+}
 
 /// Mentions fetched per search. The workspace's newest, since the query is
 /// timestamp-sorted.
@@ -2283,6 +2597,21 @@ pub(crate) async fn sweep_mentions(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
     workspace: &str,
+) -> Result<SweepOutcome, SlackError> {
+    let mut calls = SweepCalls::default();
+    let outcome = sweep_mentions_pass(host, api, workspace, &mut calls).await;
+    let rate_limited = outcome.as_ref().ok().and_then(|outcome| outcome.rate_limited);
+    calls.report_mentions(workspace, rate_limited);
+    outcome
+}
+
+/// The mention pass's body, so the wrapper reports what every path spent -
+/// the early returns included - through one record.
+async fn sweep_mentions_pass(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+    calls: &mut SweepCalls,
 ) -> Result<SweepOutcome, SlackError> {
     let subscriptions = host.subscriptions(workspace);
     // Every Mentions target gets the hit: a lead and a worker each asking
@@ -2322,6 +2651,11 @@ pub(crate) async fn sweep_mentions(
             return Ok(SweepOutcome { delivered: 0, ..Default::default() });
         }
     };
+    // The overlap: a hit Slack's index lags past the cursor still compares
+    // newer than this floor, so it is offered rather than dropped forever -
+    // and the delivery memory absorbs the hits the earlier sweep already
+    // handed over inside it.
+    let floor = watermark.as_deref().map(mention_floor);
     let query = format!("<@{user_id}>");
 
     // Follow the search cursor while the page comes back full: a page
@@ -2333,6 +2667,7 @@ pub(crate) async fn sweep_mentions(
     let mut cursor: Option<String> = None;
     let mut pages = 0;
     loop {
+        calls.search += 1;
         let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, cursor.as_deref()).await
         {
             Ok(page) => page,
@@ -2351,8 +2686,9 @@ pub(crate) async fn sweep_mentions(
         pages += 1;
 
         for hit in &page.matches {
-            // The cursor test first: a stale hit costs no ledger read.
-            if !is_newer(&hit.ts, watermark.as_deref()) {
+            // The cursor test first, against the overlapped floor: a stale
+            // hit costs no ledger read.
+            if !is_newer(&hit.ts, floor.as_deref()) {
                 continue;
             }
             // A post in flight in this conversation can already be in the
@@ -2490,7 +2826,12 @@ pub(crate) async fn sweep_mentions(
         }
     }
 
-    if let Some(newest) = newest {
+    // **The cursor never moves back.** The overlap offers hits behind it,
+    // and a sweep whose only news is one of those must leave the read
+    // position where it was.
+    if let Some(newest) = newest
+        && watermark.as_deref().is_none_or(|current| is_newer(&newest, Some(current)))
+    {
         host.set_watermark(workspace, MENTION_CURSOR, &newest);
     }
 
@@ -2572,6 +2913,20 @@ pub mod testing {
         episode.note_pass("acme", "conversation", configured, throttled);
         episode.note_pass("acme", "conversation", configured, throttled);
     }
+
+    /// Emits one sweep budget record, so another crate's log-filter test can
+    /// read the per-method counts under the default directives.
+    pub fn emit_a_sweep_budget() {
+        let calls = super::SweepCalls {
+            conversations: 1,
+            history: 9,
+            replies: 24,
+            search: 0,
+            window_skips: 3,
+            deferred: true,
+        };
+        calls.report("acme", super::SweepScope::Conversations, None);
+    }
 }
 
 /// Sweep one workspace forever, until `shutdown` fires. The first sweep is
@@ -2581,6 +2936,7 @@ pub async fn run_workspace_pump(
     workspace: String,
     poll_seconds: u64,
     dm_poll_seconds: u64,
+    mention_poll_seconds: u64,
     mut shutdown: oneshot::Receiver<()>,
 ) {
     let interval = Duration::from_secs(poll_seconds);
@@ -2606,8 +2962,20 @@ pub async fn run_workspace_pump(
         dm_shutdown_rx,
     ));
 
+    // The mention stream runs on its own task and its own 15 s clock: one
+    // search covers the workspace, so at that cadence it spends 4 calls a
+    // minute against Tier 2's 20+, and the conversation clock's allowance
+    // stays its own.
+    let (mention_shutdown_tx, mention_shutdown_rx) = oneshot::channel();
+    let mention_pump = tokio::spawn(run_mention_pump(
+        Arc::clone(&host),
+        Arc::clone(&client),
+        workspace.clone(),
+        Duration::from_secs(mention_poll_seconds),
+        mention_shutdown_rx,
+    ));
+
     let mut throttle = ThrottleEpisode::default();
-    let mut mention_throttle = ThrottleEpisode::default();
     let mut wait = interval;
     loop {
         tokio::select! {
@@ -2615,8 +2983,14 @@ pub async fn run_workspace_pump(
             () = tokio::time::sleep(wait) => {}
         }
         wait = interval;
-        match sweep_scope(host.as_ref(), client.as_ref(), &workspace, SweepScope::Conversations)
-            .await
+        match sweep_scope(
+            host.as_ref(),
+            client.as_ref(),
+            &workspace,
+            SweepScope::Conversations,
+            poll_seconds,
+        )
+        .await
         {
             Ok(outcome) => {
                 // A dead conversation rides the outcome so the Ok arm
@@ -2644,46 +3018,13 @@ pub async fn run_workspace_pump(
                 );
             }
         }
-        // The mention stream is one search per workspace, not one call per
-        // conversation, so it costs the same whether one channel is watched
-        // or fifty. It returns at once when nothing subscribes to mentions.
-        match sweep_mentions(host.as_ref(), client.as_ref(), &workspace).await {
-            Ok(outcome) => {
-                // Its own episode: a mention search throttled on its own
-                // would otherwise extend the wait with nothing said.
-                mention_throttle.note_pass(&workspace, "mentions", interval, outcome.rate_limited);
-                if let Some(delay) = outcome.rate_limited {
-                    // The conversation sweep may already have asked for a
-                    // longer wait; the longer backoff wins.
-                    wait = wait.max(next_interval(interval, Some(delay)));
-                }
-            }
-            Err(error) => {
-                // The conversation sweep alone decides the glyph, so a
-                // mention stream failing every tick (a token without
-                // search scope, say) would read connected forever. When
-                // anyone subscribes to mentions, a failing mention sweep
-                // is exactly the condition the row is for.
-                if host
-                    .subscriptions(&workspace)
-                    .iter()
-                    .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
-                {
-                    host.set_connected(&workspace, false);
-                }
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    workspace = %workspace,
-                    %error,
-                    "slack mention sweep failed",
-                );
-            }
-        }
     }
-    // Dropping the sender is what stops the DM task: it selects on that
+    // Dropping the senders is what stops the two tasks: each selects on its
     // receiver, so the pump's own exit reaches both.
     drop(dm_shutdown_tx);
+    drop(mention_shutdown_tx);
     let _ = dm_pump.await;
+    let _ = mention_pump.await;
     host.set_connected(&workspace, false);
 }
 
@@ -2704,8 +3045,14 @@ async fn run_dm_pump(
             _ = &mut shutdown => break,
             () = tokio::time::sleep(wait) => {}
         }
-        match sweep_scope(host.as_ref(), client.as_ref(), &workspace, SweepScope::DirectMessages)
-            .await
+        match sweep_scope(
+            host.as_ref(),
+            client.as_ref(),
+            &workspace,
+            SweepScope::DirectMessages,
+            interval.as_secs(),
+        )
+        .await
         {
             Ok(outcome) => {
                 tracing::debug!(
@@ -2727,6 +3074,60 @@ async fn run_dm_pump(
                     workspace = %workspace,
                     %error,
                     "slack DM sweep failed",
+                );
+                wait = interval;
+            }
+        }
+    }
+}
+
+/// Sweep the workspace's mention stream on its own task and its own clock,
+/// until `shutdown` fires. The first pass runs at once - a restart has a gap
+/// to catch up on - and every one after it waits the interval. One search
+/// covers the workspace, so this costs the same whether one channel is
+/// watched or fifty.
+async fn run_mention_pump(
+    host: Arc<dyn SlackHost>,
+    client: Arc<dyn SlackApi>,
+    workspace: String,
+    interval: Duration,
+    mut shutdown: oneshot::Receiver<()>,
+) {
+    let mut throttle = ThrottleEpisode::default();
+    let mut wait = Duration::ZERO;
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            () = tokio::time::sleep(wait) => {}
+        }
+        match sweep_mentions(host.as_ref(), client.as_ref(), &workspace).await {
+            Ok(outcome) => {
+                tracing::debug!(
+                    target: "forge_tools::slack",
+                    workspace = %workspace,
+                    delivered = outcome.delivered,
+                    "slack mention sweep finished",
+                );
+                throttle.note_pass(&workspace, "mentions", interval, outcome.rate_limited);
+                wait = next_interval(interval, outcome.rate_limited);
+            }
+            Err(error) => {
+                // The conversation pass owns raising the glyph, so a mention
+                // stream failing every tick (a token without search scope,
+                // say) only lowers it when someone subscribes to mentions -
+                // which is the condition the row is for.
+                if host
+                    .subscriptions(&workspace)
+                    .iter()
+                    .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
+                {
+                    host.set_connected(&workspace, false);
+                }
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    workspace = %workspace,
+                    %error,
+                    "slack mention sweep failed",
                 );
                 wait = interval;
             }
@@ -3464,7 +3865,9 @@ impl SlackClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_primitives::slack::{SlackFileShares, SlackThreadRecord};
+    use forge_primitives::slack::{
+        DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, SlackFileShares, SlackThreadRecord,
+    };
     use std::collections::HashMap;
 
     /// Pinned against literals, not against `RETRY_FALLBACK` / `RETRY_CAP`:
@@ -4324,6 +4727,21 @@ mod tests {
         /// The `oldest` each `conversations.replies` call carried, so a test
         /// can tell a whole read from the cheap tick.
         replies_oldest: std::sync::Mutex<Vec<Option<String>>>,
+        /// The parent each `conversations.replies` call named, so a test can
+        /// see which thread the slice walked and in what order.
+        replies_parents: std::sync::Mutex<Vec<String>>,
+        /// The channel each `conversations.history` call named, so a test
+        /// can see where a rotated pass started.
+        history_order: std::sync::Mutex<Vec<String>>,
+        /// The per-scope resume marks, keyed `workspace/scope/kind`, and
+        /// whether the last thread slice reached the end of the set.
+        sweep_marks: std::sync::Mutex<HashMap<String, String>>,
+        /// The directory walk the fake's host hands out, with when it was
+        /// taken: the shared-listing TTL the real host keeps.
+        conversations_cache: std::sync::Mutex<Option<(std::time::Instant, Vec<SlackConversation>)>>,
+        /// How many `users.conversations` walks the fake made, so a test can
+        /// assert both scopes and the tool path share one.
+        list_calls: std::sync::atomic::AtomicUsize,
         /// The outbound ledger, keyed `workspace/conversation/ts`. The value
         /// is the session that posted it; `None` is an ownerless row, which
         /// refuses every session.
@@ -4531,6 +4949,53 @@ mod tests {
             *self.replies_calls.lock().expect("lock")
         }
 
+        /// How many `users.conversations` walks the fake made, so a test can
+        /// prove both scopes and the tool path share one.
+        fn list_calls(&self) -> usize {
+            self.list_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// The thread-slice resume mark a sweep left, parsed back.
+        fn thread_mark(&self, scope: &str) -> Option<(String, String)> {
+            self.sweep_marks
+                .lock()
+                .expect("lock")
+                .get(&format!("acme/{scope}/thread"))
+                .cloned()
+                .and_then(|mark| parse_thread_mark(&mark))
+        }
+
+        fn conversation_mark(&self, scope: &str) -> Option<String> {
+            self.sweep_marks
+                .lock()
+                .expect("lock")
+                .get(&format!("acme/{scope}/conversation"))
+                .cloned()
+        }
+
+        /// The parents each `conversations.replies` call named, in call order.
+        fn replies_parents(&self) -> Vec<String> {
+            self.replies_parents.lock().expect("lock").clone()
+        }
+
+        /// The channels each `conversations.history` call named, in call
+        /// order: a rotated pass starts at its mark rather than at the head.
+        fn history_order(&self) -> Vec<String> {
+            self.history_order.lock().expect("lock").clone()
+        }
+
+        /// Make the shared conversation listing look `age` old, so a test
+        /// can drive the TTL without waiting a minute.
+        fn age_conversation_cache(&self, age: Duration) {
+            let mut cache = self.conversations_cache.lock().expect("lock");
+            let conversations = cache.take().map(|(_, conversations)| conversations);
+            if let Some(conversations) = conversations {
+                let at =
+                    std::time::Instant::now().checked_sub(age).expect("the fake clock is past");
+                *cache = Some((at, conversations));
+            }
+        }
+
         /// The `oldest` each `conversations.replies` call carried, in call
         /// order: `None` is a whole read, `Some` the cheap tick.
         fn replies_oldest(&self) -> Vec<Option<String>> {
@@ -4633,6 +5098,7 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl SlackHost for FakeHost {
         fn client(
             &self,
@@ -4809,6 +5275,82 @@ mod tests {
             conversations.sort_unstable();
             conversations.dedup();
             conversations
+        }
+
+        fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .sweep_marks
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{scope}/conversation"))
+                .cloned())
+        }
+
+        fn set_sweep_resume(
+            &self,
+            workspace: &str,
+            scope: &str,
+            conversation: Option<&str>,
+        ) -> Result<(), String> {
+            let key = format!("{workspace}/{scope}/conversation");
+            let mut marks = self.sweep_marks.lock().expect("lock");
+            match conversation {
+                Some(conversation) => {
+                    marks.insert(key, conversation.to_owned());
+                }
+                None => {
+                    marks.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .sweep_marks
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{scope}/thread"))
+                .cloned())
+        }
+
+        fn set_thread_resume(
+            &self,
+            workspace: &str,
+            scope: &str,
+            position: Option<&str>,
+        ) -> Result<(), String> {
+            let key = format!("{workspace}/{scope}/thread");
+            let mut marks = self.sweep_marks.lock().expect("lock");
+            match position {
+                Some(position) => {
+                    marks.insert(key, position.to_owned());
+                }
+                None => {
+                    marks.remove(&key);
+                }
+            }
+            Ok(())
+        }
+
+        async fn list_conversations_cached(
+            &self,
+            api: &dyn SlackApi,
+            _workspace: &str,
+        ) -> Result<ConversationWalk, SlackError> {
+            if let Some((at, conversations)) =
+                self.conversations_cache.lock().expect("lock").as_ref()
+                && at.elapsed() < CONVERSATION_TTL
+            {
+                return Ok(ConversationWalk {
+                    conversations: conversations.clone(),
+                    walked: false,
+                });
+            }
+            let conversations = api.list_conversations().await?;
+            *self.conversations_cache.lock().expect("lock") =
+                Some((std::time::Instant::now(), conversations.clone()));
+            Ok(ConversationWalk { conversations, walked: true })
         }
 
         fn thread_watermark(
@@ -5059,6 +5601,7 @@ mod tests {
         }
 
         async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError> {
+            self.list_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(retry_after) = self.rate_limited {
                 return Err(SlackError::RateLimited {
                     method: "users.conversations".to_owned(),
@@ -5077,6 +5620,7 @@ mod tests {
             cursor: Option<&str>,
         ) -> Result<MessagePage, SlackError> {
             *self.history_calls.lock().expect("lock") += 1;
+            self.history_order.lock().expect("lock").push(channel.to_owned());
             {
                 let mut calls = self.history_rate_limited_calls.lock().expect("lock");
                 if let Some(left) = calls.get_mut(channel)
@@ -5129,6 +5673,7 @@ mod tests {
             cursor: Option<&str>,
         ) -> Result<MessagePage, SlackError> {
             self.replies_limits.lock().expect("lock").push(limit);
+            self.replies_parents.lock().expect("lock").push(ts.to_owned());
             let call = {
                 let mut calls = self.replies_calls.lock().expect("lock");
                 let call = *calls;
@@ -5697,7 +6242,8 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, rx));
+        let pump =
+            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, 100, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if !host.delivered().is_empty() {
@@ -5754,15 +6300,17 @@ mod tests {
         host.set_watermark("acme", "C1", "050.0");
         host.seed_history("C1", vec![history_message("200.0", "U9", "a channel")]);
 
-        let outcome = sweep_scope(&host, &host, "acme", SweepScope::Conversations)
-            .await
-            .expect("the conversation pass");
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("the conversation pass");
         assert_eq!(outcome.delivered, 1, "the named channel only");
         assert_eq!(host.delivered()[0].conversation, "C1", "and the DM is not on this clock");
 
-        let outcome = sweep_scope(&host, &host, "acme", SweepScope::DirectMessages)
-            .await
-            .expect("the DM pass");
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+                .await
+                .expect("the DM pass");
         assert_eq!(outcome.delivered, 1, "the DM only");
         assert_eq!(host.delivered()[1].conversation, "D1", "and the channel is not on that one");
     }
@@ -5779,13 +6327,14 @@ mod tests {
         host.set_watermark("acme", "D1", "050.0");
         host.seed_history("D1", vec![history_message("200.0", "U9", "a dm")]);
 
-        let dms = sweep_scope(&host, &host, "acme", SweepScope::DirectMessages)
-            .await
-            .expect("the DM pass");
+        let dms =
+            sweep_scope(&host, &host, "acme", SweepScope::DirectMessages, DEFAULT_DM_POLL_SECONDS)
+                .await
+                .expect("the DM pass");
         assert_eq!(dms.delivered, 0, "the named DM is not the DM clock's to read");
         assert!(host.delivered().is_empty(), "so it was not read at all: {:?}", host.delivered());
 
-        sweep_scope(&host, &host, "acme", SweepScope::Conversations)
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
             .await
             .expect("the conversation pass");
         assert!(
@@ -6013,13 +6562,15 @@ mod tests {
         assert_eq!(host.count_for("search.messages"), 1);
     }
 
+    /// A hit past the overlap stays out: the cursor test is the overlap
+    /// floor, not the cursor itself, and five minutes behind is outside it.
     #[tokio::test]
-    async fn only_mention_matches_newer_than_the_cursor_are_delivered() {
+    async fn only_mention_matches_newer_than_the_overlap_are_delivered() {
         let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
-        host.set_watermark("acme", MENTION_CURSOR, "150.0");
+        host.set_watermark("acme", MENTION_CURSOR, "1700001000.0");
         host.seed_search(vec![
-            search_match("200.1", "C1", "newer <@U1>"),
-            search_match("100.1", "C1", "older <@U1>"),
+            search_match("1700001100.1", "C1", "newer <@U1>"),
+            search_match("1700000500.1", "C1", "older <@U1>"),
         ]);
 
         let outcome = sweep_mentions(&host, &host, "acme").await.expect("sweep");
@@ -6040,6 +6591,63 @@ mod tests {
             host.watermark("acme", MENTION_CURSOR).expect("watermark"),
             Some("300.2".to_owned())
         );
+    }
+
+    /// **A mention Slack indexes late still arrives.** The search index lags,
+    /// so a hit older than the cursor can be indexed after the cursor already
+    /// moved past it; the overlap re-reads behind the cursor and the delivery
+    /// memory absorbs the repeat. A hit past the overlap stays out, and the
+    /// cursor never moves back over the hits the overlap re-offers.
+    #[tokio::test]
+    async fn a_mention_indexed_inside_the_overlap_still_arrives() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_watermark("acme", MENTION_CURSOR, "1700001000.000000");
+        host.seed_search(vec![
+            search_match("1700000600.000000", "C1", "too old <@U1>"),
+            search_match("1700000850.000000", "C2", "late <@U1>"),
+        ]);
+
+        let outcome = sweep_mentions(&host, &host, "acme").await.expect("sweep");
+
+        assert_eq!(outcome.delivered, 1, "the late hit arrives, the older one stays out");
+        assert_eq!(host.delivered()[0].ts, "1700000850.000000");
+        assert_eq!(
+            host.watermark("acme", MENTION_CURSOR).expect("watermark"),
+            Some("1700001000.000000".to_owned()),
+            "the overlap never moves the read position back",
+        );
+    }
+
+    /// The mention stream's clock is its own task, not the conversation
+    /// pass's: it runs at the interval it is handed however the conversation
+    /// clock is configured.
+    #[tokio::test]
+    async fn the_mention_stream_runs_on_its_own_clock() {
+        let host = Arc::new(FakeHost::with_subscriptions(vec![sub_mentions("acme")]));
+        FakeHost::set_api_self(&host);
+        host.seed_search(vec![search_match("200.1", "C1", "ping <@U1>")]);
+
+        let (tx, rx) = oneshot::channel();
+        let pump_host: Arc<dyn SlackHost> = Arc::clone(&host) as Arc<dyn SlackHost>;
+        let api: Arc<dyn SlackApi> = Arc::clone(&host) as Arc<dyn SlackApi>;
+        let pump = tokio::spawn(run_mention_pump(
+            pump_host,
+            api,
+            "acme".to_owned(),
+            Duration::from_secs(1),
+            rx,
+        ));
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if host.count_for("search.messages") >= 2 {
+                break;
+            }
+        }
+        let calls = host.count_for("search.messages");
+        let _ = tx.send(());
+        let _ = pump.await;
+
+        assert!(calls >= 2, "the first pass runs at once and the next on its own clock: {calls}");
     }
 
     /// If this ever runs for a workspace with no mention target, it spends
@@ -6393,10 +7001,10 @@ mod tests {
 
     /// A correction in a thread the user is in, with its parent never news
     /// again. An edit keeps the reply's `ts`, so `latest_reply` does not
-    /// move: the window's unchanged check must not leave a participating
-    /// thread unread, and the walk must judge a reply by its edit as well
-    /// as its `ts`. Neither half is what the conversation path does - it
-    /// re-reads the thread only when its parent is redelivered.
+    /// move: the whole read on its interval is the one pass that finds it,
+    /// and the walk must judge a reply by its edit as well as its `ts`.
+    /// Neither half is what the conversation path does - it re-reads the
+    /// thread only when its parent is redelivered.
     #[tokio::test]
     async fn a_corrected_reply_in_a_participating_thread_arrives_without_its_parent() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
@@ -6425,7 +7033,10 @@ mod tests {
         );
 
         // The parent is still in the newest page and never moves; the reply
-        // below the thread cursor is corrected.
+        // below the thread cursor is corrected. The thread is quiet by the
+        // window's proof, so the interval's whole read is the pass that
+        // judges the edit - a quiet participating thread costs no call
+        // between whole reads.
         let mut corrected = reply("150.0", "100.0", "U8", "the answer, corrected");
         corrected.edited = Some("990.0".to_owned());
         host.seed_history("C1", vec![parent_with_latest_reply("100.0", 2, "150.0")]);
@@ -6434,6 +7045,7 @@ mod tests {
             "100.0",
             vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
         );
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
 
         sweep(&host, &host, "acme").await.expect("the correction's sweep");
 
@@ -6554,13 +7166,14 @@ mod tests {
         let mut corrected = reply("150.0", "100.0", "U8", "the answer, corrected");
         corrected.edited = Some("990.0".to_owned());
         // An edit does not move `latest_reply`, so the parent's window row
-        // is unchanged.
+        // is unchanged; the interval's whole read is what judges the edit.
         host.seed_history("C1", vec![parent_with_latest_reply("100.0", 2, "150.0")]);
         host.seed_replies(
             "C1",
             "100.0",
             vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
         );
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
         sweep(&host, &host, "acme").await.expect("the correction's sweep");
         assert_eq!(
             host.delivered()
@@ -6978,6 +7591,250 @@ mod tests {
         let calls = host.replies_oldest();
         let whole = calls[before..].iter().filter(|oldest| oldest.is_none()).count();
         assert_eq!(whole, 1, "the thread the budget skipped is read whole next tick");
+    }
+
+    /// The slice is the replies allowance scaled to the pass's interval, so
+    /// the whole followed set cycles in about fifteen minutes at any
+    /// configured cadence rather than one pass serving the same prefix.
+    #[test]
+    fn the_thread_slice_is_the_replies_allowance_scaled_to_the_pass() {
+        assert_eq!(thread_walk_budget(30), 24, "a 30 s clock walks 24 threads a pass");
+        assert_eq!(thread_walk_budget(5), 4, "a 5 s clock walks a fifth as many");
+        assert_eq!(thread_walk_budget(900), 720, "the full cycle's allowance in one pass");
+        assert_eq!(thread_walk_budget(0), 1, "a pass always walks at least one thread");
+    }
+
+    /// The mention overlap moves the comparison floor back by the delivery
+    /// memory's span, and keeps the fraction: a cursor compared as a number
+    /// would lose the microsecond and silently move the floor.
+    #[test]
+    fn the_mention_floor_moves_back_300_seconds_and_keeps_the_fraction() {
+        assert_eq!(mention_floor("1000.545969"), "700.545969");
+        assert_eq!(mention_floor("200.0"), "0.0", "a short cursor borrows nothing");
+    }
+
+    /// **A thread the user is in is read on its own clock, not every pass.**
+    /// Between whole reads the window proof skips a quiet participating
+    /// thread the same way it skips any other; the interval's whole read is
+    /// the edit contract, and it still runs.
+    #[tokio::test]
+    async fn a_quiet_participating_thread_costs_no_call_between_whole_reads() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        let parent = parent_with_latest_reply("100.0", 1, "150.0");
+        host.seed_replies("C1", "100.0", vec![parent, reply("150.0", "100.0", "U8", "the answer")]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        // The window still shows the parent, at the cursor the first walk
+        // leaves: quiet, and inside the whole-read interval.
+        host.seed_history("C1", vec![parent_with_latest_reply("100.0", 1, "150.0")]);
+
+        sweep(&host, &host, "acme").await.expect("the first walk");
+        let calls = host.replies_calls();
+        sweep(&host, &host, "acme").await.expect("a quiet sweep");
+        assert_eq!(
+            host.replies_calls(),
+            calls,
+            "the participation exclusion is gone: a quiet thread costs no call",
+        );
+
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
+        sweep(&host, &host, "acme").await.expect("the whole read's sweep");
+        assert_eq!(host.replies_calls(), calls + 1, "and the interval's whole read still runs");
+        assert_eq!(
+            host.replies_oldest().last(),
+            Some(&None),
+            "the interval's read is whole, so an edit below the newest reply is found",
+        );
+    }
+
+    /// **A thread the user is not in is tail-read once it has been read
+    /// whole.** Its parent can stay in the window for hours, and re-reading
+    /// the whole thread every pass is what the audit measured; only the
+    /// replies after the cursor are new until the whole-read interval.
+    #[tokio::test]
+    async fn a_non_participating_thread_is_tail_read_after_its_first_walk() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        let parent = parent_with_latest_reply("100.0", 2, "150.0");
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent.clone(), reply("150.0", "100.0", "U8", "the answer")],
+        );
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+
+        sweep(&host, &host, "acme").await.expect("the first walk");
+        assert_eq!(
+            host.replies_oldest().last(),
+            Some(&None),
+            "the first walk reads whole: {:?}",
+            host.replies_oldest(),
+        );
+        assert!(
+            !host.delivered().iter().any(|message| message.ts == "150.0"),
+            "the user is not in the thread, so nothing is delivered: {:?}",
+            host.delivered(),
+        );
+
+        // The thread moves, and the window says so.
+        let moved = parent_with_latest_reply("100.0", 3, "250.0");
+        host.seed_history("C1", vec![moved.clone()]);
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![moved, reply("250.0", "100.0", "U8", "a later answer")],
+        );
+        sweep(&host, &host, "acme").await.expect("the moved sweep");
+        assert!(
+            host.replies_oldest().last().expect("a replies call").is_some(),
+            "the moved thread is tail-read, not walked whole again: {:?}",
+            host.replies_oldest(),
+        );
+    }
+
+    /// **The thread walk is sliced and resumes where it stopped.** With more
+    /// followed threads than a pass's replies allowance, the pass walks the
+    /// first slice and marks the last thread it walked; the next pass starts
+    /// there and reaches the rest, then clears the mark.
+    #[tokio::test]
+    async fn the_thread_walk_slices_and_resumes_where_it_stopped() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        for parent in ["100.0", "200.0", "300.0", "400.0", "500.0", "600.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "050.0",
+            );
+        }
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first slice");
+        assert_eq!(
+            host.replies_parents(),
+            vec!["100.0", "200.0", "300.0", "400.0"],
+            "the pass spends its allowance and stops",
+        );
+        assert_eq!(
+            host.thread_mark("conversations"),
+            Some(("C1".to_owned(), "400.0".to_owned())),
+            "the mark names the last thread walked, so the next pass resumes there",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the second slice");
+        assert_eq!(
+            host.replies_parents()[4..],
+            ["400.0", "500.0", "600.0"],
+            "the next pass starts at its mark and reaches the end of the set",
+        );
+        assert_eq!(
+            host.thread_mark("conversations"),
+            None,
+            "a pass that reached the end clears the mark: the next cycle starts at the head",
+        );
+    }
+
+    /// **A throttled pass resumes at the conversation it stopped on.** A
+    /// stable call order under a fixed budget serves the same prefix every
+    /// pass and starves the tail, which is what #3191 measured; the mark
+    /// makes the next pass start where the last one aborted.
+    #[tokio::test]
+    async fn a_throttled_pass_resumes_at_the_conversation_it_stopped_on() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "A1", SlackWatchMode::All),
+            sub_channel("acme", "B2", SlackWatchMode::All),
+        ]);
+        for channel in ["A1", "B2"] {
+            host.set_watermark("acme", channel, "050.0");
+            host.seed_history(channel, vec![history_message("200.0", "U9", "a message")]);
+        }
+        host.rate_limit_history_calls("B2", 1);
+
+        let first =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a throttle is not an error");
+        assert_eq!(first.rate_limited, Some(Duration::from_secs(1)));
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("B2"),
+            "the pass marks the conversation it stopped on",
+        );
+
+        // The mark is durable: a restart drops the process clocks, not the
+        // place the walk stopped, or the same tail starves after every
+        // restart a throttled pass precedes.
+        host.restart();
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+        assert_eq!(
+            host.history_order(),
+            // The first pass: A1's window plus its cursor walk, then B2's
+            // window read (429). The resumed pass: B2's window plus its
+            // cursor walk, then A1's window alone - A1's cursor reached back
+            // over its own news, so it costs one call.
+            vec!["A1", "A1", "B2", "B2", "B2", "A1"],
+            "the resumed pass starts at B2, not at the head of the listing",
+        );
+        assert_eq!(
+            host.conversation_mark("conversations"),
+            None,
+            "a pass that finished clears the mark",
+        );
+    }
+
+    /// **Both clocks share one directory walk, and a tool call inside the
+    /// TTL pays none.** The audit measured a walk per scope per pass plus
+    /// one per tool call; the shared listing is the cut.
+    #[tokio::test]
+    async fn both_sweep_scopes_share_one_users_conversations_walk() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_dm("acme"),
+            sub_channel("acme", "C1", SlackWatchMode::All),
+        ]);
+        for channel in ["D1", "C1"] {
+            host.set_watermark("acme", channel, "050.0");
+            host.seed_history(channel, vec![history_message("200.0", "U9", "a message")]);
+        }
+
+        sweep(&host, &host, "acme").await.expect("both scopes");
+
+        assert_eq!(host.list_calls(), 1, "both clocks read the one walk");
+
+        // The tool path's resolution shares it too.
+        let api: &dyn SlackApi = &host;
+        let walk = host.list_conversations_cached(api, "acme").await.expect("cached");
+        assert!(!walk.walked, "a tool call inside the TTL walks nothing");
+        assert_eq!(host.list_calls(), 1);
+
+        host.age_conversation_cache(Duration::from_secs(61));
+        let walk = host.list_conversations_cached(api, "acme").await.expect("walk again");
+        assert!(walk.walked, "past the TTL the next read walks");
+        assert_eq!(host.list_calls(), 2);
     }
 
     /// A throttled first walk keeps its mark: losing it would replay edits
@@ -7554,6 +8411,9 @@ mod tests {
         sweep(&host, &host, "acme").await.expect("trigger sweep");
 
         // The thread has moved on since, so the cursor is past their reply.
+        // The thread is not yet known to be one they are in, so it is
+        // tail-read between whole reads; the interval's whole read is the
+        // pass that sees the reply behind the cursor and marks the thread.
         host.set_thread_watermark("acme", "C1", "100.0", "140.0");
         host.seed_history("C1", vec![]);
         host.seed_replies(
@@ -7565,6 +8425,7 @@ mod tests {
                 reply("150.0", "100.0", "U8", "what was said next"),
             ],
         );
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
         sweep(&host, &host, "acme").await.expect("follow-up sweep");
 
         assert!(
@@ -7624,13 +8485,21 @@ mod tests {
             host.delivered(),
         );
 
-        // A thread the user is in is read on every tick, even when the
-        // window says it has not moved: an edit moves nothing, so the read
-        // is the only way a correction reaches them. The window's skip still
-        // spares a thread they are NOT in, which its own test pins.
+        // A thread the user is in is read whole on its own clock, not every
+        // tick: an edit moves nothing, so the interval's whole read is the
+        // pass that finds one, and between whole reads the window proof
+        // spares a quiet thread - the exclusion this change removes was one
+        // replies call per participating thread per pass.
         let calls = host.replies_calls();
         sweep(&host, &host, "acme").await.expect("a quiet sweep");
-        assert_eq!(host.replies_calls(), calls + 1, "a participating thread is read every tick");
+        assert_eq!(
+            host.replies_calls(),
+            calls,
+            "a quiet participating thread costs no call between whole reads",
+        );
+        host.age_thread_full_read("acme", "C1", "100.0", Duration::from_secs(601));
+        sweep(&host, &host, "acme").await.expect("the whole read's sweep");
+        assert_eq!(host.replies_calls(), calls + 1, "and the interval's whole read still runs");
 
         // A later reply still arrives. The whole thread comes back, their own
         // reply included - the thread is known to be one they are in, and that
@@ -8764,7 +9633,7 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
         // The pump's first tick fires after one interval; wait until the
         // glyph write has landed.
         for _ in 0..60 {
@@ -8813,7 +9682,7 @@ mod tests {
         host.set_watermark("acme", "D2", "100.0");
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if host.connected().is_some() {
@@ -8935,7 +9804,7 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 1, rx));
         for _ in 0..160 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let seen = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
@@ -9219,7 +10088,7 @@ mod tests {
         FakeHost::set_api_self(&host);
         let (tx, rx) = oneshot::channel();
         let pump =
-            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, rx));
+            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, 3600, rx));
         tokio::time::sleep(Duration::from_millis(50)).await;
         tx.send(()).expect("signal shutdown");
         tokio::time::timeout(Duration::from_secs(2), pump)
