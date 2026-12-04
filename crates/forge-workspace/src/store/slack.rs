@@ -357,14 +357,20 @@ pub fn remove_thread(
         table.remove(key.as_str())?.is_some()
     };
     {
+        // **A failed iteration aborts the whole removal.** Taking only the
+        // keys that read cleanly and committing anyway would leave the
+        // high-waters behind a row that no longer exists, and a re-followed
+        // thread would inherit them and suppress the replies its new seed
+        // was chosen to deliver. The caller's prune warn reports the error.
         let mut deliveries = txn.open_table(THREAD_DELIVERIES)?;
-        let stale: Vec<String> = deliveries
-            .range(prefix.as_str()..)?
-            .take_while(|entry| {
-                entry.as_ref().is_ok_and(|(key, _)| key.value().starts_with(&prefix))
-            })
-            .filter_map(|entry| entry.ok().map(|(key, _)| key.value().to_owned()))
-            .collect();
+        let mut stale: Vec<String> = Vec::new();
+        for entry in deliveries.range(prefix.as_str()..)? {
+            let (key, _) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            stale.push(key.value().to_owned());
+        }
         for key in stale {
             deliveries.remove(key.as_str())?;
         }
