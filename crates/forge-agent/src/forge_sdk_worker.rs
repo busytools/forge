@@ -4627,6 +4627,14 @@ mod tests {
             "the PR-keyed disclosure must not come back",
         );
         assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("push and hand the PR over and stop"),
+            "the old push-first hand-over must not come back",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("push to the PR head branch"),
+            "the old review-fix push must not come back",
+        );
+        assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("the lead pushes exactly the reviewed SHA"),
             "the actor is named: the lead pushes, not the worker",

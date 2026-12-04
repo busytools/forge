@@ -11560,6 +11560,10 @@ mod lead_charter_tests {
                 "the lead charter does not scope reviewers away from the live worktree: {clause}",
             );
         }
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("Reviewers read the pushed branch"),
+            "the old pushed-branch read must not come back beside the local head",
+        );
     }
 
     /// A finding is a claim about the reviewed head: one written
@@ -11760,6 +11764,10 @@ mod lead_charter_tests {
                  its push is abandoned, not cleaned"
             ),
             "the wind-down's clean matches what the dirty check counts: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("commit and push what is in flight"),
+            "the old unconditional wind-down push must not come back",
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
