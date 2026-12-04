@@ -940,9 +940,13 @@ impl Tool for Despawn {
          worktree is removed as \
          part of the despawn; a DIRTY one (uncommitted/untracked changes \
          or unpushed commits) BLOCKS the despawn and returns a reason - \
-         clean it up (commit what is in flight, push only a reviewed SHA, \
-         or reset) and retry, or pass \
-         force=true to tear down and discard the worktree. force does NOT \
+         clean it up (commit what is in flight, push only a reviewed SHA \
+         under the project's push policy, or reset) and retry, or pass \
+         force=true. An abandoned cut that ends before its push takes the \
+         force teardown: the worktree is removed and its unique commits \
+         are kept and named in the branch_cleanup_warning, so nothing \
+         reaches origin. force=true tears down and discards the \
+         worktree's uncommitted/untracked changes. force does NOT \
          override a worktree shared with another project: because a \
          repository's workers share one `<main>/.claude/worktrees/<label>` \
          and one branch, a directory that is another project's checkout or \
@@ -1775,6 +1779,15 @@ mod tests {
         assert!(
             tool.description().contains("Never prune a worker's worktree by hand to reclaim disk"),
             "the worktree is not a hand-reclaimable directory: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "An abandoned cut that ends before its push takes the force teardown: the \
+                 worktree is removed and its unique commits are kept and named in the \
+                 branch_cleanup_warning, so nothing reaches origin"
+            ),
+            "the local-only cut closes by deliberate abandon, its commits kept: {}",
             tool.description()
         );
         assert!(

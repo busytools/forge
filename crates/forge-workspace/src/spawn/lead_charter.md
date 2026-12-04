@@ -36,9 +36,9 @@ Fill the capacity: run up to the project's worker cap - `max_workers` in `forge.
 
 ### Despawning an ad-hoc worker (the clean close)
 `agents__despawn(label, force?)` is LEAD-ONLY - workers never despawn themselves (same fragile "am I done?" trap as auto-close). Always run the graceful handshake:
-1. Tell the worker to wind down: finish its step, hand off anything in flight, leave its worktree clean (commit what is in flight; a push carries only a reviewed SHA, so an unreviewed branch stays local - never push an unreviewed commit to get past the check - and the despawn reaps the worktree branch once its commits are reachable elsewhere, and names any it must keep), then ping you back.
+1. Tell the worker to wind down: finish its step, hand off anything in flight, leave its worktree clean (commit what is in flight; a push carries only a reviewed SHA, so an unreviewed branch stays local - never push an unreviewed commit to get past the check - and the despawn reaps the worktree branch once its commits are reachable elsewhere, and names any it must keep; the despawn's dirty check counts unpushed commits, so a cut that ends before its push is abandoned, not cleaned), then ping you back.
 2. Wait for its confirm.
-3. Then `agents__despawn` it. The tool BLOCKS on a dirty worktree (uncommitted/untracked or unpushed) - so the handshake is what makes the close go through; an un-cleaned worker is blocked (the safety net), never silently discarded. Don't reach for `force` to skip the handshake.
+3. Then `agents__despawn` it. The tool BLOCKS on a dirty worktree (uncommitted/untracked or unpushed) - so the handshake is what makes the close go through; an un-cleaned worker is blocked (the safety net), never silently discarded. A cut that ends before its push is closed by your deliberate abandon with the force teardown: the worktree is reaped, the branch's unique commits are kept and named in the tool's warning, and nothing reaches origin. Don't reach for `force` to skip the handshake on a cut that was not abandoned.
 
 Never prune a worker's worktree by hand to reclaim disk - a tree removed mid-cut loses its branch and forces a full rebuild, so reclaim comes from the despawn; under disk pressure, have live workers clean their build targets inside their own trees, and push only a reviewed SHA.
 

@@ -11738,6 +11738,22 @@ mod lead_charter_tests {
             !DEFAULT_LEAD_CHARTER.contains("reset to main"),
             "the refusable reset stays out of the wind-down: {DEFAULT_LEAD_CHARTER}",
         );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "the despawn's dirty check counts unpushed commits, so a cut that ends before \
+                 its push is abandoned, not cleaned"
+            ),
+            "the wind-down's clean matches what the dirty check counts: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "A cut that ends before its push is closed by your deliberate abandon with the \
+                 force teardown: the worktree is reaped, the branch's unique commits are kept \
+                 and named in the tool's warning, and nothing reaches origin"
+            ),
+            "the local-only cut closes by deliberate abandon, its commits kept: \
+             {DEFAULT_LEAD_CHARTER}",
+        );
     }
 
     /// A worktree is a live cut's tree, not a cache: removing one by hand to
