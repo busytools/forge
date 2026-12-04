@@ -7482,6 +7482,43 @@ mod tests {
         );
     }
 
+    /// A worker whose move carries no `evidence` at all hears the same
+    /// scoped catalogue case the lead does, worded for a worker: the field
+    /// it never sent is the one a resumed session's recorded tool list
+    /// lacks, and the doors out are the lead completing the row or a
+    /// restart. Deleting the paragraph must fail here, not leave the suite
+    /// green.
+    #[test]
+    fn a_workers_missing_evidence_refusal_names_the_catalogue_case() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-worker-missing");
+        ws.install_evidence_verifier(std::sync::Arc::new(crate::env::evidence::GitEvidence));
+        ws.push_task(Task { evidence: None, ..sample_task("t-1", "proj") });
+
+        let refused = ws
+            .update_task(
+                "proj",
+                &TaskId::from("t-1"),
+                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                |task| {
+                    task.status = TaskStatus::Completed;
+                },
+            )
+            .expect_err("there is nothing to check");
+        assert_eq!(refused, MoveError::EvidenceMissing);
+        let said = refused.to_string();
+        assert!(
+            said.contains(
+                "If this session's catalogue does not offer `evidence` at all, it was resumed \
+                 across the field's addition and resends the tool list its transcript recorded: \
+                 the lead can complete the row with the claim, or the user can restart the \
+                 session to bring the current schema"
+            ),
+            "a worker's missing refusal names the scoped catalogue case: {said}",
+        );
+    }
+
     /// The lead's word stands for the artifact, never for the connector: a
     /// project that opted into one still waits on its pull requests, so a
     /// lead-vouched completion with an unchecked link is refused.
