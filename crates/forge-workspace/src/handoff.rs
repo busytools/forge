@@ -3756,7 +3756,7 @@ fix the parser, then the client row.";
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
                 "where it carries a push-and-merge override recorded in its CLAUDE.md or its \
-                 project memory (forge does), the reviewed SHA is pushed exactly",
+                 project memory, the reviewed SHA is pushed exactly",
                 "the push-and-merge class is named, defined and carries the reviewed SHA",
             ),
             (
@@ -3875,6 +3875,10 @@ fix the parser, then the client row.";
                 "the retired pushed-branch order must not come back: {retired}",
             );
         }
+        assert!(
+            !REVIEW_LOOP_SKILL.contains("(forge does)"),
+            "the skill never asserts a project's override as present",
+        );
     }
 
     /// A trailing colon ends a label or a namespace; the name before it is

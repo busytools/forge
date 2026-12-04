@@ -11102,7 +11102,7 @@ mod lead_charter_tests {
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
                 "where the project carries a push-and-merge override recorded in its CLAUDE.md \
-                 or its project memory (forge does)",
+                 or its project memory",
                 "the push-and-merge class is named and defined",
             ),
             (
@@ -11158,6 +11158,10 @@ mod lead_charter_tests {
                  ping the lead"
             ),
             "the old push-first mission must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("(forge does)"),
+            "the charter never asserts a project's override as present",
         );
         assert!(
             !DEFAULT_LEAD_CHARTER

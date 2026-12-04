@@ -247,7 +247,7 @@ The gate is still not yours to run. The lead reads every local head \
 substantively, and the approval anchors to the SHA it read. \
 Nothing is pushed while the loop runs: once it is clean, the project's \
 push policy decides - where the project carries a push-and-merge \
-override recorded in its CLAUDE.md or its project memory (forge does), \
+override recorded in its CLAUDE.md or its project memory, \
 the lead pushes exactly the reviewed SHA (`git -C <repo> push origin \
 <sha>:refs/heads/<branch>`), opens the PR with its body from a file \
 recording that SHA (`gh -R` names the repo, or the cwd where the checkout \
@@ -4592,9 +4592,13 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "where the project carries a push-and-merge override recorded in its CLAUDE.md \
-                 or its project memory (forge does)"
+                 or its project memory"
             ),
             "the per-project push authority is named and defined",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("(forge does)"),
+            "the conduct block never asserts a project's override as present",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
