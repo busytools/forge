@@ -2585,7 +2585,10 @@ impl SlackHost for SlackSubsystemHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slack::{MENTION_OVERLAP, MENTION_POLL_SECONDS};
+    use crate::slack::{
+        MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
+        SlackBookmark, SlackFile, SlackPin, SlackUser,
+    };
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -2698,6 +2701,139 @@ mod tests {
     /// The durable store, in memory: the same shape as the redb one, so the
     /// subsystem's policy is what these tests exercise and a host's own
     /// store keeps the schema.
+    /// A Slack API that answers the directory walk and nothing else, so the
+    /// cache test pays no other call.
+    #[derive(Default)]
+    struct CountingApi {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingApi {
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SlackApi for CountingApi {
+        async fn auth_test(&self) -> Result<AuthTest, SlackError> {
+            unreachable!("the cache test never authenticates")
+        }
+
+        async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok((Vec::new(), 1))
+        }
+
+        async fn history(
+            &self,
+            _channel: &str,
+            _oldest: Option<&str>,
+            _newest: Option<&str>,
+            _limit: u32,
+            _cursor: Option<&str>,
+        ) -> Result<MessagePage, SlackError> {
+            unreachable!("the cache test never reads history")
+        }
+
+        async fn replies(
+            &self,
+            _channel: &str,
+            _ts: &str,
+            _oldest: Option<&str>,
+            _limit: u32,
+            _cursor: Option<&str>,
+        ) -> Result<MessagePage, SlackError> {
+            unreachable!("the cache test never reads replies")
+        }
+
+        async fn post_message(
+            &self,
+            _channel: &str,
+            _text: &str,
+            _thread_ts: Option<&str>,
+        ) -> Result<PostedMessage, SlackError> {
+            unreachable!("the cache test never posts")
+        }
+
+        async fn update_message(
+            &self,
+            _channel: &str,
+            _ts: &str,
+            _text: &str,
+        ) -> Result<(), SlackError> {
+            unreachable!("the cache test never edits")
+        }
+
+        async fn delete_message(&self, _channel: &str, _ts: &str) -> Result<(), SlackError> {
+            unreachable!("the cache test never deletes")
+        }
+
+        async fn set_reaction(
+            &self,
+            _channel: &str,
+            _ts: &str,
+            _name: &str,
+            _add: bool,
+        ) -> Result<(), SlackError> {
+            unreachable!("the cache test never reacts")
+        }
+
+        async fn get_bytes(&self, _url: &str) -> Result<Vec<u8>, SlackError> {
+            unreachable!("the cache test never downloads")
+        }
+
+        async fn post_bytes(&self, _url: &str, _body: Vec<u8>) -> Result<(), SlackError> {
+            unreachable!("the cache test never uploads")
+        }
+
+        async fn file_info(&self, _id: &str) -> Result<SlackFile, SlackError> {
+            unreachable!("the cache test never reads a file")
+        }
+
+        async fn get_upload_url(
+            &self,
+            _name: &str,
+            _length: usize,
+        ) -> Result<(String, String), SlackError> {
+            unreachable!("the cache test never asks for an upload url")
+        }
+
+        async fn complete_upload(
+            &self,
+            _file_id: &str,
+            _channel: &str,
+            _thread_ts: Option<&str>,
+        ) -> Result<Vec<SlackFile>, SlackError> {
+            unreachable!("the cache test never completes an upload")
+        }
+
+        async fn search_messages(
+            &self,
+            _query: &str,
+            _count: u32,
+            _cursor: Option<&str>,
+        ) -> Result<SearchPage, SlackError> {
+            unreachable!("the cache test never searches")
+        }
+
+        async fn user_info(&self, _user: &str) -> Result<SlackUser, SlackError> {
+            unreachable!("the cache test never looks a user up")
+        }
+
+        async fn list_users(&self) -> Result<Vec<SlackUser>, SlackError> {
+            unreachable!("the cache test never lists users")
+        }
+
+        async fn pins(&self, _channel: &str) -> Result<Vec<SlackPin>, SlackError> {
+            unreachable!("the cache test never reads pins")
+        }
+
+        async fn bookmarks(&self, _channel: &str) -> Result<Vec<SlackBookmark>, SlackError> {
+            unreachable!("the cache test never reads bookmarks")
+        }
+    }
+
     #[derive(Default)]
     struct TestStore {
         inner: Mutex<TestStoreInner>,
@@ -3274,6 +3410,42 @@ mod tests {
         let h = harness();
         h.slack.add_slack_subscription(sub_for_conversation(project, team_role, "C1"), true);
         (SlackSubsystemHost::new(&h.slack), Arc::clone(&h.slack), h.store)
+    }
+
+    /// **The shared listing is one walk a minute per workspace.** Both
+    /// sweeps and every tool call that names a conversation read the same
+    /// directory; the cache answers inside the TTL and walks again after.
+    #[tokio::test]
+    async fn the_shared_listing_is_one_walk_a_minute_per_workspace() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+
+        let walk =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the first walk");
+        assert!(walk.walked, "a cold cache walks");
+        assert_eq!(walk.pages, 1, "and counts the pages it spent");
+        assert_eq!(api.calls(), 1);
+
+        let hit =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the cache hit");
+        assert!(!hit.walked, "inside the TTL the cache answers");
+        assert_eq!(hit.pages, 0, "and spends no call");
+        assert_eq!(api.calls(), 1);
+
+        let beta = h.slack.list_conversations_cached(api.as_ref(), "beta").await.expect("the walk");
+        assert!(beta.walked, "another workspace keys its own walk");
+        assert_eq!(api.calls(), 2);
+
+        // Age the acme entry past the TTL: the next read walks again.
+        let at = std::time::Instant::now()
+            .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+            .expect("the clock is past the TTL");
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 = at;
+
+        let again =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
+        assert!(again.walked, "past the TTL the next read walks");
+        assert_eq!(api.calls(), 3);
     }
 
     /// A worker's draft must not surface in the lead's dock prompt: the

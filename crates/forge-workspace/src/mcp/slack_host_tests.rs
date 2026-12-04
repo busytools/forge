@@ -101,6 +101,9 @@ struct RecordingApi {
     /// Make `conversations.list` fail, so the draft's fallback label is
     /// the one tested.
     list_failure: parking_lot::Mutex<bool>,
+    /// How many `users.conversations` walks landed, so a test can prove a
+    /// second resolution inside the TTL spends none.
+    list_calls: std::sync::atomic::AtomicUsize,
     reply_rows: parking_lot::Mutex<HashMap<String, Vec<SlackHistoryMessage>>>,
     /// Thread reads that fail, keyed `channel/ts`.
     reply_failures: parking_lot::Mutex<std::collections::HashSet<String>>,
@@ -181,6 +184,10 @@ impl RecordingApi {
     }
     fn history_reads(&self) -> Vec<HistoryRead> {
         self.history_reads.lock().clone()
+    }
+
+    fn list_calls(&self) -> usize {
+        self.list_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn reply_reads(&self) -> Vec<(String, String)> {
         self.reply_reads.lock().clone()
@@ -304,6 +311,7 @@ impl SlackApi for RecordingApi {
     }
 
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
+        self.list_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if *self.list_failure.lock() {
             return Err(SlackError::Transport {
                 method: "conversations.list".to_owned(),
@@ -1219,6 +1227,29 @@ async fn a_list_failure_keeps_the_callers_spelling_and_a_bare_id() {
         ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "U9").await,
         ("U9".to_owned(), "U9".to_owned()),
         "a partner id carries no `#` either way",
+    );
+}
+
+/// **A second resolution inside the TTL spends no walk.** Every tool call
+/// that names a conversation would otherwise pay a `users.conversations`
+/// walk of its own; one walk per minute is the cut, so the tool path reads
+/// the listing the sweeps share.
+#[tokio::test]
+async fn a_second_resolution_inside_the_ttl_spends_no_walk() {
+    let (_facade, ws, recording, _rx) = facade_with_recording_slack();
+    recording.seed_conversation("C1", "ops");
+    let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
+
+    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "C1").await;
+    assert_eq!((id.as_str(), label.as_str()), ("C1", "#ops"));
+    assert_eq!(recording.list_calls(), 1, "the first resolution walks");
+
+    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "ops").await;
+    assert_eq!((id.as_str(), label.as_str()), ("C1", "#ops"));
+    assert_eq!(
+        recording.list_calls(),
+        1,
+        "the second resolves from the shared listing and spends no walk",
     );
 }
 
