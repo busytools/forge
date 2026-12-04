@@ -2382,13 +2382,17 @@ impl Slack {
             SlackSubscriptionTarget::DirectMessages => {
                 // The class covered every DM cursor the sweep baselined;
                 // the ones no remaining subscription names are stale now.
-                let Ok(cursors) = self.store.watermark_conversations(&removed.workspace) else {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        workspace = %removed.workspace,
-                        "reading Slack cursors for cleanup failed",
-                    );
-                    return;
+                let cursors = match self.store.watermark_conversations(&removed.workspace) {
+                    Ok(cursors) => cursors,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            workspace = %removed.workspace,
+                            %error,
+                            "reading Slack cursors for cleanup failed",
+                        );
+                        return;
+                    }
                 };
                 for conversation in cursors {
                     if !covered(&conversation) {
@@ -2468,14 +2472,18 @@ impl Slack {
         if !self.store.available() {
             return;
         }
-        let Ok(rows) = self.store.threads_for_workspace(workspace) else {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                event_name = "slack_threads_for_prune_unreadable",
-                workspace,
-                "reading Slack threads for pruning failed",
-            );
-            return;
+        let rows = match self.store.threads_for_workspace(workspace) {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_threads_for_prune_unreadable",
+                    workspace,
+                    %error,
+                    "reading Slack threads for pruning failed",
+                );
+                return;
+            }
         };
         let alive_owners: HashSet<(String, Option<String>)> = self
             .slack_subs
