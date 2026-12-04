@@ -44,11 +44,18 @@ pub struct SlackConfig {
 /// own `poll_seconds`.
 pub const DEFAULT_POLL_SECONDS: u64 = 5;
 
-/// The fastest a workspace may set the conversation clock to. A pass's
-/// slices are `allowance * interval / 60`, so a one-second clock spends the
-/// whole conversation share every pass - 60 history and 60 reply calls a
-/// minute, past Tier 3 - and a zero clock spins without sleeping. The value
-/// is clamped up at pump start and zero is refused at load.
+/// The fastest a workspace may set the conversation clock to. **The floor
+/// is a conservative margin, not an exact boundary.** A pass's slice is the
+/// share scaled to the interval, rounded down and then clamped to at least
+/// one call, so the sustained rate is `max(1, share * interval / 60) * 60 /
+/// interval`: a one-second clock spends sixty history and sixty reply calls
+/// a minute, past Tier 3, while two to four seconds stay under the share -
+/// and the per-pass clamp, not the clock, is what bounds a one-call burst.
+/// Five seconds is where a pass is exactly the share (three calls, the same
+/// thirty-six a minute a slower clock sustains), so the floor sits there
+/// rather than on the lowest value that happens to fit. The value is
+/// clamped up at pump start, and zero is refused at load because a zero
+/// clock spins without sleeping.
 pub const MIN_POLL_SECONDS: u64 = 5;
 
 /// Idle window a workspace gets when it names none.
@@ -74,9 +81,13 @@ pub const DEFAULT_STALE_AFTER_HOURS: u64 = 24;
 /// 77 is the highest rate observed rather than a projection.
 pub const DEFAULT_DM_POLL_SECONDS: u64 = 150;
 
-/// The fastest a workspace may set the DM clock to. Below this the class
-/// outruns the allowance it shares with the conversation pass, which is the
-/// overrun the key exists to prevent.
+/// The fastest a workspace may set the DM clock to. **A conservative
+/// margin, like [`MIN_POLL_SECONDS`]**: the sustained rate is `max(1, 12 *
+/// interval / 60) * 60 / interval`, exactly the twelve-call class share at
+/// ten seconds and under it down to five; only below five seconds does the
+/// per-pass clamp (one call) push the class past the allowance it shares
+/// with the conversation pass. The floor is set where the arithmetic is
+/// exactly the share rather than at the last value that happens to fit.
 pub const MIN_DM_POLL_SECONDS: u64 = 10;
 
 fn default_poll_seconds() -> u64 {
