@@ -12287,8 +12287,13 @@ mod lead_charter_tests {
             "the composed-red fact is pinned: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("have the worker merge origin/main into its branch"),
-            "the remedy's actor and its merge are pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_LEAD_CHARTER.contains(
+                "the worker's merge of origin/main into the local branch is itself a head \
+                 change - commit the merge on the local branch, delta read at the merged \
+                 head, then push"
+            ),
+            "the merge, its commit, its delta read and its push order are pinned: \
+             {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains("after the PR merges main's CI is the only truth"),
