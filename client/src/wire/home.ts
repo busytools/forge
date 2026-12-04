@@ -1356,9 +1356,33 @@ function biometricFrom(value: unknown): HomeWire['biometric'] {
       value: 'the enrolment list arrived in a shape this build cannot read',
     };
   }
-  // The elements are the server's own records; their fields are the home
-  // read's, which is where a malformed row is worth failing over.
-  return { outcome: 'read', value: held['value'] as BiometricEnrolment[] };
+  const entries: BiometricEnrolment[] = [];
+  for (const entry of held['value']) {
+    const parsed = biometricEntry(entry);
+    if (parsed === null) {
+      return {
+        outcome: 'failed',
+        value: 'the enrolment list held an entry this build cannot read',
+      };
+    }
+    entries.push(parsed);
+  }
+  return { outcome: 'read', value: entries };
+}
+
+/**
+ * One enrolment's fields, checked where they enter. The two the client reads
+ * are validated; the purpose records ride unread - no shipped client draws
+ * the list since the settings page's removal - so the cast is to the server's
+ * own shape with its purposes already checked to be a list.
+ */
+function biometricEntry(value: unknown): BiometricEnrolment | null {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return null;
+  if (typeof held['id'] !== 'string' || typeof held['device'] !== 'string') return null;
+  if (!Array.isArray(held['purposes'])) return null;
+  return value as BiometricEnrolment;
 }
 
 /**
