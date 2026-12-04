@@ -7505,6 +7505,16 @@ mod tests {
             worker_said.contains("\"evidence\": {") && !worker_said.contains("lead_verified"),
             "a worker hears the shape and not the lead's hint: {worker_said}",
         );
+        assert!(
+            worker_said.contains("this row's `evidence` object named no claim"),
+            "a worker's claimless refusal says the object arrived and named no claim: \
+             {worker_said}",
+        );
+        assert!(
+            !worker_said.contains("If this session's catalogue does not offer `evidence` at all"),
+            "a claimless block means the field was offered, so no catalogue case applies: \
+             {worker_said}",
+        );
     }
 
     /// A worker whose move carries no `evidence` at all hears the same
