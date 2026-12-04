@@ -1339,9 +1339,10 @@ const MAX_REPLY_PAGES: usize = 200;
 /// on every tick would spend the sweep's rate budget.
 const FULL_THREAD_READ_INTERVAL: Duration = Duration::from_secs(600);
 
-/// Whole-thread reads one conversation may spend per sweep. Each pages
-/// through its thread, so the budget keeps one long thread from using calls
-/// the rest of the sweep needs.
+/// Whole-thread reads one sweep may spend. The walk is global, so the budget
+/// is the pass's, not one conversation's; each read pages through its
+/// thread, so the cap keeps one long thread from using calls the rest of the
+/// set needs.
 const MAX_FULL_THREAD_READS_PER_SWEEP: usize = 2;
 
 /// The replies allowance the two sweeps share for one workspace: Tier 3 is
@@ -1392,6 +1393,17 @@ fn pass_budget(per_minute: usize, interval_secs: u64) -> usize {
 /// How many followed threads one pass may walk, from its scope's share.
 fn thread_walk_budget(interval_secs: u64, scope: SweepScope) -> usize {
     pass_budget(replies_share(scope), interval_secs)
+}
+
+/// The calls a pass reserves for the followed-thread walk before the batch
+/// parents take the rest, never fewer than two.
+fn thread_walk_floor(slice: usize) -> usize {
+    (slice / 2).max(2)
+}
+
+/// The batch parents' share of a pass's replies slice.
+fn thread_walk_batch_limit(slice: usize) -> usize {
+    slice.saturating_sub(thread_walk_floor(slice))
 }
 
 /// How many history calls one pass may spend, from the same scope split: the
@@ -2235,10 +2247,9 @@ async fn sweep_pass(
     // pass also must retry a partial read. A slice of one (a sub-second
     // clock) degenerates to batch_limit 0: every batch parent is anchored
     // for the walk instead of read inline.
-    let followed_floor = (slice / 2).max(2);
     let mut thread_walk = ThreadWalk {
         budget: slice,
-        batch_limit: slice.saturating_sub(followed_floor),
+        batch_limit: thread_walk_batch_limit(slice),
         spent: 0,
         resume: thread_resume.as_deref().and_then(parse_thread_mark),
         started: thread_resume.is_none(),
@@ -10138,6 +10149,43 @@ mod tests {
             CONVERSATION_REPLIES_SHARE_PER_MIN,
             "a pass longer than a minute bursts at most one minute's share",
         );
+    }
+
+    /// **The shipped clocks' arithmetic, pinned.** The audit's before
+    /// numbers (129 histories and 3,588 replies a minute) were measured at
+    /// the old 5 s poll; these are what the tree now spends, derived from
+    /// its own constants rather than a recorded trace.
+    #[test]
+    fn the_shipped_clocks_fit_tier_three_per_method() {
+        // users.conversations: one shared walk a minute per workspace.
+        assert_eq!(60 / CONVERSATION_TTL.as_secs(), 1);
+
+        // conversations.history: the conversation clock's 36 a minute plus
+        // the DM class's twelve-call burst every 150 s (4.8 a minute), so
+        // about 41.
+        assert_eq!(history_budget(5, SweepScope::Conversations), 3);
+        assert_eq!(history_budget(5, SweepScope::Conversations) * 12, 36);
+        assert_eq!(
+            history_budget(DEFAULT_DM_POLL_SECONDS, SweepScope::DirectMessages),
+            DM_REPLIES_SHARE_PER_MIN,
+        );
+
+        // conversations.replies: the same 36-call share splits between the
+        // batch parents and the followed walk; the walk keeps a floor of
+        // two, so a 5 s pass leaves the batch one.
+        assert_eq!(thread_walk_budget(5, SweepScope::Conversations), 3);
+        assert_eq!(thread_walk_floor(3), 2);
+        assert_eq!(thread_walk_batch_limit(3), 1);
+
+        // search.messages: mentions every fifteen seconds (four a minute)
+        // plus the thread probe every sixty (one).
+        assert_eq!(60 / MENTION_POLL_SECONDS + 60 / THREAD_PROBE_SECONDS, 5);
+
+        // The measured 725-thread followed set cycles in about twenty
+        // minutes on the walk's share, about thirty when a busy batch leaves
+        // it the floor of two.
+        assert_eq!(725 / CONVERSATION_REPLIES_SHARE_PER_MIN, 20);
+        assert_eq!(725 * 5 / 60 / 2, 30);
     }
 
     /// The mention overlap moves the comparison floor back by the delivery
