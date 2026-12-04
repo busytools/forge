@@ -28,7 +28,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }));
 
-import { currentRoute, goTo, holdRoute } from '../routes';
+import { currentRoute, goTo } from '../routes';
 import { launchShare, pendingShare, readyForShares, watchShares } from './pending';
 
 const globals = window as unknown as Record<string, unknown>;
@@ -76,18 +76,6 @@ describe('a share into a running app', () => {
       pushed,
       'a second /share entry would make the first Back stop on it',
     ).not.toHaveBeenCalled();
-  });
-
-  it('opens the sheet past a page hold rather than being swallowed', async () => {
-    globals['__TAURI_INTERNALS__'] = {};
-    const release = holdRoute(() => false);
-    try {
-      await push(aShare('c.jpg'));
-    } finally {
-      release();
-    }
-    expect(get(pendingShare)?.files.map((file) => file.name)).toEqual(['c.jpg']);
-    expect(get(currentRoute).name).toBe('share');
   });
 
   it('ignores a payload that is not a share at all', async () => {

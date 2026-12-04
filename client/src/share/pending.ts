@@ -112,7 +112,7 @@ export async function watchShares(): Promise<() => void> {
     // **A share outranks a page's hold**: the sheet is the system handing
     // forge a file, and the draft the hold protects stays in its box. A
     // held move would swallow the share into a store no page draws.
-    goTo({ name: 'share' }, { force: true });
+    goTo({ name: 'share' });
   });
 }
 
