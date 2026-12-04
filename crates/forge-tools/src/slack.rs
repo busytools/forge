@@ -301,6 +301,15 @@ pub trait SlackHost: Send + Sync {
     /// set is what keeps a delivered hit from being dispatched again.
     fn mention_delivered(&self, workspace: &str) -> HashSet<(String, String)>;
 
+    /// When the DM scope's previous pass started, as a Slack `ts`, or `None`
+    /// when it never ran. A first-seen DM is seeded from the later of the
+    /// class subscription's `created_at` and this instant: "now minus the
+    /// poll interval" is not the previous pass, and after a downtime longer
+    /// than the interval it skips everything a DM created during the outage
+    /// opened with.
+    fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+    fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String>;
+
     /// Record one mention hit as handed over. Bounded by the host: only the
     /// newest entries are kept, since anything older than the overlap's
     /// worth of mentions is behind the cursor and cannot be re-offered.
@@ -2061,6 +2070,52 @@ async fn sweep_pass(
     calls.conversation_resume.clone_from(&resume);
     calls.thread_resume.clone_from(&thread_resume);
 
+    // **The DM scope's previous pass start is durable.** A first-seen DM is
+    // seeded from the later of the class subscription's `created_at` and
+    // that instant: a conversation created while forge was down has its
+    // opening after it and the opening is news, while one that existed
+    // before it has no backlog worth replaying. `now` minus the poll interval
+    // is not the previous pass - after a downtime longer than the interval
+    // it lands inside the outage and skips the DM's opening - and a
+    // process-local clock is empty on every restart.
+    let pass_start = if matches!(scope, SweepScope::DirectMessages) {
+        let previous = match host.sweep_instant(workspace, scope.name()) {
+            Ok(previous) => previous,
+            Err(error) => {
+                if host.first_sweep_mark_failure(workspace, scope.name(), "instant-read") {
+                    tracing::debug!(
+                        target: "forge_tools::slack::budget",
+                        event_name = "slack_sweep_mark_failed",
+                        workspace,
+                        scope = scope.name(),
+                        kind = "instant-read",
+                        %error,
+                        "reading the pass instant failed; the first-sight seed falls back to the \
+                         poll interval",
+                    );
+                }
+                None
+            }
+        };
+        let now = slack_ts(SystemTime::now());
+        if let Err(error) = host.set_sweep_instant(workspace, scope.name(), &now)
+            && host.first_sweep_mark_failure(workspace, scope.name(), "instant-write")
+        {
+            tracing::debug!(
+                target: "forge_tools::slack::budget",
+                event_name = "slack_sweep_mark_failed",
+                workspace,
+                scope = scope.name(),
+                kind = "instant-write",
+                %error,
+                "writing the pass instant failed; the next first-sight seed uses this pass's clock",
+            );
+        }
+        previous.unwrap_or_else(|| slack_ts_ago(poll_seconds))
+    } else {
+        slack_ts_ago(poll_seconds)
+    };
+
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
         if !(targets(&subscriptions, conversation) || holds_thread)
@@ -2208,10 +2263,12 @@ async fn sweep_pass(
             // DM's opening messages read - the very news that brought it in -
             // and after downtime the whole of a conversation created while
             // forge was down. The seed is the later of the class
-            // subscription's `created_at` and the previous pass start: a
-            // subscription older than the last pass has no backlog worth
-            // replaying, and a fresh one's messages are. The named-path seed
-            // keeps the newest message, because a named backlog is not news.
+            // subscription's `created_at` and the previous pass start, the
+            // latter read from the durable sweep mark rather than derived
+            // from the poll interval: a subscription older than the last pass
+            // has no backlog worth replaying, and a fresh one's messages are.
+            // The named-path seed keeps the newest message, because a named
+            // backlog is not news.
             let named_here = subscriptions.iter().any(|subscription| {
                 matches!(
                     &subscription.target,
@@ -2219,7 +2276,6 @@ async fn sweep_pass(
                 )
             });
             let (seed, first_sight) = if dm_class && !named_here {
-                let pass_start = slack_ts_ago(poll_seconds);
                 let created = subscriptions
                     .iter()
                     .filter(|subscription| {
@@ -6162,6 +6218,35 @@ mod tests {
                 .insert(format!("{workspace}/{scope}/{kind}"))
         }
 
+        fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
+            Ok(self
+                .sweep_marks
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{scope}/instant"))
+                .cloned())
+        }
+
+        fn set_sweep_instant(
+            &self,
+            workspace: &str,
+            scope: &str,
+            instant: &str,
+        ) -> Result<(), String> {
+            if self.fail_sweep_marks.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the store is down".to_owned());
+            }
+            self.sweep_mark_writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.sweep_marks
+                .lock()
+                .expect("lock")
+                .insert(format!("{workspace}/{scope}/instant"), instant.to_owned());
+            Ok(())
+        }
+
         fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
             let mut stalls = self.thread_walk_stalls.lock().expect("lock");
             let streak = stalls.entry(format!("{workspace}/{scope}")).or_insert(0);
@@ -7095,22 +7180,27 @@ mod tests {
         );
     }
 
-    /// First sight baselines from the window it already fetched rather than
-    /// walking the conversation's whole past: the cursor only needs the
-    /// newest message seen, and a DM class cannot afford to page every DM's
-    /// history once.
+    /// **First sight baselines at the previous pass's own instant, not at
+    /// "now minus the interval".** The stored instant is what separates a
+    /// message that predates the last pass (no backlog worth replaying)
+    /// from one that arrived since (news). Deriving it from the poll
+    /// interval lands inside a downtime, and a DM created during the outage
+    /// then has its opening skipped - the exact case the durable mark
+    /// prevents.
     #[tokio::test]
-    async fn a_first_sight_dm_baselines_at_the_classs_reach_not_the_newest() {
+    async fn a_first_sight_dm_baselines_at_the_previous_passes_instant() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
-        // Ten-digit timestamps, because a ts is compared as a string and the
-        // seed is a real clock: a short fixture would sort above it.
-        let newest = slack_ts_ago(3_600);
-        let older = slack_ts_ago(7_200);
+        // The last pass ran an hour ago; both messages predate it.
+        let last_pass = slack_ts_ago(3_600);
+        host.set_sweep_instant("acme", "dms", &last_pass).expect("seed the instant");
+        // Ten-digit timestamps, because a ts is compared as a string.
+        let newest = slack_ts_ago(7_200);
+        let older = slack_ts_ago(10_800);
         host.seed_history_pages(
             "D1",
             vec![
-                vec![history_message(&newest, "U9", "an hour ago")],
-                vec![history_message(&older, "U9", "two hours ago")],
+                vec![history_message(&newest, "U9", "two hours ago")],
+                vec![history_message(&older, "U9", "three hours ago")],
             ],
         );
 
@@ -7118,7 +7208,7 @@ mod tests {
 
         assert_eq!(
             outcome.delivered, 0,
-            "a first sight whose window predates the pass is not news"
+            "a first sight whose window predates the last pass is not news"
         );
         let mark = host.watermark("acme", "D1").expect("watermark").expect("a seed");
         assert_ne!(
@@ -7126,9 +7216,40 @@ mod tests {
             newest.as_str(),
             "the seed is not the newest message: a new DM's opening is news",
         );
-        assert!(
-            mark.as_str() > newest.as_str(),
-            "the seed is the previous pass start, which sorts above the old window: {mark}",
+        assert_eq!(
+            mark,
+            just_below(&last_pass),
+            "the seed is the stored previous-pass instant, not now minus the poll interval",
+        );
+    }
+
+    /// **A DM created while forge was down keeps its opening.** The durable
+    /// instant is before the conversation's creation, so the seed is
+    /// `created_at` and everything the DM opened with is news - the case
+    /// "now minus the interval" skipped after any outage longer than the
+    /// interval.
+    #[tokio::test]
+    async fn a_first_sight_dm_created_during_downtime_delivers_its_opening() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        // The last pass ran two hours ago; the messages arrived after it.
+        host.set_sweep_instant("acme", "dms", &slack_ts_ago(7_200)).expect("seed the instant");
+        let opening = slack_ts_ago(3_600);
+        let second = slack_ts_ago(3_000);
+        host.seed_history(
+            "D1",
+            vec![
+                history_message(&second, "U9", "opening two"),
+                history_message(&opening, "U9", "opening one"),
+            ],
+        );
+
+        sweep(&host, &host, "acme").await.expect("sweep");
+
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(
+            texts,
+            vec!["opening two".to_owned(), "opening one".to_owned()],
+            "the opening messages arrived during the outage and are news: {texts:?}",
         );
     }
 

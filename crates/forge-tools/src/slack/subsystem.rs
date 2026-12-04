@@ -247,6 +247,13 @@ pub trait SlackStore: Send + Sync {
         position: Option<&str>,
     ) -> Result<(), String>;
 
+    /// When a scope's previous pass started, as a Slack `ts`. The DM scope's
+    /// first-sight seed reads it as the boundary between "existed at the
+    /// last pass" and "created while forge was down", which neither a
+    /// process clock nor `now` minus a poll interval answers.
+    fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
+    fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String>;
+
     /// Whether forge posted this message, and whether `owner` is the session
     /// that posted it. A row recorded with no owner refuses every session;
     /// one recorded by a session refuses only that session, so the thread's
@@ -2599,6 +2606,16 @@ impl SlackHost for SlackSubsystemHost {
         slack.store.set_thread_resume(workspace, scope, position)
     }
 
+    fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.store.sweep_instant(workspace, scope)
+    }
+
+    fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String> {
+        let Some(slack) = self.0.upgrade() else { return Ok(()) };
+        slack.store.set_sweep_instant(workspace, scope, instant)
+    }
+
     fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
         let Some(slack) = self.0.upgrade() else { return 0 };
         slack.note_thread_walk_stalled(workspace, scope)
@@ -3563,6 +3580,28 @@ mod tests {
                     inner.sweep_marks.remove(&key);
                 }
             }
+            Ok(())
+        }
+
+        fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .sweep_marks
+                .get(&(workspace.to_owned(), scope.to_owned(), "instant".to_owned()))
+                .cloned())
+        }
+
+        fn set_sweep_instant(
+            &self,
+            workspace: &str,
+            scope: &str,
+            instant: &str,
+        ) -> Result<(), String> {
+            self.inner.lock().sweep_marks.insert(
+                (workspace.to_owned(), scope.to_owned(), "instant".to_owned()),
+                instant.to_owned(),
+            );
             Ok(())
         }
 

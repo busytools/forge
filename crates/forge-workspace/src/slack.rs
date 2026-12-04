@@ -296,6 +296,19 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::sweep_instant(db, workspace, scope).map_err(|error| error.to_string())
+    }
+
+    fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_sweep_instant(db, workspace, scope, instant)
+            .map_err(|error| error.to_string())
+    }
+
     fn own_post_by(
         &self,
         workspace: &str,

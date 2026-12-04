@@ -460,6 +460,26 @@ pub fn set_thread_resume(
     write_mark(db, &thread_mark_key(workspace, scope), position)
 }
 
+/// When a scope's previous pass started, as a Slack `ts`, keyed
+/// `workspace\0scope\0instant` in the same table. The first-sight DM seed
+/// reads it: the pass instant is the boundary between "existed before the
+/// last pass" and "was created while forge was down", and neither `now`
+/// minus an interval nor a process-local clock answers that after a
+/// restart.
+pub fn sweep_instant(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &format!("{workspace}\u{0}{scope}\u{0}instant"))
+}
+
+/// Record the instant a scope's pass started.
+pub fn set_sweep_instant(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    instant: &str,
+) -> anyhow::Result<()> {
+    write_mark(db, &format!("{workspace}\u{0}{scope}\u{0}instant"), Some(instant))
+}
+
 fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(SWEEP_MARKS) {
