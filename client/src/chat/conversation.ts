@@ -2197,20 +2197,25 @@ export class Chat {
     // cursor comes from the record itself** (#2420), so its null is the same
     // end.
     if (!loaded || this.inFlight !== null) return false;
-    // **A newest page a trim cut comes back whole.** Its rows name the place
-    // above the page, not the place above the cut, so the cursor walk would
-    // skip the dropped turns; `more` with no cursor returns the page itself
-    // and the merge restores them in their place.
-    if (this.pageCut !== null) return this.ask(null, turns);
-    if (cursor === null) return false;
     // An empty page kept the walk where it was, and the retry costs the server
     // a transcript read - so one ask a beat, not one per scroll event, and the
     // beat doubles per consecutive empty (on the 84MB seat a futile retry is
-    // not cheap: each ask searches back through the transcript).
+    // not cheap: each ask searches back through the transcript). **A cut's
+    // re-fetch is paced by the same beat**: a failed page read must not become
+    // one transcript read per scroll event.
     if (this.emptyAt !== 0) {
       const beat = Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS);
       if (Date.now() - this.emptyAt < beat) return false;
     }
+    // **A newest page a trim cut comes back whole.** Its rows name the place
+    // above the page, not the place above the cut, so the cursor walk would
+    // skip the dropped turns; `more` with no cursor returns the newest page
+    // again and the merge restores them in their place. **The ask is the full
+    // page, not the caller's measured size**: the cut lies inside the newest
+    // page, and a page of the column's one-and-a-half viewports would answer
+    // with the kept suffix alone.
+    if (this.pageCut !== null) return this.ask(null, MORE_TURNS);
+    if (cursor === null) return false;
     return this.ask(cursor, turns);
   }
 
@@ -2304,11 +2309,12 @@ export class Chat {
    * which name the place above themselves - so a row dropped from inside the
    * seed would be skipped by the re-fetch, and the seed is the one page `more`
    * can never name again (the maintainer, 2026-10-23, sharpened in #2532's
-   * reviews). The newest page is different: `more` with no cursor returns it
-   * whole, so a cut inside it is paid back with that ask (see `pageCut`) and
-   * the dropped turns come back in their place. **The live turn is the floor**:
-   * a trim never splits the newest turn, which has no page behind it to
-   * re-fetch it (a turn trim is cross-turn only).
+   * reviews). The newest page is different: `more` with no cursor returns the
+   * newest page again (bounded by `more_page_cap_kb` like any page), so a cut
+   * inside it is paid back with that ask (see `pageCut`) and the dropped turns
+   * come back in their place. **The live turn is the floor**: a trim never
+   * splits the newest turn, which has no page behind it to re-fetch it (a turn
+   * trim is cross-turn only).
    *
    * **The kept top row's `before` is the ask that re-fetches the trimmed
    * stretch** - the page above the kept top - and it is the one the first kept
@@ -2336,7 +2342,14 @@ export class Chat {
       // **The live turn is the floor.** A page cut is re-fetchable; a turn the
       // frames built has no page behind it to re-read it, so it is never split.
       const newest = rows.length - 1;
-      const newestBlock = rows[newest] === undefined ? undefined : BLOCK.get(rows[newest]);
+      // **The newest page is cuttable from its own floor to the live turn.**
+      // Keyed on the floor's position, not on the last row's block: a frame or
+      // a running mark rebuilds a row as a new object, which loses its block,
+      // and a block-identity test would then drop the page's rows through the
+      // whole-run path with no cut armed - the row loss this cut exists to
+      // prevent.
+      const floor = indexOf(this.pageFloor);
+      const cutFrom = this.pageFloor !== null && floor >= 0 ? floor : rows.length;
       const floors = [indexOf(this.seedFloor), indexOf(keepFrom)];
       const stop = Math.min(...floors.map((index) => (index < 0 ? rows.length : index)), newest);
       let bytes = size;
@@ -2344,31 +2357,30 @@ export class Chat {
       let cutPage = false;
       while (at < stop && bytes > HISTORY_WINDOW_BYTES) {
         const row = rows[at];
-        const block = row === undefined ? undefined : BLOCK.get(row);
-        // **The newest page is cuttable only where its own handle can pay the
-        // cut back**, which a landing that never placed one cannot.
-        const cuttable = this.pageFloor !== null && block !== undefined && block === newestBlock;
-        if (!cuttable) {
-          // A landing's run is contiguous; never split it, and never cross the
-          // floor or the row the reader is looking at.
-          let end = at + 1;
-          while (end < rows.length) {
-            const next = rows[end];
-            if (next === undefined || BLOCK.get(next) !== block) break;
-            end += 1;
-          }
-          if (end > stop) break;
-          for (let index = at; index < end; index += 1) {
-            const dropped = rows[index];
-            if (dropped !== undefined) bytes -= turnBytes(dropped);
-          }
-          at = end;
+        // **The newest page's rows are cut one whole turn at a time**, down
+        // to the live turn; everything older is dropped by its whole landing
+        // run.
+        if (at >= cutFrom) {
+          if (row !== undefined) bytes -= turnBytes(row);
+          at += 1;
+          cutPage = true;
           continue;
         }
-        // The newest page: one whole turn at a time, down to the live turn.
-        if (row !== undefined) bytes -= turnBytes(row);
-        at += 1;
-        cutPage = true;
+        const block = row === undefined ? undefined : BLOCK.get(row);
+        // A landing's run is contiguous; never split it, and never cross the
+        // floor, the row the reader is looking at, or the newest page's rows.
+        let end = at + 1;
+        while (end < rows.length) {
+          const next = rows[end];
+          if (next === undefined || BLOCK.get(next) !== block) break;
+          end += 1;
+        }
+        if (end > stop || end > cutFrom) break;
+        for (let index = at; index < end; index += 1) {
+          const dropped = rows[index];
+          if (dropped !== undefined) bytes -= turnBytes(dropped);
+        }
+        at = end;
       }
       if (at === 0) return held;
       if (cutPage && this.pageCut === null) this.pageCut = this.pageFloor;
@@ -2575,8 +2587,14 @@ export class Chat {
             this.abandoned = 0;
             this.inFlight = null;
             this.askedBefore = null;
-            if (fresh && !named) this.ask(null);
-            this.takePage(rows, cursor, 'newest');
+            // **A fresh record with no page asks for it**, as the plain
+            // snapshot path does: an empty record or one naming no handle is
+            // not the whole newest window.
+            if (fresh && (rows.length === 0 || !named)) this.ask(null);
+            // **The catch-up is the occupant's.** A record naming an occupant
+            // this conversation has left is not folded into the new one; the
+            // new occupant's own read lands its page.
+            if (sameOccupant) this.takePage(rows, cursor, 'newest');
           } else if (sameOccupant && fresh) {
             if (rows.length === 0 || !named) this.ask(null);
             else this.takePage(rows, cursor, 'newest');
@@ -3301,6 +3319,10 @@ export class Chat {
       // for with no cursor (or arrived as the catch-up), so the page as it
       // stands now is the whole newest window and the cut is over - including
       // an empty one, which must not send the next pull back for it forever.
+      // **A cut's landing is a prepend to the column**: it restores rows above
+      // the kept top, so the column's outstanding count drains on it like any
+      // older page's.
+      const paysCut = direction === 'newest' && askedBefore === null && this.pageCut !== null;
       if (direction === 'newest' && askedBefore === null) this.pageCut = null;
       if (direction === 'newest' && drawn[0] !== undefined) {
         this.pageFloor = drawn[0].key;
@@ -3350,7 +3372,7 @@ export class Chat {
           : direction === 'older' || !held.loaded || !reachesHeld
             ? cursor
             : held.cursor,
-        prepends: held.prepends + (direction === 'older' ? 1 : 0),
+        prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),
       });
     });
     // The walk's own step, after the fold: the held tail is never dropped,
