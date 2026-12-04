@@ -3798,7 +3798,12 @@ fix the parser, then the client row.";
                  {clause}",
             );
         }
-        for retired in ["Reviewers read the pushed branch", "pushes to the PR head branch"] {
+        for retired in [
+            "Reviewers read the pushed branch",
+            "pushes to the PR head branch",
+            "no push follows that read without a new read",
+            "a push after the read makes that head unreviewed",
+        ] {
             assert!(
                 !REVIEW_LOOP_SKILL.contains(retired),
                 "the retired pushed-branch order must not come back: {retired}",
