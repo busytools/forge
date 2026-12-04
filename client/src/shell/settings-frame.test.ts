@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { applySettings } from '../theme';
 import { DEFAULT_SETTINGS } from '../wire/types';
-import { clientAxes, ownSettingsFrame, settingsFrame, takeSettings } from './frame';
+import { clientAxes, ownSettingsFrame, settingsFrame, takeSettings } from './settings-frame';
 
 /** A one-key document, so a test can tell two frames apart by their value. */
 function document(mark: string): unknown {

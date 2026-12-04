@@ -4351,7 +4351,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
    drawing, and the sheet's sweeps read a rule by its class name wherever it
    sits. */
 .models-page .facts { min-width: 0; flex: 1; }
-.models-page .nm, .settings-speaking .nm { font-family: var(--mono);
+.models-page .nm { font-family: var(--mono);
   font-size: var(--fs-data); color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .models-page .meta { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
@@ -4360,44 +4360,34 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .models-page .side { display: flex; align-items: center; gap: 8px; flex: none; }
 
 /* the chip: the dictation panel's own chip, at this page's scale - a state
-   when it is a span, an action when it is a button. The settings page's
-   speaking card draws the same chip, so the two surfaces' controls are one
-   vocabulary rather than two looks. */
-.models-page .chip,
-.settings-speaking .chip { display: inline-flex; align-items: center; gap: 7px;
+   when it is a span, an action when it is a button. */
+.models-page .chip { display: inline-flex; align-items: center; gap: 7px;
   font-family: var(--mono); font-size: var(--fs-label); padding: 4px 10px;
   border: 1px solid var(--line); border-radius: 9px; color: var(--muted);
   background: none; white-space: nowrap; }
-.models-page button.chip,
-.settings-speaking button.chip { cursor: pointer; }
+.models-page button.chip { cursor: pointer; }
 /* A chip that is a BUTTON is an action: its pill boundary is the only mark,
    so it takes the control mark. A chip that is a span is a state and keeps
    the hairline. */
 .models-page button.chip,
 .extensions-page button.chip { border-color: var(--ctl); }
-/* The speaking card's chips are this same action vocabulary. */
-.settings-speaking button.chip { border-color: var(--ctl); }
 .models-page button.chip:hover,
 .extensions-page button.chip:hover { border-color: var(--text); color: var(--text); }
-.settings-speaking button.chip:hover { border-color: var(--text); color: var(--text); }
 /* One download and one activation run at a time, so a second control is
    disabled rather than offered and then refused; a disabled one still says
    what it would do. */
 .models-page button.chip:disabled { opacity: .5; cursor: default; }
-.settings-speaking button.chip:disabled { opacity: .5; cursor: default; }
 .models-page button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
-.settings-speaking button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
 
 /* the check line and an update line: one shape, toned by what it says */
-.models-page .status,
-.settings-speaking .status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+.models-page .status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   border: 1px solid var(--line); border-radius: var(--r); background: rgba(13,17,26,.6);
   padding: 12px 15px; margin-bottom: 10px; }
-.models-page .status .t, .settings-speaking .status .t {
+.models-page .status .t {
   font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
-.models-page .status .when, .settings-speaking .status .when {
+.models-page .status .when {
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-.models-page .status .spacer, .settings-speaking .status .spacer { margin-left: auto; }
+.models-page .status .spacer { margin-left: auto; }
 .models-page .status.warn { border-color: rgba(201,161,59,.35); }
 .models-page .status.warn .t { color: var(--warn); }
 .models-page .status.failed { border-color: rgba(224,104,62,.4); }
@@ -4407,7 +4397,7 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .models-page .status .detail b { color: var(--muted); font-weight: 500; }
 /* The download's bar: the figure the words beside it carry, drawn the way the
    platform draws it rather than as a div sized by a style attribute. */
-.models-page .status progress, .settings-speaking .status progress {
+.models-page .status progress {
   flex: none; width: 140px; height: 7px;
   accent-color: var(--accent); }
 /* A line this side's own failure - a refused microphone, a keep that never
@@ -4416,42 +4406,6 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 /* The passage is prose somebody reads aloud, so its lines read left to
    right at a measure a voice can hold, not the full width of the card. */
 .models-page .status .detail.passage { max-width: 84ch; }
-
-/* The settings page's speaking section draws the models page's own status
-   row, then its voices as this page's own card: the head band is the
-   disclosure, and each voice is a setting line. */
-.settings-speaking { margin-top: 24px; }
-.settings-speaking > .t { font-size: 15px; font-weight: 500; margin: 0 0 8px;
-  color: var(--text); }
-/* A foldable card's head band is a summary, not a header: the disclosure
-   marker goes, and the chevron shows at rest in both states. */
-.settings-page details.settings-card > summary.settings-card-head { list-style: none; cursor: pointer; }
-.settings-page details.settings-card > summary.settings-card-head::-webkit-details-marker { display: none; }
-.settings-page details.settings-card > summary .arw { opacity: 1; color: var(--dim); }
-.settings-page details.settings-card[open] > summary .arw { color: var(--accent); }
-/* The voices card's rows: the language is a sub-heading, and the fifty-four
-   rows scroll inside the card rather than growing the page by the catalogue. */
-.settings-speaking details.settings-card { max-height: 460px; overflow-y: auto; }
-.settings-speaking .voice-group { margin: 12px 16px 2px; font-family: var(--mono);
-  font-size: 10.5px; font-weight: 500; color: var(--dim); }
-.settings-speaking .voice-rows { display: flex; flex-direction: column; }
-.settings-speaking .voice-rows > .settings-setting { flex-wrap: wrap; }
-.settings-speaking .voice-actions { display: inline-flex; align-items: center;
-  justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
-/* The chosen and the sounding rows are marked the same way: the name takes
-   the weight, so the row the reader hears is identifiable at a glance. */
-.settings-speaking .settings-setting.chosen > .settings-setting-label code,
-.settings-speaking .settings-setting.playing > .settings-setting-label code {
-  font-weight: 500; color: var(--text); }
-/* A preview's failure lands on the row the press belongs to, under it. */
-.settings-speaking .settings-setting > .bad { flex: 1 1 100%; font-family: var(--mono);
-  font-size: var(--fs-label); color: var(--bad); }
-.settings-speaking .note.bad { color: var(--bad); }
-@media (pointer: coarse) {
-  /* A finger-driven page gets the standard's target on the card's controls. */
-  .settings-speaking .settings-setting { min-height: 44px; }
-  .settings-speaking button.chip { min-height: 44px; padding: 0 12px; }
-}
 
 /* The add control sits between the recordings list and the results below it,
    so it carries the space on both sides: a bare chip there touches both. */
@@ -4507,24 +4461,24 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .models-page .link { border: 0; background: none; padding: 0; font: inherit; cursor: pointer;
   color: var(--muted); text-decoration: underline; }
 .models-page .link:hover { color: var(--text); }
-.models-page .note, .settings-speaking .note {
+.models-page .note {
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
   margin-top: 10px; }
 
 /* a candidate row: the home's row shape, shrunk to a list item, and a LINK -
    it opens the entry's own document, so it carries the chrome a way in has:
    a hover ground and a marker drawn at rest rather than on the pointer. */
-.models-page .list, .settings-speaking .list {
+.models-page .list {
   margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r);
   overflow: hidden; background: rgba(13,17,26,.4); }
 /* The hairline is the LI's, which is the home's own pattern: the row inside
    it is an anchor, and an anchor is always its li's only child - a
    `:last-child` on the row would match every one of them and the separator
    would be dead in the whole list. */
-.models-page .list li, .settings-speaking .list li {
+.models-page .list li {
   display: flex; align-items: center; gap: 10px; padding-right: 12px;
   border-bottom: 1px solid var(--line); }
-.models-page .list li:last-child, .settings-speaking .list li:last-child { border-bottom: 0; }
+.models-page .list li:last-child { border-bottom: 0; }
 /* A row's control sits beside its link, never inside it: an anchor holding a
    button is markup no browser will run. */
 .models-page .list li > .chip { flex: none; }
@@ -5448,182 +5402,13 @@ details[open] > summary .arw { opacity: 1; }
   .extensions-page .ext-subwrap { grid-template-columns: 1fr; }
 }
 
-/* ---------- the settings page ---------- */
-/* The card direction the maintainer picked (2026-11-01): a sub-nav of areas with their
-   key counts and every class they hold, and one area's pane drawn as instance
-   cards. Each key is a 40px line - its leaf and class badge on the left, the
-   value or the control right-aligned to the card's edge - and the badge is
-   the page's one statement of the class. The page's own pieces are scoped:
-   `.rail`, `.pane` and `.chip` are names other surfaces already use. The
-   class marks are shared components, so their rules below are not. */
-
-.settings-page .settings-pending { color: var(--muted); font-size: var(--fs-base);
-  margin-top: 12vh; text-align: center; }
-.vh { position: absolute; width: 1px; height: 1px; margin: -1px;
-  padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-
-.settings-page .settings-meta { margin-left: auto; display: flex; flex-direction: column;
-  align-items: flex-end; gap: 3px; }
-/* The edit door is a button at every width: a phone reaches it too, so no
-   width rule may hide it. */
-.settings-page .settings-mode { font-family: var(--mono); font-size: 11.5px;
-  color: var(--muted); border: 1px solid var(--ctl); border-radius: 10px;
-  padding: 0 16px; min-height: 44px; white-space: nowrap; background: none;
-  cursor: pointer; display: inline-flex; align-items: center; }
-.settings-page .settings-mode:hover { border-color: var(--text); color: var(--text); }
-.settings-page .settings-mode.editing { color: var(--hot);
-  border-color: rgba(244,118,0,.45); background: var(--sel); }
-.settings-page .settings-link { font: inherit; font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--blue); background: none; border: 0; padding: 0 0 0 8px; cursor: pointer;
-  text-decoration: underline; text-underline-offset: 3px; }
-
-/* the effect classes: one shape per class, so colour is never the only
-   signal; the word rides the row too. */
-.settings-class { display: inline-flex; align-items: center; gap: 7px;
-  font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
-.settings-class-mark { width: 7px; height: 7px; flex: 0 0 7px; display: inline-block; }
-.settings-class[data-class="live"] .settings-class-mark { border-radius: 50%;
-  background: var(--accent); }
-.settings-class[data-class="next_session"] .settings-class-mark { background: var(--teal);
-  clip-path: polygon(8% 0, 100% 50%, 8% 100%); }
-.settings-class[data-class="restart"] { color: var(--warn); }
-.settings-class[data-class="restart"] .settings-class-mark { border: 2px solid var(--warn); }
-.settings-class[data-class="not_read_yet"] { color: var(--dim); }
-.settings-class[data-class="not_read_yet"] .settings-class-mark { border: 1.5px dashed var(--dim);
-  border-radius: 50%; }
-.settings-class[data-class="other"] { color: var(--muted); }
-.settings-class[data-class="other"] .settings-class-mark { border: 1.5px solid var(--muted);
-  transform: rotate(45deg); }
-.settings-class.icon { border: 0; padding: 0; }
-.settings-class.icon .settings-class-mark { width: 8px; height: 8px; flex-basis: 8px; }
-
-.settings-page .settings-split { display: flex; align-items: flex-start; }
-.settings-page .settings-rail { flex: 0 0 232px; padding: 2px 18px 2px 0;
-  position: sticky; top: 12px; align-self: flex-start; }
-.settings-page .settings-rail-item { display: flex; align-items: center; gap: 9px; width: 100%;
-  text-align: left; font-family: var(--mono); font-size: var(--fs-data); color: var(--muted);
-  background: none; border: 1px solid transparent; border-radius: 9px; padding: 9px 11px;
-  margin-bottom: 2px; cursor: pointer; }
-.settings-page .settings-rail-item:hover { background: var(--s2); color: var(--text); }
-.settings-page .settings-rail-item.on { background: var(--sel); color: var(--hot);
-  border-color: rgba(244,118,0,.25); box-shadow: inset 2px 0 0 var(--accent); }
-.settings-page .settings-rail-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.settings-page .settings-rail-class { margin-left: auto; display: inline-flex; }
-.settings-page .settings-rail-count { flex: none; font-size: var(--fs-label); color: var(--dim); }
-.settings-page .settings-rail-item.on .settings-rail-count { color: var(--hot); }
-
-.settings-page .settings-pane { flex: 1 1 auto; min-width: 0; padding-left: 22px;
-  border-left: 1px solid var(--line); }
-/* The area head stays above the scroll. The page keeps the document scroll,
-   so this sticks to the viewport rather than to a container of its own. */
-.settings-page .settings-pane-head { position: sticky; top: 0; z-index: 2;
-  background: var(--bg); display: flex; align-items: center; gap: 10px;
-  flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.settings-page .settings-pane-head .t { font-size: 23px; font-weight: 500;
-  letter-spacing: -.015em; color: var(--text); margin: 0; }
-.settings-page .settings-pane-note { font-family: var(--mono); font-size: 11.5px;
-  color: var(--dim); }
-.settings-page .settings-pane-summary { margin-left: auto; font-family: var(--mono);
-  font-size: 10.5px; color: var(--dim); white-space: nowrap; }
-.settings-page .settings-pane-body { padding-top: 2px; }
-.settings-page .settings-empty { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); margin: 14px 0; }
-/* **Inside a card the empty line takes the rows' own inset.** Measured on the
-   running app: a row's text starts 16px inside the card while the empty line
-   started at the border, which read as an unpadded description. */
-.settings-page .settings-card .settings-empty { padding: 0 16px; }
-
-/* an instance card: its head band, then one line per setting */
-.settings-page .settings-card { border: 1px solid var(--line); border-radius: 12px;
-  background: var(--s1); margin: 12px 0; overflow: hidden; }
-.settings-page .settings-card.new { border-style: dashed; }
-.settings-page .settings-card-head { display: flex; align-items: center; gap: 10px;
-  flex-wrap: wrap; padding: 8px 16px; background: var(--s2);
-  border-bottom: 1px solid var(--line); }
-.settings-page .settings-card-head h3,
-.settings-page .settings-card-name { font-size: 14px; font-weight: 500;
-  color: var(--text); margin: 0; }
-.settings-page .settings-card-count { font-family: var(--mono); font-size: 10.5px;
-  color: var(--dim); }
-.settings-page .settings-card-grow { flex: 1; }
-.settings-page .settings-card.removing .settings-card-head { background: var(--s1); }
-.settings-page .settings-card.removing .settings-card-head h3,
-.settings-page .settings-card.removing .settings-card-name { color: var(--dim);
-  text-decoration: line-through; }
-
-.settings-page .settings-setting { display: flex; align-items: center; gap: 12px;
-  min-height: 40px; padding: 5px 16px; border-top: 1px solid rgba(34,42,60,.55); }
-.settings-page .settings-setting:first-of-type { border-top: 0; }
-.settings-page .settings-setting.edit { min-height: 48px; }
-.settings-page .settings-setting.dirty { background: var(--s2);
-  box-shadow: inset 2px 0 0 var(--accent); }
-.settings-page .settings-setting.bad .settings-setting-label code { color: var(--bad); }
-.settings-page .settings-setting-label { display: flex; align-items: center; gap: 9px;
-  min-width: 0; }
-.settings-page .settings-setting-label code { font-family: var(--mono); font-size: 13px;
-  color: var(--text); overflow-wrap: anywhere; }
-.settings-page .settings-setting-value { margin-left: auto; min-width: 0; max-width: 52%;
-  text-align: right; font-family: var(--mono); font-size: 12.5px; color: var(--muted);
-  overflow-wrap: anywhere; }
-.settings-page .settings-setting.edit .settings-setting-value { flex: 0 1 420px;
-  min-width: 0; display: flex; justify-content: flex-end; }
-.settings-page .settings-setting.edit .settings-setting-value .list-editor { flex: 1; }
-
-.settings-page .settings-value { white-space: pre-wrap; }
-.settings-page .settings-dim { color: var(--dim); }
-/* One purpose inside a device's row: its name, its last release and its own
-   revoke, laid on the row's value side. */
-.settings-page .settings-setting-value .biometric-purpose { display: inline-flex;
-  align-items: center; gap: 8px; margin-left: 12px; }
-.settings-page .biometric-purpose .settings-btn { padding: 1px 8px; }
-.settings-page .settings-chips { display: inline-flex; flex-wrap: wrap; gap: 5px;
-  vertical-align: middle; justify-content: flex-end; }
-.settings-page .settings-chips code { font-family: var(--mono); font-size: 11.5px; color: var(--text);
-  border: 1px solid var(--line); border-radius: 99px; padding: 0 7px;
-  background: rgba(13,17,26,.5); }
-.settings-page .settings-table { display: inline-flex; flex-direction: column; gap: 2px; }
-.settings-page .settings-table code { font-family: var(--mono); color: var(--text); }
-
-/* ---------- the editor ---------- */
-.settings-page .settings-restart { display: flex; align-items: center; gap: 12px;
-  flex-wrap: wrap; border: 1px solid rgba(201,161,59,.4);
-  /* Opaque: the dock is sticky, so rows scroll under this banner. */
-  background: linear-gradient(rgba(201,161,59,.07), rgba(201,161,59,.07)), var(--s1);
-  border-radius: var(--r); padding: 10px 14px; margin-bottom: 16px; }
-.settings-page .settings-restart .t { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--warn); }
-.settings-page .settings-restart .keys { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--muted); }
-.settings-page .settings-restart .settings-link { margin-left: auto; }
-
-.settings-page .settings-add, .settings-page .settings-row-action { font-family: var(--mono);
-  font-size: 11px; color: var(--muted); background: none; border: 1px solid var(--ctl);
-  border-radius: 99px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
-.settings-page .settings-add:hover, .settings-page .settings-row-action:hover {
-  border-color: var(--text); color: var(--text); }
-.settings-page .settings-row-action.danger { color: var(--bad);
-  border-color: rgba(224,104,62,.4); }
-.settings-page .settings-row-action.danger:hover { background: rgba(224,104,62,.1);
-  color: var(--bad); }
-.settings-page .settings-error { font-family: var(--mono); font-size: 10px; color: var(--bad);
-  white-space: nowrap; }
-.settings-page .settings-required { font-family: var(--mono); font-size: 10px;
-  color: var(--warn); white-space: nowrap; }
-.settings-page .settings-new { font-family: var(--mono); font-size: 10.5px; color: var(--blue);
-  border: 1px solid rgba(97,160,224,.35); border-radius: 99px; padding: 0 8px; }
-.settings-page .settings-removed { font-family: var(--mono); font-size: 11px;
-  color: var(--bad); }
-
-.settings-page .settings-setting input, .settings-page .settings-setting select,
 .list-editor input { font-family: var(--mono); font-size: 13px;
   color: var(--text); background: var(--bg); border: 1px solid var(--ctl);
   border-radius: 7px; padding: 5px 8px; min-width: 0; width: 100%; }
-.settings-page .settings-setting input:focus, .settings-page .settings-setting select:focus,
 .list-editor input:focus { outline: none; border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(244,118,0,.12); }
-/* The form kit's own controls, styled here rather than under the settings
-   page: any surface can mount them (rule 21). */
+/* The form kit's own controls, styled here rather than under one page: any
+   surface can mount them (rule 21). */
 .number-field { max-width: 160px; }
 .select { max-width: 260px; }
 .toggle { display: inline-flex; align-items: center; gap: 9px;
@@ -5646,120 +5431,11 @@ details[open] > summary .arw { opacity: 1; }
   padding: 3px 10px; cursor: pointer; }
 .list-add:hover { border-color: var(--text); color: var(--text); }
 
-/* The bottom dock holds the restart banner directly above the save bar: the
-   bar is sticky, and a banner at the page top is off-screen when it lands. */
-.settings-page .settings-dock { position: sticky; bottom: 0; z-index: 5;
-  display: flex; flex-direction: column; gap: 10px; margin-top: 20px;
-  padding: 10px 0 var(--safe-bottom);
-  background: linear-gradient(to top, var(--bg) 55%, rgba(4, 5, 10, 0)); }
-.settings-page .settings-savebar { display: flex; align-items: center; gap: 12px;
-  flex-wrap: wrap; padding: 12px 16px;
-  border: 1px solid var(--line); border-radius: var(--r); background: var(--s1);
-  box-shadow: 0 -12px 32px -18px rgba(0,0,0,.9); }
-.settings-page .settings-savebar .count { font-family: var(--mono); font-size: 12.5px;
-  color: var(--hot); white-space: nowrap; }
-.settings-page .settings-savebar .saved { font-family: var(--mono); font-size: 11.5px;
-  color: var(--ok); }
-.settings-page .settings-savebar .said { font-family: var(--mono); font-size: 11.5px;
-  color: var(--muted); max-width: 70ch; }
-.settings-page .settings-savebar .said.bad { color: var(--bad); }
-.settings-page .settings-savebar .spacer { flex: 1; }
-/* The dialog and its buttons are the confirm's own, shared by any surface. */
-.settings-btn { border: 0; cursor: pointer; font: inherit; font-family: var(--mono);
-  font-size: 12.5px; border-radius: 9px; padding: 7px 14px; }
-.settings-btn:disabled { opacity: .5; cursor: default; }
-.settings-btn.go { background: var(--accent); color: var(--bg); font-weight: 500; }
-.settings-btn.ghost { background: transparent; color: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--ctl); }
-.settings-btn.ghost:hover { color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--text); }
-.settings-btn.danger { background: var(--bad); color: var(--bg); font-weight: 500; }
-
-.settings-scrim { position: fixed; inset: 0; z-index: 40; display: flex;
-  align-items: center; justify-content: center; padding: 24px;
-  background: rgba(4,5,10,.62); }
-.settings-dialog { width: min(460px, 100%); background: var(--s1);
-  border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px 18px;
-  box-shadow: 0 24px 60px rgba(0,0,0,.5); }
-.settings-dialog .t { font-size: 17px; font-weight: 500; color: var(--text); }
-.settings-dialog .s { font-size: var(--fs-data); color: var(--muted);
-  margin: 8px 0 16px; }
-.settings-dialog .acts { display: flex; justify-content: flex-end; gap: 8px; }
-/* The vault unlock's one extra: the password path under the gesture, and the
-   server's own refusal in place. **The gap before the actions is the actions'
-   own**, so it is the same whether or not the error line is drawn; the line
-   supplies only its own height, never the spacing. */
-.settings-dialog .reveal { margin-top: 10px; }
-.settings-dialog .fields { display: flex; flex-direction: column; gap: 6px;
-  margin-top: 14px; }
-.settings-dialog .fields label { font-family: var(--mono); font-size: 10.5px;
-  color: var(--dim); }
-.settings-dialog .fields label:not(:first-child) { margin-top: 4px; }
-.settings-dialog .fields input { font-family: var(--mono); font-size: 13px;
-  color: var(--text); background: var(--bg); border: 1px solid var(--ctl);
-  border-radius: 7px; padding: 8px 9px; }
-.settings-dialog .why { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--bad); margin-top: 12px; }
-.settings-dialog .vault-acts { margin-top: 16px; }
-
 @media (pointer: coarse) {
-  .settings-dialog .fields input { min-height: 44px; }
-  .settings-page .settings-rail-item, .settings-page .settings-link,
-  .settings-page .back, .settings-page .settings-mode, .settings-page .settings-add,
-  .settings-page .settings-row-action, .settings-btn,
   .toggle, .list-x, .list-add {
     min-height: 44px; }
-  .settings-page .back, .settings-page .settings-link, .settings-page .settings-mode,
   .toggle, .list-x { display: inline-flex; align-items: center; }
-  .settings-page .settings-setting input, .settings-page .settings-setting select,
   .list-editor input { min-height: 44px; }
-}
-/* The phone's header is a grid, so the edit door sits on the title row at the
-   right and is never hidden: it is the page's only way into edit mode. */
-@media (max-width: 760px) {
-  .settings-page header.top { display: grid; grid-template-columns: auto 1fr;
-    grid-template-areas: "back brand" "title mode" "meta meta"; gap: 6px 10px;
-    align-items: center; }
-  .settings-page header.top .back { grid-area: back; justify-self: start; margin-left: 0; }
-  .settings-page header.top .brand { grid-area: brand; }
-  .settings-page header.top .title { grid-area: title; flex-direction: column;
-    align-items: flex-start; }
-  .settings-page header.top .settings-meta { grid-area: meta; justify-self: stretch;
-    margin-left: 0; align-items: flex-start; text-align: left; max-width: none; }
-  .settings-page header.top .settings-meta .totals { width: 100%; overflow-wrap: anywhere; }
-  .settings-page header.top .settings-mode { grid-area: mode; justify-self: end;
-    align-self: center; }
-  .settings-page .settings-split { flex-direction: column; }
-  .settings-page .settings-rail { position: static; flex: none; width: 100%;
-    padding: 10px 0; display: flex; flex-wrap: wrap; gap: 6px;
-    border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings-page .settings-rail-item { width: auto; flex: 0 0 auto; margin-bottom: 0;
-    border: 1px solid var(--ctl); padding: 6px 11px; }
-  .settings-page .settings-rail-count { margin-left: 2px; }
-  .settings-page .settings-pane { width: 100%; padding-left: 0; border-left: 0; }
-  .settings-page .settings-pane-head { padding: 10px 0 8px; gap: 4px 10px; }
-  .settings-page .settings-pane-head .t { font-size: 21px; }
-  .settings-page .settings-pane-note { flex-basis: 100%; font-size: 10.5px; }
-  .settings-page .settings-pane-summary { margin-left: 0; }
-  .settings-page .settings-pane-body { padding: 0 2px; }
-  .settings-page .settings-card { margin: 12px 0; border-radius: 10px; }
-  .settings-page .settings-card-head { padding: 10px 12px; gap: 8px; }
-  .settings-page .settings-setting { flex-direction: column; align-items: stretch;
-    gap: 2px; min-height: 0; padding: 10px 12px; }
-  .settings-page .settings-setting-label { flex-wrap: wrap; gap: 2px 9px; }
-  .settings-page .settings-setting-label code { font-size: 12.5px; }
-  .settings-page .settings-setting-value { margin-left: 0; max-width: none;
-    text-align: left; font-size: 11.5px; }
-  .settings-page .settings-setting.edit .settings-setting-value { width: auto;
-    max-width: none; display: block; }
-  .settings-page .settings-setting.edit input, .settings-page .settings-setting.edit select,
-  .settings-page .settings-setting.edit .number-field,
-  .settings-page .settings-setting.edit .select { width: 100%; max-width: none; }
-  .settings-page .settings-setting.edit input, .settings-page .settings-setting.edit select,
-  .settings-page .settings-setting.edit .toggle,
-  .settings-page .settings-setting.edit .list-x,
-  .settings-page .settings-setting.edit .list-add { min-height: 44px; }
-  .settings-page .settings-chips { justify-content: flex-start; }
 }
 
 /* ---------- the document viewer ---------- */

@@ -39,7 +39,7 @@
   import { applySettings } from '../theme';
   import { watchUpdate } from '../update/state';
   import { DEFAULT_SETTINGS, type ClientSettings, type SessionSlot } from '../wire/types';
-  import { clientAxes, ownSettingsFrame, settingsFrame } from '../settings/frame';
+  import { clientAxes, ownSettingsFrame, settingsFrame } from './settings-frame';
   import { installBrowser, uninstallBrowser } from '../browser/surface.svelte';
   import { installTerminalSurface } from '../terminal/surface.svelte';
   import { forgetVoices } from '../voice/registry';

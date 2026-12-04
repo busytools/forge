@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import { noteSnapshot, noteSubscribe } from './perf';
-import { ownSettingsFrame, settingsFrame } from './settings/frame';
+import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   ANSWERS_THROUGH_A_REPLY,
   connect,

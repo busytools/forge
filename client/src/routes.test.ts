@@ -64,11 +64,6 @@ describe('the URLs the server serves', () => {
     expect(parseRoute(hrefFor({ name: 'extensions' }))).toEqual({ name: 'extensions' });
   });
 
-  it('resolves the settings page and round-trips it', () => {
-    expect(parseRoute('/settings')).toEqual({ name: 'settings' });
-    expect(parseRoute(hrefFor({ name: 'settings' }))).toEqual({ name: 'settings' });
-  });
-
   it('resolves the share sheet and round-trips it', () => {
     expect(parseRoute('/share')).toEqual({ name: 'share' });
     expect(parseRoute(hrefFor({ name: 'share' }))).toEqual({ name: 'share' });
@@ -168,9 +163,6 @@ describe("the tab's title", () => {
     );
     expect(titleFor({ name: 'extensions' }), 'and the extensions page names itself').toBe(
       'forge \u{b7} extensions',
-    );
-    expect(titleFor({ name: 'settings' }), 'and the settings page names itself').toBe(
-      'forge \u{b7} settings',
     );
     expect(
       titleFor({ name: 'session', slot: { org: 'Busytools', project: 'core-v1', label: 'lead' } }),

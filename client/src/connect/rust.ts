@@ -60,7 +60,7 @@ import { Stores, type Store } from '../stores';
 import { SubjectStreams } from '../wire/apply';
 import { coversHome } from '../wire/fleet';
 import { settingsFrom } from '../wire/types';
-import { takeSettings } from '../settings/frame';
+import { takeSettings } from '../shell/settings-frame';
 import type { SettingsEditWire } from '../wire/settings';
 import type { ClientSettings, SessionSlot } from '../wire/types';
 

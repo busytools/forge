@@ -533,20 +533,6 @@ describe('the home page as it draws', () => {
   });
 
   /**
-   * The settings page's only door on a desktop shell, which has no address
-   * bar. The card follows the same pattern as the pages beside it: a real
-   * anchor with the chevron drawn at rest.
-   */
-  it('opens the settings page from its own card', () => {
-    const body = draw();
-
-    expect(body, 'the card is the page door on a shell with no address bar').toContain(
-      'href="/settings"',
-    );
-    expect(body.match(/href="\/settings"/g), 'one door, not a row of them').toHaveLength(1);
-  });
-
-  /**
    * The row's mark reaches the page, which the view test cannot see: it
    * asserts the mapping, not that a component draws what the mapping says.
    */

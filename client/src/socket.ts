@@ -34,7 +34,7 @@ import { coversHome } from './wire/fleet';
 import { SubjectStreams } from './wire/apply';
 import { terminalInputFrame, terminalOutputFrame, type TerminalOutputFrame } from './wire/terminal';
 import { settingsFrom } from './wire/types';
-import { takeSettings } from './settings/frame';
+import { takeSettings } from './shell/settings-frame';
 import type { SettingsEditWire } from './wire/settings';
 import type { ClientSettings, SessionSlot } from './wire/types';
 
