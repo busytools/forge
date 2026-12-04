@@ -1018,7 +1018,8 @@ fn member_line(message: &SlackMessage) -> String {
 /// why the dedupe entries are claimed **before** the hand-off and released
 /// when it fails, rather than committed only on success: a re-run must skip
 /// what was already handed over, and a failed hand-off must not suppress
-/// re-delivery. Every early return after the claim releases it.
+/// re-delivery. Each successful early return (a worker spawned, a lead
+/// dispatched) keeps the claim; every early return that fails releases it.
 pub(crate) fn deliver_slack_message(
     workspace: &Arc<Workspace>,
     project: &str,
