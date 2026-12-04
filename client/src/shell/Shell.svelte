@@ -540,9 +540,13 @@
    * The strip's line: a protocol skew first, then a settings frame this
    * client could not read. **A stale connection's own line comes before the
    * settings failure**: a dead link is the more urgent fact, and its branch
-   * below would otherwise never draw.
+   * below would otherwise never draw. **And the door draws its own copy**,
+   * as it does for the skew, so the strip stands down there rather than
+   * stacking a second identical line above it.
    */
-  const topLine = $derived(skewLine ?? (stale ? null : settingsFailedLine));
+  const topLine = $derived(
+    skewLine ?? (stale || route.name === 'connect' ? null : settingsFailedLine),
+  );
 
   /**
    * The same notice, for a session page: it draws the line in its rail
