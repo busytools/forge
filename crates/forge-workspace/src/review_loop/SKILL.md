@@ -14,7 +14,7 @@ Terms: the cut is the change under review; the reviewed diff is the three-dot ra
 
 ## When
 
-A lead runs the loop on every worker's local head before its push, on any open worker pull request still in hand at session start or on a resume, and on a cut the lead authored itself. A worker never runs it on its own cut. A non-lead caller routes an ask-changing disposition through its lead.
+A lead runs the loop on every worker's local head before the reviewed head is pushed by the lead, on any open worker pull request still in hand at session start or on a resume, and on a cut the lead authored itself. A worker never runs it on its own cut. A non-lead caller routes an ask-changing disposition through its lead.
 
 Reviewers are subagents dispatched by agent type with the Agent tool, with fresh context. Never spawn a worker session as a reviewer - unless the user keeps a long-lived reviewer worker, which is the one sanctioned worker reviewer. When the user says the project keeps a long-lived reviewer worker, that worker is the reviewer: brief it one axis at a time with `agents__send_message`, it reports once per axis, a family's judge still rules its axes' reports, and an axis it does not cover is dispatched as a normal Agent-tool subagent; if that axis cannot be dispatched at all it is undispatchable and the cut returns to its plan. A reviewer spawned as a worker otherwise lingers as a durable row and a worktree after its round ends.
 

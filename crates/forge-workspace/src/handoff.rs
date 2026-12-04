@@ -3739,8 +3739,9 @@ fix the parser, then the client row.";
     fn the_review_loop_skill_reviews_before_the_push() {
         for (clause, why) in [
             (
-                "A lead runs the loop on every worker's local head before its push",
-                "the loop's moment is the local head",
+                "A lead runs the loop on every worker's local head before the reviewed head is \
+                 pushed by the lead",
+                "the loop's moment is the local head, the push the lead's",
             ),
             (
                 "Reviewers read the local head from the shared object database (`git show \
