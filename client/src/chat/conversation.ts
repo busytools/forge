@@ -2229,6 +2229,20 @@ export class Chat {
   }
 
   /**
+   * Ask again for a cut page whose re-fetch came back empty, answering
+   * whether the ask went.
+   *
+   * **The column's fill refuses to act on an overflowing column** - which is
+   * exactly the column a cut leaves - so its reaskAt timer cannot be the
+   * cut's retry. The cut's rows are owed regardless of the fit, and the
+   * empty-page beat has already paced this retry.
+   */
+  retryCut(): boolean {
+    if (this.pageCut === null) return false;
+    return this.older();
+  }
+
+  /**
    * Ask for the newest page again, which is what replaces a settled turn.
    *
    * **Only over a loaded conversation.** A settle can land while the

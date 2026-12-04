@@ -2310,6 +2310,36 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A cut's failed re-fetch retries itself.** The column's fill refuses to
+   * act on an overflowing column - exactly the column a cut leaves - so its
+   * reaskAt timer cannot be the cut's retry; `retryCut` asks the page again
+   * once the empty-page beat has passed.
+   */
+  it('retryCut asks the cut page again once the beat has passed', () => {
+    vi.useFakeTimers();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    expect(chat.retryCut(), 'no cut, no retry').toBe(false);
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    chat.trim();
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    server.send(page([], null));
+    expect(chat.retryCut(), 'the beat still paces it').toBe(false);
+    vi.advanceTimersByTime(2_000);
+    expect(chat.retryCut(), 'the cut is asked again').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **The cut does not take an in-play row.** A turn the frames built has no
    * page behind it: `more` with no cursor cannot restore it, so the cut stops
    * above the first one after the page's floor even when the window is still

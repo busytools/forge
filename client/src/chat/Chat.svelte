@@ -2961,7 +2961,14 @@
         // `reaskAt` can land a fraction before `older`'s own beat gate, be
         // refused, and leave a quiet fitting seat with nothing re-armed.
         const delay = Math.max(0, held.reaskAt - Date.now()) + 1;
-        const timer = setTimeout(() => fillFittingRoom(), delay);
+        const timer = setTimeout(() => {
+          // **A cut's failed re-fetch retries itself.** The fill refuses to
+          // act on an overflowing column, and a cut leaves exactly that; the
+          // cut's rows are owed regardless, and the beat just waited out is
+          // the pacing.
+          if (working?.retryCut() === true) return;
+          fillFittingRoom();
+        }, delay);
         return () => clearTimeout(timer);
       }
       const frame = requestAnimationFrame(() => fillFittingRoom());
