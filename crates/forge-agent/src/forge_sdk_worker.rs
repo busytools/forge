@@ -483,7 +483,18 @@ session, your lead in a worker session) and wait. A partial post \
 resumes where it stopped. A workspace or argument error is the call's \
 or the config's to fix, by the error it names - fix that and retry. \
 Any other failure is a forge bug to report. Retrying the MCP call \
-while debugging is fine; the line is the out-of-band fallback.";
+while debugging is fine; the line is the out-of-band fallback.\n\
+\n\
+A held tool's card - the dock prompt the call parks in - is the approval \
+for its call: the card puts the call in front of the reader and waits for \
+their decision, so before the card, never pre-ask the same decision in \
+chat; after a refusal, the Slack paragraph's route stands. The card \
+surfaces in the calling session's row; a worker's row is usually unwatched, \
+so before you call the held tool, tell your lead a card is about to wait - \
+that is a report, not a pre-ask, and the card still waits for the reader. \
+`AskUserQuestion` is for a choice the card \
+does not ask: which words to use, which of two drafts to compose, whether to \
+use the held tool at all.";
 
 /// Assemble the forge system-prompt append: server line, the peers
 /// paragraph when `has_peer_tools`, the trust block, the always-on
@@ -4107,6 +4118,51 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("the line is the out-of-band fallback"),
             "the clause that forbids the fallback is pinned",
+        );
+    }
+
+    /// **A held tool's card is the approval for its call.** The hold already
+    /// asks the reader, so pre-asking the same decision in chat buys a
+    /// second approval for one call; the block states the class rule once,
+    /// names where the card surfaces and how an unwatched worker reports
+    /// it, and leaves `AskUserQuestion` to the choices a card never asks.
+    #[test]
+    fn the_conduct_block_carries_the_held_card_is_the_approval_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "A held tool's card - the dock prompt the call parks in - is the approval for \
+                 its call",
+                "the class rule, and the two names for its surface",
+            ),
+            (
+                "before the card, never pre-ask the same decision in chat; after a refusal, the \
+                 Slack paragraph's route stands",
+                "the double-ask this forbids, scoped to before the card, with the refusal route",
+            ),
+            ("The card surfaces in the calling session's row", "where the card reaches to be seen"),
+            (
+                "before you call the held tool, tell your lead a card is about to wait - \
+                 that is a report, not a pre-ask",
+                "an unwatched worker row is reported before the call, not pre-asked",
+            ),
+            (
+                "`AskUserQuestion` is for a choice the card does not ask: which words to \
+                 use, which of two drafts to compose, whether to use the held tool at all",
+                "the question tool keeps the choices a held card never sees",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+        assert!(
+            !block.contains("`slack__post`, a vault write"),
+            "the class rule carries no family list: every vault tool is held, not only a \
+             write, and the Slack list missed edit, react and attachment",
+        );
+        assert_eq!(
+            block.matches("never pre-ask the same decision in chat").count(),
+            1,
+            "the class sentence is stated once, not repeated per family",
         );
     }
 
