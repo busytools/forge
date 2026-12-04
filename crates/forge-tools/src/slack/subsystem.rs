@@ -4862,9 +4862,6 @@ mod tests {
     }
 
     /// **An update that changes nothing is not written.** The probe
-    /// re-follows its newest page every minute; each of those is a redb
-    /// commit and an fsync on the async executor unless an unchanged row is
-    /// skipped.
     /// **A delivery read that cannot answer reads as "not delivered".** The
     /// host used to swallow the store's error with `.ok()`; the miss is a
     /// possible duplicate, which the delivery memory absorbs, and the
@@ -4886,6 +4883,10 @@ mod tests {
         );
     }
 
+    /// **An update that changes nothing is not written.** The probe
+    /// re-follows its newest page every minute; each of those is a redb
+    /// commit and an fsync on the async executor unless an unchanged row is
+    /// skipped.
     #[test]
     fn a_thread_update_that_changes_nothing_writes_nothing() {
         let h = harness();
