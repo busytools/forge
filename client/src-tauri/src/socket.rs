@@ -497,13 +497,6 @@ enum Outbound {
         what: Value,
         review: bool,
     },
-    /// A batched settings save: the page's fingerprint and its edits, as the
-    /// wire's own JSON, and the page's own number for it.
-    SettingsEdit {
-        fingerprint: String,
-        edits: Value,
-        id: u64,
-    },
     More {
         conversation: Value,
         before: Option<String>,
@@ -818,11 +811,6 @@ impl Socket {
     /// anything**: no frame, no boundary - only what a reconnect re-asks with.
     pub fn declare(&self, what: Value, review: bool) {
         let _ = self.tx.send(Outbound::Declare { what, review });
-    }
-
-    /// Send a batched settings save.
-    pub fn settings_edit(&self, fingerprint: String, edits: Value, id: u64) {
-        let _ = self.tx.send(Outbound::SettingsEdit { fingerprint, edits, id });
     }
 
     /// Ask for more turns of a conversation.
@@ -1145,10 +1133,10 @@ fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
     match variant_of(command) {
         Some("despawn_worker") => None,
         Some("file_upload_end") => Some(Duration::from_secs(120)),
-        // **The settings page's unlock is network work**: prelogin, login and
+        // **The direct vault unlock is network work**: prelogin, login and
         // sync against the user's Vaultwarden, so the shipping bound would
         // draw a false failure on a slow unlock. It is the same number the
-        // page gives it and the server task carries
+        // web transport's own bound uses and the server task carries
         // (`forge_tools::vault::UNLOCK_BOUND`).
         Some("vault_unlock") => Some(Duration::from_secs(900)),
         _ => Some(bound),
@@ -1234,7 +1222,6 @@ fn apply_offline(next: Outbound, held: &mut Vec<Held>, awaiting: &mut Vec<String
         // nowhere to go either.
         Outbound::Showing { .. }
         | Outbound::VaultEnrolmentClaim { .. }
-        | Outbound::SettingsEdit { .. }
         | Outbound::More { .. }
         | Outbound::CommitDiff { .. }
         | Outbound::FileContent { .. }
@@ -1398,7 +1385,7 @@ fn frame_refusal(poisoned: &AtomicBool) -> String {
 /// A fire-and-forget frame the writer could not carry, named at info.
 ///
 /// **The frame is named where it failed.** Nothing retries these - the page
-/// waits out its own timer for a settings save or an older page - so the line
+/// waits out its own timer, or an older page never asks again - so the line
 /// is the only thing that says which frame never reached the server. The
 /// writer's own line is the other half: it names the cause, once.
 fn frame_not_sent_line(what: &str) {
@@ -1837,19 +1824,6 @@ async fn run(
                             }
                             live.remove(&key);
                             held.retain(|h| h.key != key);
-                        }
-                        Outbound::SettingsEdit { fingerprint, edits, id } => {
-                            if writer
-                                .send(Message::Text(
-                                    json!({ "kind": "settings_edit", "fingerprint": fingerprint, "edits": edits, "id": id })
-                                        .to_string()
-                                        .into(),
-                                ))
-                                .await
-                                .is_err()
-                            {
-                                frame_not_sent_line("settings_edit");
-                            }
                         }
                         Outbound::More { conversation, before, turns } => {
                             if writer
@@ -3280,21 +3254,6 @@ pub(crate) mod tests {
         assert_eq!(heard["reviewable"], true);
     }
 
-    /// **A save carries the page's own id.** The acknowledgement and the
-    /// refusal are matched to it, so a save sent without one is answered as
-    /// id 0 and the page waits on its own number until the bar times out.
-    #[tokio::test]
-    async fn a_settings_save_carries_its_id() {
-        let mut stub = stub().await;
-        let (socket, _rx) = connected(&stub).await;
-
-        socket.settings_edit("abc123".to_owned(), json!([]), 7);
-
-        let heard = stub.heard_until(|v| v["kind"] == "settings_edit").await;
-        assert_eq!(heard["fingerprint"], "abc123");
-        assert_eq!(heard["id"], 7, "the page's number for the save");
-    }
-
     /// The declaration rides every subscribe, and a refusal goes to the
     /// OLDEST subscribe still waiting - `socket.ts`'s `awaiting` queue.
     #[tokio::test]
@@ -3853,11 +3812,11 @@ pub(crate) mod tests {
     #[test]
     fn an_arm_failure_is_named_at_info() {
         let _held = crate::log_capture::capture();
-        frame_not_sent_line("settings_edit");
+        frame_not_sent_line("more");
         let lines = crate::log_capture::lines();
         assert!(
             lines.iter().any(|line| line.contains("client_socket_frame_not_sent")
-                && line.contains("settings_edit")),
+                && line.contains("more")),
             "the frame is not named by the shipping filter: {lines:?}",
         );
         assert_eq!(frame_refusal(&AtomicBool::new(false)), FRAME_DID_NOT_GO);

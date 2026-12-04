@@ -862,10 +862,9 @@ describe('the connection', () => {
   });
 
   /**
-   * **The settings page's unlock is network work.** Prelogin, PBKDF2, login
-   * and sync against the user's Vaultwarden can outlive the command bound,
-   * and a bound that fires first reports a failure the session then
-   * contradicts.
+   * **The direct vault unlock is network work.** Prelogin, PBKDF2, login and
+   * sync against the user's Vaultwarden can outlive the command bound, and a
+   * bound that fires first reports a failure the session then contradicts.
    */
   it('sends the vault unlock with a reply and its own longer bound', () => {
     expect(ANSWERS_THROUGH_A_REPLY.has('vault_unlock')).toBe(true);

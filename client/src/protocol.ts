@@ -14,7 +14,6 @@
  * client author reads first.
  */
 
-import type { SettingsEditWire } from './wire/settings';
 import type { ClientSettings, SessionSlot } from './wire/types';
 
 /**
@@ -25,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 41;
+export const PROTOCOL_VERSION = 42;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -509,9 +508,7 @@ export type ClientMessage =
    * **The records stay as the page serialised them**: the server's part is
    * the file, written beside `forge.log`, and nothing answers the batch.
    */
-  | { kind: 'client_perf'; records: unknown[] }
-  /** A batched save of the effective config. */
-  | { kind: 'settings_edit'; fingerprint: string; edits: SettingsEditWire[]; id: number };
+  | { kind: 'client_perf'; records: unknown[] };
 
 /** What the server sends. */
 export type ServerMessage =
@@ -748,17 +745,7 @@ export type ServerMessage =
       seat: SessionSlot;
       id: number;
       controller: number | null;
-    }
-  /** A settings save that wrote nothing, and why. */
-  | {
-      kind: 'settings_refused';
-      reason: 'stale' | 'invalid' | 'refused' | 'io';
-      message: string;
-      id: number;
-      key_path?: string;
-    }
-  /** A settings save that wrote, matched to its request by `id`. */
-  | { kind: 'settings_saved'; id: number };
+    };
 
 /** The modifier keys a person held for one input gesture. */
 export interface InputModifiers {

@@ -35,7 +35,6 @@ import { SubjectStreams } from './wire/apply';
 import { terminalInputFrame, terminalOutputFrame, type TerminalOutputFrame } from './wire/terminal';
 import { settingsFrom } from './wire/types';
 import { takeSettings } from './shell/settings-frame';
-import type { SettingsEditWire } from './wire/settings';
 import type { ClientSettings, SessionSlot } from './wire/types';
 
 /** Where a connection is in its life. */
@@ -280,14 +279,6 @@ export interface Connection {
    */
   settings(): ClientSettings | null;
   /**
-   * Send a batched settings save. `id` is the page's own number for this
-   * save; the server echoes it on the acknowledgement or the refusal, so a
-   * reply is matched to the request that made it. False when nothing went;
-   * absent on a double that never sends one, and the page then reports that
-   * nothing went.
-   */
-  settingsEdit?(fingerprint: string, edits: SettingsEditWire[], id: number): boolean;
-  /**
    * This connection's identity for the settings frame. The shell takes it
    * when it takes the connection, so a launch a submit replaced cannot
    * re-theme the page with its own document. Absent on a double that never
@@ -396,8 +387,8 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   // the vault locks.
   'biometric_rewrite',
   'vault_enrolment_material',
-  // The settings page's direct unlock: the answer is the success signal the
-  // dialog needs, and a refusal is its own ending to draw.
+  // The client's direct unlock: the answer is the success signal its caller
+  // needs, and a refusal is its own ending to draw.
   'vault_unlock',
 ]);
 
@@ -412,7 +403,7 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
 export const REPLY_BOUND_MS = 10_000;
 
 /**
- * The bound on the settings page's vault unlock. **It must equal the Rust
+ * The bound on the client's vault unlock. **It must equal the Rust
  * `forge_tools::vault::UNLOCK_BOUND`**: three vault requests - prelogin,
  * login and sync - at the client's five-minute request bound. A shorter
  * bound would report a failure the session then contradicts.
@@ -1153,11 +1144,6 @@ export function connect(
       }
       case 'settings':
         takeSettings(message.document, settingsOwner);
-        return;
-      // The editor's refusal is its page's: the switch knows the frame so it
-      // is not reported as one the client cannot draw.
-      case 'settings_refused':
-      case 'settings_saved':
         return;
       case 'snapshot':
         answered(message.subject);
@@ -1968,9 +1954,6 @@ export function connect(
     },
     settings() {
       return settings;
-    },
-    settingsEdit(fingerprint, edits, id) {
-      return sendClient({ kind: 'settings_edit', fingerprint, edits, id });
     },
     settingsOwner,
     skew() {

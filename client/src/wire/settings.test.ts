@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classWords, settingsDocumentFrom } from './settings';
+import { settingsDocumentFrom } from './settings';
 
 /** A wire frame with one key of each shape the page draws. */
 function frame(): unknown {
@@ -39,11 +39,7 @@ describe('the settings frame', () => {
     });
     const key = document?.areas[0]?.keys[0];
     expect(key, 'the key drew').toBeDefined();
-    expect(key?.class, 'an unknown class is not silently live').toBe('other');
-    expect(
-      key === undefined ? null : classWords(key.class, key.classLabel),
-      'and the word it arrived with is drawn',
-    ).toBe('future');
+    expect(key?.class, 'the word the server sent is kept').toBe('future');
   });
 
   it('keeps a kind this client does not know as the JSON it arrived as', () => {

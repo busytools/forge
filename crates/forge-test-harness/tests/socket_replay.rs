@@ -263,7 +263,7 @@ macro_rules! assert_serde_names {
 census!(ServerMessage,
     [
         Pong unit,
-        Settings struct, SettingsRefused struct, SettingsSaved struct,
+        Settings struct,
         Greeting struct, Snapshot struct, Patch struct, Update struct, Page struct,
         SeatFrames struct,
         CommitDiff struct, FileContent struct, Reply struct,
@@ -409,7 +409,6 @@ census!(ClientMessage,
         DocumentRead struct,
         FileContent struct,
         ClientPerf struct,
-        SettingsEdit struct,
     ],
     client_message_census, CLIENT_MESSAGE_VARIANTS);
 
@@ -1093,11 +1092,10 @@ fn frames_record() -> Value {
             dispatch_id: Some(1),
         }),
     );
-    // **The settings document's own field names.** The page parses this
+    // **The settings document's own field names.** The client parses this
     // payload by hand with no compile link, so a rename of `document`,
     // `totals`, `areas`, `keys`, `path`, `kind`, `value` or `class` would
-    // leave the page drawing an empty config while every census line stayed
-    // green.
+    // leave the shell's axes unset while every census line stayed green.
     payload_sampled.insert(
         "Settings".to_owned(),
         shape_of(&ServerMessage::Settings {
@@ -1127,19 +1125,6 @@ fn frames_record() -> Value {
                     }],
                 }],
             },
-        }),
-    );
-    // The save's two answers: the page matches them by `id`, and a rename of
-    // that field would leave every save unanswered until its bar times out.
-    payload_sampled
-        .insert("SettingsSaved".to_owned(), shape_of(&ServerMessage::SettingsSaved { id: 7 }));
-    payload_sampled.insert(
-        "SettingsRefused".to_owned(),
-        shape_of(&ServerMessage::SettingsRefused {
-            reason: forge_server::transport::envelope::SettingsRefusal::Invalid,
-            message: "forge.toml at ... failed to parse".to_owned(),
-            id: 7,
-            key_path: Some("server.port".to_owned()),
         }),
     );
     // **The machine turn's own field path.** A rename of `machine` makes the
@@ -1177,8 +1162,8 @@ fn frames_record() -> Value {
     );
     // **The vault's own frames.** The client reads `refresh_token` by hand to
     // rewrite its sealed blob, `locked` to drop the material and redraw the
-    // card, and the enrolment list's `device`, `purposes` and stamps for the
-    // settings card; a rename would fail no census line and silently stop
+    // card, and the enrolment list's `device`, `purposes` and stamps for its
+    // device's row; a rename would fail no census line and silently stop
     // both.
     payload_sampled.insert(
         "VaultRotated".to_owned(),
@@ -2211,9 +2196,9 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
         sample(Command::VaultEnrolmentMaterial { respond: None }),
     );
     sampled.insert("VaultLock".to_owned(), sample(Command::VaultLock));
-    // The settings page's direct unlock, which the client writes by hand: a
-    // rename of `password`, `two_factor` or `released` would leave its
-    // literal writing a key nothing reads with both sides' suites green.
+    // The vault's direct unlock, which the client writes by hand: a rename of
+    // `password`, `two_factor` or `released` would leave its literal writing a
+    // key nothing reads with both sides' suites green.
     sampled.insert(
         "VaultUnlock".to_owned(),
         sample(Command::VaultUnlock {
@@ -2532,22 +2517,6 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "Subscribe".to_owned(),
         sample(ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false }),
-    );
-    // The editor's save, which the page writes by hand through the shell: a
-    // rename of its fields fails nothing until a save is silently dropped.
-    sampled.insert(
-        "SettingsEdit".to_owned(),
-        sample(ClientMessage::SettingsEdit {
-            fingerprint: "0123456789abcdef".to_owned(),
-            edits: vec![forge_primitives::settings::SettingsEditRequest {
-                area: "server".to_owned(),
-                key_path: "server.port".to_owned(),
-                pattern: "server.port".to_owned(),
-                op: forge_primitives::settings::SettingsEditOp::Set,
-                value: Some(serde_json::json!(8791)),
-            }],
-            id: 7,
-        }),
     );
     // The repair ask, for the subscribe's reason: a client writes these fields
     // by hand, and a rename fails nothing until a gap is never filled.
