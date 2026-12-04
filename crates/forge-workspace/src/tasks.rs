@@ -584,7 +584,7 @@ impl std::fmt::Display for MoveError {
                     f,
                     "this row names no evidence for its completion: the move stated no \
                      `evidence` object, so there is nothing for forge to check, and a board \
-                     move cannot state one. {mover}: a `commit` the repository holds, a `path` \
+                     move cannot state one; {mover}: a `commit` the repository holds, a `path` \
                      at that commit, or, from the project lead, `lead_verified`"
                 )
             }
@@ -6475,8 +6475,8 @@ mod tests {
         );
         let said = refused.to_string();
         assert!(
-            said.contains("its owner `w-1` moves it again with a claim"),
-            "the line points the owner at the fix: {said}",
+            said.contains("cannot state one; its owner `w-1` moves it again with a claim"),
+            "the line points the owner at the fix, mid-sentence: {said}",
         );
         assert!(
             !said.contains("this session's catalogue") && !said.contains("restart the session"),
@@ -6492,8 +6492,10 @@ mod tests {
         assert_eq!(unowned, MoveError::EvidenceMissingBoard(None));
         let unowned_said = unowned.to_string();
         assert!(
-            unowned_said.contains("the project lead moves it again, since the row has no owner"),
-            "an unowned row names the lead: {unowned_said}",
+            unowned_said.contains(
+                "cannot state one; the project lead moves it again, since the row has no owner"
+            ),
+            "an unowned row names the lead, mid-sentence: {unowned_said}",
         );
     }
 
