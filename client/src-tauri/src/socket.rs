@@ -3815,8 +3815,9 @@ pub(crate) mod tests {
         frame_not_sent_line("more");
         let lines = crate::log_capture::lines();
         assert!(
-            lines.iter().any(|line| line.contains("client_socket_frame_not_sent")
-                && line.contains("more")),
+            lines
+                .iter()
+                .any(|line| line.contains("client_socket_frame_not_sent") && line.contains("more")),
             "the frame is not named by the shipping filter: {lines:?}",
         );
         assert_eq!(frame_refusal(&AtomicBool::new(false)), FRAME_DID_NOT_GO);
