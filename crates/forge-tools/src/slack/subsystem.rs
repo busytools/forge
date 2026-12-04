@@ -584,7 +584,9 @@ pub struct Slack {
     slack_draft_user_failures: Mutex<HashSet<(String, String)>>,
     /// `(workspace, scope, kind)` triples whose failed sweep-mark read or
     /// write has been reported, so a store that cannot answer says so once
-    /// rather than on every pass.
+    /// rather than on every pass. The entry lives for the process: a later
+    /// success does not clear it, so a failure that clears and returns stays
+    /// reported until the next restart.
     slack_sweep_mark_failures: Mutex<HashSet<(String, String, String)>>,
     /// `(workspace, conversation, parent ts)` whose failed thread read has
     /// been reported, so a persistent failure says so once rather than on
@@ -1508,7 +1510,7 @@ impl Slack {
             return;
         }
         if let Err(error) = self.store.mark_mentions_delivered(workspace, hits)
-            // Once per episode: the pass's hits are one write, and a store
+            // Once per process: the pass's hits are one write, and a store
             // that cannot write would otherwise say so every pass.
             && self.first_sweep_mark_failure(workspace, "mentions", "delivery-write")
         {
@@ -1793,7 +1795,7 @@ impl Slack {
         match self.store.thread_delivery(workspace, conversation, parent_ts, owner) {
             Ok(delivered) => delivered,
             Err(error) => {
-                // Once per episode: a store that cannot answer would
+                // Once per process: a store that cannot answer would
                 // otherwise say so per destination per thread walked. The
                 // miss only costs a possible duplicate, which the delivery
                 // memory absorbs.
@@ -1828,7 +1830,7 @@ impl Slack {
         }
         if let Err(error) =
             self.store.set_thread_delivery(workspace, conversation, parent_ts, owner, ts)
-            // Once per episode: this runs once per destination per thread
+            // Once per process: this runs once per destination per thread
             // walked, so a dead store would otherwise say so per hand-off.
             && self.first_sweep_mark_failure(workspace, "thread-delivery", "write")
         {
@@ -2595,10 +2597,11 @@ impl Slack {
         self.slack_draft_user_failures.lock().insert((workspace.to_owned(), user.to_owned()))
     }
 
-    /// The once-per-(workspace, scope, kind) line for a failed sweep-mark
-    /// read or write. The store call is retried either way; this only
-    /// decides whether the failure is worth a line a reader sees, since a
-    /// store that cannot answer would otherwise report itself every pass.
+    /// The once-per-process line for a failed sweep-mark read or write,
+    /// per (workspace, scope, kind). The store call is retried either way;
+    /// this only decides whether the failure is worth a line a reader sees,
+    /// since a store that cannot answer would otherwise report itself every
+    /// pass. A later success does not clear the entry.
     pub fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool {
         self.slack_sweep_mark_failures.lock().insert((
             workspace.to_owned(),
@@ -3367,7 +3370,7 @@ mod tests {
         fail_thread_writes: AtomicBool,
         /// Fails every thread-delivery read, so the host's error arm is
         /// exercised: a store that cannot answer must read as "not
-        /// delivered", once per episode.
+        /// delivered", once per process.
         fail_thread_delivery_reads: AtomicBool,
         /// Runs at the start of the next guarded update, before its clone: a
         /// concurrent change that lands while the seed is being stored.
@@ -4966,7 +4969,7 @@ mod tests {
             "a store that cannot answer reads as not delivered",
         );
         // The reporting guard is part of the fix: the failure is worth one
-        // line per episode, recorded in the mark-failure set.
+        // line per process, recorded in the mark-failure set.
         assert!(
             slack.slack_sweep_mark_failures.lock().contains(&(
                 "acme".to_owned(),
@@ -4978,7 +4981,7 @@ mod tests {
         assert_eq!(
             host.thread_delivery("acme", "C1", "100.0", &owner("forge", None)),
             None,
-            "and the repeated read answers the same, behind the once-per-episode line",
+            "and the repeated read answers the same, behind the once-per-process line",
         );
     }
 

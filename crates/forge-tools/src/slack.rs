@@ -206,7 +206,9 @@ pub trait SlackHost: Send + Sync {
     /// for this workspace, scope and kind. The call is retried either way;
     /// this only decides whether the failure is worth a line a reader sees,
     /// since a persistent one - a store that cannot open - would otherwise
-    /// report itself every pass.
+    /// report itself every pass. **The record is process-lifetime**: a later
+    /// success does not clear it, so the line is once per process rather than
+    /// once per episode.
     fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool;
 
     /// Track a thread, owned by the matching subscription. A new row's cursor
@@ -2163,7 +2165,7 @@ async fn sweep_pass(
     // starts there and the conversations already served wait for the wrap.
     //
     // **A mark that cannot be read sweeps from the head for this pass.** The
-    // failure is reported once per episode - a store that cannot answer
+    // failure is reported once per process - a store that cannot answer
     // would otherwise report itself every pass - and the mark is left
     // untouched: the write below skips a failed read, so this pass's stop
     // does not overwrite a position it could not see.
@@ -6222,7 +6224,7 @@ mod tests {
         /// whether the last thread slice reached the end of the set.
         sweep_marks: std::sync::Mutex<HashMap<String, String>>,
         /// `(workspace, scope, kind)` whose failed mark read or write has
-        /// already been reported, the once-per-episode line.
+        /// already been reported, the once-per-process line.
         sweep_mark_failures: std::sync::Mutex<HashSet<String>>,
         /// Consecutive passes each scope's thread walk spent without
         /// reaching its resume mark.
@@ -11386,12 +11388,12 @@ mod tests {
         assert_eq!(
             lines_naming("conversation-read", "conversations"),
             1,
-            "the conversation mark's line is once per episode: {log}",
+            "the conversation mark's line is once per process: {log}",
         );
         assert_eq!(
             lines_naming("instant-read", "dms"),
             1,
-            "the pass instant's line is once per episode: {log}",
+            "the pass instant's line is once per process: {log}",
         );
         assert_eq!(
             host.sweep_mark_writes(),
