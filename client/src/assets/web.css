@@ -2986,9 +2986,9 @@ details.leaf.nrow > summary .lead .gl, div.leaf.nrow > .rrow .lead .gl { margin-
    opens onto the frame it came from and keeps the breaks that frame's text
    carried - and only there, plus the orphan skill-body's marker below, a
    body the CLI injected with no call to claim it. A plain notice is a
-   one-line carrier (a task ending, an informational line, a nudge) whose
-   text the fold trims, and `normal` is what keeps a stray newline from
-   drawing an empty line box inside the row (the maintainer, 2026-12-04). */
+   one-line carrier (a task ending, a forge notice) whose text the fold
+   trims, and `normal` is what keeps a stray newline from drawing an empty
+   line box inside the row (the maintainer, 2026-12-04). */
 details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
   white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
