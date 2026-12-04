@@ -7362,9 +7362,15 @@ mod tests {
             matches!(&worker_refused, MoveError::EvidenceUnverified(_)),
             "a worker's refusal keeps today's variant: {worker_refused}",
         );
+        let worker_said = worker_refused.to_string();
         assert!(
-            !worker_refused.to_string().contains("lead_verified"),
-            "a worker's refusal does not carry the hint: {worker_refused}",
+            !worker_said.contains("lead_verified"),
+            "a worker's refusal does not carry the hint: {worker_said}",
+        );
+        assert!(
+            !worker_said.contains("resumed or not")
+                && !worker_said.contains("spawn-time tool schema"),
+            "a worker's claim that arrived is never a stale-catalogue case: {worker_said}",
         );
     }
 
