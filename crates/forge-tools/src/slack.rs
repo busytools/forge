@@ -1801,8 +1801,12 @@ async fn sweep_pass(
     // failure says so once per episode - a store that cannot answer would
     // otherwise report itself every pass.
     let mut conversation_mark_read_failed = false;
+    let mut stored_conversation_mark: Option<String> = None;
     let resume = match host.sweep_resume(workspace, scope.name()) {
-        Ok(mark) => mark,
+        Ok(mark) => {
+            stored_conversation_mark = mark.clone();
+            mark
+        }
         Err(error) => {
             conversation_mark_read_failed = true;
             if host.first_sweep_mark_failure(workspace, scope.name(), "conversation-read") {
@@ -1829,8 +1833,12 @@ async fn sweep_pass(
     // pass stopped, spending at most this pass's share of the replies
     // allowance. A mark that is absent means the last pass finished the set.
     let mut thread_mark_read_failed = false;
+    let mut stored_thread_mark: Option<String> = None;
     let thread_resume = match host.thread_resume(workspace, scope.name()) {
-        Ok(mark) => mark,
+        Ok(mark) => {
+            stored_thread_mark = mark.clone();
+            mark
+        }
         Err(error) => {
             thread_mark_read_failed = true;
             if host.first_sweep_mark_failure(workspace, scope.name(), "thread-read") {
@@ -2703,7 +2711,7 @@ async fn sweep_pass(
     // at all.** The mark a failed read could not see is not known to be the
     // one this pass would store, and a quiet pass that rewrote the same
     // value would pay an fsync per mark per tick for nothing.
-    if !thread_mark_read_failed {
+    if !thread_mark_read_failed && thread_mark.as_deref() != stored_thread_mark.as_deref() {
         if let Err(error) = host.set_thread_resume(workspace, scope.name(), thread_mark.as_deref())
         {
             if host.first_sweep_mark_failure(workspace, scope.name(), "thread-write") {
@@ -2723,7 +2731,9 @@ async fn sweep_pass(
     // the history slice - or clears on a pass that reached the end, so the
     // next starts at the head of the listing. The arms above all leave here,
     // so no one of them can return without carrying its place.
-    if !conversation_mark_read_failed {
+    if !conversation_mark_read_failed
+        && stopped_at.as_deref() != stored_conversation_mark.as_deref()
+    {
         if let Err(error) = host.set_sweep_resume(workspace, scope.name(), stopped_at.as_deref()) {
             if host.first_sweep_mark_failure(workspace, scope.name(), "conversation-write") {
                 tracing::debug!(
@@ -8356,6 +8366,23 @@ mod tests {
             Some(("C1".to_owned(), "900.0".to_owned())),
             "a pass that did not spend the mark does not clear it",
         );
+    }
+
+    /// **A quiet pass writes no mark.** Nothing changed, so both writes would
+    /// store the value already there - two fsyncs per tick for nothing.
+    #[tokio::test]
+    async fn a_quiet_pass_writes_no_mark() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "100.0");
+        host.seed_history("C1", vec![history_message("100.0", "U9", "already delivered")]);
+        let writes = host.sweep_mark_writes();
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the quiet pass");
+
+        assert_eq!(host.sweep_mark_writes(), writes, "a pass that changed no mark spends no write",);
     }
 
     /// **A mark that cannot be read logs once per kind, not once per pass.**
