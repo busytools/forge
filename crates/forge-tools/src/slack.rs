@@ -1215,6 +1215,13 @@ fn thread_walk_budget(interval_secs: u64, scope: SweepScope) -> usize {
     pass_budget(replies_share(scope), interval_secs)
 }
 
+/// How many history calls one pass may spend, from the same scope split: the
+/// two clocks share the method's tier too, so a conversation pass reading
+/// one page per conversation cannot take the DM class's.
+fn history_budget(interval_secs: u64, scope: SweepScope) -> usize {
+    pass_budget(replies_share(scope), interval_secs)
+}
+
 /// One directory walk as the sweep reads it: the conversations, and whether
 /// this call hit Slack rather than the cache both scopes and the tool path
 /// share.
@@ -1804,6 +1811,13 @@ async fn sweep_pass(
         last: None,
         exhausted: false,
     };
+    // The history slice paces the listing: every conversation's window read
+    // and cursor walk spends from it, and a pass that runs out stops at the
+    // conversation it could not read. At the default 5 s this is three
+    // conversations a pass - twelve passes a minute, inside Tier 3's 50+ -
+    // although the named conversations a workspace holds usually fit in one.
+    let history_slice = history_budget(poll_seconds, scope);
+    let mut history_spent = 0usize;
 
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
@@ -1864,8 +1878,14 @@ async fn sweep_pass(
             watermark = None;
         }
 
+        if history_spent >= history_slice {
+            stopped_at = Some(conversation.id.clone());
+            calls.deferred = true;
+            break;
+        }
         let window = match fetch_recent(api, &conversation.id).await {
             Ok(window) => {
+                history_spent += 1;
                 calls.history += 1;
                 window
             }
@@ -1964,6 +1984,7 @@ async fn sweep_pass(
         } else {
             match fetch_history(api, workspace, &conversation.id, watermark.as_deref()).await {
                 Ok((history, pages)) => {
+                    history_spent += pages;
                     calls.history += pages;
                     history
                 }
@@ -7871,6 +7892,40 @@ mod tests {
             None,
             "a pass that reached the end clears the mark: the next cycle starts at the head",
         );
+    }
+
+    /// **The history slice paces the default clock.** One window read per
+    /// in-scope conversation per pass at 5 s is 129 calls a minute on
+    /// Subspace; the slice spends three a pass and resumes at the fourth, so
+    /// the default install is inside Tier 3 too, not only the 30 s config.
+    #[tokio::test]
+    async fn the_history_slice_paces_the_default_clock_and_resumes() {
+        let host = FakeHost::with_subscriptions(
+            (1..=5).map(|n| sub_channel("acme", &format!("C{n}"), SlackWatchMode::All)).collect(),
+        );
+        for n in 1..=5 {
+            let channel = format!("C{n}");
+            host.set_watermark("acme", &channel, "050.0");
+            // The window reaches back over the cursor, so each conversation
+            // is its window read alone - one call - which is the common tick.
+            host.seed_history(
+                &channel,
+                vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+            );
+        }
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("the pass");
+
+        assert_eq!(host.history_calls(), 3, "three conversations a pass: 36 a minute at 5 s");
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C4"),
+            "the pass stops at the first conversation its slice could not read",
+        );
+        assert_eq!(outcome.rate_limited, None, "a slice deferral is not a throttle");
     }
 
     /// **A busy channel's batch cannot stop the followed walk advancing.**
