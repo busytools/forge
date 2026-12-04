@@ -3755,10 +3755,12 @@ fix the parser, then the client row.";
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
                  @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
                  since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
-                 reads that diff - and the reviewed diff is `git diff <base>...<head>`; the \
-                 commands run in the worker's worktree for a worker-authored cut, the lead's \
-                 own checkout for a lead-authored one, and any checkout of the repo the PR \
-                 lives in for a PR in hand",
+                 reads that diff - and the reviewed diff is `git diff <base>...<head>`. \
+                 `origin/HEAD` is the project's integration branch as the project states it; \
+                 where it declares another, the lead uses that branch, and a PR in hand names \
+                 its `baseRefOid`. The commands run in the worker's worktree for a \
+                 worker-authored cut, the lead's own checkout for a lead-authored one, and any \
+                 checkout of the repo the PR lives in for a PR in hand",
                 "the lead names the rung that fired; the commands' checkout is scoped",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
