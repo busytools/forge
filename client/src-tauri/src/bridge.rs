@@ -1554,7 +1554,16 @@ impl Bridge {
             if let Some(watch) = state.held.get_mut(key) {
                 watch.catch_up = true;
             }
-            state.refreshing.insert(key.to_owned());
+            // **A read already in flight IS the catch-up.** A second
+            // subscribe for the seat aborts the first (the server answers the
+            // released one with "the seat was released before its read
+            // answered"), and that refusal lands where the answer was owed -
+            // the answer then arrives unmarked and the park's mark is never
+            // spent. So the flag is raised and the in-flight answer marks
+            // itself: one read per seat, whichever asked.
+            if !state.refreshing.insert(key.to_owned()) {
+                return;
+            }
             records::refresh(socket, &what, answering, review);
             return;
         }
@@ -3229,6 +3238,68 @@ mod tests {
         };
         assert_eq!(caught["reconciled"], json!(true), "the hand-off is the catch-up");
         assert_eq!(caught["data"]["conversation"]["cursor"], json!("7"), "the record rides it");
+    }
+
+    /// **A catch-up read already in flight is not issued twice.** A second
+    /// subscribe for the seat aborts the first, and the abort's refusal lands
+    /// where the answer was owed - the answer then arrives unmarked. The flag
+    /// is raised for the in-flight answer instead, and one read answers both.
+    #[tokio::test]
+    async fn a_catch_up_read_in_flight_is_not_issued_twice() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": {
+                    "turns": [{
+                        "key": "t1",
+                        "messages": [{
+                            "type": "user",
+                            "uuid": "u1",
+                            "message": {
+                                "role": "user",
+                                "content": [{ "type": "text", "text": big }],
+                            },
+                        }],
+                    }],
+                    "cursor": "7",
+                },
+            })),
+        );
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let first = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&first, &seat()), 1, "the first catch-up reads: {first:?}");
+        // A second catch-up while the answer is out: the mark is raised and
+        // no second subscribe goes out.
+        bridge.showing(Some(slot()));
+        let second = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&second, &seat()),
+            0,
+            "the in-flight read is not re-issued: {second:?}"
+        );
+        // The one in-flight answer is the catch-up for both asks.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the one answer is marked as the catch-up");
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
