@@ -2709,6 +2709,17 @@ pub(crate) async fn sweep_mentions(
     api: &dyn SlackApi,
     workspace: &str,
 ) -> Result<SweepOutcome, SlackError> {
+    // A workspace with no mention target spends no search call, so it has no
+    // budget record to make either: the early return comes before the
+    // report, or every workspace would emit one every mention clock tick
+    // with nothing to say.
+    if !host
+        .subscriptions(workspace)
+        .iter()
+        .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
+    {
+        return Ok(SweepOutcome { delivered: 0, ..Default::default() });
+    }
     let mut calls = SweepCalls::default();
     let outcome = sweep_mentions_pass(host, api, workspace, &mut calls).await;
     let rate_limited = outcome.as_ref().ok().and_then(|outcome| outcome.rate_limited);
@@ -3980,6 +3991,24 @@ mod tests {
         DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, SlackFileShares, SlackThreadRecord,
     };
     use std::collections::HashMap;
+
+    /// Runs one future under a capturing subscriber and answers its output
+    /// beside the log. The guard spans the await: a current-thread test
+    /// stays on its thread, so the dispatcher holds for every poll.
+    async fn captured<F: std::future::Future>(future: F) -> (F::Output, String) {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let dispatcher = tracing::Dispatch::new(subscriber);
+        let guard = tracing::dispatcher::set_default(&dispatcher);
+        let output = future.await;
+        drop(guard);
+        let log = String::from_utf8(capture.0.lock().expect("lock").clone()).expect("utf-8");
+        (output, log)
+    }
 
     /// Pinned against literals, not against `RETRY_FALLBACK` / `RETRY_CAP`:
     /// asserting the output equals the constant the function itself applies
@@ -6794,6 +6823,20 @@ mod tests {
             0,
             "an unsubscribed workspace must not spend a call",
         );
+    }
+
+    /// **A mention sweep with no target makes no record.** The budget record
+    /// is the meter's read, and a workspace that never searched has nothing
+    /// to account; without the early return every workspace emits one every
+    /// mention clock tick.
+    #[tokio::test]
+    async fn a_mention_sweep_with_no_target_records_no_budget() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+
+        let (outcome, log) = captured(sweep_mentions(&host, &host, "acme")).await;
+
+        outcome.expect("sweep");
+        assert!(!log.contains("slack_sweep_budget"), "no search, no record: {log}",);
     }
 
     /// Without a cursor seeded at the mention, the first sweep of the new
