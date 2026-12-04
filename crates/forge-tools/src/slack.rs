@@ -1248,6 +1248,11 @@ impl SweepCalls {
 struct ThreadWalk {
     /// Replies calls this pass may spend, from its clock's interval.
     budget: usize,
+    /// Batch parents may spend at most this many of the slice's calls: a
+    /// busy channel's batch would otherwise take the whole slice before the
+    /// followed walk ran, starve the walk's advance, and re-serve its head
+    /// every pass. The rest is the followed walk's floor.
+    batch_limit: usize,
     /// Replies calls spent so far, the batch path's included.
     spent: usize,
     /// The `(conversation, parent ts)` the last pass stopped at, or `None`
@@ -1755,8 +1760,13 @@ async fn sweep_pass(
     // pass stopped, spending at most this pass's share of the replies
     // allowance. A mark that is absent means the last pass finished the set.
     let thread_resume = host.thread_resume(workspace, scope.name()).ok().flatten();
+    let slice = thread_walk_budget(poll_seconds);
+    // Half the slice is the followed walk's floor: the batch parents take
+    // the rest, and a busy channel's pass cannot take the walk's turn.
+    let followed_floor = (slice / 2).max(1);
     let mut thread_walk = ThreadWalk {
-        budget: thread_walk_budget(poll_seconds),
+        budget: slice,
+        batch_limit: slice.saturating_sub(followed_floor),
         spent: 0,
         resume: thread_resume.as_deref().and_then(parse_thread_mark),
         started: thread_resume.is_none(),
@@ -2017,11 +2027,12 @@ async fn sweep_pass(
             .collect();
         for parent in parents {
             // The batch path's replies reads share the pass's allowance with
-            // the followed-thread walk. The parent was anchored as a followed
-            // thread above, so a read the slice cannot afford this pass still
-            // reaches its destination on the next.
-            if thread_walk.spent >= thread_walk.budget {
-                thread_walk.exhausted = true;
+            // the followed-thread walk, but only up to its own limit: the
+            // walk keeps a floor of the slice, so a busy channel's batch
+            // cannot take the walk's turn and serve its head every pass. A
+            // parent the batch cannot afford is anchored as a followed
+            // thread above, and the walk reaches it on its turn.
+            if thread_walk.spent >= thread_walk.batch_limit {
                 calls.deferred = true;
                 break;
             }
@@ -2537,8 +2548,11 @@ async fn sweep_pass(
 
     // The thread walk's slice either reached the end of the followed set -
     // clear the mark, so the next pass starts at the head - or ran out
-    // mid-set, and the next pass resumes at the last thread walked.
-    let thread_mark = if thread_walk.exhausted {
+    // mid-set, and the next pass resumes at the last thread walked. **A mark
+    // the walk never reached keeps its value**: a resume key the listing no
+    // longer carries, a slice the batch starved before the walk began, is
+    // not the walk finishing, and clearing it would serve the head again.
+    let thread_mark = if thread_walk.exhausted || !thread_walk.started {
         thread_walk
             .last
             .as_ref()
@@ -7771,6 +7785,82 @@ mod tests {
             host.thread_mark("conversations"),
             None,
             "a pass that reached the end clears the mark: the next cycle starts at the head",
+        );
+    }
+
+    /// **A busy channel's batch cannot stop the followed walk advancing.**
+    /// The batch parents draw on the same replies slice, and before the walk
+    /// kept a floor they could spend all of it and break with the walk's
+    /// mark at its old value - so the head was served again every pass.
+    #[tokio::test]
+    async fn a_busy_batch_cannot_starve_the_followed_walk() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        // A followed thread outside the window, sorted before the window's
+        // parents, so the walk's floor is what reaches it.
+        host.follow_thread("acme", "C1", "090.0", thread_owner("forge", Some("tester")), "050.0");
+        host.seed_replies(
+            "C1",
+            "090.0",
+            vec![parent_with_replies("090.0", 2), reply("095.0", "090.0", "U8", "the answer")],
+        );
+        // Six parents with replies in the window: the batch wants more calls
+        // than the pass's slice, so it must defer and leave the walk its floor.
+        let mut window = Vec::new();
+        for parent in ["100.0", "110.0", "120.0", "130.0", "140.0", "150.0"] {
+            window.push(parent_with_replies(parent, 2));
+            host.seed_replies(
+                "C1",
+                parent,
+                vec![
+                    parent_with_replies(parent, 2),
+                    reply("160.0", parent, "U8", "the answer"),
+                ],
+            );
+        }
+        host.seed_history("C1", window);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        let parents = host.replies_parents();
+        assert!(
+            parents.contains(&"090.0".to_owned()),
+            "the followed walk spent its floor: {parents:?}",
+        );
+    }
+
+    /// **A mark the walk never reached keeps its value.** A resume key the
+    /// listing no longer carries is not the walk finishing; clearing it
+    /// starts the next pass at the head and serves the same tail again.
+    #[tokio::test]
+    async fn a_starved_walk_keeps_the_mark_it_did_not_reach() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        // The mark names a thread the followed set no longer holds, so the
+        // walk never starts and spends nothing.
+        host.set_thread_resume("acme", "conversations", Some("C1\u{0}900.0")).expect("seed the mark");
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the starved pass");
+
+        assert_eq!(
+            host.thread_mark("conversations"),
+            Some(("C1".to_owned(), "900.0".to_owned())),
+            "a pass that did not spend the mark does not clear it",
         );
     }
 
