@@ -1,6 +1,6 @@
-//! Settings MCP - forge's configuration, read and edited through the same
-//! catalogue and writer the settings document is built from
-//! (`mcp__forge__settings__*`).
+//! Settings MCP - forge's configuration, read through the same catalogue the
+//! settings document is built from and written through the same validated
+//! writer (`mcp__forge__settings__*`).
 //!
 //! The four tools are ANY-CALLER and always on for every session. The
 //! config is what the session itself runs under, so no project can
