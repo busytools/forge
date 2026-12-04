@@ -540,8 +540,8 @@ impl VaultSession {
         self.lock_with("manual");
     }
 
-    /// [`Self::lock`] with the door named: the person's own press, the idle
-    /// bound, or a failure.
+    /// [`Self::lock`] with the door named: the rotation watcher's dispatch,
+    /// the idle bound, or a failure.
     fn lock_with(&self, reason: &str) {
         // **Bumped before the state write**: an unlock that already read the
         // generation will find it changed and refuse to install its keys, so
@@ -558,8 +558,8 @@ impl VaultSession {
         // **A plaintext written for an approved read does not survive the
         // session it was approved under.**
         self.reveal.clear();
-        // **A lock is recorded when it locked something**: a press on an
-        // already-locked session changed nothing.
+        // **A lock is recorded when it locked something**: a second lock on
+        // an already-locked session changed nothing.
         if was_unlocked {
             self.audit_event("lock", serde_json::json!({ "reason": reason }));
             let _ = self.emit.emit(VaultUpdate::LockChanged { locked: true });
@@ -1010,8 +1010,8 @@ pub(crate) fn reason_class(error: &VaultError) -> &'static str {
     }
 }
 
-/// The shared vault session as a view draws it: whether it is locked and the
-/// idle bound the config set.
+/// The shared vault session's state: whether it is locked and the idle bound
+/// the config set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultState {
     pub locked: bool,
@@ -1649,8 +1649,8 @@ mod tests {
         assert!(!events.iter().any(|line| line["event"] == "lock"), "{events:?}");
     }
 
-    /// **A lock records the door that closed it**: the person's own press or
-    /// the idle bound.
+    /// **A lock records the door that closed it**: the rotation watcher's
+    /// dispatch or the idle bound.
     #[test]
     fn a_lock_is_audited_with_its_reason() {
         let dir = tempfile::tempdir().expect("tempdir");

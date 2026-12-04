@@ -112,7 +112,8 @@ export type VaultUnlock = { outcome: 'unlocked' } | { outcome: 'refused'; reason
  *
  * **The command's wire literal lives here**, with the enrolment's other
  * hand-written commands, so a rename and the server's decoder move together
- * in review. A failure is drawn in the dialog, never thrown.
+ * in review. A failure is returned to the caller, never thrown. No shipped
+ * client calls this since the settings page's removal.
  */
 export async function unlockVault(
   connection: VaultConnection,

@@ -33,8 +33,8 @@ const MAX_BLOB_BYTES: usize = 64 * 1024;
 /// byte cap in base64, rounded up for the final group's padding.
 const MAX_ENCODED_BYTES: usize = MAX_BLOB_BYTES / 3 * 4 + 4;
 
-/// One device's enrolment as the store holds it: the facts a view draws plus
-/// each purpose's wrapped blob.
+/// One device's enrolment as the store holds it: the facts the enrolment list
+/// carries plus each purpose's wrapped blob.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Enrolment {
     pub id: Uuid,
@@ -54,8 +54,8 @@ pub(crate) struct StoredPurpose {
 }
 
 impl Enrolment {
-    /// The facts a view draws, with every blob left behind.
-    fn view(&self) -> BiometricEnrolment {
+    /// The facts the enrolment list carries, with every blob left behind.
+    fn listed(&self) -> BiometricEnrolment {
         BiometricEnrolment {
             id: self.id,
             device: self.device.clone(),
@@ -104,7 +104,7 @@ impl Workspace {
             return Err("the machine-local store is not open".to_owned());
         };
         crate::store::biometric::list(db)
-            .map(|rows| rows.iter().map(Enrolment::view).collect())
+            .map(|rows| rows.iter().map(Enrolment::listed).collect())
             .map_err(|error| error.to_string())
     }
 

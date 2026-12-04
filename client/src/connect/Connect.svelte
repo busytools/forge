@@ -73,8 +73,9 @@
     </p>
 
     {#if notice}
-      <!-- The connection is live and a step back is read, so this is a notice
-           rather than a failure: which half is behind, and what to run. -->
+      <!-- The line is already worded and drawn as a notice rather than a
+           failure: a protocol skew names which half is behind and what to
+           run, and an unreadable settings frame names itself. -->
       <div class="note" role="status">
         <p class="r">{notice}</p>
       </div>

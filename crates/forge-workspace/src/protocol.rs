@@ -478,18 +478,19 @@ pub enum Command {
     /// A client's direct unlock of the shared vault: the master
     /// password with the optional 2FA code, or the material a platform
     /// authenticator released. The held-call answer carries the same two
-    /// paths; this is the card's own door.
+    /// paths; this is a client's own door, and no shipped client sends it
+    /// since the settings page's removal.
     ///
     /// **The password and the code are secrets.** They cross the local
     /// socket, are zeroized in the handler, and never appear in `Debug`.
     /// Answers through `respond` with the outcome; a failed unlock answers
-    /// `Refused`, never a dispatch refusal, so the dialog can draw it.
+    /// `Refused`, never a dispatch refusal, so the caller can draw it.
     VaultUnlock {
-        /// The master password, when the dialog sent the password path.
+        /// The master password, when the caller sent the password path.
         password: Option<String>,
         /// The 2FA code, only with a password.
         two_factor: Option<String>,
-        /// The material a platform authenticator released, when the dialog
+        /// The material a platform authenticator released, when the caller
         /// sent the gesture path.
         released: Option<forge_primitives::vault::VaultReleased>,
         #[serde(skip)]

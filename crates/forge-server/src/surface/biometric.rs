@@ -6,7 +6,7 @@ use forge_primitives::biometric::BiometricEnrolment;
 use super::ViewSurface;
 
 impl ViewSurface {
-    /// Every device's enrolment, with no wrapped blob in it: a view draws
+    /// Every device's enrolment, with no wrapped blob in it: the list carries
     /// which purposes a device enrolled and when each was last released, and
     /// the bytes stay behind a release.
     ///

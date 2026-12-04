@@ -337,8 +337,8 @@ impl Workspace {
         *self.vault.write() = Some(session);
     }
 
-    /// The shared vault session as a view draws it - `None` when no `[vault]`
-    /// is configured.
+    /// The shared vault session's state - `None` when no `[vault]` is
+    /// configured.
     pub fn vault_state(&self) -> Option<VaultState> {
         let session = self.vault.read().clone()?;
         Some(VaultState { locked: session.is_locked(), idle_minutes: session.idle_minutes() })
