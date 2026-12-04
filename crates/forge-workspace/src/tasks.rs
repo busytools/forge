@@ -117,12 +117,21 @@ pub(crate) enum MoveError {
     /// A completion claim carries no evidence at all: absence is never
     /// success, so there is nothing for forge to check.
     EvidenceMissing,
+    /// The move carried an `evidence` object that named no claim: no
+    /// commit and no path, so there is nothing for the gate to read. The
+    /// block arrived, which is why this is its own refusal rather than
+    /// the missing one.
+    EvidenceClaimless,
     /// The same absence on the project lead's own move. The refusal names
     /// `lead_verified`, shows the exact object the call must carry, and
     /// scopes the stale-catalogue case to a resumed session whose
     /// catalogue predates the field (#3194: a fresh session always
     /// carries it, and the refusal used to say otherwise).
     EvidenceMissingLead,
+    /// The same claimless object on the project lead's own move; the
+    /// block names none of the three claim forms, `lead_verified`
+    /// included.
+    EvidenceClaimlessLead,
     /// The evidence names an artifact the repository it names does not
     /// hold, or the check could not run. The reason is the check's own.
     EvidenceUnverified(String),
@@ -548,9 +557,18 @@ impl std::fmt::Display for MoveError {
             }
             Self::EvidenceMissing => write!(
                 f,
-                "this row names no evidence for its completion: the call carried no `evidence` \
+                "this row names no evidence for its completion: the move stated no `evidence` \
                  object, so there is nothing for forge to check. Move the row again stating \
                  one, for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute \
+                 repository path>\", \"excerpt\": \"<a line of the check's output>\"}}`; `path` \
+                 names a file that must exist at that commit, and `excerpt` is a sample, never \
+                 the claim"
+            ),
+            Self::EvidenceClaimless => write!(
+                f,
+                "this row's `evidence` object named no claim: it carried no `commit` and no \
+                 `path`, so there is nothing for forge to check. Move the row again with one, \
+                 for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute \
                  repository path>\", \"excerpt\": \"<a line of the check's output>\"}}`; `path` \
                  names a file that must exist at that commit, and `excerpt` is a sample, never \
                  the claim"
@@ -563,7 +581,7 @@ impl std::fmt::Display for MoveError {
             ),
             Self::EvidenceMissingLead => write!(
                 f,
-                "this row names no evidence for its completion: the call carried no `evidence` \
+                "this row names no evidence for its completion: the move stated no `evidence` \
                  object, so there is nothing for forge to check. Move the row again stating \
                  one - the commit (sha), the path the work left, or `lead_verified`, your own \
                  verification of an artifact the repository check cannot reach - for example \
@@ -572,6 +590,16 @@ impl std::fmt::Display for MoveError {
                  session's catalogue does not offer `evidence` at all, it was resumed across \
                  the field's addition and resends the tool list its transcript recorded: have \
                  the user restart the session, then state it and move the row again"
+            ),
+            Self::EvidenceClaimlessLead => write!(
+                f,
+                "this row's `evidence` object named no claim: it carried no `commit`, no `path` \
+                 and no `lead_verified`, so there is nothing for forge to check. Move the row \
+                 again with one - the commit (sha), the path the work left, or \
+                 `lead_verified`, your own verification of an artifact the repository check \
+                 cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \
+                 \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
+                 output>\"}}`"
             ),
             Self::EvidenceUnverifiedLead(reason) => write!(
                 f,
@@ -1169,14 +1197,16 @@ impl Workspace {
                 evidence.commit.as_deref().map(str::trim).filter(|value| !value.is_empty());
             let path = evidence.path.as_deref().map(str::trim).filter(|value| !value.is_empty());
             if commit.is_none() && path.is_none() {
-                // The lead's own missing claim names `lead_verified` and
-                // the respawn: the field can be dropped before forge sees
-                // it, and "state the commit or the path" cannot work for
-                // a sibling-repo artifact.
+                // The block arrived and named no claim of its own - an
+                // excerpt alone, a repo alone, an empty object - so the
+                // refusal says that rather than claiming the object never
+                // came. The lead's version also names `lead_verified`,
+                // which "state the commit or the path" cannot offer for a
+                // sibling-repo artifact.
                 return Err(if lead {
-                    MoveError::EvidenceMissingLead
+                    MoveError::EvidenceClaimlessLead
                 } else {
-                    MoveError::EvidenceMissing
+                    MoveError::EvidenceClaimless
                 });
             }
             // The lead's own failure carries the stale-catalogue hint: a
@@ -6438,8 +6468,9 @@ mod tests {
             ws.update_task("proj", &TaskId::from("t-1"), By::User, |task| {
                 task.status = TaskStatus::Completed;
             }),
-            Err(MoveError::EvidenceMissing),
-            "an excerpt is the reader's evidence, never the claim",
+            Err(MoveError::EvidenceClaimless),
+            "an excerpt is the reader's evidence, never the claim; the block arrived, so the \
+             refusal is the claimless one rather than the missing one",
         );
     }
 
@@ -7335,13 +7366,15 @@ mod tests {
     }
 
     /// A quote-only claim whose field was dropped arrives as NO claim at
-    /// all, in any of the three shapes: no block, a block naming nothing,
-    /// and a block whose quote is blank (the write seams drop blank
-    /// words, so a stored one reads the same). The lead's own refusal has
-    /// to name `lead_verified` - "state the commit or the path" cannot
-    /// work for a sibling-repo artifact - and both refusals show the
-    /// exact shape to send, since a model that read the schema and still
-    /// omitted the object has nothing else to copy (#3194).
+    /// all, in three shapes: no block carries the missing refusal, while a
+    /// block naming nothing and a block whose quote is blank (the write
+    /// seams drop blank words, so a stored one reads the same) carry the
+    /// claimless one - the object arrived, so the refusal must not say it
+    /// never did. The lead's refusals name `lead_verified` - "state the
+    /// commit or the path" cannot work for a sibling-repo artifact - and
+    /// all of them show the exact shape to send, since a model that read
+    /// the schema and still omitted the object has nothing else to copy
+    /// (#3194).
     #[test]
     fn a_lead_whose_quote_was_dropped_is_told_about_the_field() {
         let dir = tempdir().expect("tempdir");
@@ -7375,7 +7408,7 @@ mod tests {
             ..sample_task("t-blank", "proj")
         });
 
-        for id in ["t-absent", "t-empty", "t-blank"] {
+        for (id, claimless) in [("t-absent", false), ("t-empty", true), ("t-blank", true)] {
             let refused = ws
                 .update_task(
                     "proj",
@@ -7386,7 +7419,11 @@ mod tests {
                     },
                 )
                 .expect_err("there is nothing to check");
-            assert_eq!(refused, MoveError::EvidenceMissingLead, "the shape of {id}");
+            if claimless {
+                assert_eq!(refused, MoveError::EvidenceClaimlessLead, "the shape of {id}");
+            } else {
+                assert_eq!(refused, MoveError::EvidenceMissingLead, "the shape of {id}");
+            }
             let said = refused.to_string();
             assert!(
                 said.contains("`lead_verified`") && said.contains("\"evidence\": {"),
@@ -7410,8 +7447,8 @@ mod tests {
             .expect_err("the same absence, from a worker");
         assert_eq!(
             worker_refused,
-            MoveError::EvidenceMissing,
-            "a worker's refusal keeps today's variant",
+            MoveError::EvidenceClaimless,
+            "a worker's claimless block gets the claimless refusal",
         );
         let worker_said = worker_refused.to_string();
         assert!(
