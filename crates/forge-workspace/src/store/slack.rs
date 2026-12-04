@@ -1149,6 +1149,15 @@ mod tests {
             mention_delivered(&db, "acme").expect("the reset read").is_empty(),
             "the undecodable set reads as empty",
         );
+        {
+            // The heal itself: without the persisted reset this row still
+            // holds the undecodable bytes, and the second half of the test
+            // below cannot tell the difference.
+            let txn = db.database().begin_read().expect("read txn");
+            let table = txn.open_table(MENTION_DELIVERED).expect("the mention table");
+            let raw = table.get("acme").expect("raw read").expect("the healed row");
+            assert_eq!(raw.value(), "[]", "the reset set itself was persisted");
+        }
         // The reset was persisted: a new hit appends to a valid set rather
         // than replacing an unreadable one, and the next read decodes.
         mark_mentions_delivered(&db, "acme", &[("C1".to_owned(), "100.0".to_owned())])
