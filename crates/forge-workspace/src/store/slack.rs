@@ -362,6 +362,9 @@ pub fn remove_thread(
         // high-waters behind a row that no longer exists, and a re-followed
         // thread would inherit them and suppress the replies its new seed
         // was chosen to deliver. The caller's prune warn reports the error.
+        // No test drives this arm: redb's range iterator offers no
+        // deterministic way to make one entry fail, so the `?` is exercised
+        // by construction rather than by a fixture.
         let mut deliveries = txn.open_table(THREAD_DELIVERIES)?;
         let mut stale: Vec<String> = Vec::new();
         for entry in deliveries.range(prefix.as_str()..)? {
