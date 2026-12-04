@@ -64,7 +64,14 @@ pub enum EditKind {
 #[serde(rename_all = "snake_case")]
 pub enum SettingsEditOp {
     Set,
+    /// **No production caller since the settings page's removal
+    /// (2026-12-04)**: the MCP tools write with `Set`. Kept with its writer
+    /// arm for an entry editor a future surface would bring.
     Add,
+    /// **No production caller since the settings page's removal
+    /// (2026-12-04)**: `settings__unset` writes a `Set` with a null value.
+    /// Kept with its writer arm for an entry editor a future surface would
+    /// bring.
     Remove,
 }
 
