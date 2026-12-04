@@ -2984,11 +2984,14 @@ details.leaf.nrow > summary .lead, div.leaf.nrow > .rrow .lead { display: flex; 
 details.leaf.nrow > summary .lead .gl, div.leaf.nrow > .rrow .lead .gl { margin-top: 4px; }
 /* **Line breaks live only where the provisional shape draws**, the row that
    opens onto the frame it came from and keeps the breaks that frame's text
-   carried - and only there, plus the orphan skill-body's marker below, a
-   body the CLI injected with no call to claim it. A plain notice is a
-   one-line carrier (a task ending, a forge notice) whose text the fold
-   trims, and `normal` is what keeps a stray newline from drawing an empty
-   line box inside the row (the maintainer, 2026-12-04). */
+   carried - and only there, plus the orphan skill-body's marker below: a
+   body is that plain `multiline` notice only when no plumbing line, no
+   command expansion and no heading naming a skill claims it and no
+   unclaimed Skill call takes it by position; anything claimed draws no
+   notice. A plain notice is a one-line carrier (a task ending, a forge
+   notice) whose text the fold trims, and `normal` is what keeps a stray
+   newline from drawing an empty line box inside the row (the maintainer,
+   2026-12-04). */
 details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
   white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;

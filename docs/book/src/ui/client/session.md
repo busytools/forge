@@ -135,9 +135,10 @@ read as one system.
   that frame carried under `pre-line`; a plain notice is one line, its text
   the fold trims, the failure row joining its diagnostic with a separator.
   The orphan skill-body is a notice row too - a plain static row, no
-  disclosure, for a body no plumbing line, no command and no heading claimed,
-  under the isMeta or isSynthetic mark - and it draws its body's breaks, its
-  edges trimmed, marked `multiline` (the maintainer, 2026-12-04). A text block with no words draws no row at all
+  disclosure, for a body that no plumbing line, no command expansion and no
+  heading naming a skill claims and that no unclaimed Skill call takes by
+  position, under the isMeta or isSynthetic mark - and it draws its body's
+  breaks, its edges trimmed, marked `multiline` (the maintainer, 2026-12-04). A text block with no words draws no row at all
   (unless it is the only carrier of a file that came with it), and an
   informational frame with no words draws as the provisional notice that
   draws a frame with no face of its own, rather than as a blank line.
