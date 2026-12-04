@@ -520,10 +520,12 @@ impl Tool for Update {
          cut closes. For a cut not yet pushed in a project with no override, the push \
          itself waits on the user's word, and a refusal closes the cut; for a PR \
          already in hand under no override, the user's word gates the merge. A child of an epic completes when its \
-         deliverable is out - for a change, the worker's hand-over is the local head, and \
-         the lead completes the child at that merge or close, with the evidence; for a \
-         report or a sweep, concluded means it is handed over. A child the cut abandons or \
-         supersedes is canceled by the lead with the close's verdict, named on the row. \
+         deliverable is out - for a change, the worker's hand-over is the local head; a \
+         verify=user child is completed by the user's approve, before the merge, and a \
+         child whose cut carries no look gate completes at the cut's merge or close, with \
+         the evidence; for a report or a sweep, concluded means it is handed over. A child \
+         the cut abandons or supersedes is canceled by the lead with the close's verdict, \
+         named on the row. \
          **A move to \
          `completed` needs `evidence`**: a `commit` the repository `repo` names holds - the \
          commit alone is a claim forge checks - or a `path` at that commit (at HEAD when no \
@@ -596,12 +598,14 @@ impl Tool for Update {
                                     terminal so the epic can read `to close`; a verify=user \
                                     row parks in waiting on the user first. A child of an \
                                     epic completes when its deliverable is out - for a \
-                                    change, the worker's hand-over is the local head, and \
-                                    the lead completes the child at that merge or close, \
-                                    with the evidence; for a report or a sweep, concluded \
-                                    means it is handed over. A child the cut abandons or \
-                                    supersedes is canceled by the lead with the close's \
-                                    verdict, named on the row. \
+                                    change, the worker's hand-over is the local head; a \
+                                    verify=user child is completed by the user's approve, \
+                                    before the merge, and a child whose cut carries no look \
+                                    gate completes at the cut's merge or close, with the \
+                                    evidence; for a report or a sweep, concluded means it \
+                                    is handed over. A child the cut abandons or supersedes \
+                                    is canceled by the lead with the close's verdict, named \
+                                    on the row. \
                                     Being committed is not the claim; the `evidence` this move \
                                     states is.",
                 },
@@ -2842,8 +2846,10 @@ mod tests {
         ] {
             for clause in [
                 "A child of an epic completes when its deliverable is out",
-                "for a change, the worker's hand-over is the local head, and the lead \
-                 completes the child at that merge or close, with the evidence",
+                "for a change, the worker's hand-over is the local head; a verify=user \
+                 child is completed by the user's approve, before the merge, and a child \
+                 whose cut carries no look gate completes at the cut's merge or close, with \
+                 the evidence",
                 "for a report or a sweep, concluded means it is handed over",
                 "A child the cut abandons or supersedes is canceled by the lead with the \
                  close's verdict, named on the row",
