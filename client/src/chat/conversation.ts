@@ -2599,17 +2599,6 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
-          // **A catch-up record naming another occupant IS the swap the page
-          // missed.** The `session_replaced` frame that would have announced
-          // it can be lost with a ring overflow, and without this the record
-          // is dropped and every later snapshot for the new occupant is
-          // dropped by the same gate - the seat stays on the old conversation
-          // for its life. The record is the shell's live fold, so its
-          // occupant is the current one; the swap's own read lands its page.
-          if (!sameOccupant && message.reconciled === true && occupant !== null) {
-            this.replaced(occupant);
-            return;
-          }
           if (sameOccupant) {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
@@ -2625,6 +2614,24 @@ export class Chat {
           // rather than by a handle the record does not have.
           const named = Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
+          // **A catch-up record naming another occupant IS the swap the page
+          // missed.** The `session_replaced` frame that would have announced
+          // it can be lost with a ring overflow, and without this the record
+          // is dropped and every later snapshot for the new occupant is
+          // dropped by the same gate - the seat stays on the old conversation
+          // for its life. The record is the shell's live fold, so its
+          // occupant is the current one: the swap runs, the session id and
+          // the running state are taken from the record (the view's swap
+          // effect keys on the id), and the record's own page is the fallback
+          // when the swap's read cannot go out - a dead socket would
+          // otherwise leave the successor blank until a reconnect.
+          if (!sameOccupant && message.reconciled === true && occupant !== null) {
+            this.replaced(occupant);
+            this.noteSession(occupant);
+            this.heard(runningOf(message.data));
+            if (this.inFlight === null) this.takePage(rows, cursor, 'newest');
+            return;
+          }
           if (message.reconciled === true) {
             // **The desktop's catch-up, whose record carries its own page.**
             // It is always the newest window, and nothing is waiting on it -
@@ -2641,10 +2648,9 @@ export class Chat {
             // snapshot path does: an empty record or one naming no handle is
             // not the whole newest window.
             if (fresh && (rows.length === 0 || !named)) this.ask(null);
-            // **The catch-up is the occupant's.** A record naming an occupant
-            // this conversation has left is not folded into the new one; the
-            // new occupant's own read lands its page.
-            if (sameOccupant) this.takePage(rows, cursor, 'newest');
+            // **The record here is the occupant's**: a record naming another
+            // one is the swap above, which has already returned.
+            this.takePage(rows, cursor, 'newest');
           } else if (sameOccupant && fresh) {
             if (rows.length === 0 || !named) this.ask(null);
             else this.takePage(rows, cursor, 'newest');

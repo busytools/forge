@@ -153,8 +153,9 @@ const catchUpOf = (
   session: string,
   turns: PageTurn[],
   cursor: string | null = null,
+  running = false,
 ): ServerMessage => {
-  const caught = recordOf(session, turns, cursor);
+  const caught = recordOf(session, turns, cursor, running);
   if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
   return { ...caught, reconciled: true };
 };
@@ -2102,6 +2103,27 @@ describe('the conversation the chat draws', () => {
     const drawn = words(chat);
     expect(drawn, 'the new occupant draws').toContain('new words');
     expect(drawn, 'and the old one is gone').not.toContain('old words');
+    stop();
+  });
+
+  /**
+   * **The recovered swap notes the occupant and its running state.** The
+   * view's swap effect keys on the session id, so a recovery that reset the
+   * conversation without noting it leaves the effect unfired - no latest
+   * open, a stale anchor, no running mark.
+   */
+  it('notes the occupant and its running state on a recovered swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1', true));
+    expect(get(chat.value).sessionId, 'the occupant is noted').toBe('occupant-B');
+    // The swap's own answer is a page: pages carry no running state, so the
+    // mark on the newest turn can only come from the record the swap took.
+    server.send(page([turn('t2', 'new words')], 'c1'));
+    expect(get(chat.value).turns.at(-1)?.running, 'the running state is kept').toBe(true);
     stop();
   });
 
