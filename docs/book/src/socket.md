@@ -220,16 +220,15 @@ again to every connection after each applied reload:
 ```
 
 `path` is the concrete key, with the instance where the table repeats
-(`accounts.Subspace.token`). `leaf` is the key's own name as a row draws
-it, and `group` the instance names the row belongs to - an account, an org
+(`accounts.Subspace.token`). `leaf` is the key's own name as a client draws
+it, and `group` the instance names the key belongs to - an account, an org
 and a project, a Slack table and workspace, a model, a server table - or an
 empty list when the area's keys do not repeat. Both are the server's,
 because a name can contain dots (a model slug, an env var, a display name)
 and a reader cannot cut one from `path`. `pattern` is the catalogue pattern
 the key fills (`accounts[].token`), which the writer uses to locate the
-TOML item without re-parsing a display path. `kind` is the
-value's shape for drawing: `string`, `number`, `bool`, `list`, `table` or
-`set`. `class` is one of `live` (read on its next use), `next_session`
+TOML item without re-parsing a display path. `kind` is the value's shape:
+`string`, `number`, `bool`, `list`, `table` or `set`. `class` is one of `live` (read on its next use), `next_session`
 (read when a session or a connection opens), `restart` (built once at
 boot) or `not_read_yet` (the loader accepts the key and nothing consumes
 it). The class catalogue in `crates/forge-workspace/src/settings.rs` is
@@ -996,8 +995,10 @@ rather than as the reader's turn.
 **`voice_preview {key, voice}`** - the speaking preview's audition: one fixed
 line rendered in `voice` on that seat's own voice stream, through the same
 `voice_audio` frames speech uses. It needs a client with voice on for the
-seat, and the core refuses it in its own words when none is on, so the page
-says to turn the speaker on rather than opening a second playback path.
+seat, and the core refuses it in its own words when none is on, so the caller
+tells the person to turn the speaker on rather than opening a second playback
+path. No shipped client sends it since the settings page's removal; the
+command stays with the resting voice service.
 
 **`voice_audio {key, seq, sample_rate, pcm}`** - one rendered clip of the
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
