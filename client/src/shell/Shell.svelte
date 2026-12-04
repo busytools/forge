@@ -536,8 +536,13 @@
     $settingsFrame.status === 'failed' ? $settingsFrame.detail : null,
   );
 
-  /** The strip's line: a protocol skew first, then a settings frame this client could not read. */
-  const topLine = $derived(skewLine ?? settingsFailedLine);
+  /**
+   * The strip's line: a protocol skew first, then a settings frame this
+   * client could not read. **A stale connection's own line comes before the
+   * settings failure**: a dead link is the more urgent fact, and its branch
+   * below would otherwise never draw.
+   */
+  const topLine = $derived(skewLine ?? (stale ? null : settingsFailedLine));
 
   /**
    * The same notice, for a session page: it draws the line in its rail
