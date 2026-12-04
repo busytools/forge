@@ -641,17 +641,13 @@ impl Slack {
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
             && at.elapsed() < CONVERSATION_TTL
         {
-            return Ok(ConversationWalk {
-                conversations: conversations.clone(),
-                walked: false,
-                pages: 0,
-            });
+            return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
         }
         let (conversations, pages) = api.list_conversations().await?;
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
-        Ok(ConversationWalk { conversations, walked: true, pages })
+        Ok(ConversationWalk { conversations, pages })
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -3882,18 +3878,16 @@ mod tests {
 
         let walk =
             h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the first walk");
-        assert!(walk.walked, "a cold cache walks");
-        assert_eq!(walk.pages, 1, "and counts the pages it spent");
+        assert_eq!(walk.pages, 1, "a cold cache walks and counts the pages it spent");
         assert_eq!(api.calls(), 1);
 
         let hit =
             h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the cache hit");
-        assert!(!hit.walked, "inside the TTL the cache answers");
-        assert_eq!(hit.pages, 0, "and spends no call");
+        assert_eq!(hit.pages, 0, "inside the TTL the cache answers and spends no call");
         assert_eq!(api.calls(), 1);
 
         let beta = h.slack.list_conversations_cached(api.as_ref(), "beta").await.expect("the walk");
-        assert!(beta.walked, "another workspace keys its own walk");
+        assert_eq!(beta.pages, 1, "another workspace keys its own walk");
         assert_eq!(api.calls(), 2);
 
         // Age the acme entry past the TTL: the next read walks again.
@@ -3904,7 +3898,7 @@ mod tests {
 
         let again =
             h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
-        assert!(again.walked, "past the TTL the next read walks");
+        assert_eq!(again.pages, 1, "past the TTL the next read walks");
         assert_eq!(api.calls(), 3);
     }
 

@@ -1349,14 +1349,12 @@ fn history_budget(interval_secs: u64, scope: SweepScope) -> usize {
     pass_budget(replies_share(scope), interval_secs)
 }
 
-/// One directory walk as the sweep reads it: the conversations, and whether
-/// this call hit Slack rather than the cache both scopes and the tool path
-/// share.
+/// One directory walk as the sweep reads it: the conversations, and the
+/// pages the call spent. A cached answer is the same list with zero pages -
+/// the per-method budget counts `pages`, so there is no separate "walked"
+/// flag to disagree with it.
 pub struct ConversationWalk {
     pub conversations: Vec<SlackConversation>,
-    /// Whether this walk spent a `users.conversations` call, which is what
-    /// the per-method budget counts.
-    pub walked: bool,
     /// The pages this walk's call paged through, which is how many calls it
     /// actually spent: the listing is paged, so a read is not a call.
     pub pages: usize,
@@ -6550,16 +6548,12 @@ mod tests {
                 self.conversations_cache.lock().expect("lock").as_ref()
                 && at.elapsed() < CONVERSATION_TTL
             {
-                return Ok(ConversationWalk {
-                    conversations: conversations.clone(),
-                    walked: false,
-                    pages: 0,
-                });
+                return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
             }
             let (conversations, pages) = api.list_conversations().await?;
             *self.conversations_cache.lock().expect("lock") =
                 Some((std::time::Instant::now(), conversations.clone()));
-            Ok(ConversationWalk { conversations, walked: true, pages })
+            Ok(ConversationWalk { conversations, pages })
         }
 
         fn thread_watermark(
@@ -9959,15 +9953,20 @@ mod tests {
 
         assert_eq!(host.list_calls(), 1, "both clocks read the one walk");
 
+        // A second pass inside the TTL spends no `users.conversations` walk
+        // at all: the directory both scopes read is the cached one.
+        sweep(&host, &host, "acme").await.expect("a cached pass");
+        assert_eq!(host.list_calls(), 1, "a cached pass counts zero walks");
+
         // The tool path's resolution shares it too.
         let api: &dyn SlackApi = &host;
         let walk = host.list_conversations_cached(api, "acme").await.expect("cached");
-        assert!(!walk.walked, "a tool call inside the TTL walks nothing");
+        assert_eq!(walk.pages, 0, "a tool call inside the TTL walks nothing");
         assert_eq!(host.list_calls(), 1);
 
         host.age_conversation_cache(Duration::from_secs(61));
         let walk = host.list_conversations_cached(api, "acme").await.expect("walk again");
-        assert!(walk.walked, "past the TTL the next read walks");
+        assert_eq!(walk.pages, 1, "past the TTL the next read walks");
         assert_eq!(host.list_calls(), 2);
     }
 
