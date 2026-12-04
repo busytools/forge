@@ -1546,14 +1546,28 @@ impl Slack {
         match self.store.mention_delivered(workspace) {
             Ok(entries) => entries.into_iter().collect(),
             Err(error) => {
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_mention_delivered_read_failed",
-                    workspace,
-                    %error,
-                    "reading the delivered-mention set failed; a mention inside the overlap may be \
-                     offered again this tick",
-                );
+                // The mention sweep runs every fifteen seconds, so a store
+                // that cannot answer would otherwise report itself about 240
+                // times an hour: one line per process, repeats at debug,
+                // like every other mark read.
+                if self.first_sweep_mark_failure(workspace, "mentions", "delivered-read") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_mention_delivered_read_failed",
+                        workspace,
+                        %error,
+                        "reading the delivered-mention set failed; a mention inside the overlap may \
+                         be offered again this tick",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_mention_delivered_read_failed",
+                        workspace,
+                        %error,
+                        "reading the delivered-mention set still fails",
+                    );
+                }
                 HashSet::new()
             }
         }
