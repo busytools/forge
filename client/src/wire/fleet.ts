@@ -198,7 +198,7 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
   ],
   [
     'vault_lock_changed',
-    "HomeWire.vault, the lock state and idle bound the client's vault card draws",
+    'HomeWire.vault, the lock state and idle bound the home read carries',
   ],
 ]);
 
