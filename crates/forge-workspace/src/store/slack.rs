@@ -250,7 +250,10 @@ pub fn threads_for_workspace(
     Ok(out)
 }
 
-/// Delete one thread row. Returns whether a row existed.
+/// Delete one thread row. Returns whether a row existed. **The thread's
+/// per-destination delivery high-waters go with it**: a row re-followed
+/// under the same parent starts from its new seed, and a stale high-water
+/// would then suppress the very replies the seed was chosen to deliver.
 pub fn remove_thread(
     db: &Db,
     workspace: &str,
@@ -258,13 +261,94 @@ pub fn remove_thread(
     parent_ts: &str,
 ) -> anyhow::Result<bool> {
     let key = thread_key(workspace, conversation, parent_ts);
+    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     let existed = {
         let mut table = txn.open_table(THREADS)?;
         table.remove(key.as_str())?.is_some()
     };
+    {
+        let mut deliveries = txn.open_table(THREAD_DELIVERIES)?;
+        let stale: Vec<String> = deliveries
+            .range(prefix.as_str()..)?
+            .take_while(|entry| {
+                entry.as_ref().is_ok_and(|(key, _)| key.value().starts_with(&prefix))
+            })
+            .filter_map(|entry| entry.ok().map(|(key, _)| key.value().to_owned()))
+            .collect();
+        for key in stale {
+            deliveries.remove(key.as_str())?;
+        }
+    }
     txn.commit()?;
     Ok(existed)
+}
+
+/// The newest reply each destination was handed, per (thread, owner). The
+/// reply cursor is shared by the thread's destinations and must hold when a
+/// hand-off fails for one of them, so the cursor alone cannot say what a
+/// given destination already received; a revisit after the in-memory
+/// delivery memory lapses would otherwise re-deliver to everyone who did get
+/// it. Durable with the thread row, and removed with it.
+const THREAD_DELIVERIES: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_thread_deliveries");
+
+fn delivery_prefix(workspace: &str, conversation: &str, parent_ts: &str) -> String {
+    format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}\u{0}")
+}
+
+/// One destination's key under a thread's prefix. The role carries a
+/// one-character presence tag, so `None` and a role spelled as the empty
+/// string cannot collide.
+fn delivery_key(prefix: &str, owner: &SlackThreadOwner) -> String {
+    let role = match owner.team_role.as_deref() {
+        Some(role) => format!("1{role}"),
+        None => "0".to_owned(),
+    };
+    format!("{prefix}{}\u{0}{role}", owner.project)
+}
+
+/// The newest reply of a thread already handed to `owner`, or `None` when it
+/// never was.
+pub fn thread_delivery(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    owner: &SlackThreadOwner,
+) -> anyhow::Result<Option<String>> {
+    let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(THREAD_DELIVERIES) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(table.get(key.as_str())?.map(|value| value.value().to_owned()))
+}
+
+/// Record that `owner` was handed the thread's replies through `ts`. The
+/// value only moves forward: an edit handed later can carry an older stamp,
+/// and it must not lower what the destination has seen.
+pub fn set_thread_delivery(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    owner: &SlackThreadOwner,
+    ts: &str,
+) -> anyhow::Result<()> {
+    let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+    let txn = db.database().begin_write()?;
+    {
+        let mut table = txn.open_table(THREAD_DELIVERIES)?;
+        let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
+        if current.as_deref().is_none_or(|current| ts > current) {
+            table.insert(key.as_str(), ts)?;
+        }
+    }
+    txn.commit()?;
+    Ok(())
 }
 
 /// Where each scope's sweep resumes: the conversation a throttled pass

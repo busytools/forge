@@ -164,6 +164,32 @@ pub trait SlackHost: Send + Sync {
         ts: &str,
     );
 
+    /// The newest reply of a thread already handed over to `owner`, durable
+    /// with the thread row. The reply cursor cannot answer this: a hand-off
+    /// that failed for a second owner holds the shared cursor, and a
+    /// revisit after any interval must not re-deliver what the first owner
+    /// already received. The delivered set is per destination, which is
+    /// what makes a re-run at any cycle length idempotent.
+    fn thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Option<String>;
+
+    /// Record that `owner` has been handed the thread's replies through
+    /// `ts`. The writer keeps the newest value: a later hand-off of an older
+    /// reply (an out-of-order edit) must not move the high-water back.
+    fn set_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    );
+
     /// Whether this is the first time an author lookup has failed for this
     /// user. The lookup is retried either way; this only decides whether the
     /// failure is worth a line a reader sees, since a persistent one - a
@@ -801,6 +827,45 @@ fn followed_parent_of(message: &SlackHistoryMessage) -> Option<String> {
     message.thread_ts.clone().or_else(|| is_thread_parent(message).then(|| message.ts.clone()))
 }
 
+/// Record one message a conversation block handed to a subscription: the
+/// per-pass dedupe set, the thread's edit stamp, and the thread row the
+/// delivery anchors. Kept out of the delivery loop so the per-thread
+/// delivery high-water bookkeeping beside it stays readable.
+fn hand_over_message(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &str,
+    subscription: &SlackSubscription,
+    message: &SlackHistoryMessage,
+    handed: &mut HashSet<(String, Option<String>, String)>,
+    handed_edits: &mut HashMap<String, String>,
+) {
+    handed.insert((
+        subscription.project.clone(),
+        subscription.team_role.clone(),
+        message.ts.clone(),
+    ));
+    let Some(parent_ts) = followed_parent_of(message) else { return };
+    if message.ts != parent_ts
+        && let Some(edited) = message.edited.as_deref()
+    {
+        let stamp = handed_edits.entry(parent_ts.clone()).or_default();
+        if edited > stamp.as_str() {
+            edited.clone_into(stamp);
+        }
+    }
+    host.follow_thread(
+        workspace,
+        conversation,
+        &parent_ts,
+        SlackThreadOwner {
+            project: subscription.project.clone(),
+            team_role: subscription.team_role.clone(),
+        },
+        &message.ts,
+    );
+}
+
 /// Whether a message is a thread's parent, which is what decides whose
 /// replies the sweep fetches. Slack sends a parent with `thread_ts` equal
 /// to its own `ts`; `thread_ts` being present therefore says nothing about
@@ -1374,20 +1439,25 @@ fn parse_thread_mark(mark: &str) -> Option<(String, String)> {
     Some((conversation.to_owned(), parent_ts.to_owned()))
 }
 
-/// Whether `key` is at or after `mark` in the walk's order: by conversation,
-/// then by parent ts, both compared as the strings the store and Slack
-/// hold.
+/// Whether `key` is strictly after `mark` in the walk's order: by
+/// conversation, then by parent ts, both compared as the strings the store
+/// and Slack hold.
 ///
-/// **The walk resumes at the first key at or after its mark, never by an
-/// exact match.** A mark whose row was pruned, whose subscription went, or
-/// whose conversation left the scope would otherwise never be reached
-/// again, and the walk would skip every thread for good - the wedge the
-/// exact-match resume had. A key that vanished now advances the walk to the
-/// next thread instead of stalling it.
-fn thread_key_at_or_after(mark: &(String, String), key: &(String, String)) -> bool {
-    key >= mark
+/// **The mark names the last thread the walk completed, and the next pass
+/// starts after it.** Resuming ON the mark re-walked the very thread the
+/// slice stopped on, so at the default 5 s clock - a slice of three calls
+/// with two reserved for the walk - the walk spent its whole floor on that
+/// one thread and never advanced: `rows / slice` was really `rows / (slice
+/// - batch share - resume)`, and one membership's cycle was unbounded.
+/// Skipping the completed thread makes every pass advance at least one new
+/// thread.
+///
+/// A mark whose row was pruned, whose subscription went, or whose
+/// conversation left the scope is stepped over the same way: the first key
+/// after it is the next thread, not a wedge.
+fn thread_key_after(mark: &(String, String), key: &(String, String)) -> bool {
+    key > mark
 }
-
 /// How many consecutive passes may leave a thread resume mark unreached
 /// before the sweep warns and clears it. The at-or-after resume above
 /// already moves past a vanished key; this bounds a mark the walk cannot
@@ -1945,9 +2015,17 @@ async fn sweep_pass(
         }
     };
     let slice = thread_walk_budget(poll_seconds, scope);
-    // Half the slice is the followed walk's floor: the batch parents take
-    // the rest, and a busy channel's pass cannot take the walk's turn.
-    let followed_floor = (slice / 2).max(1);
+    // **The walk's floor is two calls, not one.** The batch parents take the
+    // rest, and a busy channel's pass cannot take the walk's turn. One was
+    // not enough at the default 5 s clock: with a slice of three the walk
+    // got a single call, and with the resume now starting after the last
+    // completed thread, a steady batch left the walk exactly one new thread
+    // a pass - enough to advance, but two is the reserve that keeps the
+    // `rows / (slice - batch share - resume)` cycle from stretching when a
+    // pass also must retry a partial read. A slice of one (a sub-second
+    // clock) degenerates to batch_limit 0: every batch parent is anchored
+    // for the walk instead of read inline.
+    let followed_floor = (slice / 2).max(2);
     let mut thread_walk = ThreadWalk {
         budget: slice,
         batch_limit: slice.saturating_sub(followed_floor),
@@ -2437,33 +2515,43 @@ async fn sweep_pass(
                 continue;
             }
             delivered += 1;
-            for message in wanted {
-                handed.insert((
-                    subscription.project.clone(),
-                    subscription.team_role.clone(),
-                    message.ts.clone(),
-                ));
+            // A thread reply this block handed to the subscription's owner
+            // is recorded as delivered for its thread too: the thread walk
+            // seeds a first walk at the conversation cursor, and without
+            // this it would re-offer replies this very block delivered to
+            // the same seat once the in-memory delivery memory lapses.
+            let mut thread_delivered: HashMap<String, String> = HashMap::new();
+            for message in &wanted {
+                hand_over_message(
+                    host,
+                    workspace,
+                    &conversation.id,
+                    subscription,
+                    message,
+                    &mut handed,
+                    &mut handed_edits,
+                );
                 if let Some(parent_ts) = followed_parent_of(message)
                     && message.ts != parent_ts
-                    && let Some(edited) = message.edited.as_deref()
                 {
-                    let stamp = handed_edits.entry(parent_ts.clone()).or_default();
-                    if edited > stamp.as_str() {
-                        edited.clone_into(stamp);
+                    let delivered = newest_stamp(message);
+                    let stamp = thread_delivered.entry(parent_ts).or_default();
+                    if delivered > stamp.as_str() {
+                        delivered.clone_into(stamp);
                     }
                 }
-                if let Some(parent_ts) = followed_parent_of(message) {
-                    host.follow_thread(
-                        workspace,
-                        &conversation.id,
-                        &parent_ts,
-                        SlackThreadOwner {
-                            project: subscription.project.clone(),
-                            team_role: subscription.team_role.clone(),
-                        },
-                        &message.ts,
-                    );
-                }
+            }
+            for (parent_ts, ts) in thread_delivered {
+                host.set_thread_delivery(
+                    workspace,
+                    &conversation.id,
+                    &parent_ts,
+                    &SlackThreadOwner {
+                        project: subscription.project.clone(),
+                        team_role: subscription.team_role.clone(),
+                    },
+                    &ts,
+                );
             }
         }
 
@@ -2509,15 +2597,13 @@ async fn sweep_pass(
             let key = (conversation.id.clone(), thread.parent_ts.clone());
             if !thread_walk.started {
                 // The last pass stopped mid-set: walk nothing until the set
-                // reaches its mark, then continue from there. The comparison
-                // is at-or-after rather than exact-match, so a marked thread
-                // that was pruned or left the scope does not wedge the walk:
-                // the next thread takes its place.
-                if thread_walk
-                    .resume
-                    .as_ref()
-                    .is_some_and(|mark| thread_key_at_or_after(mark, &key))
-                {
+                // reaches its mark, then continue after it. The comparison
+                // is strictly-after rather than exact-match, so the marked
+                // thread - already walked last pass - is not re-walked every
+                // pass, and a marked thread that was pruned or left the
+                // scope does not wedge the walk: the next thread takes its
+                // place.
+                if thread_walk.resume.as_ref().is_some_and(|mark| thread_key_after(mark, &key)) {
                     thread_walk.started = true;
                 } else {
                     continue;
@@ -2587,10 +2673,12 @@ async fn sweep_pass(
                 break;
             }
             thread_walk.spent += 1;
-            // The mark names this thread whichever branch below hands its
-            // news over or finds none: a slice that stopped on a quiet
-            // thread must still resume past it next pass.
-            thread_walk.last = Some(key);
+            // **The mark names only threads this pass completed.** A thread
+            // a 429, a failed hand-off or a page cap stopped is not
+            // completed, and the resume now starts AFTER the mark: marking it
+            // would skip it until the cycle wrapped. The window-skip and
+            // interval branches above and the error arm below mark
+            // completion; the success path does so once its hand-off lands.
             if full_due || first_walk {
                 full_reads += 1;
                 // A first walk is a whole read too, so the interval starts
@@ -2642,6 +2730,10 @@ async fn sweep_pass(
                         %error,
                         "walking a followed thread failed; skipping it this tick",
                     );
+                    // Completed as far as the walk is concerned: the cursor
+                    // holds, so nothing was lost, and the thread is retried
+                    // when the cycle wraps rather than blocking the walk.
+                    thread_walk.last = Some(key);
                     continue;
                 }
             };
@@ -2701,6 +2793,7 @@ async fn sweep_pass(
                         &newest,
                     );
                 }
+                thread_walk.last = Some(key);
                 continue;
             }
             // What this thread has to say this tick, in the order the wire
@@ -2764,6 +2857,14 @@ async fn sweep_pass(
             }
             let mut walk_failed = false;
             for owner in destinations {
+                // **What this destination already received, durable with
+                // the row.** The reply cursor is shared and holds when a
+                // hand-off fails for another destination, so a revisit -
+                // at a cycle length the in-memory delivery memory does not
+                // cover - must skip what this owner was handed rather than
+                // re-dispatch it.
+                let delivered_through =
+                    host.thread_delivery(workspace, &conversation.id, &thread.parent_ts, owner);
                 let messages: Vec<SlackMessage> = deliverable
                     .iter()
                     // The echo is refused for the session that posted it and
@@ -2778,6 +2879,19 @@ async fn sweep_pass(
                             owner.team_role.clone(),
                             reply.ts.clone(),
                         )) && !host.own_post_by(workspace, &conversation.id, &reply.ts, owner)
+                            // The high-water names the newest reply ts this
+                            // destination was handed. A correction below it
+                            // still passes when the edit stamp is news: the
+                            // high-water cannot stand for edits, whose stamps
+                            // move without the reply's ts.
+                            && (delivered_through
+                                .as_deref()
+                                .is_none_or(|seen| reply.ts.as_str() > seen)
+                                || reply.edited.as_deref().is_some_and(|edited| {
+                                    edit_mark
+                                        .as_deref()
+                                        .is_none_or(|mark| is_newer(edited, Some(mark)))
+                                }))
                     })
                     .map(|(reply, author)| SlackMessage {
                         workspace: workspace.to_owned(),
@@ -2801,12 +2915,29 @@ async fn sweep_pass(
                 }
                 if host.deliver(&owner.project, owner.team_role.as_deref(), &messages) {
                     delivered += 1;
+                    let newest = messages
+                        .iter()
+                        .map(|message| match message.edited.as_deref() {
+                            Some(edited) if edited > message.ts.as_str() => edited,
+                            _ => message.ts.as_str(),
+                        })
+                        .max();
+                    if let Some(newest) = newest {
+                        host.set_thread_delivery(
+                            workspace,
+                            &conversation.id,
+                            &thread.parent_ts,
+                            owner,
+                            newest,
+                        );
+                    }
                 } else {
                     // Whatever came back may hold replies newer than the
                     // block, so any advance would jump ABOVE the replies that
                     // did not reach every owner and never fetch them again.
-                    // The cursor holds at its previous value; dedupe absorbs
-                    // the re-delivery.
+                    // The cursor holds at its previous value; the delivery
+                    // high-water absorbs the re-delivery for the owners that
+                    // did receive it.
                     walk_failed = true;
                 }
             }
@@ -2838,6 +2969,10 @@ async fn sweep_pass(
                         &newest,
                     );
                 }
+                // The thread is complete for this pass: the resume starts
+                // after it, so a later pass does not spend its floor on it
+                // again until the cycle wraps.
+                thread_walk.last = Some(key);
             }
         }
     }
@@ -5339,6 +5474,9 @@ mod tests {
         /// Consecutive passes each scope's thread walk spent without
         /// reaching its resume mark.
         thread_walk_stalls: std::sync::Mutex<HashMap<String, usize>>,
+        /// Per-destination reply high-waters, keyed
+        /// `workspace/conversation/parent/project/role`.
+        thread_deliveries: std::sync::Mutex<HashMap<String, String>>,
         /// Set to make every mark read and write answer an error, the shape
         /// a store that cannot open takes.
         fail_sweep_marks: std::sync::atomic::AtomicBool,
@@ -5868,6 +6006,10 @@ mod tests {
                 });
                 if record.owners.is_empty() && record.participants.is_empty() {
                     threads.remove(&key);
+                    self.thread_deliveries
+                        .lock()
+                        .expect("lock")
+                        .retain(|delivery, _| !delivery.starts_with(&format!("{key}/")));
                     continue;
                 }
                 if self.idle_prune.load(std::sync::atomic::Ordering::SeqCst) {
@@ -5879,6 +6021,10 @@ mod tests {
                         record.cursor.split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0);
                     if now.saturating_sub(cursor_secs) / 86_400 >= 14 {
                         threads.remove(&key);
+                        self.thread_deliveries
+                            .lock()
+                            .expect("lock")
+                            .retain(|delivery, _| !delivery.starts_with(&format!("{key}/")));
                         continue;
                     }
                 }
@@ -6133,6 +6279,38 @@ mod tests {
             self.thread_edit_watermarks.lock().expect("lock").insert(key.clone(), ts.to_owned());
             if let Some(record) = self.threads.lock().expect("lock").get_mut(&key) {
                 record.edit_watermark = Some(ts.to_owned());
+            }
+        }
+
+        fn thread_delivery(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            owner: &SlackThreadOwner,
+        ) -> Option<String> {
+            let role = owner.team_role.as_deref().unwrap_or("-");
+            self.thread_deliveries
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}/{parent_ts}/{}/{role}", owner.project))
+                .cloned()
+        }
+
+        fn set_thread_delivery(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            owner: &SlackThreadOwner,
+            ts: &str,
+        ) {
+            let role = owner.team_role.as_deref().unwrap_or("-");
+            let key = format!("{workspace}/{conversation}/{parent_ts}/{}/{role}", owner.project);
+            let mut deliveries = self.thread_deliveries.lock().expect("lock");
+            let entry = deliveries.entry(key).or_default();
+            if ts > entry.as_str() {
+                *entry = ts.to_owned();
             }
         }
 
@@ -8194,10 +8372,14 @@ mod tests {
             next + 1,
             "the slice stopped on its first 429 and did not spend its rest",
         );
+        // No thread completed this pass, so the mark is clear and the retry
+        // starts at the head - where the throttled thread is. A mark names
+        // only completed threads now: the resume starts after it, so marking
+        // the stopped thread would skip it for a whole cycle.
         assert_eq!(
             host.thread_mark("conversations"),
-            Some(("C1".to_owned(), "100.0".to_owned())),
-            "the mark names the thread the 429 stopped on, so the retry starts there",
+            None,
+            "nothing completed, so the retry starts at the head",
         );
         assert!(host.delivered().is_empty(), "nothing behind the 429 was handed over");
 
@@ -8638,12 +8820,14 @@ mod tests {
         );
     }
 
-    /// **The thread walk is sliced and resumes where it stopped.** With more
-    /// followed threads than a pass's replies allowance, the pass walks the
-    /// first slice and marks the last thread it walked; the next pass starts
-    /// there and reaches the rest, then clears the mark.
+    /// **The thread walk is sliced and resumes AFTER where it stopped.**
+    /// With more followed threads than a pass's replies allowance, the pass
+    /// walks the first slice and marks the last thread it walked; the next
+    /// pass starts after that thread - resuming ON it re-walked the one
+    /// thread the previous slice finished and, with a one-thread floor,
+    /// never advanced. The pass that reaches the end clears the mark.
     #[tokio::test]
-    async fn the_thread_walk_slices_and_resumes_where_it_stopped() {
+    async fn the_thread_walk_slices_and_resumes_after_where_it_stopped() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
             "acme",
             "forge",
@@ -8672,7 +8856,7 @@ mod tests {
         assert_eq!(
             host.thread_mark("conversations"),
             Some(("C1".to_owned(), "300.0".to_owned())),
-            "the mark names the last thread walked, so the next pass resumes there",
+            "the mark names the last thread walked",
         );
 
         sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
@@ -8680,22 +8864,24 @@ mod tests {
             .expect("the second slice");
         assert_eq!(
             host.replies_parents()[3..],
-            ["300.0", "400.0", "500.0"],
-            "the next pass starts at its mark and spends the same slice",
-        );
-
-        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
-            .await
-            .expect("the last slice");
-        assert_eq!(
-            host.replies_parents()[6..],
-            ["500.0", "600.0"],
-            "and reaches the end of the set",
+            ["400.0", "500.0", "600.0"],
+            "the next pass starts after its mark - the marked thread is not re-walked - and \
+             reaches the end",
         );
         assert_eq!(
             host.thread_mark("conversations"),
             None,
             "a pass that reached the end clears the mark: the next cycle starts at the head",
+        );
+        let calls = host.replies_parents().len();
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the new cycle");
+        assert_eq!(
+            host.replies_parents()[calls..],
+            ["100.0", "200.0", "300.0"],
+            "the cycle restarts at the head of the set",
         );
     }
 
@@ -8896,6 +9082,28 @@ mod tests {
         assert!(
             parents.contains(&"090.0".to_owned()),
             "the followed walk spent its floor: {parents:?}",
+        );
+        assert!(
+            host.thread_mark("conversations").is_some(),
+            "the walk left a mark past the threads it completed",
+        );
+
+        // **The next pass advances past its mark.** Resuming ON the mark
+        // re-walked the last thread the previous pass completed; with a busy
+        // batch taking its share, the walk then served that same head every
+        // pass and never reached the tail.
+        let first_pass_calls = parents.len();
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the next pass");
+        let second = &host.replies_parents()[first_pass_calls..];
+        assert!(
+            !second.contains(&"090.0".to_owned()),
+            "the busy batch does not re-serve the walk's head: {second:?}",
+        );
+        assert!(
+            !second.is_empty(),
+            "and the walk makes progress instead of spending its floor on the marked thread",
         );
     }
 
@@ -9309,10 +9517,13 @@ mod tests {
             1,
             "the slice stopped on its first 429 instead of spending its rest",
         );
+        // The throttled thread completed nothing, so the mark is clear and
+        // the resumed pass starts at the head - reaching the very thread the
+        // 429 stopped on.
         assert_eq!(
             host.thread_mark("conversations"),
-            Some(("C1".to_owned(), "100.0".to_owned())),
-            "the mark names the thread the 429 stopped on",
+            None,
+            "no thread completed, so the mark does not skip the throttled one",
         );
         assert!(
             host.delivered().is_empty(),

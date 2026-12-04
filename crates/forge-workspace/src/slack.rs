@@ -215,6 +215,33 @@ impl SlackStore for SlackPorts {
             .map_err(|error| error.to_string())
     }
 
+    fn thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::thread_delivery(db, workspace, conversation, parent_ts, owner)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_thread_delivery(db, workspace, conversation, parent_ts, owner, ts)
+            .map_err(|error| error.to_string())
+    }
+
     fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(None) };

@@ -191,6 +191,27 @@ pub trait SlackStore: Send + Sync {
         parent_ts: &str,
     ) -> Result<bool, String>;
 
+    /// The newest reply of a thread already handed over to one destination,
+    /// durable with the thread row. Held per (thread, owner) because a
+    /// hand-off that failed for a second destination holds the shared
+    /// cursor; this is what makes a revisit at any interval idempotent for
+    /// the destinations that already received the replies.
+    fn thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Result<Option<String>, String>;
+    fn set_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) -> Result<(), String>;
+
     /// The conversation a throttled pass of `scope` stopped at, so the next
     /// pass resumes there instead of restarting at the head of the listing.
     /// A pass that finishes cleanly clears it.
@@ -257,11 +278,17 @@ pub struct SlackSeams {
 /// **It must outlast every span that re-offers a message.** The mention
 /// overlap re-reads [`crate::slack::MENTION_OVERLAP`] behind the cursor, so
 /// a memory that lapsed at the same span would hand the newest hit over
-/// again on the pass the overlap still offers it. The followed-thread walk revisits a thread
-/// whose hand-off failed on its next slice cycle - 725 rows at the
-/// conversation share is about twenty minutes - so the span goes above that
-/// too, or the retry re-delivers replies every owner already received.
-/// Thirty minutes is the cycle with margin.
+/// again on the pass the overlap still offers it.
+///
+/// The span is derived from the shipped default clock, not the 30 s one a
+/// workspace may configure. At the 5 s default the conversation slice is
+/// three calls and the followed walk's floor is two, so the measured
+/// 725-thread set cycles in 725 / (2 * 12) = about 30 minutes; the memory
+/// takes that as its span. **This map is now the second line of defense**:
+/// thread replies are deduped against a durable per-destination high-water
+/// on the thread row, and mention hits against a durable seen set, so a
+/// revisit at any interval is safe even after a restart empties this map.
+/// The memory still absorbs the common re-run without a store read.
 const DELIVERY_REMEMBER: Duration = Duration::from_secs(30 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -1548,6 +1575,43 @@ impl Slack {
         }
     }
 
+    /// The newest reply of a thread already handed to `owner`, durable with
+    /// the thread row. The reply cursor is shared and holds on a failed
+    /// hand-off, so this per-destination high-water is what keeps a revisit
+    /// idempotent for the destinations that already received the replies.
+    pub fn slack_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Option<String> {
+        self.store.thread_delivery(workspace, conversation, parent_ts, owner).ok().flatten()
+    }
+
+    /// Record that `owner` was handed the thread's replies through `ts`.
+    pub fn set_slack_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) {
+        if !self.store.available() {
+            return;
+        }
+        if let Err(error) =
+            self.store.set_thread_delivery(workspace, conversation, parent_ts, owner, ts)
+        {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                %error,
+                "writing a Slack thread delivery high-water failed; a revisit may re-deliver",
+            );
+        }
+    }
+
     /// A thread's newest judged edit stamp. The map is a cache; a miss reads
     /// the row, so a restart judges edits against what the last process
     /// delivered instead of re-offering the thread's whole edit history.
@@ -2600,6 +2664,29 @@ impl SlackHost for SlackSubsystemHost {
         slack.set_slack_thread_edit_watermark(workspace, conversation, parent_ts, ts);
     }
 
+    fn thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Option<String> {
+        let slack = self.0.upgrade()?;
+        slack.slack_thread_delivery(workspace, conversation, parent_ts, owner)
+    }
+
+    fn set_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.set_slack_thread_delivery(workspace, conversation, parent_ts, owner, ts);
+    }
+
     fn first_author_failure(&self, workspace: &str, user: &str) -> bool {
         let Some(slack) = self.0.upgrade() else { return true };
         slack.first_author_failure(workspace, user)
@@ -2984,6 +3071,10 @@ mod tests {
         own_posts: std::collections::BTreeMap<(String, String, String), Option<SlackThreadOwner>>,
         /// The per-scope resume marks, keyed `(workspace, scope, kind)`.
         sweep_marks: std::collections::BTreeMap<(String, String, String), String>,
+        /// Per-destination reply high-waters, keyed
+        /// `(workspace, conversation, parent, project, role)`.
+        thread_deliveries:
+            std::collections::BTreeMap<(String, String, String, String, String), String>,
     }
 
     impl TestStore {
@@ -3275,10 +3366,62 @@ mod tests {
             if !inner.available {
                 return Ok(false);
             }
+            inner.thread_deliveries.retain(|(w, c, p, _, _), _| {
+                !(w == workspace && c == conversation && p == parent_ts)
+            });
             Ok(inner
                 .threads
                 .remove(&(workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()))
                 .is_some())
+        }
+
+        fn thread_delivery(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            owner: &SlackThreadOwner,
+        ) -> Result<Option<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .thread_deliveries
+                .get(&(
+                    workspace.to_owned(),
+                    conversation.to_owned(),
+                    parent_ts.to_owned(),
+                    owner.project.clone(),
+                    owner.team_role.clone().unwrap_or_default(),
+                ))
+                .cloned())
+        }
+
+        fn set_thread_delivery(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            owner: &SlackThreadOwner,
+            ts: &str,
+        ) -> Result<(), String> {
+            let mut inner = self.inner.lock();
+            if !inner.available {
+                return Ok(());
+            }
+            let entry = inner
+                .thread_deliveries
+                .entry((
+                    workspace.to_owned(),
+                    conversation.to_owned(),
+                    parent_ts.to_owned(),
+                    owner.project.clone(),
+                    owner.team_role.clone().unwrap_or_default(),
+                ))
+                .or_default();
+            if ts > entry.as_str() {
+                *entry = ts.to_owned();
+            }
+            Ok(())
         }
 
         fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
