@@ -1959,6 +1959,7 @@ async fn sweep_pass(
         // background.
         tracing::warn!(
             target: "forge_tools::slack",
+            event_name = "slack_sweep_without_user_id",
             workspace,
             "slack user id unresolved; the sweep is skipped this tick",
         );
@@ -3483,6 +3484,7 @@ async fn sweep_mentions_pass(
     let Some(user_id) = host.user_id(workspace).filter(|id| !id.is_empty()) else {
         tracing::warn!(
             target: "forge_tools::slack",
+            event_name = "slack_mention_sweep_without_user_id",
             workspace,
             "slack user id unresolved; the mention sweep is skipped this tick",
         );
@@ -3679,6 +3681,7 @@ async fn sweep_mentions_pass(
             Some(_) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_mention_search_cursor_stuck",
                     workspace,
                     pages,
                     "search.messages kept handing back a cursor; stopping the mention walk",
