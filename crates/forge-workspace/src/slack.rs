@@ -1484,6 +1484,7 @@ stale_after_hours = {hours}
             .list_conversations()
             .await
             .expect("the bot reads its own channels")
+            .0
             .into_iter()
             .find(|conversation| {
                 conversation.id == channel_name

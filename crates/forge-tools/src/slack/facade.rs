@@ -611,26 +611,12 @@ impl ProdSlackFacade {
     /// partner's id when Slack names none. A failed lookup is not a reason to
     /// refuse the action - but it IS why the prompt would show an id, so it
     /// says so.
+    ///
+    /// The listing comes from the walk both sweeps and the tool path share,
+    /// so a tool call that names a conversation costs no `users.conversations`
+    /// walk of its own inside the TTL - one walk per post, edit, react and
+    /// upload is what the audit measured.
     pub async fn resolve_conversation(
-        api: &Arc<dyn SlackApi>,
-        workspace: &str,
-        conversation: &str,
-    ) -> (String, String) {
-        match api.list_conversations().await {
-            Ok(conversations) => Self::match_conversation(&conversations, conversation),
-            Err(error) => {
-                Self::list_failed(workspace, conversation, &error);
-                let wanted = conversation.strip_prefix('#').unwrap_or(conversation);
-                (wanted.to_owned(), conversation.to_owned())
-            }
-        }
-    }
-
-    /// The same resolution from the listing both sweeps and the tool path
-    /// share: a tool call that names a conversation costs no `users.conversations`
-    /// walk of its own inside the TTL, which is what the audit measured as
-    /// one walk per post, edit, react and upload.
-    pub async fn resolve_conversation_cached(
         slack: &Arc<Slack>,
         api: &Arc<dyn SlackApi>,
         workspace: &str,
@@ -888,7 +874,7 @@ impl SlackFacade for ProdSlackFacade {
         // ledger refuses the echo for this session alone.
         let owner = host.caller(caller).map(forge_primitives::slack::SlackThreadOwner::from);
         let (conversation, conversation_label) =
-            Self::resolve_conversation_cached(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label,
@@ -1016,7 +1002,7 @@ impl SlackFacade for ProdSlackFacade {
         // and unlike a bad edit it cannot be fixed by editing again. Both
         // go through the same gate a post does.
         let (conversation, conversation_label) =
-            Self::resolve_conversation_cached(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label.clone(),
@@ -1080,7 +1066,7 @@ impl SlackFacade for ProdSlackFacade {
         // through the same gate a post does.
         let verb = if request.add { "react" } else { "unreact" };
         let (conversation, conversation_label) =
-            Self::resolve_conversation_cached(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label,
@@ -1328,7 +1314,7 @@ impl SlackFacade for ProdSlackFacade {
         // innocuous, so approving it without the local path would be
         // approving something the user has not seen.
         let (conversation, conversation_label) =
-            Self::resolve_conversation_cached(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label.clone(),

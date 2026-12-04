@@ -298,7 +298,9 @@ pub trait SlackHost: Send + Sync {
 pub trait SlackApi: Send + Sync {
     /// Who the token belongs to; the boot probe's only call.
     async fn auth_test(&self) -> Result<AuthTest, SlackError>;
-    async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError>;
+    /// The token's user's conversations, paged to the end, with the pages
+    /// the walk spent - so the sweep's meter counts calls, not reads.
+    async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError>;
     async fn history(
         &self,
         channel: &str,
@@ -384,7 +386,7 @@ impl SlackApi for SlackClient {
         SlackClient::auth_test(self).await
     }
 
-    async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError> {
+    async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
         SlackClient::list_conversations(self).await
     }
 
@@ -1237,6 +1239,9 @@ pub struct ConversationWalk {
     /// Whether this walk spent a `users.conversations` call, which is what
     /// the per-method budget counts.
     pub walked: bool,
+    /// The pages this walk's call paged through, which is how many calls it
+    /// actually spent: the listing is paged, so a read is not a call.
+    pub pages: usize,
 }
 
 /// What one pass spent, per Web API method, so the operator reads the fit
@@ -1252,6 +1257,15 @@ struct SweepCalls {
     /// Set when the replies slice ran out before the followed set did, so
     /// the walk resumes there next pass.
     deferred: bool,
+    /// The scope's replies share and the pass's slice of it, so the record
+    /// names the meter's arithmetic rather than only what it spent.
+    replies_share_per_min: usize,
+    thread_slice_budget: usize,
+    history_slice_budget: usize,
+    /// Where the pass started: the conversation and the followed thread the
+    /// last pass stopped on, or `None` when it reached the head.
+    conversation_resume: Option<String>,
+    thread_resume: Option<String>,
 }
 
 impl SweepCalls {
@@ -1264,6 +1278,11 @@ impl SweepCalls {
             users_conversations = self.conversations,
             conversations_history = self.history,
             conversations_replies = self.replies,
+            replies_share_per_min = self.replies_share_per_min,
+            thread_slice_budget = self.thread_slice_budget,
+            history_slice_budget = self.history_slice_budget,
+            conversation_resume = ?self.conversation_resume,
+            thread_resume = ?self.thread_resume,
             thread_window_skips = self.window_skips,
             thread_slice_deferred = self.deferred,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
@@ -1706,9 +1725,9 @@ async fn sweep_pass(
 
     let mut conversations = match host.list_conversations_cached(api, workspace).await {
         Ok(walk) => {
-            if walk.walked {
-                calls.conversations += 1;
-            }
+            // This walk counts its pages as calls: the listing is paged, so a
+            // read is not a call even when it lands.
+            calls.conversations += walk.pages;
             walk.conversations
         }
         Err(SlackError::RateLimited { retry_after, .. }) => {
@@ -1875,6 +1894,11 @@ async fn sweep_pass(
     // although the named conversations a workspace holds usually fit in one.
     let history_slice = history_budget(poll_seconds, scope);
     let mut history_spent = 0usize;
+    calls.replies_share_per_min = replies_share(scope);
+    calls.thread_slice_budget = slice;
+    calls.history_slice_budget = history_slice;
+    calls.conversation_resume = resume.clone();
+    calls.thread_resume = thread_resume.clone();
 
     for conversation in &conversations {
         let holds_thread = followed.iter().any(|id| id == &conversation.id);
@@ -3138,6 +3162,11 @@ pub mod testing {
             search: 0,
             window_skips: 3,
             deferred: true,
+            replies_share_per_min: 36,
+            thread_slice_budget: 18,
+            history_slice_budget: 18,
+            conversation_resume: Some("C1".to_owned()),
+            thread_resume: Some("C1\u{0}400.0".to_owned()),
         };
         calls.report("acme", super::SweepScope::Conversations, None);
     }
@@ -4044,8 +4073,9 @@ impl SlackClient {
         decode_bookmarks(&body)
     }
 
-    /// Every conversation the token's user is a member of, paging to the end.
-    pub async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError> {
+    /// Every conversation the token's user is a member of, paging to the end,
+    /// with the pages the walk spent.
+    pub async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         let mut pages = 0;
@@ -4067,10 +4097,10 @@ impl SlackClient {
                         conversations = out.len(),
                         "users.conversations kept handing back a cursor; stopping the walk",
                     );
-                    return Ok(out);
+                    return Ok((out, pages));
                 }
                 Some(next) => cursor = Some(next),
-                None => return Ok(out),
+                None => return Ok((out, pages)),
             }
         }
     }
@@ -5628,12 +5658,13 @@ mod tests {
                 return Ok(ConversationWalk {
                     conversations: conversations.clone(),
                     walked: false,
+                    pages: 0,
                 });
             }
-            let conversations = api.list_conversations().await?;
+            let (conversations, pages) = api.list_conversations().await?;
             *self.conversations_cache.lock().expect("lock") =
                 Some((std::time::Instant::now(), conversations.clone()));
-            Ok(ConversationWalk { conversations, walked: true })
+            Ok(ConversationWalk { conversations, walked: true, pages })
         }
 
         fn thread_watermark(
@@ -5883,7 +5914,7 @@ mod tests {
             })
         }
 
-        async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError> {
+        async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
             self.list_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(retry_after) = self.rate_limited {
                 return Err(SlackError::RateLimited {
@@ -5891,7 +5922,7 @@ mod tests {
                     retry_after,
                 });
             }
-            Ok(self.conversations.lock().expect("lock").clone())
+            Ok((self.conversations.lock().expect("lock").clone(), 1))
         }
 
         async fn history(

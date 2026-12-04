@@ -568,13 +568,17 @@ impl Slack {
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
             && at.elapsed() < CONVERSATION_TTL
         {
-            return Ok(ConversationWalk { conversations: conversations.clone(), walked: false });
+            return Ok(ConversationWalk {
+                conversations: conversations.clone(),
+                walked: false,
+                pages: 0,
+            });
         }
-        let conversations = api.list_conversations().await?;
+        let (conversations, pages) = api.list_conversations().await?;
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
-        Ok(ConversationWalk { conversations, walked: true })
+        Ok(ConversationWalk { conversations, walked: true, pages })
     }
 
     /// Register a Slack subscription in the active set. Durable ones also

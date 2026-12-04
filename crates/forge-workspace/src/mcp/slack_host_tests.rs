@@ -303,14 +303,16 @@ impl SlackApi for RecordingApi {
         })
     }
 
-    async fn list_conversations(&self) -> Result<Vec<SlackConversation>, SlackError> {
+    async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
         if *self.list_failure.lock() {
             return Err(SlackError::Transport {
                 method: "conversations.list".to_owned(),
                 detail: "connection reset".to_owned(),
             });
         }
-        Ok(self.conversations.lock().clone())
+        // The fixture's directory fits one page, the shape a small
+        // workspace's listing has.
+        Ok((self.conversations.lock().clone(), 1))
     }
 
     async fn history(
@@ -1172,29 +1174,29 @@ async fn a_parent_slack_no_longer_returns_leaves_the_thread_unnamed() {
 /// still resolves, so a tool result can be fed into the next tool.
 #[tokio::test]
 async fn a_channel_is_prefixed_and_a_dm_and_a_group_dm_are_not() {
-    let recording = Arc::new(RecordingApi::default());
+    let (_facade, ws, recording, _rx) = facade_with_recording_slack();
     recording.seed_conversation("C1", "ops");
     recording.seed_dm("D1", "U9");
     recording.seed_mpim("G1", "mpdm-alex-alice-1");
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
 
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "C1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "C1").await,
         ("C1".to_owned(), "#ops".to_owned()),
         "a channel's label is the card's spelling",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "D1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "D1").await,
         ("D1".to_owned(), "U9".to_owned()),
         "a DM is named after its partner, never with a `#`",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "G1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "G1").await,
         ("G1".to_owned(), "mpdm-alex-alice-1".to_owned()),
         "a group DM keeps Slack's own generated name",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "#ops").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "#ops").await,
         ("C1".to_owned(), "#ops".to_owned()),
         "the card's own label resolves when an agent echoes it back",
     );
@@ -1204,17 +1206,17 @@ async fn a_channel_is_prefixed_and_a_dm_and_a_group_dm_are_not() {
 /// can address and the label keeps the caller's own spelling.
 #[tokio::test]
 async fn a_list_failure_keeps_the_callers_spelling_and_a_bare_id() {
-    let recording = Arc::new(RecordingApi::default());
+    let (_facade, ws, recording, _rx) = facade_with_recording_slack();
     recording.fail_list();
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
 
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "#ops").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "#ops").await,
         ("ops".to_owned(), "#ops".to_owned()),
         "the id is addressable; the label keeps what the caller said",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&api, "acme", "U9").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "U9").await,
         ("U9".to_owned(), "U9".to_owned()),
         "a partner id carries no `#` either way",
     );
