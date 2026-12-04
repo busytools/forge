@@ -1804,9 +1804,7 @@ impl Bridge {
                 // page cannot see the raw length - this half parsed it - so
                 // the size and the parse travel beside the frame.
                 let mut frame = message;
-                if catch_up
-                    && let Some(object) = frame.as_object_mut()
-                {
+                if catch_up && let Some(object) = frame.as_object_mut() {
                     object.insert("reconciled".to_owned(), json!(true));
                 }
                 self.forward(&frame, Some((bytes, parse_ms)));
@@ -1860,7 +1858,7 @@ impl Bridge {
                         self.refresh(&json!("home"), None);
                     }
                 }
-                self.forward(&message,Some((bytes, parse_ms)));
+                self.forward(&message, Some((bytes, parse_ms)));
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
@@ -1877,7 +1875,7 @@ impl Bridge {
                     }
                     refresh
                 };
-                self.forward(&message,None);
+                self.forward(&message, None);
                 let occupant = occupant_of(update);
                 self.acted(refresh, occupant.as_deref());
             }
@@ -1906,7 +1904,7 @@ impl Bridge {
                         }
                     }
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -1929,7 +1927,7 @@ impl Bridge {
                 if let Some(profile) = message.get("profile").and_then(Value::as_str) {
                     self.lock().view_profile = Some(profile.to_owned());
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
@@ -1938,7 +1936,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("browser_tabs", message.clone());
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
@@ -1948,7 +1946,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_view", message.clone());
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
@@ -1957,7 +1955,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_control", message.clone());
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
@@ -1972,7 +1970,7 @@ impl Bridge {
                         }),
                     );
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
@@ -1982,7 +1980,7 @@ impl Bridge {
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(&message,None);
+                    self.forward(&message, None);
                     return;
                 }
                 let name =
@@ -1997,7 +1995,7 @@ impl Bridge {
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
@@ -2007,7 +2005,7 @@ impl Bridge {
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(&message,None);
+                    self.forward(&message, None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -2032,7 +2030,7 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
@@ -2071,7 +2069,7 @@ impl Bridge {
                     );
                     crate::browser::lost(app);
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -2098,9 +2096,9 @@ impl Bridge {
                     );
                     crate::browser::lost_for(app, id, tab);
                 }
-                self.forward(&message,None);
+                self.forward(&message, None);
             }
-            _ => self.forward(&message,None),
+            _ => self.forward(&message, None),
         }
     }
 

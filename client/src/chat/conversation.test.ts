@@ -1971,9 +1971,10 @@ describe('the conversation the chat draws', () => {
 
     chat.trim();
 
-    expect(get(chat.value).turns.map((row) => row.key), 'the live turn is never dropped').toEqual([
-      'n1',
-    ]);
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the live turn is never dropped',
+    ).toEqual(['n1']);
     stop();
   });
 
