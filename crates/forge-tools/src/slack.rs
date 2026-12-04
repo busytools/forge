@@ -1345,8 +1345,10 @@ pub(crate) const REPLIES_BUDGET_PER_MIN: usize = 48;
 const DM_REPLIES_SHARE_PER_MIN: usize = 12;
 
 /// The conversation walk's share: the workspace allowance minus the DM
-/// class's fixed share. The 725-thread followed set cycles in about twenty
-/// minutes at the shipped 30 s clock.
+/// class's fixed share. At the shipped 5 s clock the slice is three calls a
+/// pass - 36 a minute - so the 725-thread followed set cycles in about
+/// twenty minutes, or about thirty when a busy batch takes its share and
+/// the walk is left its floor of two.
 const CONVERSATION_REPLIES_SHARE_PER_MIN: usize = REPLIES_BUDGET_PER_MIN - DM_REPLIES_SHARE_PER_MIN;
 
 /// The replies share one scope's clock may spend, per minute.
