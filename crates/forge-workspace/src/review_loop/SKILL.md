@@ -70,6 +70,7 @@ Read the diff for these risks and add the agent that owns each one.
 | Acceptance criteria exist | `forge-test-reviewer` (it refuses without them) |
 | A rendered UI change | `forge-design-reviewer`; the lead drives the page, failing that asks the authoring worker for screenshots (a lead-authored cut's lead supplies them), failing both the axis is not run and the close records it |
 | An issue, spec, commit message, draft PR body file, report or doc with verifiable claims | `forge-claims-auditor` |
+| Filesystem layout, cross-process state, or where artifacts actually live | verify on disk against the canonical layout; mocked tests cannot catch a layout assumption |
 
 Find the acceptance criteria from the issue or spec text, the draft PR body file's link, or the branch name; when neither names them, ask the authoring worker, or for a lead-authored cut have the lead state them or record that none exist. With no criteria, skip the test axis and record in the close that criteria are absent; a deliberately skipped axis is not a not-run axis.
 
@@ -130,6 +131,8 @@ An in-scope finding that can be pointed at is kept open; one that cannot returns
 - **Pre-existing**: the defect exists at the base SHA; verify by reading the base. File it as an issue in the project's tracker (GitHub), its title or body carrying "pre-existing, not yet root-caused" and assigned to the lead; link it on the row and in the PR body when there is one, and add a board row that links it - forge's board always exists. It is not fixed in the cut, not sent to the worker, and not an open finding for the cap or the merge test.
 - **Out of scope**: introduced or exposed by the cut but outside its acceptance criteria. When criteria are absent, the issue, spec or plan text governs the boundary; with none, the cut's stated intent in the PR body or row does. File it as an issue in the project's tracker (GitHub); link it on the row and in the PR body when there is one, and add a board row that links it - forge's board always exists. It is not fixed in the cut, not sent to the worker, and not an open finding for the cap or the merge test.
 - **Accepted risk** is not a bucket. A finding the cut intends to ship with is an ask-changing disposition: the lead presents it to the user with the reason, and the user's explicit acceptance is recorded in the cut's row now and in the PR body or draft body file when one exists - the finding, the reason, who accepted it, and the head. Without that acceptance, a remaining finding means no merge.
+
+A non-blocking observation folds into this cut only when all three hold: it is in new code of this cut, its failure mode matches the bug class the cut addresses, and the fix is trivially small (a line or two plus a test). Otherwise it is a follow-up - an issue when it deserves tracking. Test-depth observations, style nits, architectural concerns beyond the cut, and pre-existing bugs are not fold-ins.
 
 The ledger records each finding's state, and the close carries it.
 
