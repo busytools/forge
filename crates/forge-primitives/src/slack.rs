@@ -43,6 +43,13 @@ pub struct SlackConfig {
 /// own `poll_seconds`.
 pub const DEFAULT_POLL_SECONDS: u64 = 5;
 
+/// The fastest a workspace may set the conversation clock to. A pass's
+/// slices are `allowance * interval / 60`, so a one-second clock spends the
+/// whole conversation share every pass - 60 history and 60 reply calls a
+/// minute, past Tier 3 - and a zero clock spins without sleeping. The value
+/// is clamped up at pump start and zero is refused at load.
+pub const MIN_POLL_SECONDS: u64 = 5;
+
 /// Idle window a workspace gets when it names none.
 pub const DEFAULT_THREAD_IDLE_DAYS: u64 = 14;
 

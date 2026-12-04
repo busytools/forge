@@ -31,9 +31,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::slack::{
     DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
-    DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, SlackConfig, SlackConversation, SlackDraft,
-    SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread, SlackMessage, SlackSubscription,
-    SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord, SlackWatchMode,
+    DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
+    SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
+    SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
+    SlackWatchMode,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -450,11 +451,38 @@ pub fn validate_configs(configs: &[SlackConfig]) -> Result<(), String> {
         if config.token.trim().is_empty() {
             return Err(format!("slack workspace '{label}' has an empty token"));
         }
+        // A zero interval is a spin, not a preference: refuse it by name
+        // rather than silently raising it, so the setting is corrected.
+        if config.poll_seconds == 0 {
+            return Err(format!(
+                "slack workspace '{label}' sets poll_seconds = 0; the fastest sweep is \
+                 {MIN_POLL_SECONDS} s"
+            ));
+        }
+        if config.dm_poll_seconds == 0 {
+            return Err(format!(
+                "slack workspace '{label}' sets dm_poll_seconds = 0; the fastest DM sweep is \
+                 {MIN_DM_POLL_SECONDS} s"
+            ));
+        }
         if !labels.insert(label) {
             return Err(format!("two [[slack]] entries share the label '{label}'"));
         }
     }
     Ok(())
+}
+
+/// The two configurable clocks a pump runs on, with their floors applied.
+/// A value below its floor is the overrun the key exists to prevent, so it
+/// is raised rather than obeyed; zero is refused at load and never reaches
+/// here.
+fn pump_intervals(entry: Option<&SlackConfig>) -> (u64, u64) {
+    (
+        entry.map_or(DEFAULT_POLL_SECONDS, |config| config.poll_seconds).max(MIN_POLL_SECONDS),
+        entry
+            .map_or(DEFAULT_DM_POLL_SECONDS, |config| config.dm_poll_seconds)
+            .max(MIN_DM_POLL_SECONDS),
+    )
 }
 
 /// The distinct projects a set of subscriptions belongs to, in the order the
@@ -2391,13 +2419,10 @@ impl Slack {
                 let config = self.config.read();
                 let entry = config.iter().find(|config| config.workspace.trim() == label.as_str());
                 // Clamped because the two clocks share one token's allowance: a
-                // value below the floor is the overrun the key exists to prevent.
-                (
-                    entry.map_or(DEFAULT_POLL_SECONDS, |config| config.poll_seconds),
-                    entry
-                        .map_or(DEFAULT_DM_POLL_SECONDS, |config| config.dm_poll_seconds)
-                        .max(MIN_DM_POLL_SECONDS),
-                )
+                // value below the floor is the overrun the key exists to
+                // prevent (a 1 s conversation clock spends the whole share
+                // every pass), and zero is refused at load.
+                pump_intervals(entry)
             };
             let host: Arc<dyn SlackHost> = Arc::new(SlackSubsystemHost::new(self));
             tokio::spawn(crate::slack::run_workspace_pump(
@@ -4440,6 +4465,43 @@ mod tests {
         assert!(
             err.contains("empty workspace label"),
             "the error has to name the label, got: {err}",
+        );
+    }
+
+    /// **A zero clock is refused at load, and a below-floor clock is
+    /// raised.** Zero would spin the pump without sleeping, and anything
+    /// under five seconds spends the whole conversation share every pass -
+    /// 60 history and 60 reply calls a minute, past Tier 3.
+    #[test]
+    fn a_zero_poll_interval_is_refused_and_a_short_one_is_clamped() {
+        let zero = vec![SlackConfig { poll_seconds: 0, ..cfg("acme", "xoxp-test") }];
+        let err = validate_configs(&zero).expect_err("a zero sweep interval is not a preference");
+        assert!(
+            err.contains("acme") && err.contains("poll_seconds = 0"),
+            "the error names the workspace and the key: {err}",
+        );
+
+        let zero_dm = vec![SlackConfig { dm_poll_seconds: 0, ..cfg("acme", "xoxp-test") }];
+        let err = validate_configs(&zero_dm).expect_err("a zero DM interval is refused too");
+        assert!(err.contains("dm_poll_seconds = 0"), "the error names the key: {err}");
+
+        let short = SlackConfig { poll_seconds: 1, dm_poll_seconds: 1, ..cfg("acme", "xoxp-test") };
+        assert_eq!(
+            pump_intervals(Some(&short)),
+            (MIN_POLL_SECONDS, MIN_DM_POLL_SECONDS),
+            "a below-floor clock is raised to its floor",
+        );
+        let slow =
+            SlackConfig { poll_seconds: 30, dm_poll_seconds: 150, ..cfg("acme", "xoxp-test") };
+        assert_eq!(
+            pump_intervals(Some(&slow)),
+            (30, 150),
+            "a configured clock above the floor is kept"
+        );
+        assert_eq!(
+            pump_intervals(None),
+            (DEFAULT_POLL_SECONDS, DEFAULT_DM_POLL_SECONDS),
+            "no entry keeps the defaults",
         );
     }
 
