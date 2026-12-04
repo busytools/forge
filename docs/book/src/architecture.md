@@ -319,8 +319,8 @@ is the server's own - a session drives a host the server runs, whether or
 not any client is watching - a hand-off reads the caller's own tree or its
 project's `document_roots`, so there is nothing a project could withhold of
 either, and the config is every session's own environment, read through the
-same document the settings page draws and written only through a held,
-catalogue-validated edit the reader approves, and the terminal is the seat's
+same document the client's settings frame carries and written only through a
+held, catalogue-validated edit the reader approves, and the terminal is the seat's
 own PTY - a shell the seat already reaches through Bash, so there is nothing
 a project could withhold of it that Bash does not already grant. Two groups vary by session kind: inside `agents`, any session
 may `list`, `tell`, `ask` and read its own identity, while the four verbs

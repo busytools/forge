@@ -39,7 +39,7 @@
   import { applySettings } from '../theme';
   import { watchUpdate } from '../update/state';
   import { DEFAULT_SETTINGS, type ClientSettings, type SessionSlot } from '../wire/types';
-  import { clientAxes, ownSettingsFrame, settingsFrame } from '../settings/frame';
+  import { clientAxes, ownSettingsFrame, settingsFrame } from './settings-frame';
   import { installBrowser, uninstallBrowser } from '../browser/surface.svelte';
   import { installTerminalSurface } from '../terminal/surface.svelte';
   import { forgetVoices } from '../voice/registry';
@@ -525,23 +525,57 @@
   const skewLine = $derived(skew === null || route.name === 'connect' ? null : skewMessage(skew));
 
   /**
-   * The same notice, for a session page: it draws the line in its rail
+   * A settings frame this client could not read, said where the skew is.
+   *
+   * **The frame's failed state is drawn, not swallowed.** The shell's axes
+   * keep the last applied sets on a frame it cannot read (the built-in sets
+   * when none has landed), and without this line that is silent - the
+   * person's configured mark, theme and font simply do not apply, with
+   * nothing saying why.
+   */
+  const settingsFailedLine = $derived(
+    $settingsFrame.status === 'failed' ? $settingsFrame.detail : null,
+  );
+
+  /**
+   * The strip's line: a protocol skew first, then a settings frame this
+   * client could not read. **A stale connection's own line comes before the
+   * settings failure**: a dead link is the more urgent fact, and its branch
+   * below would otherwise never draw. **And the door draws its own copy**,
+   * as it does for the skew, so the strip stands down there rather than
+   * stacking a second identical line above it.
+   */
+  const topLine = $derived(
+    skewLine ?? (stale || route.name === 'connect' ? null : settingsFailedLine),
+  );
+
+  /**
+   * Whether the session page is on screen to take the line: the route is a
+   * seat's, and both the connection and the home read it draws with are
+   * there. **A deep link before the home read lands, or after it was refused
+   * or failed, leaves no Session mounted** - so the line must stay with the
+   * strip rather than be handed to a page that will not draw it.
+   */
+  const sessionDrawn = $derived(
+    route.name === 'session' && connection !== null && home.wire !== null,
+  );
+
+  /**
+   * The same notice, for a drawn session page: it draws the line in its rail
    * footer - where the build facts live - rather than take the strip. The
    * strip is an in-flow row, and an in-flow row above a page declared
    * `100dvh` is a page that scrolls: the stray window scrollbar the maintainer saw over
    * the chat's own. The door's copy stands down the same way.
    */
-  const sessionNotice = $derived(
-    route.name !== 'session' ? null : (skewLine ?? (stale ? staleLine : null)),
-  );
+  const sessionNotice = $derived(sessionDrawn ? (topLine ?? (stale ? staleLine : null)) : null);
 
   /** The same line with its age kept out of the announcement. */
   const sessionNoticeSpoken = $derived(
-    route.name !== 'session' || skewLine !== null || !stale ? null : quietSpoken,
+    !sessionDrawn || topLine !== null || !stale ? null : quietSpoken,
   );
 
   /** The notice the door draws for itself. */
-  const doorNotice = $derived(skew === null ? null : skewMessage(skew));
+  const doorNotice = $derived(skew === null ? settingsFailedLine : skewMessage(skew));
 
   function go(next: Route) {
     goTo(next);
@@ -662,10 +696,10 @@
     <p class="opening">Opening {displayAddress(address)}...</p>
   </main>
 {:else}
-  {#if skewLine && sessionNotice === null}
+  {#if topLine && sessionNotice === null}
     <!-- A status, because the page behind it is live: the notice reads the
          two stamps, it does not stop anything. -->
-    <p class="stale" role="status">{skewLine}</p>
+    <p class="stale" role="status">{topLine}</p>
   {:else if stale && sessionNotice === null}
     <!-- A live region rather than a landmark: the pages below each carry the
          page's own `main`, and a second one would be a second page. **The age

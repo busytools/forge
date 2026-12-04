@@ -14,7 +14,7 @@ use forge_server::surface::SessionUpdate;
 use forge_server::surface::inspector::ContextUsage;
 use forge_server::testing::{Fleet, ViewFacts};
 use forge_server::transport::conversation::Conversation;
-use forge_server::transport::envelope::{ClientMessage, ServerMessage, SettingsRefusal, Subject};
+use forge_server::transport::envelope::{ClientMessage, ServerMessage, Subject};
 use forge_server::transport::serve;
 use forge_server::transport::wire::{self, OpenTimings};
 use forge_server::transport::{Heartbeat, TransportState};
@@ -2522,7 +2522,7 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
 
 /// The document a connection is handed after its greeting is the effective
 /// config: the same source path the workspace loaded, and every key with the
-/// class the page chips it with.
+/// effect class the loader gives it.
 #[tokio::test]
 async fn the_settings_frame_follows_the_greeting_and_carries_the_effective_config() {
     let (url, fleet) = a_server().await;
@@ -2678,10 +2678,10 @@ async fn a_loopback_origin_connects() {
     let _socket = connect_with_origin(&url, "http://localhost:53219").await;
 }
 
-/// An unchanged save publishes nothing: the workspace compares the document
+/// An unchanged reload publishes nothing: the workspace compares the document
 /// it would build with the one the socket holds.
 #[tokio::test]
-async fn an_unchanged_save_pushes_no_settings_frame() {
+async fn an_unchanged_reload_pushes_no_settings_frame() {
     let (url, fleet) = a_server().await;
     let mut first = connect(&url).await;
 
@@ -2691,7 +2691,7 @@ async fn an_unchanged_save_pushes_no_settings_frame() {
     let reload = fleet.workspace().reload_config().expect("the same file is valid");
     assert!(
         reload.changed.is_empty() && reload.restart_only.is_empty(),
-        "an unchanged save moves nothing: {reload:?}",
+        "an unchanged reload moves nothing: {reload:?}",
     );
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(500), first.next()).await.is_err(),
@@ -2699,179 +2699,8 @@ async fn an_unchanged_save_pushes_no_settings_frame() {
     );
 }
 
-/// Read the settings document a fresh connection is handed.
-async fn settings_document(url: &str) -> forge_primitives::SettingsDocument {
-    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.expect("the socket opens");
-    let _greeting = socket.next().await.expect("a greeting").expect("no error");
-    let msg = socket.next().await.expect("a settings frame").expect("no error");
-    let text = msg.to_text().expect("text");
-    let ServerMessage::Settings { document } =
-        serde_json::from_str(text).expect("the settings frame decodes")
-    else {
-        panic!("the second thing the server says is the effective config, not {text}")
-    };
-    document
-}
-
-/// A save writes the candidate and the reload that follows pushes it, which
-/// is the editor's success answer.
-#[tokio::test]
-async fn a_settings_edit_writes_the_file_and_the_reload_pushes_it() {
-    let (url, fleet) = a_server().await;
-    let document = settings_document(&url).await;
-    let mut socket = connect(&url).await;
-
-    let edit = forge_primitives::settings::SettingsEditRequest {
-        area: "usage".to_owned(),
-        key_path: "usage.poll_seconds".to_owned(),
-        pattern: "usage.poll_seconds".to_owned(),
-        op: forge_primitives::settings::SettingsEditOp::Set,
-        value: Some(serde_json::json!(120)),
-    };
-    send(
-        &mut socket,
-        ClientMessage::SettingsEdit { fingerprint: document.fingerprint, edits: vec![edit], id: 7 },
-    )
-    .await;
-
-    // The saver's own acknowledgement comes first, matched by its id.
-    let msg = tokio::time::timeout(Duration::from_secs(2), socket.next())
-        .await
-        .expect("the save is acknowledged")
-        .expect("a frame")
-        .expect("no error");
-    let text = msg.to_text().expect("text");
-    let ServerMessage::SettingsSaved { id } =
-        serde_json::from_str(text).expect("the acknowledgement decodes")
-    else {
-        panic!("a written save is acknowledged, not {text}")
-    };
-    assert_eq!(id, 7, "the acknowledgement names this save");
-
-    let path = fleet.workspace().config_path();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if std::fs::read_to_string(&path).is_ok_and(|text| text.contains("poll_seconds = 120")) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let saved = std::fs::read_to_string(&path).expect("read the config");
-    assert!(saved.contains("poll_seconds = 120"), "the save wrote the file: {saved}");
-
-    // The fixture runs no config watch; the reload is what publishes.
-    fleet.workspace().reload_config().expect("the saved file loads");
-    let msg = tokio::time::timeout(Duration::from_secs(2), socket.next())
-        .await
-        .expect("the reload is pushed")
-        .expect("a frame")
-        .expect("no error");
-    let text = msg.to_text().expect("text");
-    let ServerMessage::Settings { document } =
-        serde_json::from_str(text).expect("the settings frame decodes")
-    else {
-        panic!("a reload pushes the effective config, not {text}")
-    };
-    let key = document
-        .areas
-        .iter()
-        .flat_map(|area| &area.keys)
-        .find(|key| key.path == "usage.poll_seconds")
-        .expect("the usage key is drawn");
-    assert_eq!(key.value, serde_json::json!(120), "the push carries the saved value");
-}
-
-/// A save whose fingerprint is not the file's writes nothing and is answered
-/// with the stale refusal.
-#[tokio::test]
-async fn a_stale_settings_edit_is_refused_and_writes_nothing() {
-    let (url, fleet) = a_server().await;
-    let mut socket = connect(&url).await;
-    let path = fleet.workspace().config_path();
-    let before = std::fs::read_to_string(&path).expect("read the config");
-    let edit = forge_primitives::settings::SettingsEditRequest {
-        area: "usage".to_owned(),
-        key_path: "usage.poll_seconds".to_owned(),
-        pattern: "usage.poll_seconds".to_owned(),
-        op: forge_primitives::settings::SettingsEditOp::Set,
-        value: Some(serde_json::json!(120)),
-    };
-    send(
-        &mut socket,
-        ClientMessage::SettingsEdit {
-            fingerprint: "0000000000000000".to_owned(),
-            edits: vec![edit],
-            id: 8,
-        },
-    )
-    .await;
-
-    let msg = tokio::time::timeout(Duration::from_secs(2), socket.next())
-        .await
-        .expect("the refusal arrives")
-        .expect("a frame")
-        .expect("no error");
-    let text = msg.to_text().expect("text");
-    let ServerMessage::SettingsRefused { reason, id, .. } =
-        serde_json::from_str(text).expect("the refusal decodes")
-    else {
-        panic!("a stale save is refused, not {text}")
-    };
-    assert_eq!(reason, SettingsRefusal::Stale, "the reason says the file moved");
-    assert_eq!(id, 8, "the refusal names this save");
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("read"),
-        before,
-        "a refused save writes nothing",
-    );
-}
-
-/// A candidate the loader refuses is answered with its own words, anchored at
-/// the edit, and the file is untouched.
-#[tokio::test]
-async fn an_invalid_settings_edit_is_refused_with_the_loaders_words() {
-    let (url, fleet) = a_server().await;
-    let document = settings_document(&url).await;
-    let mut socket = connect(&url).await;
-    let path = fleet.workspace().config_path();
-    let before = std::fs::read_to_string(&path).expect("read the config");
-    let edit = forge_primitives::settings::SettingsEditRequest {
-        area: "usage".to_owned(),
-        key_path: "usage.poll_seconds".to_owned(),
-        pattern: "usage.poll_seconds".to_owned(),
-        op: forge_primitives::settings::SettingsEditOp::Set,
-        value: Some(serde_json::json!("not a number")),
-    };
-    send(
-        &mut socket,
-        ClientMessage::SettingsEdit { fingerprint: document.fingerprint, edits: vec![edit], id: 9 },
-    )
-    .await;
-
-    let msg = tokio::time::timeout(Duration::from_secs(2), socket.next())
-        .await
-        .expect("the refusal arrives")
-        .expect("a frame")
-        .expect("no error");
-    let text = msg.to_text().expect("text");
-    let ServerMessage::SettingsRefused { reason, key_path, message, id } =
-        serde_json::from_str(text).expect("the refusal decodes")
-    else {
-        panic!("an invalid save is refused, not {text}")
-    };
-    assert_eq!(id, 9, "the refusal names this save");
-    assert_eq!(reason, SettingsRefusal::Invalid);
-    assert_eq!(key_path.as_deref(), Some("usage.poll_seconds"));
-    assert!(message.contains("want"), "the message names the shape: {message}");
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("read"),
-        before,
-        "a refused save writes nothing",
-    );
-}
-
 /// **The settings frame carries the file's own values, and none of them reach
-/// the log.** The frame is the page's read, not a diagnostic: a token in it
+/// the log.** The frame is a client's read, not a diagnostic: a token in it
 /// must never be written to the tracing log by the push that carries it.
 #[tokio::test]
 async fn the_settings_frame_never_writes_its_values_to_the_log() {
@@ -4359,6 +4188,36 @@ async fn an_unreadable_command_is_answered_as_a_dispatch_refusal() {
         why.contains("still waiting"),
         "with the fact that the prompt survives the failed answer: {why}",
     );
+}
+
+/// **A v41 client's settings save is refused as an unknown message.** The
+/// save wire is gone at v42, so the frame decodes as nothing this server
+/// knows: the refusal names `client_message`, the one a client's console
+/// reports, and the connection stays up for the save the client no longer
+/// has a page to send from.
+#[tokio::test]
+async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
+    let mut socket = connected().await;
+    // The v41 shape: a batched save the page loaded from its document.
+    let sent = serde_json::json!({
+        "kind": "settings_edit",
+        "fingerprint": "0123456789abcdef",
+        "id": 7,
+        "edits": [],
+    });
+    socket.send(Message::Text(sent.to_string().into())).await.expect("send");
+
+    let ServerMessage::Error { what, why, .. } = next_server(&mut socket).await else {
+        panic!("an unknown client message is answered, not dropped");
+    };
+    assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
+    assert_eq!(why, "that is not a message this server knows");
+
+    // The refusal is not a disconnect: the next frame is answered.
+    send(&mut socket, ClientMessage::Ping).await;
+    let ServerMessage::Pong = next_server(&mut socket).await else {
+        panic!("the connection stayed open after the unknown message");
+    };
 }
 
 /// A command aimed at a seat forge holds no session for is answered with an

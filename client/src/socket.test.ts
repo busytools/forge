@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import { noteSnapshot, noteSubscribe } from './perf';
-import { ownSettingsFrame, settingsFrame } from './settings/frame';
+import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   ANSWERS_THROUGH_A_REPLY,
   connect,
@@ -862,10 +862,9 @@ describe('the connection', () => {
   });
 
   /**
-   * **The settings page's unlock is network work.** Prelogin, PBKDF2, login
-   * and sync against the user's Vaultwarden can outlive the command bound,
-   * and a bound that fires first reports a failure the session then
-   * contradicts.
+   * **The direct vault unlock is network work.** Prelogin, PBKDF2, login and
+   * sync against the user's Vaultwarden can outlive the command bound, and a
+   * bound that fires first reports a failure the session then contradicts.
    */
   it('sends the vault unlock with a reply and its own longer bound', () => {
     expect(ANSWERS_THROUGH_A_REPLY.has('vault_unlock')).toBe(true);
@@ -2160,7 +2159,7 @@ describe('frames this client draws', () => {
         warned.mock.calls.flat().join(' '),
         'it is not a frame the client does not know',
       ).not.toContain('does not know');
-      expect(get(settingsFrame).status, 'the page holds the document').toBe('ready');
+      expect(get(settingsFrame).status, 'the shell holds the document').toBe('ready');
       expect(mockSnapshot, 'a settings frame writes no perf record').not.toHaveBeenCalled();
     } finally {
       warned.mockRestore();

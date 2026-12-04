@@ -19,9 +19,9 @@
     /** Why a launch did not open the home, drawn on the door as it lands. */
     launchFailure?: Extract<Attempt, { ok: false }> | null;
     /**
-     * The protocol-skew notice, already worded: the forge this client is
-     * connected to speaks another protocol and the connection is live.
-     * `null` when there is no skew.
+     * The notice, already worded: the forge this client is connected to
+     * speaks another protocol, or it sent a settings frame this client could
+     * not read. `null` when there is neither.
      */
     notice?: string | null;
     onconnect: (connected: Extract<Attempt, { ok: true }>) => void;
@@ -73,8 +73,9 @@
     </p>
 
     {#if notice}
-      <!-- The connection is live and a step back is read, so this is a notice
-           rather than a failure: which half is behind, and what to run. -->
+      <!-- The line is already worded and drawn as a notice rather than a
+           failure: a protocol skew names which half is behind and what to
+           run, and an unreadable settings frame names itself. -->
       <div class="note" role="status">
         <p class="r">{notice}</p>
       </div>

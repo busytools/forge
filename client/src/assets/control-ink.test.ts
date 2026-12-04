@@ -36,9 +36,8 @@
  * - `.qcard.cur`'s ring is recorded in `contrast.test.ts` as decoration.
  * - **Tone-tinted state borders are a separate class, and are NOT closed
  *   here**: `.sendb` (accent 45%, ~2.4:1), `.b-door` (~2.26), `.b-no` (~2.0),
- *   `.dock .btn.d` (~2.0), `.rv-a.danger` (~2.0) and
- *   `.settings-row-action.danger` (~1.8) draw a state tone as their boundary
- *   at rest. The tone carries the meaning, so whether each also needs a mark
+ *   `.dock .btn.d` (~2.0) and `.rv-a.danger` (~2.0) draw a state tone as their
+ *   boundary at rest. The tone carries the meaning, so whether each also needs a mark
  *   that holds 3:1 is its own decision; and because this pin reads a base
  *   selector, a state override is outside its reach by construction.
  */
@@ -149,10 +148,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.files-sheetclose', SHEET), "the files sheet's close, media only").toBe(
       CONTROL,
     );
-    expect(
-      boundaryOf('.settings-page .settings-rail-item', SHEET),
-      'the settings rail item, media only',
-    ).toBe(CONTROL);
     expect(boundaryOf('.follow', SHEET), 'the follow button').toBe(CONTROL);
     expect(boundaryOf('.needchip.calm', SHEET), "the session band's calm chip").toBe('var(--ctl)');
     expect(boundaryOf('.rv-a', SHEET), "the review's action button").toBe(CONTROL);
@@ -171,10 +166,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(
       boundaryOf('.models-page button.chip, .extensions-page button.chip', SHEET),
       'a chip that is a button',
-    ).toBe('var(--ctl)');
-    expect(
-      boundaryOf('.settings-speaking button.chip', SHEET),
-      "the speaking card's chip that is a button",
     ).toBe('var(--ctl)');
     // **A button's state keeps a boundary that holds.** The base rule is
     // outranked by each state's tint, and the warn tint measures 2.42:1, so
@@ -195,24 +186,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
       boundaryOf('.extensions-page button.chip.dim', SHEET),
       'a dim chip that is a button',
     ).toBe('var(--ctl)');
-    expect(boundaryOf('.settings-page .settings-mode', SHEET), 'the settings edit door').toBe(
-      CONTROL,
-    );
-    expect(
-      boundaryOf('.settings-page .settings-add, .settings-page .settings-row-action', SHEET),
-      "the settings page's row actions",
-    ).toBe(CONTROL);
-    expect(
-      boundaryOf(
-        '.settings-page .settings-setting input, .settings-page .settings-setting select, .list-editor input',
-        SHEET,
-      ),
-      'the settings fields',
-    ).toBe(CONTROL);
-    expect(boundaryOf('.settings-btn.ghost', SHEET), 'the settings ghost button').toBe(INSET);
-    expect(boundaryOf('.toggle .track', SHEET), 'the toggle track').toBe(CONTROL);
-    expect(boundaryOf('.list-x', SHEET), 'the list remove button').toBe(CONTROL);
-    expect(boundaryOf('.list-add', SHEET), 'the list add button').toBe('1px dashed var(--ctl)');
     expect(boundaryOf('.doc-page .doc-compose textarea', SHEET), 'the document comment box').toBe(
       CONTROL,
     );

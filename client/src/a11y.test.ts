@@ -41,10 +41,6 @@ import Document from './doc/Document.svelte';
 import Files from './files/Files.svelte';
 import ExtensionsBody from './extensions/ExtensionsBody.svelte';
 import { extensionsWire, project, recorder } from './extensions/testing';
-import SettingsBody from './settings/SettingsBody.svelte';
-import VaultCard from './settings/VaultCard.svelte';
-import VaultUnlockDialog from './settings/VaultUnlockDialog.svelte';
-import { settingsWire } from './dev/settings.fixture';
 import Home from './home/Home.svelte';
 import Models from './models/Models.svelte';
 import Review from './review/Review.svelte';
@@ -1171,112 +1167,6 @@ describe('axe over the rendered pages', () => {
       },
     }).body;
     expect(html).toContain('could not read the plugin inventory');
-    expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
-  });
-
-  /**
-   * The settings page: the sub-nav's buttons, the pane's instance cards, and
-   * each line's class badge. Rendered inside a landmark, which is what the
-   * page's own `<main>` gives it in the app.
-   */
-  it('draws the settings page with no violations', async () => {
-    const html = render(SettingsBody, {
-      props: {
-        document: settingsWire,
-        mark: null,
-        cliVersion: '2.1.280',
-        selected: null,
-        onSelect: () => {},
-        draft: { values: {}, adds: {}, removes: {} },
-        onToggleEditing: () => {},
-        onValue: () => {},
-        onEntryValue: () => {},
-        onAdd: () => {},
-        onRemoveRequest: () => {},
-        onCancelAdd: () => {},
-        onUndoRemove: () => {},
-      },
-    }).body;
-    expect(html, 'the sub-nav drew').toContain('accounts');
-    expect(html, 'and the selected area rows').toContain('accounts.Subspace.token');
-    expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
-  });
-
-  /** The editor's controls: a text box, a toggle, a select and a list, each
-   *  with its own label. */
-  it('draws the settings editor with no violations', async () => {
-    const html = render(SettingsBody, {
-      props: {
-        document: settingsWire,
-        mark: null,
-        cliVersion: '2.1.280',
-        selected: 'server',
-        onSelect: () => {},
-        editing: true,
-        draft: { values: { 'server.port': 8791 }, adds: {}, removes: {} },
-        onToggleEditing: () => {},
-        onValue: () => {},
-        onEntryValue: () => {},
-        onAdd: () => {},
-        onRemoveRequest: () => {},
-        onCancelAdd: () => {},
-        onUndoRemove: () => {},
-      },
-    }).body;
-    expect(html, 'the number control drew').toContain('type="number"');
-    expect(html, 'and the value that was edited').toContain('8791');
-    expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
-  });
-
-  /** **The merged vault card**: the session line, this client's action and the
-   *  clients list, each row a group with its own label. */
-  it('draws the vault card with no violations', async () => {
-    const html = render(VaultCard, {
-      props: {
-        vault: { locked: true, idle_minutes: 15 },
-        read: {
-          outcome: 'read',
-          value: [
-            {
-              id: 'device-1',
-              device: 'macOS (3f2a9c1b)',
-              created_at: { secs_since_epoch: 1_790_000_000, nanos_since_epoch: 0 },
-              purposes: [
-                {
-                  purpose: 'vault',
-                  created_at: { secs_since_epoch: 1_790_000_000, nanos_since_epoch: 0 },
-                  last_used_at: null,
-                },
-              ],
-            },
-          ],
-        },
-        device: { outcome: 'ready', biometric: true },
-        onaction: () => {},
-        onrevoke: () => {},
-        onlock: () => {},
-      },
-    }).body;
-    expect(html, 'the card drew its clients block').toContain('clients');
-    expect(html, 'and its one action').toContain('enrol this client');
-    expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
-  });
-
-  /** **The unlock dialog is a surface of its own**: a labelled modal whose
-   *  fields and actions are what the reader's keyboard meets. */
-  it('draws the vault unlock dialog with no violations', async () => {
-    const html = render(VaultUnlockDialog, {
-      props: {
-        variant: 'enrol',
-        busy: false,
-        reason: null,
-        ongesture: () => {},
-        onpassword: () => {},
-        oncancel: () => {},
-      },
-    }).body;
-    expect(html, 'the dialog drew its title').toContain('unlock to enrol this client');
-    expect(html, 'and its labelled fields').toContain('the vault master password');
     expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
   });
 

@@ -1,7 +1,7 @@
 //! `SettingsFacade` - the seam between the settings MCP tools and the
 //! config machinery. The production impl ([`ProdSettingsFacade`]) reads the
-//! document the settings page draws and routes every write through the
-//! workspace's held-write registry; the mock returns preloaded results so the
+//! settings document and routes every write through the workspace's
+//! held-write registry; the mock returns preloaded results so the
 //! tool tests can assert argument handling and error surfacing without a
 //! config.
 
@@ -631,7 +631,7 @@ provider = "anthropic"
         assert_eq!(read.pattern, "orgs[].projects[].handoff.enabled");
 
         // The real watcher, not a hand-called reload: the save is one the
-        // server's watch has to see and apply, exactly as the page's save is.
+        // server's watch has to see and apply.
         let (changed, mut edits) = tokio::sync::mpsc::unbounded_channel();
         let _watch = crate::env::config_watch::watch(ws.config_path(), changed).expect("the watch");
         let watching = tokio::spawn({

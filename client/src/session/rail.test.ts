@@ -113,9 +113,9 @@ describe('the rail footer', () => {
   });
 
   it('names the engine the seat is running, beside the build stamps', () => {
-    // The stamp is the server's own word - the value the launch settings
-    // resolved, drawn the way the settings page names it - and never the
-    // vendor's name standing in for the engine.
+    // The stamp is the server's own word - the value the launch resolved,
+    // drawn as the engine's own name - and never the vendor's name standing
+    // in for the engine.
     expect(footer, 'the engine is stated with the build facts').toContain('engine forge');
     expect(footer.indexOf('engine forge'), 'and sits above the CLI the engine binds').toBeLessThan(
       footer.indexOf('claude v'),

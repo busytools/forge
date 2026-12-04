@@ -1,6 +1,5 @@
 //! The `[tts]` section: what the speaking role runs, the Hugging Face
-//! install that supplies it, and the read the models page and the settings
-//! card draw.
+//! install that supplies it, and the read the models page draws.
 
 use std::path::PathBuf;
 
@@ -157,7 +156,7 @@ impl SpeakingInstall {
 pub struct TtsSettings {
     /// Off unless asked for. Turning it on makes the speaking role available;
     /// the active model installs at boot when it is missing, as well as from
-    /// the models page or the settings card.
+    /// the models page.
     #[serde(default)]
     pub enabled: bool,
     /// Where the model files live. Absent uses the platform cache directory.
@@ -343,7 +342,7 @@ impl crate::Workspace {
         Some(forge_tts::ModelFiles::new(model, voices).with_digests(digests))
     }
 
-    /// The models page's and the settings card's read.
+    /// The models page's read.
     pub fn voices(&self) -> TtsView {
         let config = self.config_arc();
         let settings = &config.tts;
@@ -453,7 +452,7 @@ mod tests {
 
     /// The speaking read's `from` is a bare name: the client compares it
     /// against a list of strings, and a tag object would read as unknown on
-    /// both pages.
+    /// the models page.
     #[test]
     fn the_speaking_source_crosses_as_a_bare_name() {
         let value = serde_json::to_value(super::SpeakingFrom::Installed).expect("it serializes");

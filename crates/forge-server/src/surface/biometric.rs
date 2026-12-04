@@ -1,17 +1,17 @@
-//! `biometric_enrolments()`: the device enrolments the settings page lists
-//! and the unlock card reads.
+//! `biometric_enrolments()`: the device enrolments the home read carries. No
+//! shipped client draws them since the settings page's removal.
 
 use forge_primitives::biometric::BiometricEnrolment;
 
 use super::ViewSurface;
 
 impl ViewSurface {
-    /// Every device's enrolment, with no wrapped blob in it: a view draws
+    /// Every device's enrolment, with no wrapped blob in it: the list carries
     /// which purposes a device enrolled and when each was last released, and
     /// the bytes stay behind a release.
     ///
     /// A store that cannot be read is an error rather than an empty list, so
-    /// the page can tell "no device is enrolled" from "the list could not be
+    /// a reader can tell "no device is enrolled" from "the list could not be
     /// read".
     pub fn biometric_enrolments(&self) -> Result<Vec<BiometricEnrolment>, String> {
         self.workspace.biometric_enrolments()
