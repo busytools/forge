@@ -220,8 +220,8 @@ again to every connection after each applied reload:
 ```
 
 `path` is the concrete key, with the instance where the table repeats
-(`accounts.Subspace.token`). `leaf` is the key's own name as a client draws
-it, and `group` the instance names the key belongs to - an account, an org
+(`accounts.Subspace.token`). `leaf` is the key's own name as the document
+carries it, and `group` the instance names the key belongs to - an account, an org
 and a project, a Slack table and workspace, a model, a server table - or an
 empty list when the area's keys do not repeat. Both are the server's,
 because a name can contain dots (a model slug, an env var, a display name)

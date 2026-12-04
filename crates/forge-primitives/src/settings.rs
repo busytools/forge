@@ -68,7 +68,7 @@ pub enum SettingsEditOp {
     Remove,
 }
 
-/// One edit a client asks the server to apply to `forge.toml`.
+/// One edit the settings MCP tools ask the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
     /// The catalogue area the edit belongs to; it selects the entry strategy
@@ -87,9 +87,9 @@ pub struct SettingsEditRequest {
     pub value: Option<serde_json::Value>,
 }
 
-/// What a client needs to draw a key's control and to know which entry it
-/// belongs to. The frame still carries it; no shipped client draws a control
-/// from it since the settings page's removal.
+/// What an editor would need to draw a key's control and to know which entry
+/// it belongs to. The frame still carries it; no shipped client draws a
+/// control from it since the settings page's removal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEdit {
     pub kind: EditKind,
@@ -229,7 +229,7 @@ pub struct SettingsDocument {
 
 impl SettingsDocument {
     /// A fresh total over the areas, so a builder cannot ship a count that
-    /// disagrees with what it drew.
+    /// disagrees with what it carries.
     pub fn with_totals(mut self) -> Self {
         self.totals = SettingsTotals {
             keys: self.areas.iter().map(|area| area.keys.len()).sum(),

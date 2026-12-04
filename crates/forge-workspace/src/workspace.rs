@@ -2882,9 +2882,9 @@ impl Workspace {
             *self.config.write() = Arc::new(next);
             self.reload_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
-        // A client reads the same catalogue the reload summary does, so its
-        // frame follows every applied edit; a save that moved no drawn value
-        // publishes nothing.
+        // The settings document is built from the same catalogue the reload
+        // summary reads, so its frame follows every applied edit; a save that
+        // moved no carried value publishes nothing.
         self.publish_settings();
 
         // A new account starts `Loading`; kick the same probe a boot runs
@@ -3174,7 +3174,7 @@ impl Workspace {
     /// live config where the server has not published one yet (a test
     /// workspace, or the first moments before the greeting). The settings
     /// MCP tools read this one document, so a key they report and the value
-    /// a client draws cannot disagree.
+    /// the document carries cannot disagree.
     pub(crate) fn settings_snapshot(&self) -> Arc<forge_primitives::SettingsDocument> {
         if let Some(document) = self.settings.borrow().clone() {
             return document;
