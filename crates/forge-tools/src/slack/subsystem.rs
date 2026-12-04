@@ -1413,6 +1413,7 @@ impl Slack {
                 Err(error) => {
                     tracing::warn!(
                         target: "forge_tools::slack",
+                        event_name = "slack_thread_resume_cleanup_read_failed",
                         workspace,
                         scope,
                         %error,
@@ -1429,6 +1430,7 @@ impl Slack {
             if let Err(error) = self.store.set_thread_resume(workspace, scope, None) {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_thread_resume_cleanup_failed",
                     workspace,
                     scope,
                     %error,
@@ -1459,6 +1461,7 @@ impl Slack {
             Err(error) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_mention_delivered_read_failed",
                     workspace,
                     %error,
                     "reading the delivered-mention set failed; a mention inside the overlap may be \

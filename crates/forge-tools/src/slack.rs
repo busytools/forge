@@ -1110,6 +1110,7 @@ async fn resolve_author(
                     if host.first_author_failure(workspace, user) {
                         tracing::warn!(
                             target: "forge_tools::slack",
+                            event_name = "slack_author_resolve_failed",
                             workspace,
                             user,
                             %error,
@@ -2332,6 +2333,7 @@ async fn sweep_pass(
                 // history as new. Skip it for this tick.
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_watermark_read_failed",
                     workspace,
                     conversation = %conversation.id,
                     %error,
@@ -3079,6 +3081,7 @@ async fn sweep_pass(
             Err(error) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_thread_cursor_read_failed",
                     workspace,
                     conversation = %conversation_id,
                     parent = %parent_ts,
@@ -4446,6 +4449,7 @@ async fn run_dm_pump(
                 host.set_connected(&workspace, false);
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_dm_sweep_failed",
                     workspace = %workspace,
                     %error,
                     "slack DM sweep failed",
@@ -4500,6 +4504,7 @@ async fn run_mention_pump(
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_mention_sweep_failed",
                     workspace = %workspace,
                     %error,
                     "slack mention sweep failed",
@@ -4551,6 +4556,7 @@ async fn run_thread_probe(
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_threads_probe_failed",
                     workspace = %workspace,
                     %error,
                     "slack threads probe failed",
