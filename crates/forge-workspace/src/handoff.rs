@@ -3748,8 +3748,10 @@ fix the parser, then the client row.";
                 "reviewers read the local head",
             ),
             (
-                "`gh pr view <n> --json headRefOid,baseRefOid,headRefName`",
-                "the gh read carries the head branch the next sentence uses",
+                "read with `gh pr view <n> --json headRefOid,baseRefOid,headRefName` in the \
+                 repo the PR lives in (`gh -R <repo>`), and both are fetched into that \
+                 repository (`git -C <repo> fetch`)",
+                "the gh read carries the head branch, in the repo the PR lives in",
             ),
             (
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
