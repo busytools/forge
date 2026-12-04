@@ -628,8 +628,8 @@ impl ProdSlackFacade {
 
     /// The same resolution from the listing both sweeps and the tool path
     /// share: a tool call that names a conversation costs no `users.conversations`
-    /// walk of its own within [`CONVERSATION_TTL`], which is what the audit
-    /// measured as one walk per post, edit, react and upload.
+    /// walk of its own inside the TTL, which is what the audit measured as
+    /// one walk per post, edit, react and upload.
     pub async fn resolve_conversation_cached(
         slack: &Arc<Slack>,
         api: &Arc<dyn SlackApi>,
