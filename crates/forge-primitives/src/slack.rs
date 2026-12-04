@@ -22,9 +22,10 @@ pub struct SlackConfig {
     #[serde(default = "default_poll_seconds")]
     pub poll_seconds: u64,
     /// Sweep interval for the DM class, in seconds. It covers every DM in the
-    /// workspace rather than a list, so it costs one history read per DM per
-    /// pass whatever the subscription count - which is why it runs on its own,
-    /// slower clock beside `poll_seconds`.
+    /// workspace rather than a list, so the clock bounds a pass rather than
+    /// the inbox: a pass reads its share of the history allowance and
+    /// resumes where it stopped, and the slower clock beside `poll_seconds`
+    /// is what keeps the class inside the allowance it shares.
     #[serde(default = "default_dm_poll_seconds")]
     pub dm_poll_seconds: u64,
     /// A followed thread with nothing new for this many days is dropped:
@@ -73,7 +74,7 @@ pub const DEFAULT_STALE_AFTER_HOURS: u64 = 24;
 /// 77 is the highest rate observed rather than a projection.
 pub const DEFAULT_DM_POLL_SECONDS: u64 = 150;
 
-/// The slowest a workspace may set the DM clock to. Below this the class
+/// The fastest a workspace may set the DM clock to. Below this the class
 /// outruns the allowance it shares with the conversation pass, which is the
 /// overrun the key exists to prevent.
 pub const MIN_DM_POLL_SECONDS: u64 = 10;
