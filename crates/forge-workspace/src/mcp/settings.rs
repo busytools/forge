@@ -192,9 +192,8 @@ impl Tool for Set {
          first - an unknown key, a wrong type, a save that changes nothing, or a result the \
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
-         key and its current and proposed value, applies through the same validated writer \
-         that writes forge.toml only when they approve, and this call returns which \
-         happened. There is no unparked write path, for your own project or any other. \
+         key and its current and proposed value, applies through the same validated config \
+         writer only when they approve, and this call returns which happened. There is no unparked write path, for your own project or any other. \
          forge's configuration is read and edited through these settings tools, not by \
          opening or editing a file: a direct filesystem read or edit of the config is the \
          wrong door even when it works."
@@ -298,8 +297,8 @@ impl Tool for Unset {
          concrete catalogue path as settings__index lists it. A required key is refused by \
          name before anything is asked. Like settings__set the edit is ALWAYS held for the \
          reader's approval: it parks in the dock with the key, its current value and the \
-         cleared state, applies through the same validated writer that writes forge.toml only \
-         when they approve, and this call returns which happened. forge's configuration is \
+         cleared state, applies through the same validated config writer only when they \
+         approve, and this call returns which happened. forge's configuration is \
          read and edited through these settings tools, not by opening or editing a file: a \
          direct filesystem read or edit of the config is the wrong door even when it works."
     }
