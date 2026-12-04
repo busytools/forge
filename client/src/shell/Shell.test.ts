@@ -299,6 +299,12 @@ async function stubForge(
         socket.send(JSON.stringify({ kind: 'settings', document: documentFor(next) }));
       }
     },
+    /** Push a settings frame this client cannot read. */
+    unreadableSettings() {
+      for (const socket of server.clients) {
+        socket.send(JSON.stringify({ kind: 'settings', document: 'not a document' }));
+      }
+    },
     /** The next home read, which the server pushes when the fleet moves. */
     home(wire: HomeWire) {
       for (const socket of server.clients) {
@@ -558,7 +564,7 @@ describe('the shell at launch', () => {
       error: null,
       empty: false,
     });
-    goTo({ name: 'share' }, { force: true });
+    goTo({ name: 'share' });
 
     // **The boot landing must not push a second entry**: the sheet is already
     // on screen, and a second `/share` would make the first Back a no-op.
@@ -1041,6 +1047,29 @@ describe('the shell at launch', () => {
       () => appliedFont() === fontStack(null)?.ui,
       'the unset font to draw the built-in stack',
     );
+  });
+
+  /**
+   * **An unreadable settings frame is drawn, not swallowed.** The axes fall
+   * back to the built-in sets; without the strip's line that fallback is
+   * silent, and the person's configured mark, theme and font simply do not
+   * apply with nothing saying why.
+   */
+  it('says when a settings frame could not be read', async () => {
+    const forge = await stubForge({ mark: 'klin', theme: null, font: null });
+    forges.push(forge);
+    await openAt('/', forge.address);
+    await until(() => forge.homeReads() >= 1, 'the home to take');
+
+    forge.unreadableSettings();
+    await until(
+      () => drawn().includes('settings frame this client could not read'),
+      'the failed frame to be drawn',
+    );
+    expect(
+      document.querySelector('p.stale')?.textContent,
+      'the failure did not land in the strip',
+    ).toContain('could not read');
   });
 
   /**

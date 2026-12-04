@@ -525,6 +525,21 @@
   const skewLine = $derived(skew === null || route.name === 'connect' ? null : skewMessage(skew));
 
   /**
+   * A settings frame this client could not read, said where the skew is.
+   *
+   * **The frame's failed state is drawn, not swallowed.** The shell's axes
+   * fall back to the built-in sets on a frame it cannot read, and without
+   * this line that fallback is silent - the person's configured mark, theme
+   * and font simply do not apply, with nothing saying why.
+   */
+  const settingsFailedLine = $derived(
+    $settingsFrame.status === 'failed' ? $settingsFrame.detail : null,
+  );
+
+  /** The strip's line: a protocol skew first, then a settings frame this client could not read. */
+  const topLine = $derived(skewLine ?? settingsFailedLine);
+
+  /**
    * The same notice, for a session page: it draws the line in its rail
    * footer - where the build facts live - rather than take the strip. The
    * strip is an in-flow row, and an in-flow row above a page declared
@@ -532,16 +547,16 @@
    * the chat's own. The door's copy stands down the same way.
    */
   const sessionNotice = $derived(
-    route.name !== 'session' ? null : (skewLine ?? (stale ? staleLine : null)),
+    route.name !== 'session' ? null : (topLine ?? (stale ? staleLine : null)),
   );
 
   /** The same line with its age kept out of the announcement. */
   const sessionNoticeSpoken = $derived(
-    route.name !== 'session' || skewLine !== null || !stale ? null : quietSpoken,
+    route.name !== 'session' || topLine !== null || !stale ? null : quietSpoken,
   );
 
   /** The notice the door draws for itself. */
-  const doorNotice = $derived(skew === null ? null : skewMessage(skew));
+  const doorNotice = $derived(skew === null ? settingsFailedLine : skewMessage(skew));
 
   function go(next: Route) {
     goTo(next);
@@ -662,10 +677,10 @@
     <p class="opening">Opening {displayAddress(address)}...</p>
   </main>
 {:else}
-  {#if skewLine && sessionNotice === null}
+  {#if topLine && sessionNotice === null}
     <!-- A status, because the page behind it is live: the notice reads the
          two stamps, it does not stop anything. -->
-    <p class="stale" role="status">{skewLine}</p>
+    <p class="stale" role="status">{topLine}</p>
   {:else if stale && sessionNotice === null}
     <!-- A live region rather than a landmark: the pages below each carry the
          page's own `main`, and a second one would be a second page. **The age
