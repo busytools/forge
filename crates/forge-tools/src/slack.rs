@@ -3592,6 +3592,16 @@ async fn sweep_pass(
             .as_ref()
             .or(thread_walk.resume.as_ref())
             .map(|(conversation, parent_ts)| thread_mark_key(conversation, parent_ts))
+    } else if !thread_walk.started && stopped_at.is_some() {
+        // **A pass that stopped before the walk reached its mark keeps the
+        // mark.** Clearing it here (as a finished walk does) meant the mark
+        // never advanced past the stopping point, and the threads behind it
+        // starved. The stored mark stays as it was, and the stall guard
+        // still bounds a mark that is never reached.
+        thread_walk
+            .resume
+            .as_ref()
+            .map(|(conversation, parent_ts)| thread_mark_key(conversation, parent_ts))
     } else {
         None
     };
@@ -10979,7 +10989,19 @@ mod tests {
         // every tick and the mark is never reached.
         host.rate_limit_history_calls("C1", THREAD_RESUME_STALL_PASSES);
 
-        for _ in 0..THREAD_RESUME_STALL_PASSES {
+        // **A pass that stops before the walk keeps the mark.** Clearing it
+        // on every early stop left the mark never advancing past the stop;
+        // only the stall bound may clear an unreached mark.
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first stalled pass");
+        assert_eq!(
+            host.thread_mark("conversations"),
+            Some(("C1".to_owned(), "100.0".to_owned())),
+            "an early stop does not clear the mark it never reached",
+        );
+
+        for _ in 1..THREAD_RESUME_STALL_PASSES {
             sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
                 .await
                 .expect("a stalled pass");
