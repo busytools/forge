@@ -3747,6 +3747,12 @@ fix the parser, then the client row.";
                  <sha>:<path>`)",
                 "reviewers read the local head",
             ),
+            (
+                "its base is `git merge-base <head> @{upstream}`, else `git merge-base <head> \
+                 origin/HEAD`, else HEAD~1 - anchored to the reviewed SHA, never the runner's \
+                 HEAD - with the worker's worktree as the fallback",
+                "the base is anchored to the reviewed SHA, the worktree its fallback",
+            ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
                 "where it carries a push-and-merge override recorded in its CLAUDE.md or its \
@@ -3846,6 +3852,7 @@ fix the parser, then the client row.";
             "no push follows that read without a new read",
             "a push after the read makes that head unreviewed",
             "a public repo with outside maintainers is the clear case",
+            "`git merge-base HEAD @{upstream}`",
         ] {
             assert!(
                 !REVIEW_LOOP_SKILL.contains(retired),
