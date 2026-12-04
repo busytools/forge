@@ -11152,6 +11152,12 @@ mod lead_charter_tests {
                 "a change after the push re-runs the loop",
             ),
             (
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes; in a project with no override the push itself waits on the user's \
+                 word, and a refusal closes the cut",
+                "one endpoint: the carrying PR's merge or the cut's close",
+            ),
+            (
                 "report only a failure to converge at the cap or a failed check",
                 "the override class reports only a failure or a failed check",
             ),

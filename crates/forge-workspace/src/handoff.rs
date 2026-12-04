@@ -3845,6 +3845,12 @@ fix the parser, then the client row.";
                 "a change after the push re-runs the loop",
             ),
             (
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes; in a project with no override the push itself waits on the user's \
+                 word, and a refusal closes the cut",
+                "one endpoint: the carrying PR's merge or the cut's close",
+            ),
+            (
                 "The lead hands each finding over naming the file and line, the defect, the \
                  failure scenario and the fix direction",
                 "the lead hands the findings to the worker that built the cut",

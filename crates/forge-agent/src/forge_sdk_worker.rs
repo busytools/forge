@@ -258,11 +258,13 @@ door where the cut has one - and the push waits on that answer; for a \
 feature cut that answer is the same round as its `verify: user` look. The push carries exactly the reviewed SHA, so the \
 approval stays anchored to the commit it read. Anything that changes \
 after the push makes that head unreviewed, and the loop re-runs before \
-merge. A child of \
+merge. The worker \
+lives until the PR that carries the reviewed head merges, or the cut \
+closes; in a project with no override the push itself waits on the \
+user's word, and a refusal closes the cut. A child of \
 an epic completes when its deliverable is out - for a change, the \
 worker's hand-over is the local head, and the lead completes the child at \
-the reviewed push (or, in a project with no override, at the push that \
-follows the user's word), with the evidence; for a report or a sweep, \
+that merge or close, with the evidence; for a report or a sweep, \
 concluded means it is handed over. A local commit alone completes nothing.\n\
 \n\
 Once you hand the local head over, leave its worktree alone until the \
@@ -4662,6 +4664,14 @@ mod tests {
             ),
             "a change after the push makes the head unreviewed",
         );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes; in a project with no override the push itself waits on the user's \
+                 word, and a refusal closes the cut"
+            ),
+            "one endpoint: the carrying PR's merge or the cut's close",
+        );
     }
 
     /// An epic child completes when its deliverable is out, not when a
@@ -4677,8 +4687,7 @@ mod tests {
         for clause in [
             "A child of an epic completes when its deliverable is out",
             "for a change, the worker's hand-over is the local head, and the lead completes \
-             the child at the reviewed push (or, in a project with no override, at the push \
-             that follows the user's word), with the evidence",
+             the child at that merge or close, with the evidence",
             "for a report or a sweep, concluded means it is handed over",
             "A local commit alone completes nothing",
         ] {
