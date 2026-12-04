@@ -283,13 +283,14 @@ impl Workspace {
         Ok(())
     }
 
-    /// Lock the shared vault now, on the reader's own press rather than the
-    /// idle clock. The process holds one vault session, so any seat's lock is
-    /// every seat's; parked cards are re-stamped so a dock that already drew
-    /// one asks for the password again.
+    /// Lock the shared vault now rather than waiting for the idle clock. The
+    /// process holds one vault session, so any seat's lock is every seat's;
+    /// parked cards are re-stamped so a dock that already drew one asks for
+    /// the password again. **The only shipped dispatcher is the enrolment
+    /// rotation's watcher** (`vault-enrolment.ts`), when a sealed blob could
+    /// not be brought current; no shipped client has a lock press.
     ///
-    /// `false` when no vault is configured, which is the only state a view
-    /// would not have drawn the action in.
+    /// `false` when no vault is configured.
     pub(crate) fn lock_vault(&self) -> bool {
         let session = self.vault.read().clone();
         let Some(session) = session else {
@@ -301,7 +302,7 @@ impl Workspace {
         };
         session.lock();
         self.rebase_vault_asks(true);
-        tracing::info!(event_name = "vault_locked", "the vault was locked at the reader's press");
+        tracing::info!(event_name = "vault_locked", "the vault was locked by the rotation watcher");
         true
     }
 
