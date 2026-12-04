@@ -269,6 +269,14 @@ struct State {
     /// it when the answer lands. Cleared by the answer, a refusal, or a new
     /// connection.
     refreshing: HashSet<String>,
+    /// Seats whose catch-up read was refused and never answered.
+    ///
+    /// **A refused read is retried on the next visible beat**, so the page
+    /// does not keep the pre-park conversation until the seat is left and
+    /// re-shown. The mark goes with the answer that lands or the hand-off
+    /// that replaces it; the released-before-answer sentence never sets it,
+    /// because that seat is gone and the retry would hammer a released seat.
+    catch_up_failed: HashSet<String>,
     /// The occupant a seat's in-flight replacement read was asked for.
     ///
     /// `Some(None)` is a read asked for a frame that named no occupant
@@ -421,6 +429,7 @@ impl Bridge {
                 suppressed: 0,
                 parked: VecDeque::new(),
                 refreshing: HashSet::new(),
+                catch_up_failed: HashSet::new(),
                 replace_for: HashMap::new(),
                 deferred_replace: HashMap::new(),
                 behind: HashSet::new(),
@@ -905,6 +914,7 @@ impl Bridge {
             state.last_beat = Some(Instant::now());
             state.suppressed = 0;
             state.refreshing.clear();
+            state.catch_up_failed.clear();
             // A new socket re-subscribes every held subject, so no
             // replacement mark survives it: the record it reads is current.
             state.replace_for.clear();
@@ -1460,10 +1470,33 @@ impl Bridge {
         // that never comes. Any frame counted during the hide is answered
         // here instead.
         let owed = spell || (woke && suppressed > 0);
-        if !owed {
+        if owed {
+            self.reconcile();
             return;
         }
-        self.reconcile();
+        // **A refused catch-up read is retried on the next visible beat.**
+        // Its answer never landed, so the page still draws the pre-park
+        // conversation; nothing else asks again until the seat is left and
+        // re-shown.
+        self.retry_catch_up();
+    }
+
+    /// Ask the drawn seat for its catch-up again when its read was refused.
+    ///
+    /// **One read per beat at most.** The mark is set by the refusal and
+    /// cleared by the answer or the hand-off that replaces it, and a seat
+    /// with a read in flight is left alone.
+    fn retry_catch_up(&self) {
+        let mut state = self.lock();
+        let Some(slot) = &state.shown else { return };
+        let key = records::slot_key(slot);
+        if !state.catch_up_failed.contains(&key)
+            || state.refreshing.contains(&key)
+            || !state.held.contains_key(&key)
+        {
+            return;
+        }
+        self.catch_up(&mut state, &key);
     }
 
     /// Hand the page every frame the ring held, in the order it held them.
@@ -1612,6 +1645,7 @@ impl Bridge {
         // parse is zero.
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
         state.behind.remove(key);
+        state.catch_up_failed.remove(key);
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed { subject: what, bytes, parse_ms: 0.0 });
     }
@@ -1666,6 +1700,12 @@ impl Bridge {
                 state.refreshing.remove(&key);
                 state.replace_for.remove(&key);
                 state.deferred_replace.remove(&key);
+                if !released && catch_up {
+                    // **A refused read is owed a retry.** The answer never
+                    // landed, so the page still draws the pre-park
+                    // conversation; the next visible beat asks again.
+                    state.catch_up_failed.insert(key.clone());
+                }
                 if !catch_up {
                     state.records.refuse(&key, &why);
                 }
@@ -1729,6 +1769,7 @@ impl Bridge {
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
                 state.refreshing.clear();
+                state.catch_up_failed.clear();
                 // The reopen re-subscribed every held subject, so a
                 // replacement mark from before it is spent.
                 state.replace_for.clear();
@@ -1835,6 +1876,7 @@ impl Bridge {
                 state.records.snapshot(subject, data);
                 if catch_up {
                     state.behind.remove(&key);
+                    state.catch_up_failed.remove(&key);
                 }
                 // **A replacement the answer could not carry is asked now.**
                 // It was latched while the read ran, for an occupant that
@@ -3406,6 +3448,66 @@ mod tests {
             unreachable!("filtered to inbound");
         };
         assert_eq!(caught["reconciled"], json!(true), "the answer is still the catch-up");
+    }
+
+    /// **A refused catch-up read is retried on the next visible beat.** Its
+    /// answer never landed; without the retry the page keeps the pre-park
+    /// conversation until the seat is left and re-shown. The refusal draws
+    /// nothing and blanks nothing.
+    #[tokio::test]
+    async fn a_refused_catch_up_is_retried_on_the_next_visible_beat() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": {
+                    "turns": [{
+                        "key": "t1",
+                        "messages": [{
+                            "type": "user",
+                            "uuid": "u1",
+                            "message": {
+                                "role": "user",
+                                "content": [{ "type": "text", "text": big }],
+                            },
+                        }],
+                    }],
+                    "cursor": "7",
+                },
+            })),
+        );
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "the seat is not running".to_owned() },
+        );
+        let mut refused = false;
+        while let Ok(event) = rx.try_recv() {
+            refused |= matches!(event, ClientEvent::Refused { .. });
+        }
+        assert!(!refused, "a refused catch-up read draws no refusal on the page");
+        assert!(
+            bridge.lock().records.read(&key).is_some_and(|held| held.is_ok()),
+            "and blanks no record"
+        );
+        // The next visible beat asks again: this one is not a spell, so the
+        // retry is the only reason a read goes out.
+        bridge.heartbeat(Some(true));
+        let again = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&again, &seat()), 1, "the beat retried the read: {again:?}");
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
