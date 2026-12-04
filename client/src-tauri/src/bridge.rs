@@ -102,6 +102,14 @@ const PARKED_RING: usize = 1024;
 /// cost, stated rather than hidden.
 const CATCH_UP_BOUND_BYTES: usize = 1024 * 1024;
 
+/// The server's answer to a subscribe released while its read was out.
+///
+/// **The socket's own bookkeeping, never the seat's refusal**: the sentence
+/// is `crates/forge-server/src/transport/connection.rs`'s, and a catch-up
+/// read that meets it has not been refused - its answer may still be on the
+/// way, so the catch-up mark stays for it rather than being spent here.
+const RELEASED_BEFORE_ANSWER: &str = "the seat was released before its read answered";
+
 /// The record's conversation as the bytes the server's page caps, counted
 /// without building the serialized copy the bound exists to avoid.
 fn conversation_bytes(record: &Value) -> usize {
@@ -1622,12 +1630,26 @@ impl Bridge {
                 // **A refusal to a catch-up read is a failed read, not a
                 // record replacement.** The page did not ask for it, and
                 // replacing the record would blank a seat the person is
-                // returning to; the last record stays and the next reconcile
-                // asks again.
-                let catch_up = state
-                    .held
-                    .get_mut(&key)
-                    .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
+                // returning to; the last record stays and the next beat asks
+                // again.
+                //
+                // **The released-before-answer sentence is not that
+                // refusal.** A subscribe a later one aborted is answered with
+                // it, and the answer owed to the seat may still be on its
+                // way: spending the flag here would leave that answer
+                // unmarked and the park's mark unspent. A pending catch-up
+                // therefore keeps its flag - and its record - and the retry
+                // takes it from there.
+                let released = why == RELEASED_BEFORE_ANSWER;
+                let pending = state.held.get(&key).is_some_and(|watch| watch.catch_up);
+                let catch_up = if released {
+                    pending
+                } else {
+                    state
+                        .held
+                        .get_mut(&key)
+                        .is_some_and(|watch| std::mem::take(&mut watch.catch_up))
+                };
                 // The refusal IS the answer that read was asked for, so the
                 // coalescing mark comes off with it: left on, a later REPLACES
                 // for the same seat would be skipped as "already being read"
@@ -3306,6 +3328,77 @@ mod tests {
             unreachable!("filtered to inbound");
         };
         assert_eq!(caught["reconciled"], json!(true), "the one answer is marked as the catch-up");
+    }
+
+    /// **A released-before-answer refusal is not the catch-up's refusal.**
+    /// The seat went while the read was out; the flag stays for the answer
+    /// still on its way, the record is kept, and no Refused is drawn.
+    #[tokio::test]
+    async fn a_released_before_answer_refusal_keeps_the_catch_up_and_the_record() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": {
+                    "turns": [{
+                        "key": "t1",
+                        "messages": [{
+                            "type": "user",
+                            "uuid": "u1",
+                            "message": {
+                                "role": "user",
+                                "content": [{ "type": "text", "text": big }],
+                            },
+                        }],
+                    }],
+                    "cursor": "7",
+                },
+            })),
+        );
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: records::subject_key(&seat()),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+            },
+        );
+        // The socket's own write marks may be queued; the refusal is the
+        // event that must not be.
+        let mut refused = false;
+        while let Ok(event) = rx.try_recv() {
+            refused |= matches!(event, ClientEvent::Refused { .. });
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        let key = records::subject_key(&seat());
+        assert!(
+            bridge.lock().records.read(&key).is_some_and(|held| held.is_ok()),
+            "the seat keeps its record"
+        );
+        // The answer still on its way is the catch-up it was owed.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": null },
+            })),
+        );
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the answer is still the catch-up");
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
