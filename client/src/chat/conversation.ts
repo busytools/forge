@@ -2560,6 +2560,17 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
+          // **A catch-up record naming another occupant IS the swap the page
+          // missed.** The `session_replaced` frame that would have announced
+          // it can be lost with a ring overflow, and without this the record
+          // is dropped and every later snapshot for the new occupant is
+          // dropped by the same gate - the seat stays on the old conversation
+          // for its life. The record is the shell's live fold, so its
+          // occupant is the current one; the swap's own read lands its page.
+          if (!sameOccupant && message.reconciled === true && occupant !== null) {
+            this.replaced(occupant);
+            return;
+          }
           if (sameOccupant) {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));

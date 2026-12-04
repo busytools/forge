@@ -148,6 +148,17 @@ const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage
   return { ...caught, reconciled: true };
 };
 
+/** The desktop's catch-up, for the occupant its header names. */
+const catchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, reconciled: true };
+};
+
 /** The same answer, for the occupant its header names. */
 const recordOf = (
   session: string,
@@ -2070,6 +2081,33 @@ describe('the conversation the chat draws', () => {
       server.more().some((ask) => ask.before === null),
       'the page is asked',
     ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **A catch-up record naming another occupant is the swap the page
+   * missed.** The `session_replaced` frame can be lost with a ring overflow;
+   * without the recovery the record is dropped and every later snapshot for
+   * the new occupant is dropped by the same gate, so the seat stays on the
+   * old conversation for its life.
+   */
+  it('takes a reconciled record naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    // The conversation is running occupant A. Its fill ask is answered empty
+    // so no ask is in flight when the swap lands.
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    expect(words(chat), 'the old occupant draws').toContain('old words');
+    // A catch-up names occupant B with no session_replaced frame before it.
+    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    // The new occupant's own answer now lands: the gate no longer drops it.
+    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1'));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
     stop();
   });
 
