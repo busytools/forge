@@ -3749,10 +3749,11 @@ fix the parser, then the client row.";
             ),
             (
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
-                 @{upstream}`, else HEAD~1, the fallbacks stated as such, and the reviewed diff \
-                 is `git diff <base>...<head>`; the commands run in the worker's worktree on the \
-                 reviewed branch",
-                "the upstream is named explicitly and the fallbacks stated as such",
+                 @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
+                 since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
+                 reads that diff - and the reviewed diff is `git diff <base>...<head>`; the \
+                 commands run in the worker's worktree on the reviewed branch",
+                "the lead names the rung that fired, HEAD~1 a one-commit diff",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
