@@ -1493,7 +1493,8 @@ mod tests {
                  word, and a refusal closes the cut; for a PR already in hand under no \
                  override, the user's word gates the merge)"
             ),
-            "the local-head hand-over waits for its reviewed push and PR: {}",
+            "the local-head hand-over waits for the PR that carries the reviewed head, or the \
+             cut's close: {}",
             tool.description()
         );
         assert!(
@@ -1799,7 +1800,8 @@ mod tests {
                  refusal closes the cut; for a PR already in hand under no override, the \
                  user's word gates the merge"
             ),
-            "a reviewed local head waits for its push and PR, or the user's word: {}",
+            "a reviewed local head lives until the PR that carries it merges, or the cut \
+             closes; without an override its push waits on the user's word: {}",
             tool.description()
         );
         assert!(
