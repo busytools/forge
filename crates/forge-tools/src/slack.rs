@@ -941,8 +941,12 @@ impl OwnIdentity<'_> {
         &mut self,
         api: &dyn SlackApi,
         workspace: &str,
+        calls: &mut SweepCalls,
     ) -> Result<Option<&str>, SlackError> {
         if !self.asked {
+            // The attempt is the call: a 429 or a transport failure still
+            // spent it, and the budget record must say so.
+            calls.auth_test += 1;
             match api.auth_test().await {
                 Ok(auth) => self.name = Some(auth.user).filter(|name| !name.is_empty()),
                 Err(error @ SlackError::RateLimited { .. }) => return Err(error),
@@ -980,12 +984,13 @@ async fn author_of(
     message: &SlackHistoryMessage,
     names: &mut HashMap<String, Option<String>>,
     own: &mut OwnIdentity<'_>,
+    calls: &mut SweepCalls,
 ) -> Result<Option<String>, SlackError> {
     let Some(user) = message.user.as_deref() else { return Ok(None) };
     if let Some(known) = names.get(user) {
         return Ok(known.clone());
     }
-    let name = resolve_author(host, api, workspace, message, own).await?;
+    let name = resolve_author(host, api, workspace, message, own, calls).await?;
     names.insert(user.to_owned(), name.clone());
     Ok(name)
 }
@@ -1002,9 +1007,10 @@ async fn own_name(
     api: &dyn SlackApi,
     workspace: &str,
     own: &mut OwnIdentity<'_>,
+    calls: &mut SweepCalls,
 ) -> Result<Option<String>, SlackError> {
     let id = own.id;
-    if let Some(name) = own.resolve_name(api, workspace).await? {
+    if let Some(name) = own.resolve_name(api, workspace, calls).await? {
         host.set_user_name(workspace, id, name);
         return Ok(Some(name.to_owned()));
     }
@@ -1019,12 +1025,13 @@ async fn resolve_author(
     workspace: &str,
     message: &SlackHistoryMessage,
     own: &mut OwnIdentity<'_>,
+    calls: &mut SweepCalls,
 ) -> Result<Option<String>, SlackError> {
     let Some(user) = message.user.as_deref() else { return Ok(None) };
     // A message the user posts through the Slack app carries the app's
     // `bot_profile`; their own id is recognised before that name is read.
     if user == own.id
-        && let Some(name) = own_name(host, api, workspace, own).await?
+        && let Some(name) = own_name(host, api, workspace, own, calls).await?
     {
         return Ok(Some(name));
     }
@@ -1037,7 +1044,12 @@ async fn resolve_author(
     let inline = message.bot_name.as_deref().filter(|name| !name.is_empty()).map(str::to_owned);
     let name = match inline {
         Some(name) => Some(name),
-        None => match api.user_info(user).await {
+        None => match {
+            // The attempt is the call, whether or not it lands: a 429 or a
+            // transport failure still spent a users.info from the tier.
+            calls.users_info += 1;
+            api.user_info(user).await
+        } {
             Ok(found) => Some(found.name).filter(|name| !name.is_empty()),
             // A rate limit belongs to the sweep: the pump has to back off
             // the way it does for every other call.
@@ -1368,9 +1380,13 @@ struct SweepCalls {
     history: usize,
     replies: usize,
     search: usize,
-    /// The probe's one `auth.test` a pass, which resolves the handle
-    /// `from:` takes. Zero for the sweeps.
+    /// The `auth.test` attempts a pass made: the probe's handle lookup and
+    /// the sweeps' own-name resolution. **Counted as attempts**: a 429 or a
+    /// transport failure spent the call from the tier too.
     auth_test: usize,
+    /// The `users.info` attempts the author resolution made, counted the
+    /// same way: an attempt is a call whether or not it lands.
+    users_info: usize,
     /// Followed threads the window proved quiet, which cost no call.
     window_skips: usize,
     /// Set when the replies slice ran out before the followed set did, so
@@ -1385,6 +1401,8 @@ struct SweepCalls {
     /// last pass stopped on, or `None` when it reached the head.
     conversation_resume: Option<String>,
     thread_resume: Option<String>,
+    /// The threads the probe followed this pass.
+    followed: usize,
 }
 
 impl SweepCalls {
@@ -1398,6 +1416,7 @@ impl SweepCalls {
             conversations_history = self.history,
             conversations_replies = self.replies,
             auth_test = self.auth_test,
+            users_info = self.users_info,
             replies_budget_per_min = REPLIES_BUDGET_PER_MIN,
             replies_share_per_min = self.replies_share_per_min,
             thread_slice_budget = self.thread_slice_budget,
@@ -1419,17 +1438,13 @@ impl SweepCalls {
             scope = "mentions",
             search_messages = self.search,
             auth_test = self.auth_test,
+            users_info = self.users_info,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
             "slack sweep spent its calls",
         );
     }
 
-    fn report_probe(
-        &self,
-        workspace: &str,
-        rate_limited: Option<Duration>,
-        threads_followed: usize,
-    ) {
+    fn report_probe(&self, workspace: &str, rate_limited: Option<Duration>) {
         tracing::debug!(
             target: "forge_tools::slack::budget",
             event_name = "slack_sweep_budget",
@@ -1437,7 +1452,7 @@ impl SweepCalls {
             scope = "threads-probe",
             search_messages = self.search,
             auth_test = self.auth_test,
-            threads_followed,
+            threads_followed = self.followed,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
             "slack sweep spent its calls",
         );
@@ -2683,7 +2698,7 @@ async fn sweep_pass(
         // replies included; the map is per conversation.
         let mut names: HashMap<String, Option<String>> = HashMap::new();
         for message in &batch {
-            match author_of(host, api, workspace, message, &mut names, &mut own).await {
+            match author_of(host, api, workspace, message, &mut names, &mut own, calls).await {
                 Ok(_) => {}
                 Err(SlackError::RateLimited { retry_after, .. }) => {
                     // The author resolution is a `users.info` call in the
@@ -3101,7 +3116,7 @@ async fn sweep_pass(
                 // Resolved the same way the conversation batch's are: a
                 // reply usually comes from someone who posted nothing in
                 // the channel this tick, so the map may not hold them yet.
-                match author_of(host, api, workspace, reply, &mut names, &mut own).await {
+                match author_of(host, api, workspace, reply, &mut names, &mut own, calls).await {
                     Ok(author) => deliverable.push((reply, author)),
                     Err(SlackError::RateLimited { retry_after, .. }) => {
                         rate_limited =
@@ -3580,7 +3595,7 @@ async fn sweep_mentions_pass(
                 continue;
             }
             let author = if hit.user.as_deref() == Some(own.id) {
-                match own_name(host, api, workspace, &mut own).await {
+                match own_name(host, api, workspace, &mut own, calls).await {
                     Ok(name) => {
                         name.or_else(|| hit.username.clone().filter(|name| !name.is_empty()))
                     }
@@ -3735,13 +3750,34 @@ async fn probe_threads(
     if user_id.is_empty() {
         tracing::warn!(
             target: "forge_tools::slack",
+            event_name = "slack_thread_probe_without_user_id",
             workspace,
             "slack user id unresolved; the threads probe is skipped this tick",
         );
         return Ok(SweepOutcome { delivered: 0, ..Default::default() });
     }
+    // **The wrapper reports every path.** The body's early returns - a 429
+    // on `auth.test`, a failed search - still spent calls, and a probe that
+    // dropped its budget record on the failure arms left the meter blind to
+    // exactly the episode it exists to explain.
+    let mut calls = SweepCalls::default();
+    let outcome = probe_threads_pass(host, api, workspace, &owners, &mut calls).await;
+    let rate_limited = outcome.as_ref().ok().and_then(|outcome| outcome.rate_limited);
+    calls.report_probe(workspace, rate_limited);
+    outcome
+}
+
+async fn probe_threads_pass(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+    owners: &[SlackThreadOwner],
+    calls: &mut SweepCalls,
+) -> Result<SweepOutcome, SlackError> {
     // `from:` takes the handle, not the id, and `auth.test` is the one call
-    // that answers it.
+    // that answers it. The attempt is charged before the call: a 429 or a
+    // transport failure spent it too.
+    calls.auth_test += 1;
     let handle = match api.auth_test().await {
         Ok(auth) => auth.user,
         Err(SlackError::RateLimited { retry_after, .. }) => {
@@ -3753,14 +3789,12 @@ async fn probe_threads(
         }
         Err(error) => return Err(error),
     };
-    let mut calls = SweepCalls { auth_test: 1, ..Default::default() };
     let query = format!("from:@{handle} is:thread");
 
     calls.search += 1;
     let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, None).await {
         Ok(page) => page,
         Err(SlackError::RateLimited { retry_after, .. }) => {
-            calls.report_probe(workspace, Some(retry_after), 0);
             return Ok(SweepOutcome {
                 delivered: 0,
                 rate_limited: Some(retry_after),
@@ -3770,7 +3804,6 @@ async fn probe_threads(
         Err(error) => return Err(error),
     };
 
-    let mut followed = 0;
     for hit in &page.matches {
         // The probe's own posts are the user's words only because forge
         // posts as him; a hit ledgered there must not put the thread back
@@ -3783,14 +3816,13 @@ async fn probe_threads(
             // parent names no thread to follow.
             continue;
         };
-        for owner in &owners {
+        for owner in owners {
             host.follow_thread(workspace, &hit.conversation_id, &parent_ts, owner.clone(), &hit.ts);
         }
-        followed += 1;
+        calls.followed += 1;
     }
 
-    calls.report_probe(workspace, None, followed);
-    Ok(SweepOutcome { delivered: followed, ..Default::default() })
+    Ok(SweepOutcome { delivered: calls.followed, ..Default::default() })
 }
 
 /// The wait before the next sweep: never shorter than the configured
@@ -7989,6 +8021,7 @@ mod tests {
         let list_before = host.list_calls();
         let history_before = host.history_calls();
         let replies_before = host.replies_calls();
+        let user_info_before = host.user_info_calls();
         let (outcome, log) = captured(sweep_scope(
             &host,
             &host,
@@ -8005,6 +8038,7 @@ mod tests {
             ("users_conversations", host.list_calls() - list_before),
             ("conversations_history", host.history_calls() - history_before),
             ("conversations_replies", host.replies_calls() - replies_before),
+            ("users_info", host.user_info_calls() - user_info_before),
         ] {
             assert!(
                 log.contains(&format!("{name}={count}")),
@@ -8030,6 +8064,30 @@ mod tests {
             )),
             "the record's search_messages is the calls the pass made: {log}",
         );
+    }
+
+    /// **A probe that fails on its first call still reports what it spent.**
+    /// The record was written on the success and search-429 arms only, so an
+    /// `auth.test` 429 - the episode the meter exists to explain - left no
+    /// line at all, and failed calls were counted nowhere.
+    #[tokio::test]
+    async fn a_probe_throttled_on_auth_test_still_reports_its_attempt() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.rate_limit_auth_test(Duration::from_secs(3));
+
+        let (outcome, log) = captured(probe_threads(&host, &host, "acme")).await;
+
+        assert_eq!(
+            outcome.expect("a 429 is not an error").rate_limited,
+            Some(Duration::from_secs(3)),
+        );
+        assert_eq!(
+            log.matches("slack_sweep_budget").count(),
+            1,
+            "the failed pass still writes one record: {log}",
+        );
+        assert!(log.contains("scope=\"threads-probe\""), "the record names the probe: {log}");
+        assert!(log.contains("auth_test=1"), "the attempt is counted even though it failed: {log}",);
     }
 
     /// **The mention task runs on `mention_poll_seconds`, not the
