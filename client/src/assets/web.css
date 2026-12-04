@@ -2162,6 +2162,14 @@ details.sfold div.wk:hover { background: none; }
    maintainer, 2026-12-04). The left inset stays; the vertical space is the
    margin, once. */
 .leaves { padding: 0 0 0 4px; margin: 4px 0; }
+/* **The turn seam pays once.** A turn's work carries its own two-pixel
+   cushion above and below; a run's margin against that cushion would pay the
+   seam twice - the previous turn's trailing margin plus both paddings - and a
+   notice opening a turn read 8px where one between runs read 4 (the
+   maintainer, 2026-12-04). The first and last run of a turn keep their edge in
+   the cushion alone. */
+.turn > .work > .unit:first-child > .leaves { margin-top: 0; }
+.turn > .work > .unit:last-child > .leaves { margin-bottom: 0; }
 /* The kind's glyph, leading every row: the mark the family row used to carry.
    Muted while the row runs, and the tone it settles into is the outcome -
    green came back, red failed - so a settled row carries no second mark. */
@@ -2944,12 +2952,18 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
   .sess > .more > summary { min-width: 44px; }
 }
 
-/* The run's own inset, carried by the notice row itself. A notice is always a
-   run of one row, so the `.leaves` block that seats a run would give it the
-   run's outer spacing as vertical padding on a single line - four above and
-   four below - where the rows it sits among stand flush (the maintainer, 2026-11-26,
-   #3083). */
-.work > .unit > .leaf.nrow { margin-left: 4px; }
+/* The run's own inset and its one edge, carried by the notice row itself. A
+   notice is always a run of one row, so the `.leaves` block that seats a run
+   would give it the run's outer spacing as padding on a single line (the
+   maintainer, 2026-11-26, #3083); the four above and below are the same edge
+   the runs give each other, so a notice beside a run, a notice beside prose
+   and two notices together all read at one spacing (the maintainer,
+   2026-12-04). */
+.work > .unit > .leaf.nrow { margin: 4px 0 4px 4px; }
+/* The turn seam pays once here too: the first and last notice of a turn keep
+   their edge in the work's cushion alone. */
+.work > .unit:first-child > .leaf.nrow { margin-top: 0; }
+.work > .unit:last-child > .leaf.nrow { margin-bottom: 0; }
 /* A notice's text is the message, not a call's title, so it wraps; a call's
    title may clamp because the call opens onto its input, and a notice that
    clipped its own reason would hide the one thing it exists to say. The tails

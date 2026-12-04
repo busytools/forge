@@ -670,11 +670,14 @@
      (the maintainer, 2026-12-04). The left inset stays; the vertical space is
      the margin, once. */
   .leaves { padding: 0 0 0 4px; margin: 4px 0; }
-  /* The run's own inset, carried by the notice row itself. A notice is always
-     a run of one row, so the `.leaves` block that seats a run would give it
-     the run's outer spacing as vertical padding on a single line - four above
-     and four below - where the rows it sits among stand flush. */
-  .work > .leaf.nrow { margin-left: 4px; }
+  /* The run's own inset and its one edge, carried by the notice row itself.
+     A notice is always a run of one row, so the `.leaves` block that seats a
+     run would give it the run's outer spacing as padding on a single line
+     (the maintainer, 2026-11-26, #3083); the four above and below are the same
+     edge the runs give each other, so a notice beside a run, a notice beside
+     prose and two notices together all read at one spacing (the maintainer,
+     2026-12-04). */
+  .work > .leaf.nrow { margin: 4px 0 4px 4px; }
   /* The kind's glyph, leading every row: the mark the family row used to
      carry. Muted while the row runs, and the tone it settles into is the
      outcome - green came back, red failed - so a settled row carries no

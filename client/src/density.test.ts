@@ -201,15 +201,38 @@ describe("the conversation draws at the terminal's density", () => {
   });
 
   /**
-   * **A notice is its line.** The row carries the run's left inset and nothing
-   * vertical: the space around it is the neighbouring runs' one edge, so a
-   * notice between calls sits as tight as a call beside a call.
+   * **A notice row carries the run's one edge itself.** Four above and four
+   * below, plus the run's left inset, so a notice beside a run, a notice
+   * beside prose and two notices together all read at the same spacing - the
+   * seam fix alone left a notice opening a turn at 8px and a stacked notice at
+   * 0, and the maintainer saw both (2026-12-04).
    */
-  it('draws a notice row as its one line, with no air of its own', () => {
+  it('draws a notice row with the run one edge, above and below', () => {
     const rule = ruleOf('.work > .unit > .leaf.nrow');
-    expect(rule, "the notice takes the run's left inset").toMatch(/margin-left:\s*4px/);
-    expect(rule, 'and adds no vertical padding').not.toMatch(/padding/);
-    expect(rule, 'and adds no vertical margin').not.toMatch(/margin-(top|bottom)/);
+    expect(rule, "the notice takes the run's inset and its one edge").toMatch(
+      /margin:\s*4px 0 4px 4px/,
+    );
+    expect(rule, 'and adds no padding of its own').not.toMatch(/padding/);
+  });
+
+  /**
+   * **The turn seam pays once.** A turn's work carries a 2px cushion top and
+   * bottom, and a block's margin against that cushion doubled the edge at
+   * every turn boundary - the previous turn's trailing margin plus both
+   * paddings made 8px above a notice that opened a turn and 12 above a nudge.
+   * The first and last block of a turn keep their edge in the cushion alone.
+   */
+  it('pays the turn seam once, not the margin and both cushions', () => {
+    for (const selector of [
+      '.turn > .work > .unit:first-child > .leaves',
+      '.turn > .work > .unit:last-child > .leaves',
+      '.work > .unit:first-child > .leaf.nrow',
+      '.work > .unit:last-child > .leaf.nrow',
+    ]) {
+      const rule = ruleOf(selector);
+      const vertical = /margin-top:\s*0|margin-bottom:\s*0|margin:\s*0/.exec(rule);
+      expect(vertical, `${selector} keeps its margin against the turn's cushion`).not.toBeNull();
+    }
   });
 
   /**
