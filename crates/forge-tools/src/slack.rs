@@ -12559,6 +12559,14 @@ mod tests {
             host.delivered(),
         );
         assert_eq!(
+            host.delivered()
+                .iter()
+                .find(|message| message.conversation == "D13" && message.ts == "250.0")
+                .map(|message| message.conversation_label.as_str()),
+            Some("U9"),
+            "the reply carries the listing's DM-partner label, not the conversation id",
+        );
+        assert_eq!(
             host.thread_cursor("acme", "D13", "200.0").as_deref(),
             Some("250.0"),
             "and the cursor advances over what was handed over",
