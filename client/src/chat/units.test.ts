@@ -3221,8 +3221,8 @@ describe('one turn folded into the units a view draws', () => {
    * maintainer, 2026-12-04): the parts filter empty before the join, so
    * 'Turn failed. - boom' reads 'Turn failed: boom', and the default head
    * stands only when nothing at all is left. **A whitespace-only head is no
-   * head**: `part !== ''` passed '   ' through and drew 'Turn failed:    -
-   * boom', where `trim()` filters it.
+   * head**: `part !== ''` passed '   ' through and drew 'Turn failed:' with
+   * five spaces before the dash, where `trim()` filters it.
    */
   it('joins a failure with no head and no dangling separator', () => {
     const ended = (uuid: string, errors?: string[]): unknown => ({
