@@ -6467,13 +6467,21 @@ mod tests {
             ..sample_task("t-1", "proj")
         });
 
-        assert_eq!(
-            ws.update_task("proj", &TaskId::from("t-1"), By::User, |task| {
+        let refused = ws
+            .update_task("proj", &TaskId::from("t-1"), By::User, |task| {
                 task.status = TaskStatus::Completed;
-            }),
-            Err(MoveError::EvidenceClaimless),
-            "an excerpt is the reader's evidence, never the claim; the block arrived, so the \
-             refusal is the claimless one rather than the missing one",
+            })
+            .expect_err("an excerpt is the reader's evidence, never the claim");
+        assert_eq!(
+            refused,
+            MoveError::EvidenceClaimless,
+            "the block arrived, so the refusal is the claimless one rather than the missing one",
+        );
+        let said = refused.to_string();
+        assert!(
+            said.contains("this row's `evidence` object named no claim")
+                && said.contains("\"evidence\": {"),
+            "the refusal says the object arrived and named no claim, and shows the shape: {said}",
         );
     }
 
@@ -7443,6 +7451,11 @@ mod tests {
                 "no refusal claims a fresh session drops the field (#3194) on {id}: {said}",
             );
             if claimless {
+                assert!(
+                    said.contains("this row's `evidence` object named no claim"),
+                    "the lead's claimless refusal says the object arrived and named no claim \
+                     on {id}: {said}",
+                );
                 assert!(
                     !said.contains("resumed across the field's addition"),
                     "a claimless block means the field was offered, so no catalogue case \
