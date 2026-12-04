@@ -1282,6 +1282,7 @@ impl SweepCalls {
             conversations_history = self.history,
             conversations_replies = self.replies,
             auth_test = self.auth_test,
+            replies_budget_per_min = REPLIES_BUDGET_PER_MIN,
             replies_share_per_min = self.replies_share_per_min,
             thread_slice_budget = self.thread_slice_budget,
             history_slice_budget = self.history_slice_budget,
