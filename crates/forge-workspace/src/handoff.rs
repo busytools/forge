@@ -3730,6 +3730,238 @@ fix the parser, then the client row.";
         }
     }
 
+    /// The review loop runs before the push: the reviewed head is a local
+    /// commit, reviewers read it from the shared object database, and the
+    /// push comes after convergence - exactly the reviewed SHA, under the
+    /// project's push policy, with a change after it making the head
+    /// unreviewed. Pinned so a revert to the pushed-branch order fails here.
+    #[test]
+    fn the_review_loop_skill_reviews_before_the_push() {
+        for (clause, why) in [
+            (
+                "A lead runs the loop on every worker's local head before the reviewed head is \
+                 pushed by the lead",
+                "the loop's moment is the local head, the push the lead's",
+            ),
+            (
+                "Reviewers read the local head from the shared object database (`git show \
+                 <sha>:<path>`)",
+                "reviewers read the local head",
+            ),
+            (
+                "read with `gh pr view <n> --json headRefOid,baseRefOid,headRefName` in the \
+                 repo the PR lives in (`gh -R <repo>`), and both are fetched into that \
+                 repository (`git -C <repo> fetch`)",
+                "the gh read carries the head branch, in the repo the PR lives in",
+            ),
+            (
+                "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
+                 @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
+                 since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
+                 reads that diff - and the reviewed diff is `git diff <base>...<head>`. \
+                 `origin/HEAD` is the project's integration branch as the project states it; \
+                 where it declares another, the lead uses that branch, and a PR in hand names \
+                 its `baseRefOid`. The commands run in the worker's worktree for a \
+                 worker-authored cut, the lead's own checkout for a lead-authored one, and any \
+                 checkout of the repo the PR lives in for a PR in hand",
+                "the lead names the rung that fired; the commands' checkout is scoped",
+            ),
+            ("Nothing is pushed while the loop runs", "the universal order is stated"),
+            (
+                "where it carries a push-and-merge override - an explicit override the user \
+                 recorded in the project's CLAUDE.md or its project memory that lets the lead \
+                 push and merge without a per-action ask - the reviewed SHA is pushed exactly",
+                "the push-and-merge class is named, defined and carries the reviewed SHA",
+            ),
+            (
+                "where it carries none, the cut stays local: the lead puts the reviewed head \
+                 and its evidence to the user - the cut's board row, or the look door where \
+                 the cut has one - and the push waits on that answer",
+                "the no-override class puts the reviewed head to the user",
+            ),
+            (
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together",
+                "the look stays a gate, one user answer clearing it and the push",
+            ),
+            (
+                "For a cut not yet pushed:",
+                "the push-policy split is scoped to a cut not yet pushed",
+            ),
+            (
+                "For a PR already in hand, the PR exists and the reviewed SHA is its head, \
+                 either way; with an override the clean step updates its body, never opens \
+                 one, and without one the user's word gates the merge, not a push; a refusal \
+                 closes the cut",
+                "the PR and its head hold either way, the override scopes only the clean step",
+            ),
+            (
+                "CI at the reviewed head is the verify step, under the project's push policy",
+                "the Verify section is written under the policy",
+            ),
+            (
+                "then the reviewed SHA is pushed exactly and the PR opened with its body from \
+                 a file recording that SHA, and the checks are read at that SHA",
+                "the override class pushes the reviewed SHA and reads CI at it",
+            ),
+            (
+                "For a PR already in hand: the PR exists and the reviewed SHA is its head; \
+                 with an override the reviewed head - including fix commits - is pushed to the \
+                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+                 the clean step updates its body, never opens one, and the checks are read at \
+                 that SHA; without one the user's word gates the merge, not a push; a refusal \
+                 closes the cut",
+                "the Verify section carries the PR-in-hand split and its refusal",
+            ),
+            (
+                "to the branch the worker reported for a cut not yet pushed, opening its PR \
+                 (`gh -R` names the repo, or the cwd where the checkout is), and to the PR's \
+                 head branch for a PR already in hand, updating its body, never opening one",
+                "the fix's push targets the reported branch or the PR's head, never a new PR",
+            ),
+            (
+                "For a cut not yet pushed, under the project's push policy, the lead pushes \
+                 exactly that SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`) and \
+                 opens the PR (`gh -R` names the repo, or the cwd where the checkout is); for \
+                 a PR already in hand, the lead pushes the reviewed head - including fix \
+                 commits - to its `headRefName` (`git -C <repo> push origin \
+                 <sha>:refs/heads/<headRefName>`), updates the body, never opens one; a \
+                 working-tree diff is never pushed, so its WIP commit stays local",
+                "the Rounds close carries the three cut classes",
+            ),
+            (
+                "where it carries none, the loop ends clean at the local head and the push, the \
+                 PR and CI wait for the user's review or word - the lead puts the reviewed head \
+                 and its evidence to the user, the cut's board row or the look door where the \
+                 cut has one, and for a feature cut that answer is the one its \
+                 `verify: user` look takes - the look is a gate, and one user answer clears \
+                 it and the push together",
+                "the Verify section states the no-override class and its user round",
+            ),
+            (
+                "The merge condition also carries the project's merge policy as its own docs \
+                 state it (its CLAUDE.md, project memory, or README)",
+                "the merge policy names project memory, where forge's override lives",
+            ),
+            (
+                "the issue, a commit message or the draft PR body file asserts a verifiable \
+                 claim",
+                "the claims lens sources the pre-push inputs",
+            ),
+            (
+                "Find the acceptance criteria from the issue or spec text, the draft PR body \
+                 file's link, or the branch name",
+                "the acceptance criteria are sourced pre-push",
+            ),
+            (
+                "the verifiable claims of the issue, the spec, the commit messages and the \
+                 draft PR body file",
+                "the spec axis names the pre-push claim sources",
+            ),
+            (
+                "the cap block goes on the cut's row now, and on the PR body when one exists",
+                "the cap block lands on the row now, the PR body once it exists",
+            ),
+            (
+                "no changed head is pushed without a new read",
+                "a changed head needs a new read before it is pushed",
+            ),
+            (
+                "a commit after the read makes that head unreviewed",
+                "a commit after the read, not a push, makes the head unreviewed",
+            ),
+            (
+                "Merge only on a head that has been reviewed and whose gates are green, and \
+                 only after asserting the PR head equals the reviewed SHA with CI green at it",
+                "the merge asserts the PR head equals the reviewed SHA",
+            ),
+            (
+                "The push carries exactly the reviewed SHA, so the approval stays anchored to \
+                 the commit it read",
+                "the reviewed-SHA invariant is stated",
+            ),
+            (
+                "Anything that changes after the push makes that head unreviewed, and the loop \
+                 re-runs before merge",
+                "a change after the push re-runs the loop",
+            ),
+            (
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes. For a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut",
+                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            ),
+            (
+                "The lead hands each finding over naming the file and line, the defect, the \
+                 failure scenario and the fix direction",
+                "the lead hands the findings to the worker that built the cut",
+            ),
+            (
+                "For a worker-authored cut with no PR yet, the branch is the one the worker \
+                 reported - by default its `worktree-<label>`, confirmed in the report; a \
+                 lead-authored branch is the lead's own; for a PR already in hand, the branch \
+                 is its `headRefName`",
+                "the branch default is scoped by authorship and by a PR in hand",
+            ),
+            (
+                "The ledger lives on the cut's task row - the board row the lead mints for the \
+                 cut",
+                "the ledger's row is named, not defined by itself",
+            ),
+            (
+                "The presentation is a short block written on the cut's row now, and in the PR \
+                 body or draft body file when one exists",
+                "the cap block lands on the row now, the PR body once it exists",
+            ),
+            (
+                "the user's explicit acceptance is recorded in the cut's row now and in the PR \
+                 body or draft body file when one exists",
+                "an accepted risk lands on the row now, the PR body once it exists",
+            ),
+            (
+                "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
+                "the push names its repo and its branch",
+            ),
+            (
+                "(`gh -R` names the repo, or the cwd where the checkout is)",
+                "the PR opens from the repo and cwd it names",
+            ),
+            (
+                "the fix owner implements it, and the lead reviews the fix",
+                "the worker implements and the lead reviews",
+            ),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the review-loop skill does not state the review-before-push order ({why}): \
+                 {clause}",
+            );
+        }
+        for retired in [
+            "Reviewers read the pushed branch",
+            "pushes to the PR head branch",
+            "no push follows that read without a new read",
+            "a push after the read makes that head unreviewed",
+            "a public repo with outside maintainers is the clear case",
+            "`git merge-base HEAD @{upstream}`",
+        ] {
+            assert!(
+                !REVIEW_LOOP_SKILL.contains(retired),
+                "the retired pushed-branch order must not come back: {retired}",
+            );
+        }
+        assert!(
+            !REVIEW_LOOP_SKILL.contains("(forge does)"),
+            "the skill never asserts a project's override as present",
+        );
+        assert!(
+            !REVIEW_LOOP_SKILL.contains("never the runner's HEAD"),
+            "the base claim drops the contradiction with its own fallback",
+        );
+    }
+
     /// A trailing colon ends a label or a namespace; the name before it is
     /// still the name.
     #[test]

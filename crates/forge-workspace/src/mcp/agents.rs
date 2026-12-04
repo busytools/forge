@@ -695,9 +695,14 @@ impl Tool for Spawn {
          look before merge; a fix merges after the review loop as usual. \
          So spawn one per distinct piece of work, and despawn once the \
          worker has handed over what you spawned it to produce: a \
-         merged PR, or equally a written report, an answered question, a \
-         finished sweep - a worker whose output is not a PR has no merge \
-         to wait for and still needs closing. A forgotten worker keeps \
+         merged PR, or equally a reviewed local head (the worker lives until the \
+         PR that carries the reviewed head merges, or the cut closes; for a cut \
+         not yet pushed in a project with no override, the push itself waits on \
+         the user's word, and a refusal closes the cut; for a PR already in hand \
+         under no override, the user's word gates the merge; a refusal closes the cut), a \
+         written report, an answered \
+         question, a finished sweep - a worker whose output is not a PR has \
+         no merge to wait for and still needs closing. A forgotten worker keeps \
          coming back on every restart. At most one live worker per \
          label - if one already exists, this errors and you should \
          message it with agents__send_message instead of spawning \
@@ -940,8 +945,13 @@ impl Tool for Despawn {
          worktree is removed as \
          part of the despawn; a DIRTY one (uncommitted/untracked changes \
          or unpushed commits) BLOCKS the despawn and returns a reason - \
-         clean it up (commit + push, or reset) and retry, or pass \
-         force=true to tear down and discard the worktree. force does NOT \
+         clean it up (commit what is in flight, push only a reviewed SHA \
+         under the project's push policy, or reset) and retry, or pass \
+         force=true. An abandoned cut that ends before its push takes the \
+         force teardown: the worktree is removed and its unique commits \
+         are kept and named in the branch_cleanup_warning, so nothing \
+         reaches origin. force=true tears down and discards the \
+         worktree's uncommitted/untracked changes. force does NOT \
          override a worktree shared with another project: because a \
          repository's workers share one `<main>/.claude/worktrees/<label>` \
          and one branch, a directory that is another project's checkout or \
@@ -965,9 +975,14 @@ impl Tool for Despawn {
          is what makes it stop coming back. Closing the worker's row in \
          the Projects pane does the same. Despawn once a worker has handed \
          over what it was spawned to produce: a worker whose output is a \
-         PR lives until that PR merges; a worker whose output is not a PR \
-         - a written report, an answered question - has no merge to wait \
-         for and is done when it hands over. Errors if called from \
+         PR lives until that PR merges; one whose output is a reviewed \
+         local head lives until the PR that carries the reviewed head \
+         merges, or the cut closes; for a cut not yet pushed in a project with \
+         no override, the push itself waits on the user's word, and a refusal \
+         closes the cut; for a PR already in hand under no override, the \
+         user's word gates the merge; a refusal closes the cut; one \
+         whose output is not a PR - a written report, an answered question - \
+         has no merge to wait for and is done when it hands over. Errors if called from \
          a worker session; only the project lead may despawn."
     }
 
@@ -1473,6 +1488,18 @@ mod tests {
         );
         assert!(
             tool.description().contains(
+                "a merged PR, or equally a reviewed local head (the worker lives until the PR \
+                 that carries the reviewed head merges, or the cut closes; for a cut not yet \
+                 pushed in a project with no override, the push itself waits on the user's \
+                 word, and a refusal closes the cut; for a PR already in hand under no \
+                 override, the user's word gates the merge; a refusal closes the cut)"
+            ),
+            "the local-head hand-over waits for the PR that carries the reviewed head, or the \
+             cut's close: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
                 "A work cut - one feature, one issue, one fix - lands whole: one branch, one \
                  review, one look, one merge. Never slice it into pieces that land one after \
                  another, and never show or merge an intermediate step on the way."
@@ -1767,6 +1794,18 @@ mod tests {
             tool.description()
         );
         assert!(
+            tool.description().contains(
+                "one whose output is a reviewed local head lives until the PR that carries \
+                 the reviewed head merges, or the cut closes; for a cut not yet pushed in a \
+                 project with no override, the push itself waits on the user's word, and a \
+                 refusal closes the cut; for a PR already in hand under no override, the \
+                 user's word gates the merge; a refusal closes the cut"
+            ),
+            "a reviewed local head lives until the PR that carries it merges, or the cut \
+             closes; without an override its push waits on the user's word: {}",
+            tool.description()
+        );
+        assert!(
             tool.description().contains("done when it hands over"),
             "the non-PR case closes at handover: {}",
             tool.description()
@@ -1774,6 +1813,15 @@ mod tests {
         assert!(
             tool.description().contains("Never prune a worker's worktree by hand to reclaim disk"),
             "the worktree is not a hand-reclaimable directory: {}",
+            tool.description()
+        );
+        assert!(
+            tool.description().contains(
+                "An abandoned cut that ends before its push takes the force teardown: the \
+                 worktree is removed and its unique commits are kept and named in the \
+                 branch_cleanup_warning, so nothing reaches origin"
+            ),
+            "the local-only cut closes by deliberate abandon, its commits kept: {}",
             tool.description()
         );
         assert!(

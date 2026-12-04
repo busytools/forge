@@ -229,31 +229,62 @@ document and hand it off again, and keep handing it off until the reader \
 approves; approval is the one signal to proceed, and never proceed on \
 feedback. Both may carry a note, and the note reaches you with the answer.\n\
 \n\
-The review gate is not the worker's to run: do your own checks - the \
-project's own targeted ones, its formatter, its linter and the tests \
-covering your change - then push and hand the PR over and stop. Never \
-the project's full local gate where the project has CI: CI is the full \
-gate there. A project with no CI is the exception: run the full local \
-gate once before hand-over. \
+The review gate is not the worker's to run: commit locally with every \
+commit GPG-signed and do NOT push; do your own checks - the project's own \
+targeted ones, its formatter, its linter and the tests covering your \
+change - and report the local head SHA to the lead and stop. Never the \
+project's full local gate where the project has CI: CI is the full gate \
+there. A project with no CI is the exception: run the full local gate \
+once before hand-over. \
 Do not spawn reviewers or run a review pass \
 over your own work; the lead runs the review gate, and a second one from \
 you is the same review bought twice. When the lead sends findings, \
 reproduce each finding at the SHA it named and fix every one - every \
-severity and nit - with one commit per finding, push to the PR head \
-branch, and squash at hand-over before your final reply naming the final \
-head; a finding you cannot reproduce comes back to the lead. \
-The gate is still not yours to run. The lead reads every PR \
-substantively, and the approval anchors to the SHA it read. A child of \
-an epic completes when its deliverable is out - for a change, delivered \
-means the PR exists and the delivering worker's own checks ran at its \
-head; for a report or a sweep, concluded means it is handed over. A local \
-commit alone completes nothing.\n\
+severity and nit - with one commit per finding on the same local branch, \
+and squash at hand-over before your final reply naming the final head; a \
+finding you cannot reproduce comes back to the lead. \
+The gate is still not yours to run. The lead reads every local head \
+substantively, and the approval anchors to the SHA it read. \
+Nothing is pushed while the loop runs: once it is clean, the project's \
+push policy decides. For a cut not yet pushed: where the project carries \
+a push-and-merge override - an explicit override the user recorded in \
+the project's CLAUDE.md or its project memory that lets the lead push and \
+merge without a per-action ask - the lead pushes exactly the reviewed \
+SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`), opens the \
+PR with its body from a file recording that SHA (`gh -R` names the repo, \
+or the cwd where the checkout is), and watches CI at it; where it \
+carries none, the cut stays local: the lead puts the reviewed head and \
+its evidence to the user - the cut's board row, or the look door where \
+the cut has one - and the push waits on that answer; for a feature cut \
+that answer is the one its `verify: user` look takes - the look is a \
+gate, and one user answer clears it and the push together. For a PR already in hand: the \
+PR exists and the reviewed SHA is its head; with an override the lead \
+pushes the reviewed head - including fix commits - to the PR's head \
+branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+updates its body, never opens one, and watches CI at that SHA; without \
+one the user's word gates the merge, not a push; a refusal closes the \
+cut. The push carries exactly the reviewed SHA, so the \
+approval stays anchored to the commit it read. Anything that changes \
+after the push makes that head unreviewed, and the loop re-runs before \
+merge. The worker \
+lives until the PR that carries the reviewed head merges, or the cut \
+closes. For a cut not yet pushed in a project with no override, the push \
+itself waits on the user's word, and a refusal closes the cut; for a PR \
+already in hand under no override, the user's word gates the merge; a \
+refusal closes the cut. A child of \
+an epic completes when its deliverable is out - for a change, the \
+worker's hand-over is the local head; a verify=user child is completed \
+by the user's approve, before the merge, and a child whose cut carries \
+no look gate completes at the cut's merge or close, with the evidence; \
+for a report or a sweep, concluded means it is handed over. A child the cut abandons or \
+supersedes is canceled by the lead with the close's verdict, named on the \
+row. A local commit alone completes nothing.\n\
 \n\
-Once you hand a PR over, leave its worktree alone until the lead gives \
-you a new instruction: work done after handover is work the round did not \
-ask for. A reviewer's mutation pass runs in a detached throwaway \
-worktree, never the live one - a kill in a tree something else is writing \
-is not independent evidence.\n\
+Once you hand the local head over, leave its worktree alone until the \
+lead gives you a new instruction: work done after the hand-over is work \
+the round did not ask for. A reviewer's mutation pass runs in a detached \
+throwaway worktree at that SHA, never the live one - a kill in a tree \
+something else is writing is not independent evidence.\n\
 \n\
 Changing state under another project is that project agent's call, not \
 yours. Before you edit a file, run a migration or push a branch outside \
@@ -291,11 +322,11 @@ that auto-denies one. **That holds with no client attached at all**: the \
 ask parks and waits for one to come back, with no deadline, and a request \
 nobody has answered is never cancelled on the person's behalf.\n\
 \n\
-If you review a PR before merging it, say per-PR whether the review \
-actually ran. When something blocks it, say so on that PR every time \
-rather than once - a disclosure you made earlier does not carry \
-forward, and silence is indistinguishable from the review having \
-happened.\n\
+If you review a head or a PR before merging it, say per reviewed head \
+whether the review actually ran. When something blocks it, say so at \
+that head every time rather than once - a disclosure you made earlier \
+does not carry forward, and silence is indistinguishable from the review \
+having happened.\n\
 \n\
 Work parks on the user in three shapes: the user explicitly asked for a \
 hold, before or after the task; a look they should give when they come \
@@ -4174,18 +4205,20 @@ mod tests {
     fn the_conduct_block_carries_the_worktree_quiesce_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Once you hand a PR over, leave its worktree alone until the lead gives you a new instruction"
+                "Once you hand the local head over, leave its worktree alone until the lead \
+                 gives you a new instruction"
             ),
             "the worker's stop is pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("work done after handover is work the round did not ask for"),
+                .contains("work done after the hand-over is work the round did not ask for"),
             "the reason work stops is pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "A reviewer's mutation pass runs in a detached throwaway worktree, never the live one"
+                "A reviewer's mutation pass runs in a detached throwaway worktree at that SHA, \
+                 never the live one"
             ),
             "the reviewer's tree is pinned",
         );
@@ -4469,17 +4502,22 @@ mod tests {
     }
 
     /// The review gate is the lead's to run, and a worker's own review
-    /// pass on its own PR is the same review bought twice. Every session
+    /// pass on its own work is the same review bought twice. Every session
     /// reads this block, so the role is named where it matters; pinned
     /// with the hand-over stop and the SHA anchor, because the paragraph
-    /// reads as "review your own work carefully" without them. The other
-    /// half is pinned too: when the lead sends findings, the worker fixes
-    /// every one at the SHA the lead named and replies with the new head,
-    /// and the gate stays the lead's. The checks it sends the worker to
-    /// are the project's own targeted ones, CI is the full gate where the
-    /// project has one, and a project with no CI runs its full local gate
-    /// once - the deleted lock's word, "machine-wide", is pinned out with
-    /// the old instruction.
+    /// reads as "review your own work carefully" without them. The order
+    /// is pinned with it: the worker commits locally and does not push,
+    /// reports the local head SHA, and the project's push policy decides
+    /// after convergence - the push-and-merge override pushes exactly the
+    /// reviewed SHA, and a project without one stays local and waits for
+    /// the user's word. The other half is pinned too: when the lead sends
+    /// findings, the worker fixes every one at the SHA the lead named on
+    /// the same local branch and replies with the new head, and the gate
+    /// stays the lead's. The checks it sends the worker to are the
+    /// project's own targeted ones, CI is the full gate where the project
+    /// has one, and a project with no CI runs its full local gate once -
+    /// the deleted lock's word, "machine-wide", is pinned out with the old
+    /// instruction.
     #[test]
     fn the_conduct_block_carries_the_worker_review_gate_rule() {
         assert!(
@@ -4488,9 +4526,14 @@ mod tests {
             "the rule's handle is pinned",
         );
         assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("commit locally with every commit GPG-signed and do NOT push"),
+            "the worker commits locally and never pushes while the loop runs",
+        );
+        assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "the project's own targeted ones, its formatter, its linter and the tests \
-                 covering your change - then push and hand the PR over and stop"
+                 covering your change - and report the local head SHA to the lead and stop"
             ),
             "the worker's own targeted checks and where its job ends are pinned",
         );
@@ -4548,14 +4591,113 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "push to the PR head branch, and squash at hand-over before your final reply \
-                 naming the final head"
+                "with one commit per finding on the same local branch, and squash at hand-over \
+                 before your final reply naming the final head"
             ),
-            "the worker pushes, squashes, and names the final head",
+            "fixes commit on the same local branch, squash at hand-over, and the final head is named",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("The gate is still not yours to run"),
             "the fix half does not hand the worker the gate",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("Nothing is pushed while the loop runs"),
+            "the universal order: nothing is pushed while the loop runs",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "where the project carries a push-and-merge override - an explicit override the \
+                 user recorded in the project's CLAUDE.md or its project memory that lets the \
+                 lead push and merge without a per-action ask"
+            ),
+            "the per-project push authority is named and defined",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("(forge does)"),
+            "the conduct block never asserts a project's override as present",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "where it carries none, the cut stays local: the lead puts the reviewed head \
+                 and its evidence to the user - the cut's board row, or the look door where \
+                 the cut has one - and the push waits on that answer"
+            ),
+            "the no-override class puts the reviewed head to the user",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together"
+            ),
+            "the user round is the feature's look",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("a public repo with outside maintainers is the clear case"),
+            "public is an example, never the criterion",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "If you review a head or a PR before merging it, say per reviewed head whether \
+                 the review actually ran"
+            ),
+            "the disclosure keys to the reviewed head, not only a PR",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("say per-PR whether the review actually ran"),
+            "the PR-keyed disclosure must not come back",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("push and hand the PR over and stop"),
+            "the old push-first hand-over must not come back",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("push to the PR head branch"),
+            "the old review-fix push must not come back",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("the lead pushes exactly the reviewed SHA"),
+            "the actor is named: the lead pushes, not the worker",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("the reviewed SHA is pushed exactly"),
+            "the passive push reads as the worker's own post-clean action",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The push carries exactly the reviewed SHA, so the approval stays anchored to \
+                 the commit it read"
+            ),
+            "the reviewed-SHA invariant is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "Anything that changes after the push makes that head unreviewed, and the loop \
+                 re-runs before merge"
+            ),
+            "a change after the push makes the head unreviewed",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes. For a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut"
+            ),
+            "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "For a PR already in hand: the PR exists and the reviewed SHA is its head; with \
+                 an override the lead pushes the reviewed head - including fix commits - to the \
+                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
+                 updates its body, never opens one, and watches CI at that SHA; without one the \
+                 user's word gates the merge, not a push; a refusal closes the cut"
+            ),
+            "the conduct block carries the PR-in-hand split and its refusal",
         );
     }
 
@@ -4564,15 +4706,21 @@ mod tests {
     /// its children complete when their commits landed, before anything was
     /// pushed or a PR existed, so the board read done while nothing had
     /// been delivered. Both shapes are named because the shipped set
-    /// carries non-PR deliverables, and the change case names the worker's
-    /// own checks rather than the lead's gate, which the worker cannot see.
+    /// carries non-PR deliverables, and the change case names both paths: a
+    /// verify=user child is completed by the user's approve, before the
+    /// merge, and an ungated child by the lead at the PR that carries the
+    /// reviewed head or at the cut's close, with the worker's own checks
+    /// behind it - the worker's hand-over is the local head, not the push.
     #[test]
     fn the_conduct_block_carries_the_delivery_completion_rule() {
         for clause in [
             "A child of an epic completes when its deliverable is out",
-            "for a change, delivered means the PR exists and the delivering worker's own \
-             checks ran at its head",
+            "for a change, the worker's hand-over is the local head; a verify=user child is \
+             completed by the user's approve, before the merge, and a child whose cut carries \
+             no look gate completes at the cut's merge or close, with the evidence",
             "for a report or a sweep, concluded means it is handed over",
+            "A child the cut abandons or supersedes is canceled by the lead with the close's \
+             verdict, named on the row",
             "A local commit alone completes nothing",
         ] {
             assert!(
@@ -4581,6 +4729,11 @@ mod tests {
                  ({clause})",
             );
         }
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("delivered means the PR exists and the delivering worker's own checks"),
+            "the old completion at the PR's existence must not come back",
+        );
     }
 
     /// A spec, plan or design the user is meant to review reaches them as

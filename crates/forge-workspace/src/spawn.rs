@@ -11084,6 +11084,134 @@ mod lead_charter_tests {
         );
     }
 
+    /// The order is universal: the worker commits locally and does not
+    /// push while the review loop runs, and the push comes after
+    /// convergence. The push authority is per-project: an auto-push
+    /// override pushes the reviewed SHA exactly, and a project without
+    /// one stays local and waits for the user's word. The reviewed-SHA
+    /// invariant holds in both classes, and the old mission - an
+    /// unreviewed PR opened as the worker's hand-over - must not come
+    /// back.
+    #[test]
+    fn the_charter_reviews_before_the_push() {
+        for (clause, why) in [
+            (
+                "commit locally with every commit GPG-signed and do NOT push",
+                "the worker's hand-over is a local head, not a pushed branch",
+            ),
+            ("Nothing is pushed while the loop runs", "the universal order is stated"),
+            (
+                "an open cut - one not yet merged, closed or returned to plan",
+                "the open-cut class is defined where the margin line uses it",
+            ),
+            (
+                "where the project carries a push-and-merge override - an explicit override the \
+                 user recorded in the project's CLAUDE.md or its project memory that lets you \
+                 push and merge without a per-action ask",
+                "the push-and-merge class is named and defined",
+            ),
+            (
+                "where it carries none, the cut stays local after convergence: you put the \
+                 reviewed head and its evidence to the user - the cut's board row, or the look \
+                 door where the cut has one - and the push waits on that answer",
+                "the no-override class puts the reviewed head to the user",
+            ),
+            (
+                "for a feature cut that answer is the one its `verify: user` look takes - the \
+                 look is a gate, and one user answer clears it and the push together",
+                "the user round is the feature's look",
+            ),
+            (
+                "That is a cut not yet pushed - no push, PR or merge exists until the answer \
+                 comes",
+                "the no-push rule is scoped to a cut not yet pushed",
+            ),
+            (
+                "A PR already in hand is its own case: the PR exists and the reviewed SHA is \
+                 its head, either way; with an override the clean step updates its body, never \
+                 opens one, and without one the user's word gates the merge, not a push; a \
+                 refusal closes the cut",
+                "the PR and its head hold either way, the override scopes only the clean step",
+            ),
+            (
+                "(the worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes; for a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut)",
+                "the despawn home carries the endpoint, its no-override classes and the refusals",
+            ),
+            (
+                "report the local head SHA with its branch and repo (the default branch is the \
+                 worker's `worktree-<label>`, confirmed in the report)",
+                "the worker reports the branch and repo with the SHA",
+            ),
+            (
+                "you push exactly the reviewed SHA (`git -C <repo> push origin \
+                 <sha>:refs/heads/<branch>`)",
+                "the override carries the reviewed SHA",
+            ),
+            (
+                "open the PR with its body from a file recording that SHA (`gh -R` names the \
+                 repo, or the cwd where the checkout is)",
+                "the PR opens from the body file, its repo and cwd named",
+            ),
+            (
+                "The push carries exactly the reviewed SHA, so the approval stays anchored to \
+                 the commit it read",
+                "the approval's anchor is the reviewed SHA",
+            ),
+            (
+                "Anything that changes after the push makes that head unreviewed, and the loop \
+                 re-runs before merge",
+                "a change after the push re-runs the loop",
+            ),
+            (
+                "The worker lives until the PR that carries the reviewed head merges, or the \
+                 cut closes. For a cut not yet pushed in a project with no override, the push \
+                 itself waits on the user's word, and a refusal closes the cut; for a PR \
+                 already in hand under no override, the user's word gates the merge; a refusal \
+                 closes the cut",
+                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+            ),
+            (
+                "report only a failure to converge at the cap or a failed check",
+                "the override class reports only a failure or a failed check",
+            ),
+            ("never a merge-by-merge narration", "the override class narrates no merges"),
+        ] {
+            assert!(
+                DEFAULT_LEAD_CHARTER.contains(clause),
+                "the lead charter does not state the review-before-push order ({why}): {clause}",
+            );
+        }
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains(
+                "open a PR with its body from a file rather than inline so it isn't mangled, \
+                 ping the lead"
+            ),
+            "the old push-first mission must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("(forge does)"),
+            "the charter never asserts a project's override as present",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER
+                .contains("every local head, every PR and every working-tree cut substantively"),
+            "the review's subjects name all three cut shapes",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("every reviewed head or PR"),
+            "the circular subject must not come back",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER
+                .contains("a public repo with outside maintainers is the clear case"),
+            "public is an example, never the criterion",
+        );
+    }
+
     /// A plan, spec or design the lead writes for the USER's own review
     /// reaches them as a document, not as a path in chat. Pinned on the
     /// plan step, which is the moment the file is written - a lead reads
@@ -11409,6 +11537,7 @@ mod lead_charter_tests {
             "A defect in the cut's own scope that surfaces in the review or the look of a cut \
              under review is not filed: send it to its fix owner",
             "which fixes it on that cut's branch",
+            "naming the file and line, the defect, the failure scenario and the fix direction",
             "A pre-existing or out-of-scope defect is filed as an issue instead, linked in the \
              PR body and on the row",
             "let the same branch carry it",
@@ -11461,22 +11590,29 @@ mod lead_charter_tests {
     }
 
     /// A review round builds in the same checkout the worker handed
-    /// over, so reviewers read the pushed branch and a mutation pass
-    /// runs in a detached throwaway worktree, never the live checkout.
+    /// over, so reviewers read the local head from the shared object
+    /// database and a mutation pass runs in a detached throwaway worktree
+    /// at that SHA, never the live checkout.
     #[test]
     fn the_charter_scopes_reviewers_away_from_the_live_worktree() {
         for clause in [
-            "Reviewers read the pushed branch",
-            "a mutation pass runs in a detached throwaway worktree, never the live checkout",
+            "reviewers read the local head from the shared object database (`git show \
+             <sha>:<path>`)",
+            "a mutation pass runs in a detached throwaway worktree at that SHA, never the live \
+             checkout",
         ] {
             assert!(
                 DEFAULT_LEAD_CHARTER.contains(clause),
                 "the lead charter does not scope reviewers away from the live worktree: {clause}",
             );
         }
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("Reviewers read the pushed branch"),
+            "the old pushed-branch read must not come back beside the local head",
+        );
     }
 
-    /// A finding is a claim about the pushed branch: one written
+    /// A finding is a claim about the reviewed head: one written
     /// without reading costs the worker a round and teaches it to
     /// discount the rest of the list. The grep and its point-at-the-line
     /// bar are pinned, with the withdrawal for one that goes out wrong.
@@ -11545,7 +11681,8 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_pulls_the_merge_queue_from_github() {
         for clause in [
-            "a worker's \"PR #N ready\" ping is a prompt, not the source of truth",
+            "a worker's local-head ping is a prompt, not the source of truth, and neither is a \
+             \"PR #N ready\" one",
             "on every health check and resume",
             "pull `gh pr list --state open` and `gh pr checks <N>` and reconcile them against \
              the loops you ran",
@@ -11645,8 +11782,11 @@ mod lead_charter_tests {
             "the honest cleanup instruction is pinned: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("commit and push what is in flight"),
-            "the dirty bar is commit AND push, not either: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_LEAD_CHARTER.contains(
+                "a push carries only a reviewed SHA, so an unreviewed branch stays local - never \
+                 push an unreviewed commit to get past the check"
+            ),
+            "the wind-down never pushes an unreviewed commit: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains("the despawn reaps the worktree branch"),
@@ -11663,6 +11803,26 @@ mod lead_charter_tests {
         assert!(
             !DEFAULT_LEAD_CHARTER.contains("reset to main"),
             "the refusable reset stays out of the wind-down: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "the despawn's dirty check counts unpushed commits, so a cut that ends before \
+                 its push is abandoned, not cleaned"
+            ),
+            "the wind-down's clean matches what the dirty check counts: {DEFAULT_LEAD_CHARTER}",
+        );
+        assert!(
+            !DEFAULT_LEAD_CHARTER.contains("commit and push what is in flight"),
+            "the old unconditional wind-down push must not come back",
+        );
+        assert!(
+            DEFAULT_LEAD_CHARTER.contains(
+                "A cut that ends before its push is closed by your deliberate abandon with the \
+                 force teardown: the worktree is reaped, the branch's unique commits are kept \
+                 and named in the tool's warning, and nothing reaches origin"
+            ),
+            "the local-only cut closes by deliberate abandon, its commits kept: \
+             {DEFAULT_LEAD_CHARTER}",
         );
     }
 
@@ -11683,8 +11843,8 @@ mod lead_charter_tests {
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
-                "under disk pressure, have live workers push their branches and clean their \
-                 build targets inside their own trees"
+                "under disk pressure, have live workers clean their build targets inside their \
+                 own trees, and push only a reviewed SHA"
             ),
             "the reclaim that survives a live worker is pinned with what it cleans: \
              {DEFAULT_LEAD_CHARTER}",
@@ -12223,8 +12383,13 @@ mod lead_charter_tests {
             "the composed-red fact is pinned: {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("have the worker merge origin/main into its branch"),
-            "the remedy's actor and its merge are pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_LEAD_CHARTER.contains(
+                "the worker's merge of origin/main into the local branch is itself a head \
+                 change - commit the merge on the local branch, delta read at the merged \
+                 head, then push"
+            ),
+            "the merge, its commit, its delta read and its push order are pinned: \
+             {DEFAULT_LEAD_CHARTER}",
         );
         assert!(
             DEFAULT_LEAD_CHARTER.contains("after the PR merges main's CI is the only truth"),
@@ -12330,9 +12495,12 @@ mod lead_charter_tests {
         assert!(
             DEFAULT_LEAD_CHARTER.contains(
                 "If the check fails, point the worker at a branch at origin/main (never a rebase \
-                 of the old lineage) once both lineages are pushed, before it runs any passes"
+                 of the old lineage) once both lineages are preserved - a backup ref push only \
+                 (`refs/backup/<label>`), named as preservation, never a branch that \
+                 could be PR'd - before it runs any passes"
             ),
-            "the recovery from a stale tree is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the recovery from a stale tree preserves both lineages without a PR branch: \
+             {DEFAULT_LEAD_CHARTER}",
         );
     }
 }
