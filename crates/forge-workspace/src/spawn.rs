@@ -12496,7 +12496,7 @@ mod lead_charter_tests {
             DEFAULT_LEAD_CHARTER.contains(
                 "If the check fails, point the worker at a branch at origin/main (never a rebase \
                  of the old lineage) once both lineages are preserved - a backup ref push only \
-                 (`refs/forge-backup/<label>`), named as preservation, never a branch that \
+                 (`refs/backup/<label>`), named as preservation, never a branch that \
                  could be PR'd - before it runs any passes"
             ),
             "the recovery from a stale tree preserves both lineages without a PR branch: \
