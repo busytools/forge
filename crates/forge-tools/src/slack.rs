@@ -2071,6 +2071,14 @@ async fn sweep_pass(
         }
     }
 
+    // **The walk iterates in id order, the order its thread keys compare
+    // in.** The listing is Slack's own order plus the synthetic entries
+    // appended and then rotated to the conversation mark; a walk whose
+    // order disagrees with the `(conversation, parent)` comparison reads a
+    // key before or after the mark that its id says the other way, and a
+    // synthetic low-id conversation can be skipped for a whole cycle.
+    conversations.sort_by(|left, right| left.id.cmp(&right.id));
+
     let mut delivered = 0;
     // A throttled thread arms the pump's backoff without ending the sweep;
     // every other step's early return carries its own.
@@ -9724,6 +9732,49 @@ mod tests {
             host.replies_oldest().last().expect("a replies call").is_some(),
             "the moved thread is tail-read, not walked whole again: {:?}",
             host.replies_oldest(),
+        );
+    }
+
+    /// **The walk iterates conversations in id order.** The listing is
+    /// Slack's order plus synthetic entries appended at the end, so an
+    /// unsorted walk can read a key before or after its resume mark that
+    /// the key comparison orders the other way, and a synthetic low-id
+    /// conversation is skipped for the cycle.
+    #[tokio::test]
+    async fn the_thread_walk_orders_conversations_by_id() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C9",
+        )]);
+        host.set_watermark("acme", "C9", "050.0");
+        host.seed_history("C9", vec![]);
+        // C0 is a followed thread's conversation, not a membership entry:
+        // it arrives synthetic and appended after C9.
+        for (conversation, parent) in [("C9", "200.0"), ("C0", "100.0")] {
+            host.follow_thread(
+                "acme",
+                conversation,
+                parent,
+                thread_owner("forge", Some("tester")),
+                "050.0",
+            );
+            host.seed_replies(
+                conversation,
+                parent,
+                vec![parent_with_replies(parent, 1), reply("500.0", parent, "U8", "an answer")],
+            );
+        }
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.replies_parents(),
+            vec!["100.0", "200.0"],
+            "the C0 thread is walked before C9's, whatever order the listing arrived in",
         );
     }
 
