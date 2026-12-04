@@ -1751,7 +1751,28 @@ impl Slack {
         parent_ts: &str,
         owner: &SlackThreadOwner,
     ) -> Option<String> {
-        self.store.thread_delivery(workspace, conversation, parent_ts, owner).ok().flatten()
+        match self.store.thread_delivery(workspace, conversation, parent_ts, owner) {
+            Ok(delivered) => delivered,
+            Err(error) => {
+                // Once per episode: a store that cannot answer would
+                // otherwise say so per destination per thread walked. The
+                // miss only costs a possible duplicate, which the delivery
+                // memory absorbs.
+                if self.first_sweep_mark_failure(workspace, "thread-delivery", "read") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_delivery_read_failed",
+                        workspace,
+                        conversation,
+                        parent = %parent_ts,
+                        %error,
+                        "reading a Slack thread delivery high-water failed; a revisit may \
+                         re-deliver to this destination",
+                    );
+                }
+                None
+            }
+        }
     }
 
     /// Record that `owner` was handed the thread's replies through `ts`.
@@ -3290,6 +3311,10 @@ mod tests {
         /// Fails every thread write while leaving reads working: a witness
         /// for what a failed seed write still answers.
         fail_thread_writes: AtomicBool,
+        /// Fails every thread-delivery read, so the host's error arm is
+        /// exercised: a store that cannot answer must read as "not
+        /// delivered", once per episode.
+        fail_thread_delivery_reads: AtomicBool,
         /// Runs at the start of the next guarded update, before its clone: a
         /// concurrent change that lands while the seed is being stored.
         before_thread_update: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -3629,6 +3654,9 @@ mod tests {
             parent_ts: &str,
             owner: &SlackThreadOwner,
         ) -> Result<Option<String>, String> {
+            if self.fail_thread_delivery_reads.load(Ordering::SeqCst) {
+                return Err("the delivery read failed".to_owned());
+            }
             Ok(self
                 .inner
                 .lock()
@@ -4832,6 +4860,27 @@ mod tests {
     /// re-follows its newest page every minute; each of those is a redb
     /// commit and an fsync on the async executor unless an unchanged row is
     /// skipped.
+    /// **A delivery read that cannot answer reads as "not delivered".** The
+    /// host used to swallow the store's error with `.ok()`; the miss is a
+    /// possible duplicate, which the delivery memory absorbs, and the
+    /// failure is worth one line per episode - this drives that arm.
+    #[test]
+    fn a_failed_thread_delivery_read_answers_none() {
+        let (host, _slack, store) = host_with_c1_subscriber("forge", None);
+        store.fail_thread_delivery_reads.store(true, Ordering::SeqCst);
+
+        assert_eq!(
+            host.thread_delivery("acme", "C1", "100.0", &owner("forge", None)),
+            None,
+            "a store that cannot answer reads as not delivered",
+        );
+        assert_eq!(
+            host.thread_delivery("acme", "C1", "100.0", &owner("forge", None)),
+            None,
+            "and the repeated read answers the same, behind the once-per-episode line",
+        );
+    }
+
     #[test]
     fn a_thread_update_that_changes_nothing_writes_nothing() {
         let h = harness();
