@@ -562,7 +562,10 @@ impl std::fmt::Display for MoveError {
                  one, for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute \
                  repository path>\", \"excerpt\": \"<a line of the check's output>\"}}`; `path` \
                  names a file that must exist at that commit, and `excerpt` is a sample, never \
-                 the claim"
+                 the claim. If this session's catalogue does not offer `evidence` at all, it \
+                 was resumed across the field's addition and resends the tool list its \
+                 transcript recorded: the lead can complete the row with the claim, or the \
+                 user can restart the session to bring the current schema"
             ),
             Self::EvidenceClaimless => write!(
                 f,
