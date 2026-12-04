@@ -11749,6 +11749,64 @@ mod tests {
         );
     }
 
+    /// **A partial read whose hand-off failed re-reads from the first page.**
+    /// The page cursor is the walk's progress, and a failed hand-off means
+    /// the pages just read never reached their destinations: keeping the
+    /// cursor would resume behind the undelivered replies and lose them.
+    #[tokio::test]
+    async fn a_failed_hand_off_clears_the_reply_page_cursor_and_re_reads_page_one() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| vec![reply(&format!("{}.0", 200 + n), "100.0", "U8", "a reply")])
+            .collect();
+        host.seed_replies_pages("C1", "100.0", pages);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.mark_thread_participating("acme", "C1", "100.0");
+        host.fail_delivery_at(0);
+
+        sweep(&host, &host, "acme").await.expect("the first pass");
+        assert!(
+            host.delivered().is_empty(),
+            "the failed hand-off delivered nothing: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            None,
+            "a failed hand-off clears the page cursor instead of advancing it",
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "100.0").as_deref(),
+            Some("050.0"),
+            "and the delivery cursor holds",
+        );
+
+        let before = host.replies_calls();
+        sweep(&host, &host, "acme").await.expect("the retry pass");
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the retry re-reads from page one and hands its news over: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "100.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
+            "the retry's own partial read persists behind the pages it delivered",
+        );
+        assert_eq!(
+            host.replies_calls() - before,
+            thread_walk_budget(5, SweepScope::Conversations),
+            "the retry spends the slice from page one, not behind the cleared cursor",
+        );
+    }
+
     /// The mention sweep's own-name lookup is a call like any other: a 429
     /// arms the pump's backoff rather than delivering the app's name.
     #[tokio::test]
