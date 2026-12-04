@@ -1825,6 +1825,63 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A newest page is not an untrimmable floor.** When the seat opened with
+   * no history the newest page is the only thing held, and a page over the
+   * window used to be kept whole for the life of the seat. It may now be cut
+   * down to the live turn, because `more` with no cursor returns the page
+   * itself - the dropped turns come back in their place, and the cursor walk
+   * (which names the place above the page) is never asked to skip them.
+   */
+  it('cuts inside the newest page and re-fetches it whole from the page ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string, mb: number): string =>
+      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    // The seat opened empty: its first page carried no turn, so there is no
+    // seed floor and the newest page is the whole held window. The fill's own
+    // ask is answered empty to free the one ask in flight.
+    server.send(page([], 'c0'));
+    server.send(page([], 'c0'));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    expect(get(chat.value).bytes, 'the newest page is over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+
+    chat.trim();
+
+    const held = get(chat.value);
+    const kept = held.turns.map((row) => row.key);
+    expect(kept[0], 'the page is cut, not kept whole').not.toBe('n1');
+    expect(kept, 'and what is kept is its newest suffix').toEqual(
+      ['n1', 'n2', 'n3'].slice(3 - kept.length),
+    );
+    expect(held.bytes, 'the held set is back inside the window').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    expect(held.turns.at(-1)?.key, 'the live turn is never dropped').toBe('n3');
+
+    expect(chat.older(), 'the cut page is askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'the ask is the page itself, with no cursor').toBe(null);
+
+    // The page comes back whole: the dropped turn returns above the kept ones.
+    server.send(
+      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the dropped turn comes back in its place',
+    ).toEqual(['n1', 'n2', 'n3']);
+
+    expect(chat.older(), 'the walk above the page is still askable').toBe(true);
+    expect(server.more().at(-1)?.before, 'and from the page cursor, not the page again').toBe('c1');
+    stop();
+  });
+
+  /**
    * **The kept floor takes the newest page's own cursor.** A repeated row is
    * handed back as the object already held, so its `before` still names the
    * page that first fetched it - and after a refresh that page is stale. The
