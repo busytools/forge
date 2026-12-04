@@ -3863,10 +3863,11 @@ fix the parser, then the client row.";
                 "the lead hands the findings to the worker that built the cut",
             ),
             (
-                "For a cut with no PR yet, the branch is the one the worker reported - by \
-                 default its `worktree-<label>`, confirmed in the report; for a PR already in \
-                 hand, the branch is its `headRefName`",
-                "the branch default is scoped to a cut with no PR, a PR's head otherwise",
+                "For a worker-authored cut with no PR yet, the branch is the one the worker \
+                 reported - by default its `worktree-<label>`, confirmed in the report; a \
+                 lead-authored branch is the lead's own; for a PR already in hand, the branch \
+                 is its `headRefName`",
+                "the branch default is scoped by authorship and by a PR in hand",
             ),
             (
                 "(`git -C <repo> push origin <sha>:refs/heads/<branch>`)",
