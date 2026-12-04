@@ -1161,10 +1161,9 @@ fn frames_record() -> Value {
         }),
     );
     // **The vault's own frames.** The client reads `refresh_token` by hand to
-    // rewrite its sealed blob, `locked` to drop the material and redraw the
-    // card, and the enrolment list's `device`, `purposes` and stamps for its
-    // device's row; a rename would fail no census line and silently stop
-    // both.
+    // rewrite its sealed blob, `locked` to drop the material, and the
+    // enrolment list's ids to detect a revocation; a rename would fail no
+    // census line and silently stop both.
     payload_sampled.insert(
         "VaultRotated".to_owned(),
         shape_of(&an_update(SessionUpdate::VaultRotated {

@@ -1875,8 +1875,9 @@ pub(crate) fn index_text(
     out
 }
 
-/// The reload summary, derived from the same rows a client draws: a key
-/// reported as moved and the class a client chips it with are one table's.
+/// The reload summary, derived from the same rows the settings document
+/// carries: a key reported as moved and the class `settings__index` prints are
+/// one table's.
 pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload {
     let mut reload = ConfigReload::default();
     for key in all_keys() {

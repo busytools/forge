@@ -23,7 +23,7 @@ pub enum EffectClass {
 }
 
 impl EffectClass {
-    /// The word a client draws and the class catalogue's own name.
+    /// The word `settings__index` prints and the class catalogue's own name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Live => "live",
