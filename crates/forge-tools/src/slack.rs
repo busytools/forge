@@ -10130,6 +10130,74 @@ mod tests {
         );
     }
 
+    /// **A rotated conversation listing does not reorder the walk.** After
+    /// an early stop the conversation pass rotates to the conversation mark,
+    /// but the thread walk keeps its own sorted `(conversation, parent)`
+    /// order: a walk that followed the rotation would compare its resume
+    /// mark against an order the rotation changed and skip threads.
+    #[tokio::test]
+    async fn a_rotated_conversation_listing_does_not_reorder_the_walk() {
+        let host = FakeHost::with_subscriptions(
+            (1..=4)
+                .map(|n| {
+                    sub_conversation_owned_by("acme", "forge", Some("tester"), &format!("C{n}"))
+                })
+                .collect(),
+        );
+        for conversation in 1..=4 {
+            let channel = format!("C{conversation}");
+            host.set_watermark("acme", &channel, "050.0");
+        }
+        // The first two windows reach back (one call each); C3's window does
+        // not, so the history slice stops the pass there and the next pass
+        // rotates to C3.
+        for channel in ["C1", "C2"] {
+            host.seed_history(
+                channel,
+                vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+            );
+        }
+        host.seed_history("C3", vec![history_message("200.0", "U9", "news")]);
+        host.seed_history("C4", vec![history_message("200.0", "U9", "news")]);
+        // C1 and C4 hold two followed threads each, so the walk's slice
+        // stops inside C4 and leaves a mark there.
+        for (channel, parents) in [("C1", ["100.0", "200.0"]), ("C4", ["400.0", "500.0"])] {
+            for parent in parents {
+                host.follow_thread(
+                    "acme",
+                    channel,
+                    parent,
+                    thread_owner("forge", Some("tester")),
+                    "050.0",
+                );
+                host.seed_replies(
+                    channel,
+                    parent,
+                    vec![parent_with_replies(parent, 1), reply("950.0", parent, "U8", "an answer")],
+                );
+            }
+        }
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first pass");
+        let first = host.replies_parents().len();
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C3"),
+            "premise: the pass stopped early and the next one rotates to C3",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the rotated pass");
+        assert_eq!(
+            &host.replies_parents()[first..],
+            ["500.0"],
+            "the walk resumes after its mark in the sorted key order, not the rotated visit order",
+        );
+    }
+
     /// **The walk iterates conversations in id order.** The listing is
     /// Slack's order plus synthetic entries appended at the end, so an
     /// unsorted walk can read a key before or after its resume mark that
