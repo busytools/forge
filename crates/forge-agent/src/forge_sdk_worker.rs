@@ -4705,10 +4705,11 @@ mod tests {
     /// its children complete when their commits landed, before anything was
     /// pushed or a PR existed, so the board read done while nothing had
     /// been delivered. Both shapes are named because the shipped set
-    /// carries non-PR deliverables, and the change case names the lead's
-    /// completion at the PR that carries the reviewed head or at the cut's
-    /// close, with the worker's own checks behind it - the worker's
-    /// hand-over is the local head, not the push.
+    /// carries non-PR deliverables, and the change case names both paths: a
+    /// verify=user child is completed by the user's approve, before the
+    /// merge, and an ungated child by the lead at the PR that carries the
+    /// reviewed head or at the cut's close, with the worker's own checks
+    /// behind it - the worker's hand-over is the local head, not the push.
     #[test]
     fn the_conduct_block_carries_the_delivery_completion_rule() {
         for clause in [
