@@ -30,11 +30,11 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// The most one settings-page unlock can wait on the network: the three
+/// The most one direct vault unlock can wait on the network: the three
 /// requests it makes in sequence - prelogin, login and sync - each bounded by
-/// [`REQUEST_TIMEOUT`]. The settings dialog and the server task that serves
-/// it must use the same number, or one side gives up while the other still
-/// works, and the dialog reports a failure the session then contradicts.
+/// [`REQUEST_TIMEOUT`]. A client and the server task that serves it must use
+/// the same number, or one side gives up while the other still works, and the
+/// client reports a failure the session then contradicts.
 pub const UNLOCK_BOUND: Duration = REQUEST_TIMEOUT.saturating_mul(3);
 
 /// A download is opaque ciphertext up to the attachment cap, so its idle read
@@ -980,8 +980,8 @@ mod tests {
         );
     }
 
-    /// **The unlock's bound is three request timeouts**, and the settings page
-    /// and the shell carry the same number. A drift on either side shows here
+    /// **The unlock's bound is three request timeouts**, and the client and
+    /// the server carry the same number. A drift on either side shows here
     /// rather than only in production, where it reads as a false failure.
     #[test]
     fn the_unlock_bound_is_three_request_timeouts() {

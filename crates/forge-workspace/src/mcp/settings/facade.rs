@@ -1,7 +1,7 @@
 //! `SettingsFacade` - the seam between the settings MCP tools and the
 //! config machinery. The production impl ([`ProdSettingsFacade`]) reads the
-//! document the settings page draws and routes every write through the
-//! workspace's held-write registry; the mock returns preloaded results so the
+//! settings document and routes every write through the workspace's
+//! held-write registry; the mock returns preloaded results so the
 //! tool tests can assert argument handling and error surfacing without a
 //! config.
 

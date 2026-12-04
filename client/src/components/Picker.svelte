@@ -147,7 +147,7 @@
   // sheet's own container when the reader clicks its grab bar, and WebKit
   // drops focus to the body; from either place a listener on the sheet hears
   // nothing, Shift+Tab walks onto the trigger behind the veil, and Escape
-  // closes nothing (ConfirmDialog keeps its keys the same way).
+  // closes nothing (a modal keeps its keys on the window the same way).
   $effect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (!open) return;

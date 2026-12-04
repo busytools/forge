@@ -169,8 +169,8 @@ would name nothing a person can act on.
 `settings` carries `forge.toml`'s `[client]` keys: the three names
 `mark`, `theme` and `font`. They are a client's settings rather than this
 server's, and the greeting's copy is the pre-attach handshake. **The
-settings frame beside it is what the page and the client's axes read**, so
-a reload can re-theme an open page without a reconnect. A `null` is not a
+settings frame beside it is what the client's axes read**, so a reload can
+re-theme an open page without a reconnect. A `null` is not a
 failure: it means the built-in. The browser's idle clocks are the server's
 and live under `[browser]`; they are not carried here.
 
@@ -226,8 +226,8 @@ and a project, a Slack table and workspace, a model, a server table - or an
 empty list when the area's keys do not repeat. Both are the server's,
 because a name can contain dots (a model slug, an env var, a display name)
 and a reader cannot cut one from `path`. `pattern` is the catalogue pattern
-the row fills (`accounts[].token`); a save sends it back so the writer
-locates the TOML item without re-parsing a display path. `kind` is the
+the key fills (`accounts[].token`), which the writer uses to locate the
+TOML item without re-parsing a display path. `kind` is the
 value's shape for drawing: `string`, `number`, `bool`, `list`, `table` or
 `set`. `class` is one of `live` (read on its next use), `next_session`
 (read when a session or a connection opens), `restart` (built once at
@@ -236,7 +236,7 @@ it). The class catalogue in `crates/forge-workspace/src/settings.rs` is
 the one source for the frame and for the reload's own summary.
 
 `fingerprint` is a digest of the raw file text the document was built
-from. `edit` says how a client draws the key's control: `kind` is
+from. `edit` describes how the key may be edited: `kind` is
 `string`, `number`, `bool`, `enum` or `list`; `allowed` holds an enum's
 accepted names and is absent when the key has none; `required` says the
 key may not be unset, so an emptied optional string clears it while a
@@ -256,71 +256,17 @@ The frame is server-wide rather than seat-scoped. It carries no seat, it
 is delivered to a connection that has subscribed to nothing, and it
 arrives again on every reconnect.
 
-## Editing the config
+## Writing the config
 
-A client saves a batch of edits with `settings_edit`:
+Every write goes through one validated writer: it preserves the file's
+comments and order, replaces the file by rename in the destination's own
+mode and through a symlink, and its guards live on the server, so a
+hand-rolled caller cannot force them. The fingerprint in the document is
+the raw text the load was taken from; a write whose file has moved since
+is refused, and the file is read again after the temp file exists and
+before the rename, so a file that moves in that window is refused too.
 
-```json
-{
-  "kind": "settings_edit",
-  "fingerprint": "0123456789abcdef",
-  "id": 7,
-  "edits": [
-    { "area": "server", "key_path": "server.port", "pattern": "server.port",
-      "op": "set", "value": 8791 }
-  ]
-}
-```
-
-`fingerprint` is the one the page loaded from its settings document; a
-file whose raw text has moved since refuses the save, and it is read
-again after the temp file exists and before the rename, so a file that
-moves in that window is refused too. `id` is the page's own number for
-the save; every answer echoes it, so a page clears its draft only for
-the save that made it. `area` is the page's area id the edit was made
-under. `op` is `set`, `add` or `remove`.
-
-- **`set`** writes a key: `value` is its new value in the `edit.kind`'s
-  shape. A `null` value clears the key - the key goes back to unset and
-  its default applies - which is how an optional string is emptied.
-- **`add`** appends an entry: `pattern` is empty, `key_path` names the
-  new entry, `value` is its fields, and `area` is one of `accounts`,
-  `projects`, `connectors` or `models`.
-- **`remove`** with a `pattern` removes that key; with an empty `pattern`
-  it removes the entry `key_path` names, with the same four `area`
-  values. The guards are identity diffs, so a rename is a removal too: a
-  project or account the save leaves absent is checked exactly as a
-  removal is.
-
-A save that writes is answered with `settings_saved`, and the reload push
-follows it with every client's new document:
-
-```json
-{ "kind": "settings_saved", "id": 7 }
-```
-
-A save that writes nothing is answered with `settings_refused`:
-
-```json
-{
-  "kind": "settings_refused",
-  "reason": "invalid",
-  "id": 7,
-  "message": "forge.toml at ... failed to parse at line 12, column 14 in `port`: ...",
-  "key_path": "server.port"
-}
-```
-
-`reason` is `stale` (the file moved; the page offers a reload),
-`invalid` (the candidate failed the boot loader; the message is the
-loader's own, including its line and key where it has one), `refused`
-(a guard declined it, naming what it found) or `io` (the file could not
-be read or written; nothing was applied). The writer preserves the
-file's comments and order, replaces the file by rename in the
-destination's own mode and through a symlink, and the guards live on the
-server so a hand-rolled client cannot force them.
-
-**The same writer backs the settings MCP tools.** A `settings__set` call
+**The settings MCP tools are the config's writer.** A `settings__set` call
 carries one or more edits - a section's mutually required keys go in the
 same one - and a `settings__unset` call one clear. Either parks as
 `settings_write_pending` on that seat, carrying every key with the value it
@@ -1047,7 +993,7 @@ the seat pauses without toggling the agent and a return reconnects. The note
 rides a `[Voice]` envelope, so the transcript draws it as a delivery row
 rather than as the reader's turn.
 
-**`voice_preview {key, voice}`** - the settings page's audition: one fixed
+**`voice_preview {key, voice}`** - the speaking preview's audition: one fixed
 line rendered in `voice` on that seat's own voice stream, through the same
 `voice_audio` frames speech uses. It needs a client with voice on for the
 seat, and the core refuses it in its own words when none is on, so the page
@@ -1070,7 +1016,7 @@ it acts.
 **`reply_to` is required on exactly ten of them**: a worker spawn, a
 despawn, the three review writes, and the five vault and biometric commands -
 a release, an enrolment, a rotation's update-only rewrite, the vault's
-material request, and the settings page's vault unlock. Their outcome rides
+material request, and the client's vault unlock. Their outcome rides
 the reply and no update carries it, so a client that omitted `reply_to`
 would not be declining a reply - it would be declining to learn whether the
 work happened.
@@ -1318,8 +1264,8 @@ facts a row is drawn from.
 | `unseen`                               | The seats whose last turn finished while nobody was showing them. A mark is drawn from this, and nothing else can reconstruct it.                                                                                                                                                                                                                                                                            |
 | `accounts`                             | Loading state per account, whether all of them settled, the gateway listener's ready state and port, and each account's cached usage snapshot.                                                                                                                                                                                                                                                              |
 | `connectors`                           | The connector liveness: Gotify's connection, Slack's workspaces and whether the stored subscription set failed to load. **What a project is subscribed to is not here** - those sets are per project and ride the `board` subject's project row.                                                                                                                                                            |
-| `biometric`                            | The device enrolments the settings page lists: each device, the purposes it enrolled, and each purpose's enrol and last-release stamps. **No wrapped blob is here** - the bytes stay behind `biometric_release`, which answers the client that unwraps them.                                                                                                                                              |
-| `vault`                                | The shared vault session's lock state and idle bound, and `null` when the config declares no `[vault]`. The client draws the settings vault card from it.                                                                                                                                                                                                                                                    |
+| `biometric`                            | The device enrolments the client lists: each device, the purposes it enrolled, and each purpose's enrol and last-release stamps. **No wrapped blob is here** - the bytes stay behind `biometric_release`, which answers the client that unwraps them.                                                                                                                                              |
+| `vault`                                | The shared vault session's lock state and idle bound, and `null` when the config declares no `[vault]`.                                                                                                                                                                                                                                                    |
 | `dictate`                              | Whether dictation is on, the per-model fetch and load state, and where the models land.                                                                                                                                                                                                                                                                                                                      |
 | `voice`                                | Whether `[tts] enabled` is set, and where the speaking model's files land.                                                                                                                                                                                                                                                                                                                                    |
 | `cli_version`                          | The installed and latest `claude` versions.                                                                                                                                                                                                                                                                                                                                                                  |

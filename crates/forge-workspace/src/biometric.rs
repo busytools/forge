@@ -305,9 +305,9 @@ impl Workspace {
         true
     }
 
-    /// The settings page's unlock: spawn the shared session's own unlock and
-    /// answer the command's reply with the tagged outcome. **The reply is the
-    /// success signal**, not the `VaultLockChanged` frame: a frame also
+    /// A direct unlock from the client: spawn the shared session's own unlock
+    /// and answer the command's reply with the tagged outcome. **The reply is
+    /// the success signal**, not the `VaultLockChanged` frame: a frame also
     /// arrives for an unlock another view performed.
     ///
     /// The secrets are wrapped before any branch can return, so the no-vault
@@ -356,14 +356,14 @@ impl Workspace {
                 Ok(Err(reason)) => forge_primitives::vault::VaultUnlockOutcome::Refused { reason },
                 Err(_) => {
                     // **A timed-out unlock is forge's own problem**: the
-                    // settings page was left waiting for the full bound with
-                    // nothing else naming why, so the log carries the bound
-                    // and the purpose beside the refusal the reader sees.
+                    // caller was left waiting for the full bound with nothing
+                    // else naming why, so the log carries the bound and the
+                    // purpose beside the refusal the reader sees.
                     tracing::warn!(
                         event_name = "vault_unlock_timed_out",
                         bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),
                         purpose = "vault",
-                        "the settings page's vault unlock passed its bound without an answer"
+                        "the vault unlock passed its bound without an answer"
                     );
                     forge_primitives::vault::VaultUnlockOutcome::Refused {
                         reason: "the vault did not answer the unlock in time".to_owned(),
@@ -512,11 +512,11 @@ mod tests {
         address
     }
 
-    /// **A settings-page unlock restamps the parked cards**: a card parked on
-    /// the locked session is pushed back as an ordinary approve card, so a
-    /// client that already drew it stops asking for the password.
+    /// **A direct unlock restamps the parked cards**: a card parked on the
+    /// locked session is pushed back as an ordinary approve card, so a client
+    /// that already drew it stops asking for the password.
     #[tokio::test]
-    async fn a_settings_unlock_rebases_the_parked_cards() {
+    async fn a_direct_unlock_rebases_the_parked_cards() {
         use forge_primitives::vault::{VaultDraft, VaultTool, VaultUnlockOutcome};
         use forge_tools::vault::VaultConfig;
         use forge_tools::vault::crypto::derive_master_key;
@@ -784,8 +784,7 @@ mod tests {
     }
 
     /// Every write and release announces the set a second client redraws from;
-    /// a silent write is a settings page drawing a list that is no longer
-    /// true.
+    /// a silent write is a client drawing a list that is no longer true.
     #[test]
     fn every_change_announces_the_set() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -877,9 +876,9 @@ mod tests {
         assert!(!material.user_key.is_empty(), "the user key rides with it");
     }
 
-    /// The settings page's unlock: no session refuses by name; an unlocked
-    /// session answers `Unlocked` at once (the unlock is idempotent); an
-    /// empty password refuses before a network call.
+    /// A direct unlock from the client: no session refuses by name; an
+    /// unlocked session answers `Unlocked` at once (the unlock is idempotent);
+    /// an empty password refuses before a network call.
     #[tokio::test]
     async fn the_unlock_command_answers_the_session_or_a_refusal() {
         let dir = tempfile::tempdir().expect("tempdir");

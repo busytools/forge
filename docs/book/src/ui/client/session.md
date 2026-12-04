@@ -442,7 +442,7 @@ the row back the moment the pin lets go, and it draws there again.
 the latest.** A place is the row the reader held and how far into it they
 were, kept per conversation - the seat plus the claude session id it runs as
 - in memory for the app run. Any page that unmounts the session, such as a
-document, the review, the files, the home or the settings, leaves the
+document, the review, the files or the home, leaves the
 connection keeping the conversation, so the mount that comes back puts the
 reader on their row; switching away to another seat and back does the same,
 and so does a seat reopened on a new connection. A new connection's first
@@ -602,8 +602,8 @@ window spending the plan.
 
 **The engine stamp is the server's fact.** Beside the two build rows, the
 footer names the engine the seat's last launch resolved - `forge` for the
-certified `claude-headless` port, `default` for the `claude` CLI - drawn the
-way the settings page names it. It is the seat's own value rather than the
+certified `claude-headless` port, `default` for the `claude` CLI - drawn as
+the engine's own name. It is the seat's own value rather than the
 config's current word: a running session keeps the binary it started on, and
 the stamp moves when a `/new`, a `/resume` or a handoff starts the next
 occupant on a different engine. A launch that never put a session on the

@@ -1,12 +1,11 @@
 # forge.toml reference
 
 `forge.toml` is the only file forge reads for configuration. It is
-hand-authored; two paths write it - the settings page's save and the
-settings MCP tools (`settings__index` and `settings__get` read it,
-`settings__set` and `settings__unset` write it) - and both writers go
-through the same catalogue, validation and validated-temp-file writer, with
-an agent's edit held for the reader's approval before it applies. Nothing
-else in forge does. A change is picked up while
+hand-authored; one family writes it - the settings MCP tools
+(`settings__index` and `settings__get` read it, `settings__set` and
+`settings__unset` write it) - and every write goes through the same
+catalogue, validation and validated-temp-file writer, with the edit held
+for the reader's approval before it applies. Nothing else in forge does. A change is picked up while
 forge runs: the server watches this one file, re-reads it whole, and
 applies what can take effect without a restart. A running session keeps
 the account it spawned on, its model, mode, cwd and child environment;
@@ -591,7 +590,7 @@ area `[dictate]` opens: a take becomes text, and a reply becomes speech.
 
 | Key                     | Type    | Default            | Notes                                                                                                                                                                                                                                                |
 | ----------------------- | ------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`               | boolean | `false`            | Off unless asked for. Turning it on makes the speaking role available; the active model installs at boot when it is missing, as `[dictate]`'s does, as well as from the models page or the settings card.                                            |
+| `enabled`               | boolean | `false`            | Off unless asked for. Turning it on makes the speaking role available; the active model installs at boot when it is missing, as `[dictate]`'s does, as well as from the models page.                                            |
 | `models_dir`            | string  | platform cache dir | Where the installed files live. `~` is expanded.                                                                                                                                                                                                       |
 | `speaking_model`        | string  | `hexgrad/Kokoro-82M` | The model the role runs, or one of its ONNX variants (`kokoro-82m-fp32`, `kokoro-82m-fp16`, `kokoro-82m-int8`). An unknown name fails the load: `[tts] speaking_model names <name>, which is not a known model`.                                        |
 | `voice`                 | string  | `af_heart`         | The voice every reply renders in. An id that is not installed is refused by name: `voice <id> is not installed`.                                                                                                                                      |
@@ -625,7 +624,7 @@ differed would be resampled once in the engine.
 
 **The model installs at boot when the active variant is missing**, the
 same way `[dictate]`'s preflight fetches its own, and can also be installed
-from the models page or the settings page's speaking card. A boot install
+from the models page. A boot install
 never blocks the start: a failed fetch or digest mismatch is warned and
 left for the page to retry. Every file is fetched at one
 pinned revision and checked against the LFS sha256 the Hub publishes; a
@@ -720,9 +719,8 @@ did before the key existed. A number of minutes locks the shared session on
 the first vault read after that much time without one, and the next vault call
 asks for the master password or a device gesture again; `0` refuses the load
 with ``[vault] `idle_minutes` must be at least 1; omit it for no idle lock``,
-because a zero bound would lock instantly and no one means that. The settings
-page's vault card draws the state and offers the manual lock, whichever way
-the session was locked.
+because a zero bound would lock instantly and no one means that. The
+`vault` subject carries the session's `locked` state.
 
 One session serves every agent and every session. It holds the derived keys
 in memory only, zeroized, and never stores the master password: the first
@@ -1182,8 +1180,8 @@ the error, and the last good config stays live. No partial application. Once
 a file is accepted, the config forge holds is the file; the table below says
 which parts a running forge adopts and which wait for a restart.
 
-Each key carries one of three classes, and the settings page draws the same
-class the reload reports:
+Each key carries one of three classes, and `settings__index` reports the same
+class the reload does:
 
 - **live** - read on the key's next use.
 - **next session** - read when a session or a connection opens.
@@ -1232,7 +1230,7 @@ accepts has no class.
 | `[[slack]]` `workspace`, `token`, `poll_seconds`, `dm_poll_seconds` | Restart-only. The client and its pump captured these when the subsystem started; the log names them. |
 | `[[slack]]` `thread_idle_days`, `stale_after_hours` | Live. `thread_idle_days` is read by each sweep and `stale_after_hours` when a block is drawn. |
 | `[gotify]` `url`, `client_token` | Restart-only. The `gotify__*` tools read the section on every call, so a new url or token reaches the tools at once; the stream pump captured its connection when it started and keeps it until a restart. A change is stored and the log names it. |
-| `[plugins]` `auto_update` | Not read yet. The loader accepts the key and nothing consumes it; the settings page labels it rather than hiding it, and a change applies nothing. |
+| `[plugins]` `auto_update` | Not read yet. The loader accepts the key and nothing consumes it; `settings__index` labels it rather than hiding it, and a change applies nothing. |
 
 **A running session is never reconfigured.** Its account (except when the
 gateway's own rotation moves it off an exhausted one), model, permission mode,
@@ -1296,8 +1294,8 @@ The socket comes up on `[server] bind:port` during the same boot, unless
 ## Config versus state
 
 `forge.toml` is the config half. forge re-reads it on a change, and its
-writers - the settings page's save and the settings MCP tools - go through
-one path: a temp file in the same directory, validated by this loader,
+writers - the settings MCP tools - go through one path: a temp file in the
+same directory, validated by this loader,
 renamed over the path, with an agent's edit held for the reader's approval
 first. Nothing else in forge writes it, which keeps it safe to sync between
 machines.

@@ -390,7 +390,7 @@ fn parse_session_duration(value: &str) -> Result<Duration, ()> {
 }
 
 /// The file's spelling of a resolved `[sessions]` duration, for the
-/// settings page: the largest unit that divides it exactly.
+/// settings document: the largest unit that divides it exactly.
 pub(crate) fn format_session_duration(duration: Duration) -> String {
     let millis = duration.as_millis();
     if millis > 0 && millis % 3_600_000 == 0 {
@@ -929,7 +929,7 @@ fn validate_handoff_settings(
 pub(crate) struct LoadedConfig {
     pub projects: Vec<LoadedProject>,
     /// The top-level `[env]` layer, after the gateway keys were dropped at
-    /// load. Kept whole so the settings page can draw the layer itself
+    /// load. Kept whole so the settings document can carry the layer itself
     /// rather than re-reading one account's merged env.
     pub global_env: HashMap<String, String>,
     /// Each org's resolved browser profile name, keyed by org name: what
@@ -1071,7 +1071,7 @@ impl ConfigReload {
 
 impl LoadedConfig {
     /// The reload summary between this load and `next`, read from the one
-    /// class catalogue the settings page draws its chips from.
+    /// class catalogue the settings document reports.
     pub(crate) fn diff(&self, next: &Self) -> ConfigReload {
         crate::settings::diff(self, next)
     }
@@ -1141,7 +1141,7 @@ pub(crate) struct LoadedProject {
     /// the usage probe and the selection walk both read the ACCOUNT
     /// map, so they measure a different endpoint.
     pub env: HashMap<String, String>,
-    /// The `env_file` path the entry declared, kept for the settings page;
+    /// The `env_file` path the entry declared, kept for the settings document;
     /// its entries are already folded into `env`.
     pub env_file: Option<String>,
     /// Cap on this project's live dynamic workers; `None` keeps the
@@ -4124,7 +4124,7 @@ provider = "anthropic"
         assert_eq!(
             config.org_engines.get("Alpha"),
             Some(&Engine::Forge),
-            "the org's own value resolves for the settings page",
+            "the org's own value resolves for the settings document",
         );
 
         let override_project = named(&config, "override");

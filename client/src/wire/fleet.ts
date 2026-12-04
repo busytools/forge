@@ -194,7 +194,7 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
   ['fatal_error', 'HomeWire.fatal_error, the words the core stopped with'],
   [
     'biometric_enrolments_changed',
-    'HomeWire.biometric, the device enrolments the settings page lists and the card reads',
+    'HomeWire.biometric, the device enrolments the home read lists and the client draws',
   ],
   ['vault_lock_changed', 'HomeWire.vault, the lock state and idle bound the settings card draws'],
 ]);

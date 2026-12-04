@@ -64,9 +64,9 @@ let held: Held | null = null;
  * **A restarted client holds nothing until its next release**, so a rotation
  * that arrives first is kept here and sealed into the blob that release
  * opens. It survives a lock - the token is still the session's current one -
- * and is dropped when the core reports this device's row gone, when the
- * settings page revokes this client's own row, or when a release finds the
- * core holds nothing for it.
+ * and is dropped when the core reports this device's row gone, when a revoke
+ * removes this client's own row, or when a release finds the core holds
+ * nothing for it.
  */
 let pendingRotation: string | null = null;
 
@@ -102,12 +102,12 @@ export type VaultEnrolment =
   | { outcome: 'unchanged'; reason: string }
   | { outcome: 'failed'; reason: string };
 
-/** What the settings page's direct unlock ended as. */
+/** What a direct vault unlock ended as. */
 export type VaultUnlock = { outcome: 'unlocked' } | { outcome: 'refused'; reason: string };
 
 /**
- * Unlock the shared vault from the settings page: the master password with
- * the optional 2FA code, or the material the gate released.
+ * Unlock the shared vault directly: the master password with the optional
+ * 2FA code, or the material the gate released.
  *
  * **The command's wire literal lives here**, with the enrolment's other
  * hand-written commands, so a rename and the server's decoder move together

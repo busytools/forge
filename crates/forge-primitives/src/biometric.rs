@@ -36,7 +36,7 @@ pub struct BiometricEnrolment {
     /// The id the enrolling client minted for this device, which every later
     /// release and revoke names.
     pub id: Uuid,
-    /// The device's own name for itself, as the settings page draws it.
+    /// The device's own name for itself, as the client draws it.
     pub device: String,
     /// When the device first enrolled.
     pub created_at: SystemTime,

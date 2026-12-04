@@ -1,5 +1,6 @@
 //! Settings MCP - forge's configuration, read and edited through the same
-//! catalogue and writer the settings page uses (`mcp__forge__settings__*`).
+//! catalogue and writer the settings document is built from
+//! (`mcp__forge__settings__*`).
 //!
 //! The four tools are ANY-CALLER and always on for every session. The
 //! config is what the session itself runs under, so no project can
@@ -192,7 +193,7 @@ impl Tool for Set {
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
          key and its current and proposed value, applies through the same validated writer \
-         the settings page uses only when they approve, and this call returns which \
+         that writes forge.toml only when they approve, and this call returns which \
          happened. There is no unparked write path, for your own project or any other. \
          forge's configuration is read and edited through these settings tools, not by \
          opening or editing a file: a direct filesystem read or edit of the config is the \
@@ -297,7 +298,7 @@ impl Tool for Unset {
          concrete catalogue path as settings__index lists it. A required key is refused by \
          name before anything is asked. Like settings__set the edit is ALWAYS held for the \
          reader's approval: it parks in the dock with the key, its current value and the \
-         cleared state, applies through the same validated writer the settings page uses only \
+         cleared state, applies through the same validated writer that writes forge.toml only \
          when they approve, and this call returns which happened. forge's configuration is \
          read and edited through these settings tools, not by opening or editing a file: a \
          direct filesystem read or edit of the config is the wrong door even when it works."

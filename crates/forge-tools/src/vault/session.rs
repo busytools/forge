@@ -348,7 +348,7 @@ impl VaultSession {
         Ok(())
     }
 
-    /// The settings page's password door: the master password with the
+    /// The direct unlock's password door: the master password with the
     /// optional 2FA code. **The strings are taken by value and zeroized
     /// here**, because this crate owns the secret discipline the held-call
     /// path already keeps. Idempotent like the private unlock it wraps.
@@ -366,7 +366,7 @@ impl VaultSession {
         .await
     }
 
-    /// The settings page's gesture door: material a client released through
+    /// The direct unlock's gesture door: material a client released through
     /// its platform authenticator.
     pub async fn unlock_with_released(&self, released: VaultReleased) -> Result<(), VaultError> {
         self.unlock_released(&released.refresh_token, &released.user_key).await
@@ -535,8 +535,7 @@ impl VaultSession {
 
     /// Drop the tokens and the derived keys. The key types zeroize on drop.
     /// A lock that found a session open announces it, so every view's vault
-    /// card redraws - the settings page's own among them. The audit records
-    /// the door that closed it.
+    /// card redraws. The audit records the door that closed it.
     pub fn lock(&self) {
         self.lock_with("manual");
     }
@@ -1503,9 +1502,9 @@ mod tests {
         assert!(session.is_locked(), "the session stays locked");
     }
 
-    /// **A refused password leaves the session locked.** The settings page's
-    /// door must not install keys on a login the account refused; the caller
-    /// draws the error and the vault asks again.
+    /// **A refused password leaves the session locked.** The direct unlock
+    /// must not install keys on a login the account refused; the caller draws
+    /// the error and the vault asks again.
     #[tokio::test]
     async fn a_refused_password_leaves_the_session_locked() {
         let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();

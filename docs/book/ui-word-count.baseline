@@ -5,12 +5,11 @@ src/ui/client/connect.md 1774
 src/ui/client/document.md 3472
 src/ui/client/extensions.md 1818
 src/ui/client/files.md 2165
-src/ui/client/home.md 3344
-src/ui/client/index.md 729
+src/ui/client/home.md 3322
+src/ui/client/index.md 726
 src/ui/client/models.md 4498
 src/ui/client/queue.md 1622
 src/ui/client/review.md 5398
-src/ui/client/session.md 8672
-src/ui/client/settings.md 3817
+src/ui/client/session.md 8665
 src/ui/client/share.md 1361
 src/ui/client/terminal.md 1653

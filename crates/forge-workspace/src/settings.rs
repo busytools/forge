@@ -2,7 +2,7 @@
 //!
 //! One table lists every key the loader accepts, the area it draws in and
 //! when an edit to it takes effect; each entry also resolves its own value
-//! from a `LoadedConfig`. The reload summary and the settings page both
+//! from a `LoadedConfig`. The reload summary and the settings document both
 //! read that table, so a key cannot be live in one and next-session in the
 //! other.
 
@@ -2672,10 +2672,11 @@ models = ["m"]
         );
     }
 
-    /// **An unset budget draws the shipped default on the settings page.** The
-    /// row carries the resolved value, so a config with no `[server]` table
-    /// shows what the transport will actually run with - the default moves
-    /// here when it moves, rather than a page going stale at the old number.
+    /// **An unset budget draws the shipped default in the settings
+    /// document.** The key carries the resolved value, so a config with no
+    /// `[server]` table shows what the transport will actually run with - the
+    /// default moves here when it moves, rather than the document going stale
+    /// at the old number.
     #[test]
     fn an_unset_conversation_budget_draws_the_shipped_default() {
         const BASE: &str = r#"

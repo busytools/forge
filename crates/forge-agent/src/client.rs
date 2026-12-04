@@ -98,11 +98,12 @@ impl Engine {
     /// Every value the `engine` keys accept, quoted for load errors.
     pub const ACCEPTED: &'static str = "\"default\", \"forge\"";
 
-    /// Every engine, so the settings page's choices and this type cannot
-    /// drift apart.
+    /// Every engine, so the accepted list quoted in load errors and this
+    /// type cannot drift apart.
     pub const ALL: &'static [Self] = &[Self::Default, Self::Forge];
 
-    /// The stored spelling, which is also the settings page's choice.
+    /// The stored spelling, which is also the spelling the `engine` keys
+    /// accept.
     pub const fn as_stored(self) -> &'static str {
         match self {
             Self::Default => "default",
@@ -184,8 +185,8 @@ impl EngineSetting {
     }
 
     /// The project's own key's value, when the project set one; `None`
-    /// when the value came from the org or the default, which is what the
-    /// settings page's project row shows.
+    /// when the value came from the org or the default rather than the
+    /// project's own key.
     pub fn project_own(&self) -> Option<Engine> {
         match self.scope {
             EngineScope::Project { .. } => Some(self.engine),

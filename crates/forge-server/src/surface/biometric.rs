@@ -1,5 +1,5 @@
-//! `biometric_enrolments()`: the device enrolments the settings page lists
-//! and the unlock card reads.
+//! `biometric_enrolments()`: the device enrolments the client lists and its
+//! unlock flow reads.
 
 use forge_primitives::biometric::BiometricEnrolment;
 

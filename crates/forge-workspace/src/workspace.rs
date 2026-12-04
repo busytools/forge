@@ -81,7 +81,7 @@ impl From<crate::settings_write::WriteError> for SettingsSaveError {
 
 /// The sentence both written surfaces use when the file on disk has moved
 /// and the loader refuses it: the loader's own words, then a recovery the
-/// caller actually has. One function so the MCP tool and the settings page
+/// caller actually has. One function so the MCP tool and the save path
 /// cannot drift apart on the one message that must not lie about what a
 /// retry will do.
 pub(crate) fn on_disk_unloadable(error: &WorkspaceError) -> String {
@@ -8404,7 +8404,7 @@ impl Workspace {
                         let _ = respond.send(material);
                     }
                 }
-                // The settings page's own unlock: the session's network work
+                // The client's own direct unlock: the session's network work
                 // runs in its spawned task and the outcome rides the reply.
                 Command::VaultUnlock { password, two_factor, released, respond } => {
                     self.start_vault_unlock(password, two_factor, released, respond);

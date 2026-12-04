@@ -852,8 +852,8 @@ describe('a rotation', () => {
   });
 });
 
-describe('unlocking from the settings page', () => {
-  /// **The command's wire literal is the module's**, so the dialog never
+describe('unlocking directly', () => {
+  /// **The command's wire literal is the module's**, so the caller never
   /// writes a key the server does not decode: the password and the code ride
   /// `vault_unlock`, and an empty code is the field left off, not sent empty.
   it('sends the password and the code, and omits an empty code', async () => {
@@ -890,8 +890,8 @@ describe("enrolment is the person's own action", () => {
   /**
    * **A lock frame is slot-less.** Every connected client sees another
    * client's unlock, so enrolling on it made every one of them a device and
-   * let a revoked phone rewrite the row the settings page had just deleted.
-   * The watcher must never ask for material.
+   * let a revoked phone rewrite the row a revoke had just deleted. The
+   * watcher must never ask for material.
    */
   it('never enrols from an unlock frame', async () => {
     const connection = aConnection(() => true);

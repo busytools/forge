@@ -798,8 +798,8 @@ export interface HomeWire {
   /** The words of the core's last fatal, which the view this client replaced printed on exit. */
   fatal_error: string | null;
   /**
-   * The device enrolments the settings page lists and the unlock card reads.
-   * The two halves fail apart on the server, so a page can tell "no device is
+   * The device enrolments the client lists and its unlock flow reads. The
+   * two halves fail apart on the server, so a page can tell "no device is
    * enrolled" from "the list could not be read".
    */
   biometric:
@@ -1355,7 +1355,8 @@ function biometricFrom(value: unknown): HomeWire['biometric'] {
     };
   }
   // The elements are the server's own records; their fields are read by the
-  // settings page, which is where a malformed row is worth failing over.
+  // client's enrolment list, which is where a malformed row is worth failing
+  // over.
   return { outcome: 'read', value: held['value'] as BiometricEnrolment[] };
 }
 

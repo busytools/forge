@@ -85,8 +85,9 @@ pub struct SettingsEditRequest {
     pub value: Option<serde_json::Value>,
 }
 
-/// What the editor needs to draw a key's control and to know which entry it
-/// belongs to.
+/// What a client needs to draw a key's control and to know which entry it
+/// belongs to. The frame still carries it; no shipped client draws a control
+/// from it since the settings page's removal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEdit {
     pub kind: EditKind,

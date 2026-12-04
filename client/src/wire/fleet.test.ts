@@ -251,9 +251,9 @@ const NOT_NEWS: readonly string[] = [
   // audio, and no home row names either.
   'voice_audio',
   'voice_mode_state',
-  // The device enrolments are the settings page's list and the card's read;
-  // no fleet row draws a device. The home still re-reads for it, because its
-  // snapshot carries the list (`HOME_WAKES`).
+  // The device enrolments are the home read's list and the client's card
+  // read; no fleet row draws a device. The home still re-reads for it,
+  // because its snapshot carries the list (`HOME_WAKES`).
   'biometric_enrolments_changed',
   // The rotated vault token is the vault consumer's own signal; no fleet row
   // and no home field carries it.

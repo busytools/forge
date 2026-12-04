@@ -1,4 +1,4 @@
-//! The comment-preserving writer behind the settings editor.
+//! The comment-preserving writer behind the settings MCP tools.
 //!
 //! An edit names a catalogue pattern and the concrete path it fills; the
 //! pattern says where the item sits, so a display path with dots in a name
