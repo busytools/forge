@@ -465,6 +465,11 @@ pub struct Slack {
     /// Followed threads whose next walk is their first since the row was
     /// created, keyed the same way.
     slack_thread_first_walks: Mutex<HashSet<(String, String, String)>>,
+    /// Consecutive passes each `(workspace, scope)` thread walk spent
+    /// without reaching its persisted resume mark. In memory: a restart
+    /// gives the mark a fresh run, and the sweep clears it after
+    /// [`crate::slack::THREAD_RESUME_STALL_PASSES`] anyway.
+    slack_thread_walk_stalls: Mutex<HashMap<(String, String), usize>>,
     /// Cache of each thread row's persisted edit stamp, keyed the same way: an
     /// edit is measured against this, never against the reply cursor. A miss
     /// reads the row, because the stamp has to outlive the process.
@@ -528,6 +533,7 @@ impl Slack {
             slack_thread_failures: Mutex::new(HashSet::new()),
             slack_thread_full_reads: Mutex::new(HashMap::new()),
             slack_thread_first_walks: Mutex::new(HashSet::new()),
+            slack_thread_walk_stalls: Mutex::new(HashMap::new()),
             slack_thread_edit_watermarks: Mutex::new(HashMap::new()),
             slack_ledger_failures: Mutex::new(HashSet::new()),
             slack_drafts: Mutex::new(HashMap::new()),
@@ -1244,6 +1250,59 @@ impl Slack {
         self.slack_thread_edit_watermarks.lock().remove(&key);
     }
 
+    /// Clear a scope's persisted thread resume mark when it names a thread
+    /// the walk can no longer reach: its row was pruned, its last
+    /// subscription went, or its conversation moved to the other scope (a
+    /// DM gaining a conversation watch leaves the DM class). A mark left
+    /// pointing at a vanished thread is how the exact-match resume wedged
+    /// the walk; this keeps the mark from being a stale pointer at all, on
+    /// top of the at-or-after compare that already steps over one.
+    fn clear_thread_resume_naming(&self, workspace: &str, conversation: &str) {
+        for scope in ["conversations", "dms"] {
+            let mark = match self.store.thread_resume(workspace, scope) {
+                Ok(mark) => mark,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        workspace,
+                        scope,
+                        %error,
+                        "reading a Slack thread resume mark for cleanup failed",
+                    );
+                    continue;
+                }
+            };
+            let Some(mark) = mark else { continue };
+            let Some((marked_conversation, _)) = mark.split_once('\u{0}') else { continue };
+            if marked_conversation != conversation {
+                continue;
+            }
+            if let Err(error) = self.store.set_thread_resume(workspace, scope, None) {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    workspace,
+                    scope,
+                    %error,
+                    "clearing a Slack thread resume mark failed",
+                );
+            }
+        }
+    }
+
+    /// Count a pass whose thread walk never reached its resume mark.
+    pub fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
+        let mut stalls = self.slack_thread_walk_stalls.lock();
+        let streak = stalls.entry((workspace.to_owned(), scope.to_owned())).or_insert(0);
+        *streak += 1;
+        *streak
+    }
+
+    /// Reset the streak after a pass whose walk reached the set from its
+    /// mark.
+    pub fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str) {
+        self.slack_thread_walk_stalls.lock().remove(&(workspace.to_owned(), scope.to_owned()));
+    }
+
     /// Record that the user is in a thread, so every later walk reads past the
     /// cursor rather than the whole thread.
     pub fn mark_slack_thread_participating(
@@ -1414,6 +1473,7 @@ impl Slack {
             }
             if expired || idle {
                 self.forget_thread_clocks(workspace, conversation, &parent_ts);
+                self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
                 if idle {
                     tracing::debug!(
@@ -1690,6 +1750,9 @@ impl Slack {
             },
             true,
         );
+        // The mention-pulled conversation joins the conversation scope, so
+        // a DM-scope resume mark naming a thread here is now unreachable.
+        self.clear_thread_resume_naming(workspace, conversation);
         true
     }
 
@@ -1802,6 +1865,10 @@ impl Slack {
         if moved {
             self.emit.subscriptions_changed(project);
         }
+        // **A conversation can change scope.** Watching a DM as a named
+        // chat moves it off the DM class's walk; a thread resume mark the
+        // DM scope left pointing into it would never be reached again.
+        self.clear_thread_resume_naming(workspace, conversation);
         sub
     }
 
@@ -1843,6 +1910,11 @@ impl Slack {
         }
         self.prune_slack_threads(&removed_sub.workspace);
         self.clear_slack_cursors_after_removal(&removed_sub);
+        // A conversation losing its last watcher may also leave the walk's
+        // scope, so a resume mark naming it would never be reached again.
+        if let SlackSubscriptionTarget::Conversation { id, .. } = &removed_sub.target {
+            self.clear_thread_resume_naming(&removed_sub.workspace, id);
+        }
         self.emit.subscriptions_changed(project);
         Some(removed_sub)
     }
@@ -1966,6 +2038,7 @@ impl Slack {
             }
             if dropped {
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts);
+                self.clear_thread_resume_naming(workspace, &conversation);
             }
         }
     }
@@ -2030,6 +2103,7 @@ impl Slack {
             }
             if dropped {
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts);
+                self.clear_thread_resume_naming(workspace, &conversation);
             }
         }
     }
@@ -2415,6 +2489,16 @@ impl SlackHost for SlackSubsystemHost {
     ) -> Result<(), String> {
         let Some(slack) = self.0.upgrade() else { return Ok(()) };
         slack.store.set_thread_resume(workspace, scope, position)
+    }
+
+    fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
+        let Some(slack) = self.0.upgrade() else { return 0 };
+        slack.note_thread_walk_stalled(workspace, scope)
+    }
+
+    fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.reset_thread_walk_stalled(workspace, scope);
     }
 
     async fn list_conversations_cached(

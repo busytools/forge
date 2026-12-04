@@ -267,6 +267,17 @@ pub trait SlackHost: Send + Sync {
         position: Option<&str>,
     ) -> Result<(), String>;
 
+    /// Count a pass whose followed-thread walk never reached a thread at or
+    /// after its resume mark, returning the consecutive streak. The mark is
+    /// persisted, so a wedge would outlive a restart; the streak is what
+    /// bounds it, and it lives in memory because a restart is itself a
+    /// reason to give the mark one more chance.
+    fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize;
+
+    /// Reset the streak after a pass whose walk reached the set from its
+    /// mark.
+    fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str);
+
     /// The conversation listing a sweep reads, from one `users.conversations`
     /// walk shared by both scopes and the tool path for [`CONVERSATION_TTL`].
     /// A per-pass-per-scope walk plus one per tool call is what the audit
@@ -1362,6 +1373,27 @@ fn parse_thread_mark(mark: &str) -> Option<(String, String)> {
     let (conversation, parent_ts) = mark.split_once('\u{0}')?;
     Some((conversation.to_owned(), parent_ts.to_owned()))
 }
+
+/// Whether `key` is at or after `mark` in the walk's order: by conversation,
+/// then by parent ts, both compared as the strings the store and Slack
+/// hold.
+///
+/// **The walk resumes at the first key at or after its mark, never by an
+/// exact match.** A mark whose row was pruned, whose subscription went, or
+/// whose conversation left the scope would otherwise never be reached
+/// again, and the walk would skip every thread for good - the wedge the
+/// exact-match resume had. A key that vanished now advances the walk to the
+/// next thread instead of stalling it.
+fn thread_key_at_or_after(mark: &(String, String), key: &(String, String)) -> bool {
+    key >= mark
+}
+
+/// How many consecutive passes may leave a thread resume mark unreached
+/// before the sweep warns and clears it. The at-or-after resume above
+/// already moves past a vanished key; this bounds a mark the walk cannot
+/// reach for any other reason (a pass that stops before the walk every
+/// tick), so the failure is loud and self-healing rather than silent.
+const THREAD_RESUME_STALL_PASSES: usize = 5;
 
 /// How long one Web API call gets. The pump waits this long, and every
 /// Web API request carries it, so a post that stalls cannot pin its
@@ -2476,9 +2508,16 @@ async fn sweep_pass(
             }
             let key = (conversation.id.clone(), thread.parent_ts.clone());
             if !thread_walk.started {
-                // The last pass stopped mid-set: walk nothing until its mark,
-                // then continue from there.
-                if thread_walk.resume.as_ref() == Some(&key) {
+                // The last pass stopped mid-set: walk nothing until the set
+                // reaches its mark, then continue from there. The comparison
+                // is at-or-after rather than exact-match, so a marked thread
+                // that was pruned or left the scope does not wedge the walk:
+                // the next thread takes its place.
+                if thread_walk
+                    .resume
+                    .as_ref()
+                    .is_some_and(|mark| thread_key_at_or_after(mark, &key))
+                {
                     thread_walk.started = true;
                 } else {
                     continue;
@@ -2803,14 +2842,47 @@ async fn sweep_pass(
         }
     }
 
+    // **A mark the walk cannot reach is bounded.** The at-or-after resume
+    // moves past a vanished key, so a mark that never starts across passes
+    // means the pass keeps stopping before the walk (a throttle every tick,
+    // a batch eating the slice). Left alone it would be silent and durable;
+    // after [`THREAD_RESUME_STALL_PASSES`] the sweep says so once and clears
+    // the mark, and the next pass starts at the head. The count is in
+    // memory, so a restart gives the persisted mark a fresh run.
+    let mut thread_mark_cleared = false;
+    if stored_thread_mark.is_some() && !thread_mark_read_failed {
+        if thread_walk.started {
+            host.reset_thread_walk_stalled(workspace, scope.name());
+        } else {
+            let stalled = host.note_thread_walk_stalled(workspace, scope.name());
+            if stalled >= THREAD_RESUME_STALL_PASSES {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_resume_reset",
+                    workspace,
+                    scope = scope.name(),
+                    passes = stalled,
+                    resume = ?stored_thread_mark,
+                    "the followed-thread walk has not reached its resume mark; clearing it so the \
+                     walk restarts at the head",
+                );
+                host.reset_thread_walk_stalled(workspace, scope.name());
+                thread_mark_cleared = true;
+            }
+        }
+    }
+
     // The thread walk's slice either reached the end of the followed set -
     // clear the mark, so the next pass starts at the head - or ran out
-    // mid-set, and the next pass resumes at the last thread walked. **A mark
-    // the walk never reached keeps its value**: a resume key the listing no
-    // longer carries, a slice the batch starved before the walk began, or a
-    // pass a throttle stopped before the walk, is not the walk finishing,
-    // and clearing it would serve the head again.
-    let thread_mark = if thread_walk.exhausted || !thread_walk.started || stopped_at.is_some() {
+    // mid-set, and the next pass resumes at the last thread walked. **A
+    // mark the walk did not get to keeps its value** when the pass stopped
+    // early (a throttle, the history slice): a stop before the walk is not
+    // the walk finishing, and clearing it would serve the head again. A
+    // pass that examined the whole set and never reached the mark has
+    // nothing after it left to serve, so the mark clears there.
+    let thread_mark = if thread_mark_cleared {
+        None
+    } else if thread_walk.exhausted || stopped_at.is_some() {
         thread_walk
             .last
             .as_ref()
@@ -5264,6 +5336,9 @@ mod tests {
         /// `(workspace, scope, kind)` whose failed mark read or write has
         /// already been reported, the once-per-episode line.
         sweep_mark_failures: std::sync::Mutex<HashSet<String>>,
+        /// Consecutive passes each scope's thread walk spent without
+        /// reaching its resume mark.
+        thread_walk_stalls: std::sync::Mutex<HashMap<String, usize>>,
         /// Set to make every mark read and write answer an error, the shape
         /// a store that cannot open takes.
         fail_sweep_marks: std::sync::atomic::AtomicBool,
@@ -5910,6 +5985,17 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .insert(format!("{workspace}/{scope}/{kind}"))
+        }
+
+        fn note_thread_walk_stalled(&self, workspace: &str, scope: &str) -> usize {
+            let mut stalls = self.thread_walk_stalls.lock().expect("lock");
+            let streak = stalls.entry(format!("{workspace}/{scope}")).or_insert(0);
+            *streak += 1;
+            *streak
+        }
+
+        fn reset_thread_walk_stalled(&self, workspace: &str, scope: &str) {
+            self.thread_walk_stalls.lock().expect("lock").remove(&format!("{workspace}/{scope}"));
         }
 
         async fn list_conversations_cached(
@@ -8813,11 +8899,13 @@ mod tests {
         );
     }
 
-    /// **A mark the walk never reached keeps its value.** A resume key the
-    /// listing no longer carries is not the walk finishing; clearing it
-    /// starts the next pass at the head and serves the same tail again.
+    /// **A vanished resume key advances the walk to the next thread.** The
+    /// exact-match resume skipped every thread when the marked row was
+    /// pruned or left the scope, and kept the mark forever - a silent,
+    /// durable wedge recoverable only by editing the store. Resuming at the
+    /// first key at or after the mark steps over the vanished key.
     #[tokio::test]
-    async fn a_starved_walk_keeps_the_mark_it_did_not_reach() {
+    async fn a_vanished_resume_key_advances_the_walk_to_the_next_thread() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
             "acme",
             "forge",
@@ -8826,19 +8914,102 @@ mod tests {
         )]);
         host.set_watermark("acme", "C1", "050.0");
         host.seed_history("C1", vec![]);
-        // The mark names a thread the followed set no longer holds, so the
-        // walk never starts and spends nothing.
+        for parent in ["100.0", "200.0", "300.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "050.0",
+            );
+        }
+        // The mark names a thread that is no longer followed, between the
+        // second and the third.
+        host.set_thread_resume("acme", "conversations", Some("C1\u{0}250.0"))
+            .expect("seed the mark");
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.replies_parents(),
+            vec!["300.0"],
+            "the walk resumes at the first thread at or after the vanished key, not at the head \
+             and not never",
+        );
+    }
+
+    /// **A mark past the end of the set clears instead of wedging the
+    /// walk.** Every key sorts before the mark, so no thread is walked this
+    /// pass; that is the set finished from the mark's place, and the next
+    /// pass starts at the head rather than skipping forever.
+    #[tokio::test]
+    async fn a_mark_past_the_end_clears_and_the_next_pass_walks_the_head() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
         host.set_thread_resume("acme", "conversations", Some("C1\u{0}900.0"))
             .expect("seed the mark");
 
         sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
             .await
-            .expect("the starved pass");
+            .expect("the pass past the end");
 
         assert_eq!(
             host.thread_mark("conversations"),
-            Some(("C1".to_owned(), "900.0".to_owned())),
-            "a pass that did not spend the mark does not clear it",
+            None,
+            "nothing at or after the mark is left to serve, so the mark clears",
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the next pass");
+        assert_eq!(
+            host.replies_parents(),
+            vec!["100.0"],
+            "the next pass starts at the head of the set",
+        );
+    }
+
+    /// **A mark the walk cannot reach for a reason other than a vanished
+    /// key is bounded.** A pass that keeps stopping before the walk (here a
+    /// throttle every tick) never starts it; after
+    /// `THREAD_RESUME_STALL_PASSES` the sweep says so and clears the mark
+    /// rather than leaving a silent, durable wedge.
+    #[tokio::test]
+    async fn a_mark_the_walk_never_reaches_is_cleared_after_the_stall_bound() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![history_message("200.0", "U9", "news")]);
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", Some("tester")), "050.0");
+        host.set_thread_resume("acme", "conversations", Some("C1\u{0}100.0"))
+            .expect("seed the mark");
+        // Every window read is throttled, so the pass breaks before the walk
+        // every tick and the mark is never reached.
+        host.rate_limit_history_calls("C1", THREAD_RESUME_STALL_PASSES);
+
+        for _ in 0..THREAD_RESUME_STALL_PASSES {
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a stalled pass");
+        }
+
+        assert_eq!(
+            host.thread_mark("conversations"),
+            None,
+            "the stall bound clears a mark the walk cannot reach",
         );
     }
 
