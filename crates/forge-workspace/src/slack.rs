@@ -218,8 +218,7 @@ impl SlackStore for SlackPorts {
     fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(None) };
-        crate::store::slack::sweep_mark(db, workspace, scope, "conversation")
-            .map_err(|error| error.to_string())
+        crate::store::slack::sweep_resume(db, workspace, scope).map_err(|error| error.to_string())
     }
 
     fn set_sweep_resume(
@@ -230,15 +229,14 @@ impl SlackStore for SlackPorts {
     ) -> Result<(), String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
-        crate::store::slack::set_sweep_mark(db, workspace, scope, "conversation", conversation)
+        crate::store::slack::set_sweep_resume(db, workspace, scope, conversation)
             .map_err(|error| error.to_string())
     }
 
     fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(None) };
-        crate::store::slack::sweep_mark(db, workspace, scope, "thread")
-            .map_err(|error| error.to_string())
+        crate::store::slack::thread_resume(db, workspace, scope).map_err(|error| error.to_string())
     }
 
     fn set_thread_resume(
@@ -249,7 +247,7 @@ impl SlackStore for SlackPorts {
     ) -> Result<(), String> {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(()) };
-        crate::store::slack::set_sweep_mark(db, workspace, scope, "thread", position)
+        crate::store::slack::set_thread_resume(db, workspace, scope, position)
             .map_err(|error| error.to_string())
     }
 
@@ -1296,6 +1294,45 @@ mod tests {
             !ports
                 .update_subscription(Uuid::new_v4(), &mut |_: &mut SlackSubscription| {})
                 .expect("default"),
+        );
+    }
+
+    /// **The two sweep marks round-trip through the port by kind and
+    /// scope.** A store that swapped them would degrade to "no mark" and
+    /// re-serve the listing head every pass.
+    #[test]
+    fn the_sweep_marks_round_trip_through_the_port_by_kind_and_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        let ports = SlackPorts::new(
+            Arc::new(Mutex::new(Some(db))),
+            UpdateFanout::default(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+
+        ports.set_sweep_resume("acme", "conversations", Some("C1")).expect("set");
+        ports.set_thread_resume("acme", "conversations", Some("C1\u{0}400.0")).expect("set");
+        ports.set_sweep_resume("acme", "dms", Some("D1")).expect("set");
+
+        assert_eq!(
+            ports.sweep_resume("acme", "conversations").expect("read").as_deref(),
+            Some("C1"),
+        );
+        assert_eq!(
+            ports.thread_resume("acme", "conversations").expect("read").as_deref(),
+            Some("C1\u{0}400.0"),
+            "the thread mark is its own kind, not the conversation's",
+        );
+        assert_eq!(ports.sweep_resume("acme", "dms").expect("read").as_deref(), Some("D1"));
+        assert_eq!(
+            ports.thread_resume("acme", "dms").expect("read"),
+            None,
+            "one scope's thread mark is not another scope's",
+        );
+        assert_eq!(
+            ports.sweep_resume("beta", "conversations").expect("read"),
+            None,
+            "another workspace is not this one's",
         );
     }
 

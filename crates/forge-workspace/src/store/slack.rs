@@ -277,20 +277,51 @@ pub fn remove_thread(
 /// the next starts at the head.
 const SWEEP_MARKS: TableDefinition<&str, &str> = TableDefinition::new("slack_sweep_marks");
 
-/// `\u{0}` joins the triple: a workspace label is a TOML string and a scope
-/// and kind are forge's own words, so none carries one.
-fn sweep_mark_key(workspace: &str, scope: &str, kind: &str) -> String {
-    format!("{workspace}\u{0}{scope}\u{0}{kind}")
+/// `\u{0}` joins the pair. A workspace label is a TOML string and a scope is
+/// forge's own word, so neither carries one. **The kind is the function's,
+/// not the caller's**: two functions per kind, so a swap cannot silently
+/// read one mark under the other's key and degrade to "no mark".
+fn sweep_mark_key(workspace: &str, scope: &str) -> String {
+    format!("{workspace}\u{0}{scope}\u{0}conversation")
 }
 
-/// One scope's mark of `kind`, or `None` when the last pass finished.
-pub fn sweep_mark(
+fn thread_mark_key(workspace: &str, scope: &str) -> String {
+    format!("{workspace}\u{0}{scope}\u{0}thread")
+}
+
+/// The mark a pass stopped on in `scope`, or `None` when it finished.
+pub fn sweep_resume(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &sweep_mark_key(workspace, scope))
+}
+
+/// Record the mark a pass stopped on, or clear it with `None`.
+pub fn set_sweep_resume(
     db: &Db,
     workspace: &str,
     scope: &str,
-    kind: &str,
-) -> anyhow::Result<Option<String>> {
-    let key = sweep_mark_key(workspace, scope, kind);
+    conversation: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &sweep_mark_key(workspace, scope), conversation)
+}
+
+/// The followed thread a pass's replies slice stopped before, or `None` when
+/// the slice reached the end of the set.
+pub fn thread_resume(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &thread_mark_key(workspace, scope))
+}
+
+/// Record the followed thread a pass's replies slice stopped before, or clear
+/// it with `None`.
+pub fn set_thread_resume(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    position: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &thread_mark_key(workspace, scope), position)
+}
+
+fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(SWEEP_MARKS) {
         Ok(t) => t,
@@ -299,31 +330,22 @@ pub fn sweep_mark(
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    match table.get(key.as_str())? {
+    match table.get(key)? {
         Some(value) => Ok(Some(value.value().to_owned())),
         None => Ok(None),
     }
 }
 
-/// Record one scope's mark, or clear it with `None` when a pass finished
-/// cleanly.
-pub fn set_sweep_mark(
-    db: &Db,
-    workspace: &str,
-    scope: &str,
-    kind: &str,
-    value: Option<&str>,
-) -> anyhow::Result<()> {
-    let key = sweep_mark_key(workspace, scope, kind);
+fn write_mark(db: &Db, key: &str, value: Option<&str>) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
     {
         let mut table = txn.open_table(SWEEP_MARKS)?;
         match value {
             Some(value) => {
-                table.insert(key.as_str(), value)?;
+                table.insert(key, value)?;
             }
             None => {
-                table.remove(key.as_str())?;
+                table.remove(key)?;
             }
         }
     }
@@ -951,49 +973,54 @@ mod tests {
         assert!(!remove_thread(&db, "acme", "C1", "100.000001").expect("remove again"));
     }
 
-    /// A sweep mark survives a restart: it is what keeps a throttled pass
+    /// The two marks survive a restart: they are what keeps a throttled pass
     /// resuming where it stopped rather than at the head of the listing, and
-    /// an in-memory mark would lose that on the restart a throttle is most
-    /// likely to precede.
+    /// in-memory marks would lose that on the restart a throttle is most
+    /// likely to precede. The kind is the function's, so a swap cannot read
+    /// one mark under the other's key.
     #[test]
-    fn a_sweep_mark_round_trips_and_is_scoped_to_its_workspace_scope_and_kind() {
+    fn the_two_marks_round_trip_and_are_scoped_to_their_workspace_scope_and_kind() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
         assert_eq!(
-            sweep_mark(&db, "acme", "conversations", "thread")
-                .expect("a fresh database has no table"),
+            thread_resume(&db, "acme", "conversations").expect("a fresh database has no table"),
             None,
             "an absent table is no mark, not an error",
         );
 
-        set_sweep_mark(&db, "acme", "conversations", "thread", Some("C1\u{0}400.0")).expect("set");
-        set_sweep_mark(&db, "acme", "dms", "conversation", Some("D1")).expect("set");
+        set_thread_resume(&db, "acme", "conversations", Some("C1\u{0}400.0")).expect("set");
+        set_sweep_resume(&db, "acme", "dms", Some("D1")).expect("set");
 
         assert_eq!(
-            sweep_mark(&db, "acme", "conversations", "thread").expect("read").as_deref(),
+            thread_resume(&db, "acme", "conversations").expect("read").as_deref(),
             Some("C1\u{0}400.0"),
             "the mark survives verbatim: a rounded cursor would move the slice",
         );
         assert_eq!(
-            sweep_mark(&db, "acme", "dms", "conversation").expect("read").as_deref(),
+            sweep_resume(&db, "acme", "dms").expect("read").as_deref(),
             Some("D1"),
             "the two scopes keep their own marks",
         );
         assert_eq!(
-            sweep_mark(&db, "beta", "conversations", "thread").expect("read"),
+            thread_resume(&db, "beta", "conversations").expect("read"),
             None,
             "another workspace is not this one's",
         );
         assert_eq!(
-            sweep_mark(&db, "acme", "conversations", "conversation").expect("read"),
+            sweep_resume(&db, "acme", "conversations").expect("read"),
             None,
             "and the two kinds do not share a slot",
         );
-
-        set_sweep_mark(&db, "acme", "conversations", "thread", None).expect("clear");
         assert_eq!(
-            sweep_mark(&db, "acme", "conversations", "thread").expect("read"),
+            thread_resume(&db, "acme", "dms").expect("read"),
+            None,
+            "nor does one scope's kind answer for another scope's",
+        );
+
+        set_thread_resume(&db, "acme", "conversations", None).expect("clear");
+        assert_eq!(
+            thread_resume(&db, "acme", "conversations").expect("read"),
             None,
             "a clean pass clears the mark",
         );
