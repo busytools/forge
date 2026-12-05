@@ -195,7 +195,8 @@ of its own.
   name is the label the CLI writes into the transcript's `<summary>` field
   ("Agent ... finished") when the page came off disk, and the card the agents
   strip reads when it did not - the live frame carries only the report - so
-  the row falls back to a bare "Agent finished" when neither knows; a long
+  the row falls back to a bare "Agent finished" only when a dispatch the page
+  holds proves an agent and neither the label nor the card names it; a long
   ending that nothing proves is an agent's - no generated label, no card the
   agents strip reads, no dispatch the page holds - keeps a bounded preview of
   its own words instead, and never claims an agent finished. The card's tokens and
