@@ -540,6 +540,28 @@ pub trait SlackApi: Send + Sync {
     /// The token's user's conversations, paged to the end, with the pages
     /// the walk spent - so the sweep's meter counts calls, not reads.
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError>;
+    /// `conversations.history`: one page of a conversation's messages,
+    /// newest first, with `oldest`/`newest` compared against each message's
+    /// own `ts`, never its edit stamp.
+    ///
+    /// **Two things this read path cannot see, by Slack's design rather
+    /// than by a gap a poll can close:**
+    ///
+    /// - **A top-level edit behind the newest page.** The sweep's window is
+    ///   the newest 200 messages and a read is filtered by message ts, so an
+    ///   edit to a message older than that page is never offered. A thread
+    ///   reply's correction is reached by the thread's periodic whole read,
+    ///   which keeps the reply's own `ts` in range; a top-level edit below
+    ///   the window has no equivalent polling route.
+    /// - **A deletion.** A deleted message is simply absent from history, so
+    ///   there is no frame to decide on. `message_changed` and
+    ///   `message_deleted` are Events API shapes; the push route is a
+    ///   separate decision.
+    ///
+    /// **Slackbot's DM is not readable with a user token**: the conversation
+    /// answers `channel_not_found` on every read, so the sweep skips it
+    /// rather than delivering it. It is a system conversation, not one the
+    /// DM class can cover.
     async fn history(
         &self,
         channel: &str,
@@ -1931,6 +1953,12 @@ async fn fetch_history(
 /// A thread's parent stays inside it, which is the only way the sweep can see
 /// that a thread has moved - `conversations.history` never returns a reply,
 /// and a parent the cursor has moved past is otherwise invisible for good.
+///
+/// **This window is also the only place a top-level edit can appear**, and
+/// that bounds the edits polling can deliver: a correction to a message
+/// behind it is never offered, and a delete is absent from history with no
+/// frame to decide on. Both are documented on [`SlackApi::history`], with
+/// the Events API names that would carry them.
 async fn fetch_recent(
     api: &dyn SlackApi,
     channel: &str,
@@ -5448,9 +5476,10 @@ pub struct SlackHistoryMessage {
     /// new text and this object. `message_changed` and `message_deleted`
     /// are Events API shapes the sweep never sees, and a deleted message
     /// is simply absent from history - so deletion has no frame here to
-    /// decide on. An edit to a message the cursor has passed is reached by
-    /// the thread's periodic whole read, which judges it against the edit
-    /// watermark rather than the cursor.
+    /// decide on. A thread reply's correction below the cursor is reached
+    /// by the thread's periodic whole read, which judges it against the
+    /// edit watermark rather than the cursor; a top-level edit behind the
+    /// newest window has no polling route at all (see [`SlackApi::history`]).
     pub edited: Option<String>,
     /// Files shared on the message, ids and all.
     pub files: Vec<SlackFile>,
