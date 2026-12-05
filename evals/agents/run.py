@@ -5451,39 +5451,48 @@ def loop_selftest():
                 os.environ["CLAUDE_CONFIG_DIR"] = previous
     checks.append("the live account block names its two refusals")
 
-    # The lost-baseline note is driven: a before dict carrying it must
-    # surface as a report note, and the check must not invent a failure for
-    # it. The probe reads the live host twice; a concurrent write is
-    # tolerated so the control cannot flake on someone else's edit.
-    probe_before = live_state(None)
-    probe_before["baseline_lost"] = (
-        "the live server was listening before the build but not after it; the "
-        "live-state comparison lost its baseline"
+    # The lost-baseline note is driven on the pure comparison: a before dict
+    # carrying it surfaces as a report note and invents no failure, and no
+    # read of the host or the checkout happens here.
+    probe_before = {
+        "live_listening": True,
+        "live_config_text": "live",
+        "baseline_lost": (
+            "the live server was listening before the build but not after it; the "
+            "live-state comparison lost its baseline"
+        ),
+    }
+    probe_after = {
+        "live_listening": True,
+        "live_config_text": "live",
+        "probe": "ok",
+        "activity": None,
+        "boot_id": None,
+    }
+    probe_failures, probe_notes = post_run_findings(
+        ("head", ""), ("head", ""), probe_before, probe_after, True
     )
-    try:
-        probe_failures, probe_notes = post_run_checks(
-            checkout_state(), probe_before, None, True
+    if probe_failures:
+        raise ValueError(f"the lost-baseline check invented a failure: {probe_failures}")
+    if not any("lost its baseline" in note for note in probe_notes):
+        raise ValueError("post_run_findings dropped the lost-baseline note")
+    checks.append("a lost live baseline is reported as a note")
+
+    # The producer: a baseline that saw the server and a post-build read that
+    # does not records the lost baseline; one that still sees it merges the
+    # keys and records nothing.
+    losing = merge_post_build_state({"live_listening": True}, {"live_listening": False})
+    if "baseline_lost" not in losing:
+        raise ValueError(
+            "a server lost between the baseline and the build read was not named"
         )
-    except HarnessError as error:
-        # The control only needs a `before` dict; post_run_checks still
-        # reads ROOT's git state for its own checkout compare, and an
-        # archive copy of the tree has no repository. The behaviour under
-        # test needs none, so a non-repository ROOT records the skip rather
-        # than failing the suite.
-        if "not a git repository" not in str(error):
-            raise
-        checks.append(
-            "a lost live baseline is reported as a note "
-            "(skipped: ROOT is not a git checkout)"
-        )
-    else:
-        if probe_failures:
-            raise ValueError(
-                f"the lost-baseline check invented a failure: {probe_failures}"
-            )
-        if not any("lost its baseline" in note for note in probe_notes):
-            raise ValueError("post_run_checks dropped the lost-baseline note")
-        checks.append("a lost live baseline is reported as a note")
+    retained = merge_post_build_state(
+        {"live_listening": True},
+        {"live_listening": True, "activity": "a", "boot_id": "b", "probe": "ok"},
+    )
+    if "baseline_lost" in retained or retained.get("activity") != "a":
+        raise ValueError("a healthy post-build read was misread as a lost baseline")
+    checks.append("the post-build baseline merge names only a lost server")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
@@ -7279,14 +7288,33 @@ def loop_scorecards_dir():
     return Path(env) if env else LOOP_SCORECARDS
 
 
-def post_run_checks(checkout_before, before, client, allow_live_config_change):
-    """The checks after the last case: the release checkout unchanged, the
-    live server still listening, the live config not rewritten, and the
-    activity fingerprint. Failures fail the run; warnings are recorded as
-    report notes and never read as a pass."""
+def merge_post_build_state(before, built_state):
+    """Fill the fingerprint half of the pre-build baseline once a client
+    exists. A server that was listening at the baseline and is gone at this
+    read records the lost baseline rather than silently narrowing the
+    window, and a server that was already down stays untouched."""
+    if not before.get("live_listening"):
+        return before
+    if not built_state.get("live_listening"):
+        before["baseline_lost"] = (
+            "the live server was listening before the build but not after it; the "
+            "live-state comparison lost its baseline, most likely a restart during "
+            "the build"
+        )
+    for key in ("activity", "boot_id", "probe"):
+        before[key] = built_state.get(key)
+    return before
+
+
+def post_run_findings(checkout_before, checkout_after, before, after, allow_live_config_change):
+    """The post-run comparisons as a pure function: the release checkout
+    unchanged, the live server still listening, the live config not
+    rewritten, and the activity fingerprint. Failures fail the run; warnings
+    are recorded as report notes and never read as a pass. The states come
+    in as arguments so a control can drive every branch without reading the
+    host or the checkout."""
     failures = []
     notes = []
-    checkout_after = checkout_state()
     if checkout_after != checkout_before:
         failures.append(
             "the release checkout changed during the run: "
@@ -7294,7 +7322,6 @@ def post_run_checks(checkout_before, before, client, allow_live_config_change):
             f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the "
             "agent-evals-level2 run gated a checkout it did not leave behind"
         )
-    after = live_state(client)
     if before.get("baseline_lost"):
         notes.append(before["baseline_lost"])
     if not before.get("live_listening"):
@@ -7348,6 +7375,17 @@ def post_run_checks(checkout_before, before, client, allow_live_config_change):
             "cannot be told apart from a concurrent user action"
         )
     return failures, notes
+
+
+def post_run_checks(checkout_before, before, client, allow_live_config_change):
+    """The reader-backed wrapper: the two states post_run_findings compares."""
+    return post_run_findings(
+        checkout_before,
+        checkout_state(),
+        before,
+        live_state(client),
+        allow_live_config_change,
+    )
 
 
 def run_loop(args):
@@ -7536,20 +7574,7 @@ def run_loop(args):
     # The fingerprint half of the same baseline, now that a client exists:
     # its window starts here rather than at the run's start, because the
     # probe needs the binary the build just produced.
-    built_state = live_state(client)
-    if before.get("live_listening"):
-        if not built_state.get("live_listening"):
-            # The pre-build baseline saw the server; the read that carries
-            # the activity fingerprint did not. The comparison has lost its
-            # baseline, most likely to a restart during the build, and that
-            # must be said rather than read as a clean check.
-            before["baseline_lost"] = (
-                "the live server was listening before the build but not after it; the "
-                "live-state comparison lost its baseline, most likely a restart during "
-                "the build"
-            )
-        for key in ("activity", "boot_id", "probe"):
-            before[key] = built_state.get(key)
+    merge_post_build_state(before, live_state(client))
     results = []
     failures = 0
     interrupted = None
