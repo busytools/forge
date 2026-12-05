@@ -964,17 +964,44 @@ def live_activity(home_data):
                 "last_activity": json.dumps(agent.get("last_activity"), sort_keys=True, default=str),
             }
         )
+    vault = (home_data or {}).get("vault") if home_data else None
     return json.dumps(
         {
             "projects": sorted(projects, key=json.dumps),
             "agents": sorted(agents, key=json.dumps),
             # The home carries these beside the roster, so an enrolment or a
-            # vault lock change shows here even though no seat moved.
-            "vault": home_data.get("vault") if home_data else None,
+            # vault change shows here even though no seat moved. The lock
+            # flag is excluded: the server's own idle path can flip it when
+            # this very read arrives, which would read as activity the run
+            # caused. Presence and the idle bound stay.
+            "vault": None if vault is None else {"idle_minutes": vault.get("idle_minutes")},
             "biometric": home_data.get("biometric") if home_data else None,
         },
         sort_keys=True,
         default=str,
+    )
+
+
+ACTIVITY_NAMES = {
+    "projects": "roster",
+    "agents": "seat activity and pending asks",
+    "vault": "vault record",
+    "biometric": "enrolments",
+}
+
+
+def activity_changes(before, after):
+    """Which fingerprint parts moved, named for the warning: a changed part
+    is more useful to a reader than the whole fingerprint."""
+    try:
+        before = json.loads(before)
+        after = json.loads(after)
+    except (TypeError, json.JSONDecodeError):
+        return ["live state"]
+    return sorted(
+        ACTIVITY_NAMES.get(key, key)
+        for key in set(before) | set(after)
+        if before.get(key) != after.get(key)
     )
 
 
@@ -3696,6 +3723,26 @@ def loop_selftest():
             raise ValueError("a retried run is not named in the report")
     checks.append("a retried run is named in the report")
 
+    # The vault's lock flag is the server's to flip on this very read, so it
+    # is outside the fingerprint; its presence and idle bound stay.
+    same_vault = {
+        "projects": [],
+        "agents": [],
+        "vault": {"locked": True, "idle_minutes": 10},
+        "biometric": None,
+    }
+    other_vault = {
+        "projects": [],
+        "agents": [],
+        "vault": {"locked": False, "idle_minutes": 10},
+        "biometric": None,
+    }
+    if live_activity(same_vault) != live_activity(other_vault):
+        raise ValueError("the activity fingerprint still moves on the vault's lock flag")
+    if json.loads(live_activity(same_vault)).get("vault") is None:
+        raise ValueError("the activity fingerprint dropped the vault record")
+    checks.append("the vault's lock flag is outside the activity fingerprint")
+
     # Stability: three attempts, and a flake's failing run is named.
     with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
         report = write_report(
@@ -4806,11 +4853,11 @@ def run_loop(args):
         # of them can reach the live loopback socket. The fingerprint sees
         # that something on the live server moved; it cannot tell the
         # scratch's traffic apart from a concurrent user turn.
+        parts = ", ".join(activity_changes(before["activity"], after["activity"]))
         print(
-            "warning: live session activity changed during the run (roster, pending asks or "
-            "last activity); the scratch sessions hold the machine's network reach, so a "
-            "scratch session that reached the live socket cannot be told apart from a "
-            "concurrent user action"
+            f"warning: the live {parts} changed during the run; the scratch sessions hold "
+            "the machine's network reach, so a scratch session that reached the live socket "
+            "cannot be told apart from a concurrent user action"
         )
     if failures:
         raise SystemExit(f"FAIL: {failures} of {len(results)} loop cases failed")
