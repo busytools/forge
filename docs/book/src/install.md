@@ -22,7 +22,8 @@
   repository's certification record, which names the certified build's
   commit (`404493f2` at the time of writing). A reader without access to
   that record sets `engine = "cli"` on every org and on every project the
-  org names, adding the key where one is absent - an absent key resolves
+  org names, adding the key where one is absent - an absent key falls to
+  the enclosing level's engine, and with no key set at any level resolves
   the built-in `forge`, which also needs the port - until they have the
   certified port; a stored worker row that records `forge` outranks those
   keys, so resume that worker through `agents__spawn` with `resume_session`
