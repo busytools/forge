@@ -459,7 +459,12 @@ impl SlackEmit for SlackPorts {
         workspace.announce_connector_subscriptions_changed(project);
     }
 
-    fn deliver(&self, project: &str, team_role: Option<&str>, messages: &[SlackMessage]) -> bool {
+    fn deliver(
+        &self,
+        project: &str,
+        team_role: Option<&str>,
+        messages: &[SlackMessage],
+    ) -> forge_tools::slack::SlackDelivery {
         let Some(workspace) = self.host() else {
             tracing::debug!(
                 target: "forge_workspace::slack",
@@ -468,13 +473,13 @@ impl SlackEmit for SlackPorts {
                 messages = messages.len(),
                 "no workspace is bound yet; a delivered batch was refused",
             );
-            return false;
+            return forge_tools::slack::SlackDelivery::Failed;
         };
         // Direct, not via the command bus: the pump needs the delivery's
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        crate::spawn::deliver_slack_message(&workspace, project, team_role, messages.to_vec())
+        crate::spawn::deliver_slack_block(&workspace, project, team_role, messages.to_vec())
     }
 }
 

@@ -26,6 +26,29 @@ pub mod facade;
 pub mod subsystem;
 mod tools;
 
+/// What one hand-off attempt did with a block. **A claim by another
+/// in-flight hand-off is not a completed delivery**: its outcome is not
+/// known yet, so the shared cursor must hold rather than advance over it.
+pub enum SlackDelivery {
+    /// This call dispatched the block, or every message in it had already
+    /// been delivered by an earlier hand-off. The caller may advance.
+    Committed {
+        /// The `ts` values this call itself dispatched; empty when the whole
+        /// block was already delivered.
+        dispatched: Vec<String>,
+    },
+    /// Part of the block was already claimed by another hand-off in flight.
+    /// `dispatched` is what this call itself handed over; the caller must
+    /// hold its shared cursor over the rest.
+    Held {
+        /// The `ts` values this call itself dispatched, never the ones it
+        /// only found claimed.
+        dispatched: Vec<String>,
+    },
+    /// The destination refused the block; the claims were released.
+    Failed,
+}
+
 pub use tools::SlackTools;
 
 pub use subsystem::{
@@ -117,6 +140,7 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
         ts: &str,
         generation: u64,
+        destinations: &[SlackThreadOwner],
     );
 
     /// Record that the user is in a thread, so later walks read past the
@@ -315,10 +339,13 @@ pub trait SlackHost: Send + Sync {
     /// session, as the one block they will be read as. The destination is
     /// the owner - project and worker label - because a thread's delivery
     /// set is owners ∪ participants and a participant need hold no
-    /// subscription. Returns whether delivery succeeded: a `false` means the
-    /// caller did not advance the conversation cursor past this batch, so the
-    /// next sweep re-delivers it instead of losing it.
-    fn deliver(&self, project: &str, team_role: Option<&str>, messages: &[SlackMessage]) -> bool;
+    /// subscription.
+    fn deliver(
+        &self,
+        project: &str,
+        team_role: Option<&str>,
+        messages: &[SlackMessage],
+    ) -> SlackDelivery;
 
     /// Called after a mention is delivered, so the conversation it came
     /// from is watched too and the agent can reply into it rather than
@@ -3022,8 +3049,23 @@ async fn sweep_pass(
                     files: message.files.clone(),
                 })
                 .collect();
-            if !host.deliver(&subscription.project, subscription.team_role.as_deref(), &messages) {
+            // **A claim by another hand-off is not a delivery.** This call
+            // may have dispatched part of the block; only the messages it
+            // dispatched are this call's to record, and any held by another
+            // in-flight hand-off hold the cursor.
+            let delivery =
+                host.deliver(&subscription.project, subscription.team_role.as_deref(), &messages);
+            let dispatched: HashSet<&str> = match &delivery {
+                SlackDelivery::Committed { dispatched } | SlackDelivery::Held { dispatched } => {
+                    dispatched.iter().map(String::as_str).collect()
+                }
+                SlackDelivery::Failed => HashSet::new(),
+            };
+            let committed = matches!(delivery, SlackDelivery::Committed { .. });
+            if !committed {
                 all_handed = false;
+            }
+            if matches!(delivery, SlackDelivery::Failed) {
                 continue;
             }
             delivered += 1;
@@ -3034,6 +3076,12 @@ async fn sweep_pass(
             // the same seat once the in-memory delivery memory lapses.
             let mut thread_delivered: HashMap<String, String> = HashMap::new();
             for message in &wanted {
+                // Only what this call dispatched is this call's to record:
+                // a message another hand-off holds must not get its edit
+                // stamp cleared or its thread high-water advanced here.
+                if !dispatched.contains(message.ts.as_str()) {
+                    continue;
+                }
                 hand_over_message(
                     host,
                     workspace,
@@ -3141,7 +3189,8 @@ async fn sweep_pass(
                                 conversation = %conversation.id,
                                 parent = %parent_ts,
                                 %error,
-                                "reading a Slack thread row's generation still fails",
+                                "reading a Slack thread row's generation still fails; its edit \
+                                 stamp is not advanced",
                             );
                         }
                         continue;
@@ -3593,8 +3642,10 @@ async fn sweep_pass(
                     workspace,
                     conversation = %conversation_id,
                     parent = %parent_ts,
+                    hold_secs = CONVERSATION_TTL.as_secs(),
                     "a followed thread's conversation is absent from the listing; its cursor \
-                     holds until a listing names the class",
+                     holds until a listing names the class or the listing TTL expires, when it \
+                     advances as a channel",
                 );
             }
             age.is_none_or(|age| age < CONVERSATION_TTL)
@@ -3650,12 +3701,15 @@ async fn sweep_pass(
             // hold declares the DM risk over, so the walk advances as a
             // channel does.
             if !holding && let Some(newest) = next_cursor {
+                let snapshot: Vec<SlackThreadOwner> =
+                    walked.owners.iter().chain(walked.participants.iter()).cloned().collect();
                 host.set_thread_watermark(
                     workspace,
                     conversation_id,
                     parent_ts,
                     &newest,
                     walked.generation,
+                    &snapshot,
                 );
             }
             thread_walk.last = Some(key);
@@ -3795,32 +3849,42 @@ async fn sweep_pass(
                 // empty hand-off is not a delivery, and not a failure.
                 continue;
             }
-            if host.deliver(&owner.project, owner.team_role.as_deref(), &messages) {
-                delivered += 1;
-                // **The high-water is the newest reply TS, never an edit
-                // stamp.** The filter compares it against a reply's
-                // `ts`; writing an edit stamp above that made the store
-                // read as "everything through the edit was delivered"
-                // and filtered out a reply below it.
-                let newest = messages.iter().map(|message| message.ts.as_str()).max();
-                if let Some(newest) = newest {
-                    host.set_thread_delivery(
-                        workspace,
-                        conversation_id,
-                        parent_ts,
-                        owner,
-                        newest,
-                        walked.generation,
-                    );
+            let hand_off = host.deliver(&owner.project, owner.team_role.as_deref(), &messages);
+            match &hand_off {
+                SlackDelivery::Failed => {
+                    // Whatever came back may hold replies newer than the
+                    // block, so any advance would jump ABOVE the replies
+                    // that did not reach every owner and never fetch them
+                    // again. The cursor holds at its previous value; the
+                    // delivery high-water absorbs the re-delivery for the
+                    // owners that did receive it.
+                    walk_failed = true;
                 }
-            } else {
-                // Whatever came back may hold replies newer than the
-                // block, so any advance would jump ABOVE the replies that
-                // did not reach every owner and never fetch them again.
-                // The cursor holds at its previous value; the delivery
-                // high-water absorbs the re-delivery for the owners that
-                // did receive it.
-                walk_failed = true;
+                SlackDelivery::Committed { dispatched } | SlackDelivery::Held { dispatched } => {
+                    // **A claim held by another hand-off holds the shared
+                    // cursor.** This call cannot say those messages arrived.
+                    if matches!(hand_off, SlackDelivery::Held { .. }) {
+                        walk_failed = true;
+                    }
+                    delivered += 1;
+                    // **The high-water is the newest reply TS this call
+                    // dispatched**, never an edit stamp and never a message
+                    // another hand-off only claimed. The filter compares it
+                    // against a reply's `ts`; writing an edit stamp above
+                    // that made the store read as "everything through the
+                    // edit was delivered" and filtered out a reply below it.
+                    let newest = dispatched.iter().map(String::as_str).max();
+                    if let Some(newest) = newest {
+                        host.set_thread_delivery(
+                            workspace,
+                            conversation_id,
+                            parent_ts,
+                            owner,
+                            newest,
+                            walked.generation,
+                        );
+                    }
+                }
             }
         }
         // **A follower that landed mid-walk has not seen this block.** The
@@ -3879,6 +3943,7 @@ async fn sweep_pass(
                     parent_ts,
                     &newest,
                     walked.generation,
+                    &destinations,
                 );
             }
             if !hold_cursor {
@@ -4318,10 +4383,16 @@ async fn sweep_mentions_pass(
             };
             let mut all_handed = true;
             for subscription in &mention_subscriptions {
-                if !host.deliver(
-                    &subscription.project,
-                    subscription.team_role.as_deref(),
-                    std::slice::from_ref(&message),
+                // A hit claimed by another hand-off still in flight is not
+                // handed yet: the mention cursor holds until its outcome is
+                // known.
+                if !matches!(
+                    host.deliver(
+                        &subscription.project,
+                        subscription.team_role.as_deref(),
+                        std::slice::from_ref(&message),
+                    ),
+                    SlackDelivery::Committed { .. }
                 ) {
                     all_handed = false;
                 }
