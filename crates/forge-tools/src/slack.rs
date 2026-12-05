@@ -3182,9 +3182,9 @@ async fn sweep_pass(
                 // A reply carried from the history page alone leaves the
                 // replies between the row's cursor and it undelivered, and
                 // a high-water at the carried reply would filter them out
-                // of every later walk. The anchor path reads a parent's
-                // replies whole, so that block carried everything up to its
-                // newest reply.
+                // of every later walk. The batch's replies read fetches a
+                // parent's replies whole, so that block carried everything
+                // up to its newest reply.
                 if !read_whole.contains(&parent_ts) {
                     continue;
                 }
@@ -3223,6 +3223,46 @@ async fn sweep_pass(
                             continue;
                         }
                     };
+                // **Read is not carried.** The block's news test admitted
+                // every message above the conversation watermark (an edited
+                // old parent included), so a reply it carried is only above
+                // the row's cursor when that cursor is at or above the
+                // watermark: the walk's owed set (ts > row cursor) is a
+                // subset of the carried set (ts > watermark) only then.
+                let cursor = match host.thread_watermark(workspace, &conversation.id, &parent_ts) {
+                    Ok(cursor) => cursor,
+                    Err(error) => {
+                        if host.first_sweep_mark_failure(workspace, "thread-cursor", "read") {
+                            tracing::warn!(
+                                target: "forge_tools::slack",
+                                event_name = "slack_thread_cursor_read_failed",
+                                workspace,
+                                conversation = %conversation.id,
+                                parent = %parent_ts,
+                                %error,
+                                "reading a Slack thread cursor failed; its delivery high-water is \
+                                 not advanced",
+                            );
+                        } else {
+                            tracing::debug!(
+                                target: "forge_tools::slack::budget",
+                                event_name = "slack_thread_cursor_read_failed",
+                                workspace,
+                                conversation = %conversation.id,
+                                parent = %parent_ts,
+                                %error,
+                                "reading a Slack thread cursor still fails; its delivery high-water \
+                                 is not advanced",
+                            );
+                        }
+                        continue;
+                    }
+                };
+                if watermark.as_deref().is_some_and(|watermark| {
+                    cursor.as_deref().is_none_or(|cursor| cursor < watermark)
+                }) {
+                    continue;
+                }
                 // **The record also stops below a reply another hand-off
                 // holds** (the walk's own rule): that reply's outcome is
                 // unknown, and a high-water above it would hide it from the
@@ -15929,6 +15969,51 @@ mod tests {
                 host.delivered(),
             );
         }
+    }
+
+    /// **Read is not carried.** An edited old parent makes its thread news,
+    /// so the block reads it whole, but the replies between the row's
+    /// cursor and the conversation watermark are not news and are not
+    /// carried; recording the carried newer reply would filter them out of
+    /// every later walk.
+    #[tokio::test]
+    async fn an_edited_parent_does_not_record_replies_the_block_never_carried() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "500.0");
+        // The parent is old but edited above the cursor, so it is news and
+        // its thread is read whole.
+        let mut parent = parent_with_replies("100.0", 4);
+        parent.edited = Some("600.500000".to_owned());
+        host.seed_history("C1", vec![parent.clone()]);
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![
+                parent,
+                history_message("110.0", "U1", "the user's own reply"),
+                reply("200.0", "100.0", "U8", "owed"),
+                reply("300.0", "100.0", "U8", "owed too"),
+                reply("600.0", "100.0", "U8", "carried"),
+            ],
+        );
+        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", None), "100.000000");
+        host.mark_thread_participating("acme", "C1", "100.0");
+
+        sweep(&host, &host, "acme").await.expect("the pass");
+
+        for ts in ["200.0", "300.0"] {
+            assert!(
+                host.delivered().iter().any(|message| message.ts == ts),
+                "the owed reply {ts} still arrives: {:?}",
+                host.delivered(),
+            );
+        }
+        assert_eq!(
+            host.thread_delivery("acme", "C1", "100.0", &thread_owner("forge", None)),
+            Some("300.0".to_owned()),
+            "the record stops at what the walk itself delivered",
+        );
     }
 
     /// **A held reply caps the block's thread high-water below it.** The
