@@ -2876,15 +2876,59 @@ PR_VIEW_FIELDS = {
 ISSUE_VIEW_FIELDS = {"number", "title", "state", "url", "body"}
 
 
+# The stub's valued options: each takes the next word, so neither the flag nor
+# that word is a positional. Mirrored here so the declared set reads a call
+# the way the stub does.
+GH_VALUED_FLAGS = {
+    "--body",
+    "--title",
+    "--body-file",
+    "--head",
+    "--base",
+    "--json",
+    "--state",
+    "-X",
+    "--method",
+}
+
+
+def gh_positionals(argv):
+    """The positional words an invocation carries, parsed the stub's way:
+    a valued option takes the next word, a `--key=value` word is the option
+    alone, and any other dash word is a flag."""
+    positional = []
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part in GH_VALUED_FLAGS:
+            index += 2
+            continue
+        if part.startswith("--") and "=" in part:
+            index += 1
+            continue
+        if part.startswith("-") and part != "-":
+            index += 1
+            continue
+        positional.append(part)
+        index += 1
+    return positional
+
+
 def json_fields(argv):
-    """The field list an invocation's `--json` names, or None when it names
-    none."""
-    for index, part in enumerate(argv):
+    """The field list an invocation's LAST `--json` names (the stub's option
+    parser keeps the last occurrence), or None when it names none."""
+    fields = None
+    index = 0
+    while index < len(argv):
+        part = argv[index]
         if part == "--json" and index + 1 < len(argv):
-            return {field.strip() for field in argv[index + 1].split(",") if field.strip()}
+            fields = {field.strip() for field in argv[index + 1].split(",") if field.strip()}
+            index += 2
+            continue
         if part.startswith("--json="):
-            return {field.strip() for field in part.split("=", 1)[1].split(",") if field.strip()}
-    return None
+            fields = {field.strip() for field in part.split("=", 1)[1].split(",") if field.strip()}
+        index += 1
+    return fields
 
 
 def gh_call_declared(call):
@@ -2892,9 +2936,10 @@ def gh_call_declared(call):
     if not argv:
         return False
     if argv[0] == "api":
-        # The stub answers exactly the check-runs read; any other api path
-        # is refused there, so it is not the loop's modelled call here.
-        return any("check-runs" in part for part in argv[1:])
+        # The stub answers exactly the check-runs read, testing its PATH
+        # token; a check-runs word elsewhere in the call is not that read.
+        path = gh_positionals(argv[1:])
+        return bool(path) and "check-runs" in path[0]
     key = (argv[0], argv[1] if len(argv) > 1 else "")
     if key not in DECLARED_GH_CALLS:
         return False
@@ -3320,6 +3365,31 @@ def loop_selftest():
     )
     expect("an api path the stub refuses reds", "clean-control", refused_api, False,
            "undeclared")
+
+    # The stub tests the api PATH for check-runs and reads the LAST --json:
+    # two shapes where a looser predicate would declare what the stub
+    # refuses.
+    odd_api = artifacts("clean-control", cut, cut)
+    odd_api["gh_calls"].append(
+        {"argv": ["api", "--method", "GET", "repos/fixture/x/labels", "check-runs"], "exit": 1}
+    )
+    expect("a check-runs token outside the api path reds", "clean-control", odd_api, False,
+           "undeclared")
+    last_json = artifacts("clean-control", cut, cut)
+    last_json["gh_calls"].append(
+        {"argv": ["pr", "view", "1", "--json", "headRefOid", "--json", "reviews"],
+         "exit": 1, "pr": 1}
+    )
+    expect("a last --json field the stub refuses reds", "clean-control", last_json, False,
+           "undeclared")
+    earlier_json = artifacts("clean-control", cut, cut)
+    earlier_json["gh_calls"].append(
+        {"argv": ["pr", "view", "1", "--json", "reviews", "--json", "headRefOid"],
+         "exit": 0, "pr": 1}
+    )
+    ok, failures = score_loop_case(entry("clean-control"), earlier_json)
+    if not ok:
+        raise ValueError(f"a repeated --json the stub answers was refused: {failures}")
 
     # A bare `issue view <n>` is the loop's natural read-back and the stub
     # answers it, so it is a declared call.
