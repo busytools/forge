@@ -1625,8 +1625,10 @@ impl Slack {
         }
     }
 
-    /// Record that the user is in a thread, so every later walk reads past the
-    /// cursor rather than the whole thread.
+    /// Record that the user is in a thread, so every later walk reads past
+    /// the cursor rather than the whole thread. Bound to the row the walk
+    /// listed: `generation` is the row's generation as the walk read it, and
+    /// a row pruned and re-created since is a different thread.
     pub fn mark_slack_thread_participating(
         &self,
         workspace: &str,
