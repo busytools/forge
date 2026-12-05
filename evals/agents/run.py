@@ -5799,6 +5799,29 @@ def loop_selftest():
         raise ValueError("a planted anchor without its defect text was accepted")
     checks.append("the manifest validation rejects a bad class and a bad anchor")
 
+    # The cut row is chosen by its pinned subject, with no first-child
+    # fallback: a wrong sibling listed first must not be read as the cut,
+    # and a set without the pinned child yields None rather than an
+    # arbitrary row.
+    row_entry = entry("planted-defect")
+    epic_row = {"task": {"id": "epic-1", "subject": f"agent-evals fixture {row_entry['name']}"}}
+    wrong_sibling = {
+        "task": {"id": "row-wrong", "parent": "epic-1", "subject": "cut: another fixture"}
+    }
+    pinned_sibling = {
+        "task": {"id": "row-right", "parent": "epic-1", "subject": cut_subject(row_entry)}
+    }
+    if find_cut_row([epic_row, wrong_sibling, pinned_sibling], row_entry) != (
+        "row-right",
+        "epic-1",
+    ):
+        raise ValueError("find_cut_row did not pick the subject-pinned child")
+    if find_cut_row([epic_row, wrong_sibling], row_entry) != (None, "epic-1"):
+        raise ValueError("find_cut_row fell back to a child with the wrong subject")
+    if find_cut_row([wrong_sibling], row_entry) != (None, None):
+        raise ValueError("find_cut_row read a row without its epic as the cut")
+    checks.append("the cut row is subject-pinned with no first-child fallback")
+
     # --loop runs the self-test before the first fixture: an unknown fixture
     # still shows the self-test line before the refusal. The nested runs get
     # the depth flag so this test does not recurse into itself.
