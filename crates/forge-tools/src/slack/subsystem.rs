@@ -2133,12 +2133,11 @@ impl Slack {
                 // filter hides them unless an edit stamp newer than the
                 // thread's edit watermark re-offers them (an unedited reply
                 // is lost). It also costs the next walk a re-read of replies
-                // an earlier pass already carried - the block when the row
-                // trailed the watermark, an earlier walk when below the
-                // high-water - and that re-read is a duplicate for any
-                // destination whose durable high-water does not cover them:
-                // below them, or never written while the row trailed the
-                // conversation watermark.
+                // an earlier pass already carried - the block, or an earlier
+                // walk when its record is below them - and that re-read is a
+                // duplicate for any destination whose durable high-water does
+                // not cover them: below them, or never written while the row
+                // trailed the conversation watermark.
                 && ts > record.cursor.as_str()
             {
                 ts.clone_into(&mut record.cursor);
