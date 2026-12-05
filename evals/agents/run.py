@@ -4037,6 +4037,27 @@ def loop_selftest():
             raise ValueError("a passing subset run's line does not speak for the cases that ran")
     checks.append("the report carries identity, quarantine and recommendations")
 
+    # A run that refused before any case names where it stopped, and an
+    # interrupted run says so: both lines are load-bearing (the stage line
+    # is how a prerequisite or build refusal is read), so each is driven.
+    with tempfile.TemporaryDirectory(prefix="evals-report-stage-") as scratch:
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [],
+            0.0,
+            False,
+            stage="prerequisites failed before any case: x",
+            interrupted=True,
+        )
+        text = report.read_text()
+        if "- stage: prerequisites failed before any case: x" not in text:
+            raise ValueError("the report dropped its stage line")
+        if "interrupted: the run stopped before every case finished" not in text:
+            raise ValueError("the report dropped its interrupted line")
+    checks.append("the report names its stage and an interruption")
+
     # The release wiring and the static self-test are pinned: a justfile
     # edit that drops the dependency, or a --static that stops running the
     # manifest self-test, reds here.
