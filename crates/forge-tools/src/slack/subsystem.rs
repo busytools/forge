@@ -6093,6 +6093,10 @@ mod tests {
             repeat_line.contains(&format!("parent={parent}")),
             "the repeat names the thread too: {repeat_line}",
         );
+        assert!(
+            repeat_line.contains("forge_tools::slack::budget"),
+            "the repeat is on the target the defaults keep at debug: {repeat_line}",
+        );
     }
     #[test]
     fn a_participating_thread_drop_names_itself_at_info() {

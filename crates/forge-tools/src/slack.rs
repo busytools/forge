@@ -11656,6 +11656,148 @@ mod tests {
         assert_eq!(level_lines("DEBUG"), 2, "the slice's repeats, not five: {log}");
     }
 
+    /// **A cursor-read failure advances the walk's mark and defers the
+    /// pass.** Without the mark the next pass restarts at the head and
+    /// re-reports the same threads, starving the ones behind them; the
+    /// budget line must say the slice deferred.
+    #[tokio::test]
+    async fn a_failing_cursor_read_advances_the_walk_past_it() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        for parent in ["100.0", "200.0", "300.0", "400.0", "500.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "1700000000.000000",
+            );
+        }
+        host.fail_thread_watermark_reads();
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the first pass");
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the resumed pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        for parent in ["100.0", "200.0", "300.0", "400.0", "500.0"] {
+            let reported = log
+                .lines()
+                .filter(|line| {
+                    line.contains("slack_thread_cursor_read_failed")
+                        && line.contains(&format!("parent={parent}"))
+                })
+                .count();
+            assert_eq!(
+                reported, 1,
+                "the thread at {parent} is reported once across both passes: {log}",
+            );
+        }
+        let budget_lines: Vec<&str> =
+            log.lines().filter(|line| line.contains("slack_sweep_budget")).collect();
+        assert!(
+            budget_lines.iter().any(|line| line.contains("thread_slice_deferred=true")),
+            "the sliced pass names its deferral: {budget_lines:?}",
+        );
+    }
+
+    /// **Each API arm's marker kind is its own.** The sweep's store-mark
+    /// reads consume "history-read" and "thread-read" first; the window,
+    /// cursor-walk and batch-replies arms must still warn in the same pass.
+    #[tokio::test]
+    async fn the_api_marker_kinds_do_not_collide_with_the_store_marks() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+            sub_channel("acme", "C3", SlackWatchMode::All),
+            sub_channel("acme", "C4", SlackWatchMode::All),
+        ]);
+        // Every sweep mark read fails first, consuming the store-mark kinds.
+        host.fail_sweep_marks();
+        // C1: the window lands and needs a walk, so the page-cursor read
+        // runs and consumes "history-read" at debug (calls 0-2).
+        host.set_watermark("acme", "C1", "500.0");
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("600.0", "U9", "newest")],
+                vec![history_message("550.0", "U9", "behind it")],
+            ],
+        );
+        // C2: the window read fails (call 3).
+        host.set_watermark("acme", "C2", "500.0");
+        host.fail_history_with(
+            "C2",
+            SlackError::Api {
+                method: "conversations.history".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+        // C3: the window lands (call 4), the cursor walk's first page fails
+        // (call 5).
+        host.set_watermark("acme", "C3", "500.0");
+        host.seed_history_pages(
+            "C3",
+            vec![
+                vec![history_message("600.0", "U9", "newest")],
+                vec![history_message("550.0", "U9", "behind it")],
+            ],
+        );
+        host.fail_history_call_at(5);
+        // C4: a parent in the page, so the batch replies read fails.
+        host.set_watermark("acme", "C4", "050.0");
+        host.seed_history("C4", vec![parent_with_replies("100.0", 2)]);
+        host.fail_replies_with(
+            "C4",
+            SlackError::Api {
+                method: "conversations.replies".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        // A 30 s clock: the history slice admits all four conversations.
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, 30).await.expect("the pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        for event in [
+            "slack_window_read_failed",
+            "slack_cursor_read_failed",
+            "slack_batch_replies_read_failed",
+        ] {
+            assert!(
+                log.lines().any(|line| line.contains("WARN") && line.contains(event)),
+                "the {event} WARN survives the store-mark reads: {log}",
+            );
+        }
+    }
+
     /// **A failed batch replies call is a spent call too.** The batch's
     /// share of the slice covers failures, or an error episode reads every
     /// parent in the page.
