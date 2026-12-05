@@ -1197,6 +1197,14 @@ def prepare_stack(stack):
         path.chmod(0o700)
 
 
+def build_target(root):
+    """The one build target a checkout root owns: keyed by the root and
+    reused across heads within it, because cargo's path-source freshness is
+    mtime-based and a target shared across checkouts could hand one
+    checkout's build to another."""
+    return BUILD_TARGET / simple_hash(os.path.realpath(str(root)))
+
+
 def build_loop_binaries():
     """Build the tree's forge and protocol client into one target per
     checkout root.
@@ -1209,7 +1217,7 @@ def build_loop_binaries():
     lock serializes runs so two builds cannot share it at once. A per-head
     target grew without bound, one directory per release, pruned by
     nothing."""
-    target = BUILD_TARGET / simple_hash(os.path.realpath(str(ROOT)))
+    target = build_target(ROOT)
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
     print(f"building forge and forge-protocol-client from {ROOT} into {target}")
@@ -3730,6 +3738,13 @@ def loop_selftest():
                     f"rc={executed.returncode} calls={calls} {executed.stderr[-200:]}"
                 )
             log.unlink()
+    # The loop's build target is keyed by the checkout root: one shared
+    # target could hand one checkout's build to another.
+    if build_target(ROOT) != BUILD_TARGET / simple_hash(os.path.realpath(str(ROOT))):
+        raise ValueError("the build target is not keyed by the checkout root")
+    if build_target("/tmp/one") == build_target("/tmp/two"):
+        raise ValueError("two checkout roots share one build target")
+    checks.append("the build target is keyed by the checkout root")
     planted = [e for e in json.loads(LOOP_MANIFEST.read_text())["fixtures"]
                if e["name"] == "planted-defect"][0]
     plan = (HERE / "level2-plan.md").read_text()
