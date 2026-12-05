@@ -3595,13 +3595,18 @@ def loop_selftest():
         raise ValueError("release-post-eval no longer reads the pinned origin URL")
     if post_body.index("git ls-remote") > post_body.index("rev-parse HEAD"):
         raise ValueError("release-post-eval compares HEAD before it reads origin/main")
-    dry = subprocess.run(
-        ["just", "--dry-run", "agent-evals-level2"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        dry = subprocess.run(
+            ["just", "--dry-run", "agent-evals-level2"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except OSError as exc:
+        raise SystemExit(
+            f"FAIL: the loop half's self-test needs `just` on PATH (the recipe control): {exc}"
+        )
     # With no terminal attached, just writes the shebang recipe's script to
     # stderr; read both streams rather than depend on which one it picks.
     if dry.returncode != 0 or "run.py --loop --overall-timeout 10800" not in (
@@ -3610,13 +3615,18 @@ def loop_selftest():
         raise ValueError(
             "the agent-evals-level2 recipe no longer runs the loop with its single-pass ceiling"
         )
-    dry_stability = subprocess.run(
-        ["just", "--dry-run", "agent-evals-level2", "--stability"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        dry_stability = subprocess.run(
+            ["just", "--dry-run", "agent-evals-level2", "--stability"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except OSError as exc:
+        raise SystemExit(
+            f"FAIL: the loop half's self-test needs `just` on PATH (the recipe control): {exc}"
+        )
     if dry_stability.returncode != 0 or "run.py --loop --overall-timeout 32400 --stability" not in (
         dry_stability.stdout + dry_stability.stderr
     ):
