@@ -74,13 +74,20 @@ function fakeConnection(): {
   sent: Record<string, unknown>[];
   connection: Connection;
   emit: (message: unknown) => void;
+  emitStatus: (status: string) => void;
 } {
   const sent: Record<string, unknown>[] = [];
   const listeners = new Set<(message: unknown) => void>();
+  const statusListeners = new Set<(status: string) => void>();
+  let status = 'open';
   return {
     sent,
     emit: (message: unknown) => {
       for (const fn of [...listeners]) fn(message);
+    },
+    emitStatus: (next: string) => {
+      status = next;
+      for (const fn of [...statusListeners]) fn(next);
     },
     connection: {
       settings: () => null,
@@ -88,8 +95,13 @@ function fakeConnection(): {
         sent.push(command as Record<string, unknown>);
         return null;
       },
-      status: () => 'open',
-      onStatus: () => () => {},
+      status: () => status,
+      onStatus: (fn: (status: string) => void) => {
+        statusListeners.add(fn);
+        return () => {
+          statusListeners.delete(fn);
+        };
+      },
       onMessage: (fn: (message: unknown) => void) => {
         listeners.add(fn);
         return () => {
@@ -332,11 +344,14 @@ describe('the share take', () => {
   });
 
   /**
-   * **The core's own cancelled end drops the arm** (#3193 review, L1/U3): a
-   * mid-take composer patch is not an end, so the drop must come from the
-   * take's frame, not from the record's take vanishing.
+   * **A mid-take composer patch is not an end, and the core's cancelled frame
+   * is** (#3193 review, L1/U3). The test has to prove both directions: the
+   * arm survives the patch, so the page's own carried landing still places;
+   * and the cancelled frame drops the arm, so a later carried landing of that
+   * take places nothing. The old record-inference effect reds the first half,
+   * and a missing listener reds the second.
    */
-  it("drops the arm on the core's cancelled end, not on a composer patch", async () => {
+  it('keeps the arm through a composer patch and drops it on the cancelled end', async () => {
     const fake = fakeConnection();
     mountSheet(fake.connection, true);
 
@@ -344,27 +359,53 @@ describe('the share take', () => {
     if (start === null) throw new Error('the idle box drew no mic');
     pressMic(start);
     await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
-    fake.emit({
-      kind: 'update',
-      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
-    });
+    // The record draws the take first, so the arm keeps its generation.
+    push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
 
-    // A composer patch dropping the take mid-flight is not a cancellation:
-    // the record goes empty while this side is still recording.
+    // A composer patch drops the take mid-flight. The local take and the arm
+    // must both stand: this is not an end.
     push(record(null));
     flushSync();
     expect(document.querySelector('.tc'), 'the local take is still live').not.toBeNull();
 
+    const own = {
+      kind: 'landed',
+      text: 'my words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    push(record(own));
+    flushSync();
+
+    // End the local take. Its arm is already spent by the landing above, so
+    // this frame decides nothing here.
     fake.emit({
       kind: 'update',
       update: {
-        dictate_ended: {
-          key: SLOT,
-          outcome: 'cancelled',
-          generation: 7,
-          surface: 'share',
-        },
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 7, surface: 'share' },
+      },
+    });
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+    expect(box().value, 'the patch dropped the arm and lost the landing').toBe('my words');
+
+    // A second take, ended cancelled by the core: its arm goes with the
+    // frame, so a carried landing of that take places nothing.
+    const again = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (again === null) throw new Error('the box drew no mic for the second take');
+    pressMic(again);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 8 } },
+    });
+    fake.emit({
+      kind: 'update',
+      update: {
+        dictate_ended: { key: SLOT, outcome: 'cancelled', generation: 8, surface: 'share' },
       },
     });
     await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
@@ -375,13 +416,50 @@ describe('the share take', () => {
         kind: 'landed',
         text: 'never produced',
         truncated: false,
+        generation: 8,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a cancelled take placed words it never produced').toBe('my words');
+  });
+
+  /**
+   * **A take the socket kills lands nothing, so its arm goes with the
+   * socket** (#3193 review, S1). The server drops a take whose reader went
+   * away without a frame; after a restart another client's first take can
+   * even carry the same generation, so a standing arm would place their
+   * words.
+   */
+  it('drops the arm when the socket leaves during a take', async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    // The record draws the take, so the arm keeps generation 7.
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+
+    fake.emitStatus('connecting');
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'their words',
+        truncated: false,
         generation: 7,
         carried: true,
         surface: 'share',
       }),
     );
     flushSync();
-    expect(box().value, 'a cancelled take placed words it never produced').toBe('');
+    expect(box().value, 'a dropped take left an arm that placed another take').toBe('');
   });
 
   /**

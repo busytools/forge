@@ -313,6 +313,33 @@ describe('a landing', () => {
     expect(landing.armed, 'the own landing spends it').toBe(false);
   });
 
+  /// **A stale cancelling frame cannot disarm a newer take** (#3193 review):
+  /// the frame's generation is compared with the arm's, and only its own
+  /// take's end drops it.
+  it('drops the arm only for its own generation, seat and surface', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'my words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.cancelled(SEAT, 6);
+    expect(landing.armed, "another take's cancellation disarmed this one").toBe(true);
+    expect(landing.place(SEAT, own, null), 'and the own landing still places').toBe('my words');
+
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.cancelled(ELSEWHERE, 7);
+    expect(landing.armed, "another seat's cancellation disarmed this one").toBe(true);
+    landing.cancelled(SEAT, 7);
+    expect(landing.armed, 'its own cancellation left the arm standing').toBe(false);
+  });
+
   /// **A record older than the generation field still places by the arm**:
   /// the sheet's own take cannot be told by a number it never sent.
   it('places a generation-less carried record under its own arm', () => {

@@ -438,6 +438,11 @@ interface DictationWiring {
    * take's even when the seat's record has not drawn the take.
    */
   onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
+  /**
+   * The socket left while this take was live: the server dropped the take and
+   * nothing lands for it. A surface that keeps a landing arm drops it here.
+   */
+  onDropped?: (() => void) | undefined;
 }
 
 export class Dictation {
@@ -556,6 +561,7 @@ export class Dictation {
         device: picked,
         capture: this.#wiring.capture,
         onStarted: this.#wiring.onStarted,
+        onDropped: this.#wiring.onDropped,
         onLine: (text) => this.#wiring.onLine({ tone: 'bad', text }),
         onEnded: () => {
           const finished = this.take;

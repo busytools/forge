@@ -33,6 +33,7 @@
   import TakeCard from '../composer/TakeCard.svelte';
   import { joined, noticeLine } from '../composer/view';
   import { composerFrom } from '../composer/wire';
+  import { slotOf } from '../protocol';
   import { variantOf } from '../session/apply';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
@@ -196,6 +197,8 @@
     // **The take's own start frame feeds the arm its generation**, even on a
     // seat whose record has not drawn the take yet.
     onStarted: (seat, generation) => landing.noteTake(seatKey(seat), generation),
+    // **A take the socket killed lands nothing**, so its arm goes with it.
+    onDropped: () => landing.drop(),
     onLine: (line) => {
       dictateLine = line;
       landing.drop();
@@ -265,15 +268,21 @@
       if (message.kind !== 'update') return;
       const [name, payload] = variantOf(message.update);
       if (name !== 'dictate_ended') return;
-      const at = payload['key'];
-      if (typeof at !== 'object' || at === null || seatKey(at as SessionSlot) !== key) return;
+      // The same slot narrowing take.ts uses: a key that is not a slot names
+      // no seat of ours, so no comparison is guessed from it.
+      const at = slotOf(message.update);
+      if (at === null || seatKey(at) !== key) return;
       const surface = payload['surface'];
       if (surface !== undefined && surface !== 'share') return;
       const outcome = payload['outcome'];
       const cancelled =
         outcome === 'cancelled' ||
         (typeof outcome === 'object' && outcome !== null && 'cancelled' in outcome);
-      if (cancelled) landing.drop();
+      if (!cancelled) return;
+      // **A stale cancelling frame cannot disarm a newer take**: the arm
+      // compares the frame's generation with the one it kept.
+      const generation = payload['generation'];
+      landing.cancelled(key, typeof generation === 'number' ? generation : null);
     });
   });
 

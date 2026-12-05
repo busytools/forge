@@ -103,6 +103,16 @@ interface TakeWiring {
    * (a busy seat whose first whole read has not landed yet).
    */
   onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
+  /**
+   * The socket left `open` while this take was live: the server DROPS a take
+   * whose reader went away, so nothing lands for it and no frame says so.
+   *
+   * **A surface that keeps a landing arm drops it here**: nothing will spend
+   * it, and a standing arm would ride the next carried notice - after a
+   * server restart another client's first take can even carry the same
+   * generation number.
+   */
+  onDropped?: (() => void) | undefined;
 }
 
 /** One live take. */
@@ -211,6 +221,7 @@ export class LocalTake {
       onLine: wiring.onLine,
       onEnded: wiring.onEnded,
       onStarted: wiring.onStarted,
+      onDropped: wiring.onDropped,
     });
   }
 
@@ -393,9 +404,13 @@ export class LocalTake {
       return;
     }
     // Anything but open mid-take: the server's close handler DROPS the
-    // take - its reader is gone, so nothing lands - and this side releases
-    // the microphone.
-    if (this.started) this.release();
+    // take - its reader is gone, so nothing lands, and no frame will say so -
+    // and this side releases the microphone. The surface's landing arm goes
+    // with it rather than standing for a notice that will never come.
+    if (this.started) {
+      this.wiring.onDropped?.();
+      this.release();
+    }
   }
 
   /** Dispatch the start, then hand over everything held. Once. */

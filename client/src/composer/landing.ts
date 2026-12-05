@@ -170,6 +170,28 @@ export class Landing {
   }
 
   /**
+   * The core ended a take on `seat` as cancelled: nothing lands for it, so
+   * the arm goes with it.
+   *
+   * **Only when the frame can be this arm's take.** A stale cancelling frame
+   * for an earlier generation - a patch-to-frame gap on the same seat - must
+   * not disarm the newer take whose landing is still coming; an arm with no
+   * generation yet has nothing to compare and is dropped, since its take is
+   * this page's own.
+   */
+  cancelled(seat: string, generation: number | null): void {
+    if (this.#armed === null || this.#armed.seat !== seat) return;
+    if (
+      this.#armed.generation !== null &&
+      generation !== null &&
+      generation !== this.#armed.generation
+    ) {
+      return;
+    }
+    this.#armed = null;
+  }
+
+  /**
    * A take this page began that will never land - a capture that would not
    * open, a take the reader abandoned - draws its line instead, and the arm
    * goes with it rather than standing for whatever notice arrives next.
