@@ -699,6 +699,12 @@ impl Workspace {
         }
     }
 
+    /// Turn the test intercept off, so a test can drive a route that must
+    /// fail. `nudge_task_for` and friends arm it by default.
+    pub fn disable_test_dispatch_intercept(&self) {
+        *self.command_intercept.lock() = None;
+    }
+
     /// Whether the rotation announcer is registered and running, so a test
     /// pins that the boot call actually reaches the one watcher.
     pub fn test_rotation_announcer_started(&self) -> bool {

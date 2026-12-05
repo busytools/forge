@@ -348,6 +348,11 @@ pub struct DomainSession {
     /// adopted on the task's behalf. **A task's teardown closes only this
     /// attempt**, so a superseded task cannot take a later spawn's window.
     pub adopted_attempt: Option<crate::handoff::Attempt>,
+    /// The Slack claim a carried prompt rides, by the id it was routed
+    /// under. **Settled at the prompt's own lifecycle, not at route**: a
+    /// started prompt commits it, every pre-start ending releases it, and
+    /// `take` makes it exactly once (#3225).
+    slack_claims: HashMap<String, crate::handoff::SlackHeldDelivery>,
     /// The prompts this occupant's forge has drawn in the conversation, in
     /// the order they started, newest last and bounded.
     ///
@@ -727,6 +732,27 @@ impl DomainSession {
         });
     }
 
+    /// Record the Slack claim a prompt routed into this occupant carries.
+    /// The prompt's own lifecycle settles it; the queue entry and the claim
+    /// are one thing by id.
+    pub(crate) fn record_slack_claim(
+        &mut self,
+        uuid: &str,
+        claim: crate::handoff::SlackHeldDelivery,
+    ) {
+        self.slack_claims.insert(uuid.to_owned(), claim);
+    }
+
+    /// Take the claim `uuid` carries, if it is still in flight. **One
+    /// settlement per claim**: a second lifecycle state for the same prompt
+    /// finds nothing to settle.
+    pub(crate) fn take_slack_claim(
+        &mut self,
+        uuid: &str,
+    ) -> Option<crate::handoff::SlackHeldDelivery> {
+        self.slack_claims.remove(uuid)
+    }
+
     /// Record the last prompt that left without being sent, for a page that
     /// attaches after the live frame.
     pub fn record_queue_ending(
@@ -868,6 +894,7 @@ impl DomainSession {
             prompt_queue: Vec::new(),
             queue_ending: None,
             adopted_attempt: None,
+            slack_claims: HashMap::new(),
             delivered_prompts: std::collections::VecDeque::new(),
             occupant_since_ms: now_ms(),
             lifecycle_frames: None,

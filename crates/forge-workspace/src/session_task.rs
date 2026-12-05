@@ -1171,6 +1171,9 @@ impl SessionTask {
                                     prompt.source,
                                 );
                             }
+                            // No start will ever come for this prompt, and
+                            // its row is drawn: the delivery ran.
+                            self.settle_slack_claim(&prompt.uuid, true);
                             // The state only drains the card and releases the
                             // held row; no CLI frame follows on this seat, so
                             // the state says it is the core's fallback rather
@@ -1340,6 +1343,18 @@ impl SessionTask {
                         (&drawn, settling)
                     {
                         self.record_queue_ending(&prompt.text, reason, prompt.source);
+                    }
+                    // **The claim settles at the prompt's own lifecycle.** A
+                    // started prompt is the successor taking the words; a
+                    // terminal state that never started ends it. `completed`
+                    // after a start finds the claim already taken, so the
+                    // settlement is once whichever pair arrives.
+                    if state == "started" {
+                        self.settle_slack_claim(command_uuid, true);
+                    } else if state == "completed"
+                        || matches!(drawn, crate::protocol::PromptState::NotSent { .. })
+                    {
+                        self.settle_slack_claim(command_uuid, false);
                     }
                     self.emit(SessionUpdate::PromptLifecycle {
                         key: self.key.clone(),
@@ -1568,22 +1583,29 @@ impl SessionTask {
                 &prompt.text,
                 &prompt.attachments,
             );
+            // **The claim rides the queue.** Recorded with the prompt before
+            // it is routed, so the CLI's own lifecycle frames settle it - a
+            // started prompt commits it, a pre-start ending releases it.
+            // Committing here instead counted a delivery done the moment it
+            // was queued (#3225).
+            if let Some(claim) = &prompt.slack_delivery {
+                self.domain.lock().record_slack_claim(&prompt.uuid, claim.clone());
+            }
             // `route`, not `dispatch`: this is a re-delivery of words already
             // recorded, not a new press, so it takes no dispatch entry's
             // command handling.
             let uuid = prompt.uuid.clone();
-            let claim = prompt.slack_delivery.clone();
             if let Err(error) = workspace.route(Command::PromptUnder {
                 key: key.clone(),
                 text: prompt.text,
                 attachments: prompt.attachments,
-                uuid,
+                uuid: uuid.clone(),
                 source: prompt.source,
                 dispatch_id: None,
             }) {
                 // It will never run, so a Slack delivery it carried goes
                 // back to its sweep.
-                if let Some(claim) = &claim {
+                if let Some(claim) = self.domain.lock().take_slack_claim(&uuid) {
                     claim.release(workspace);
                 }
                 tracing::warn!(
@@ -1606,10 +1628,6 @@ impl SessionTask {
                         format!("a prompt held for a successor could not be delivered: {first}"),
                     );
                 }
-            } else if let Some(claim) = claim {
-                // The successor has it: the delivery it carried is done, and
-                // its sweep may move on.
-                claim.commit(workspace);
             }
         }
     }
@@ -1643,7 +1661,11 @@ impl SessionTask {
                 // started this prompt and its `started` frame went unread;
                 // the successor's replayed window holds the row, so the card
                 // settles as sent rather than the turn running twice
-                // (#3190).
+                // (#3190). The delivery did run, so its claim is committed -
+                // settling the attempt by id keeps it exactly once.
+                if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid) {
+                    claim.commit(&workspace);
+                }
                 let (state, source) = forge_sent("the transcript already carries this prompt");
                 self.emit(SessionUpdate::PromptLifecycle {
                     key: self.key.clone(),
@@ -1716,6 +1738,14 @@ impl SessionTask {
     /// refused or discarded prompt uses, and the card settles with it.
     fn settle_lost_queued(&self, prompts: Vec<crate::protocol::QueuedPrompt>) {
         for prompt in prompts {
+            // **A routed prompt that never started gives its claim back.**
+            // The queue entry is the claim's record, so settling the entry
+            // settles the claim exactly once.
+            if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid)
+                && let Some(workspace) = self.workspace.upgrade()
+            {
+                claim.release(&workspace);
+            }
             // **The words are re-announced so the ending line can carry them.**
             // A replacement may already have reset the page's queue to an
             // empty read; the announcement restores the row the discarded
@@ -1772,7 +1802,7 @@ impl SessionTask {
         // to count. **By its words, not its source**: the read path counts
         // every non-synthetic user row whose text passes
         // `counts_as_successor_turn`, so a Forge kick is a turn here too.
-        let (cmd, count_at_dispatch) = match cmd {
+        let (cmd, count_at_dispatch, claim_at_dispatch) = match cmd {
             Command::Prompt { key, text, attachments } => {
                 let uuid = forge_sdk::request_id::next_prompt_id();
                 let recorded = self.record_queued(&uuid, PromptSource::You, &text, &attachments);
@@ -1790,6 +1820,7 @@ impl SessionTask {
                         dispatch_id: None,
                     },
                     count,
+                    false,
                 )
             }
             Command::PromptUnder { key, text, attachments, uuid, source, dispatch_id } => {
@@ -1843,9 +1874,17 @@ impl SessionTask {
                     }
                 }
                 let count = !recorded && handoff::counts_as_successor_turn(&text);
-                (Command::PromptUnder { key, text, attachments, uuid, source, dispatch_id }, count)
+                (
+                    Command::PromptUnder { key, text, attachments, uuid, source, dispatch_id },
+                    count,
+                    // A CLI that reports no start will send no lifecycle
+                    // frame: the dispatch itself is the prompt's start, and
+                    // the claim settles there rather than waiting for a frame
+                    // that never comes.
+                    !recorded,
+                )
             }
-            other => (other, false),
+            other => (other, false, false),
         };
         match cmd {
             Command::RespondPermission { key: _, tool_id, outcome } => {
@@ -2069,12 +2108,23 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
-                    let held = dispatched.is_some_and(|uuid| {
+                    let mut unstarted_claim = None;
+                    let held = dispatched.as_deref().is_some_and(|uuid| {
                         let mut guard = self.domain.lock();
-                        let held = guard.queued_prompt(&uuid).is_some();
-                        guard.drop_queued_prompt(&uuid);
+                        let held = guard.queued_prompt(uuid).is_some();
+                        guard.drop_queued_prompt(uuid);
+                        if held {
+                            unstarted_claim = guard.take_slack_claim(uuid);
+                        }
                         held
                     });
+                    // The dispatch failed, so a carried delivery never
+                    // reached the CLI: give its claim back to the sweep.
+                    if let (Some(claim), Some(workspace)) =
+                        (unstarted_claim, self.workspace.upgrade())
+                    {
+                        claim.release(&workspace);
+                    }
                     if let Some((text, attachments, uuid, source)) = failed
                         && held
                     {
@@ -2113,11 +2163,19 @@ impl SessionTask {
                         class: None,
                         terminal_reason: None,
                     });
-                } else if count_at_dispatch {
-                    // **Only a prompt the CLI took is a turn.** The row
-                    // drawn above a failed send is a NotSent row; the
-                    // transcript will hold no user turn for it.
-                    self.count_successor_prompt();
+                } else {
+                    if count_at_dispatch {
+                        // **Only a prompt the CLI took is a turn.** The row
+                        // drawn above a failed send is a NotSent row; the
+                        // transcript will hold no user turn for it.
+                        self.count_successor_prompt();
+                    }
+                    // **A frame-less CLI's dispatch is its start.** No
+                    // lifecycle frame will follow it, so the claim settles
+                    // here, on the send that landed.
+                    if claim_at_dispatch && let Some(uuid) = dispatched.as_deref() {
+                        self.settle_slack_claim(uuid, true);
+                    }
                 }
             }
         }
@@ -2146,6 +2204,24 @@ impl SessionTask {
             guard.auto_continue_queued = None;
         }
         lost
+    }
+
+    /// Settle the Slack claim `uuid` carries: committed when the CLI started
+    /// the prompt, released when the prompt ended before starting.
+    ///
+    /// **The claim rides the queue, not the route.** A routed prompt's
+    /// delivery is not done until the successor's CLI takes it; settling at
+    /// route would count a message delivered that a dying occupant never
+    /// ran. `take` makes it exactly once, so a `started` followed by a
+    /// `completed` commits once.
+    fn settle_slack_claim(&self, uuid: &str, commit: bool) {
+        let Some(claim) = self.domain.lock().take_slack_claim(uuid) else { return };
+        let Some(workspace) = self.workspace.upgrade() else { return };
+        if commit {
+            claim.commit(&workspace);
+        } else {
+            claim.release(&workspace);
+        }
     }
 
     /// Close the replacement window this task adopted: the one it opened for
@@ -2875,6 +2951,12 @@ impl SessionTask {
                 &prompt_text,
                 &prompt.attachments,
             );
+            // **The claim rides the queued prompt.** The live session's
+            // lifecycle frames settle it; committing at route would count a
+            // delivery done before it ran (#3225).
+            if let Some(claim) = &claim {
+                domain.lock().record_slack_claim(&uuid, claim.clone());
+            }
             // `route`, not `dispatch`: this is a re-delivery of words already
             // recorded, not a new press, so it takes no dispatch entry's
             // command handling.
@@ -2882,13 +2964,13 @@ impl SessionTask {
                 key: key.clone(),
                 text: prompt.text,
                 attachments: prompt.attachments,
-                uuid,
+                uuid: uuid.clone(),
                 source: prompt.source,
                 dispatch_id: None,
             }) {
                 // It will never run, so a Slack delivery it carried goes
                 // back to its sweep.
-                if let Some(claim) = &claim {
+                if let Some(claim) = domain.lock().take_slack_claim(&uuid) {
                     claim.release(workspace);
                 }
                 tracing::warn!(
@@ -2923,10 +3005,6 @@ impl SessionTask {
                         crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
-            } else if let Some(claim) = claim {
-                // Handed back to the live session: the delivery it carried
-                // is done, and its sweep may move on.
-                claim.commit(workspace);
             }
         }
     }
@@ -5692,13 +5770,13 @@ mod tests {
         }
     }
 
-    /// **A held delivery's claim is committed when its successor takes it.**
-    /// The pump held its cursor over the message (`SlackDelivery::Held`), so
-    /// the claim must become delivered exactly when the re-dispatch lands:
-    /// leaving it in flight would strand the cursor the pump is holding
-    /// (#3190).
+    /// **A held delivery's claim is committed when its successor starts it.**
+    /// The pump held its cursor over the message (`SlackDelivery::Held`);
+    /// routing it into the successor is not the delivery running, so the
+    /// claim stays in flight until the CLI's `started` frame, and a
+    /// `completed` after it commits nothing twice (#3225).
     #[tokio::test]
-    async fn a_held_deliverys_claim_is_committed_when_the_successor_takes_it() {
+    async fn a_held_deliverys_claim_is_committed_when_the_successor_starts_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
@@ -5736,20 +5814,250 @@ mod tests {
             crate::workspace::PromptDisposition::Held,
             "the respawn window takes it",
         );
+        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+
+        // Routed, not run: the claim is still in flight until the start.
         let (pending, held) = workspace.slack.slack_delivery_claim(
             "forge",
             Some("claim-carry"),
             vec![message.clone()],
         );
-        assert!(pending.is_empty(), "the claim is in flight, not free");
-        assert_eq!(held, vec!["100.000001".to_owned()], "so the sweep holds its cursor");
+        assert!(pending.is_empty(), "route does not commit the delivery");
+        assert_eq!(held, vec!["100.000001".to_owned()], "the sweep still holds its cursor");
 
-        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
-
+        task.translate_event(command_lifecycle_event("slack-1", "started"));
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("claim-carry"), vec![message]);
-        assert!(pending.is_empty(), "committed, so the next sweep does not re-deliver");
+        assert!(pending.is_empty(), "committed at started, so the sweep moves on");
         assert!(held.is_empty(), "and nothing is left in flight");
+
+        // The prompt's own completion after its start commits nothing twice:
+        // the claim is already taken, and the store stays committed.
+        task.translate_event(command_lifecycle_event("slack-1", "completed"));
+        assert!(
+            task.domain.lock().take_slack_claim("slack-1").is_none(),
+            "no claim is left to settle a second time",
+        );
+    }
+
+    /// **A routed prompt that never starts gives its claim back.** The
+    /// successor takes the carry and dies before the CLI starts it; the
+    /// message goes back to its sweep rather than reading as delivered
+    /// (#3225).
+    #[tokio::test]
+    async fn a_routed_prompt_that_never_starts_releases_its_claim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "claim-route-teardown");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-route-teardown"),
+            vec![message.clone()],
+        );
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("claim-route-teardown".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+        // Premise: routed, and still in flight.
+        let (pending, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-route-teardown"),
+            vec![message.clone()],
+        );
+        assert!(pending.is_empty(), "premise: the claim rides the queued prompt");
+
+        // The task ends before the CLI starts it.
+        drop(task);
+
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-route-teardown"),
+            vec![message],
+        );
+        assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers it");
+        assert!(held.is_empty(), "and it is not left in flight");
+    }
+
+    /// **A carried prompt is recorded even where the CLI advertises no
+    /// lifecycle frames.** The queue entry is what teardown settles and what
+    /// the claim rides; the frame-capable record path would skip it and leave
+    /// the press with no ending. The frame-less dispatch fallback then draws
+    /// the row, settles the card and commits the claim (#3225).
+    #[tokio::test]
+    async fn a_carried_prompt_is_recorded_without_lifecycle_frames() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "carry-no-frames");
+        let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("carry-no-frames"),
+            vec![message.clone()],
+        );
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("carry-no-frames".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+        // The new occupant's init frame reported no lifecycle capability.
+        task.domain.lock().lifecycle_frames = Some(false);
+
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_some(),
+            "the carry records the prompt on a CLI that reports no start",
+        );
+        let routed = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find(
+                |command| matches!(command, Command::PromptUnder { uuid, .. } if uuid == "slack-1"),
+            )
+            .expect("the drain routed it");
+        while update_rx.try_recv().is_ok() {}
+        task.execute_command(routed);
+
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_none(),
+            "the frame-less fallback drops the entry it drew",
+        );
+        assert!(
+            agent_rx.try_recv().is_ok(),
+            "premise: the prompt reached the handle, so its delivery ran",
+        );
+        let mut settled = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, source, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                settled.push((uuid, state, source));
+            }
+        }
+        assert!(
+            settled.iter().any(|(uuid, state, source)| uuid == "slack-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+                && matches!(
+                    source,
+                    crate::protocol::LifecycleSource::Forge { note }
+                        if note == "this CLI reports no start, so the core drew it"
+                )),
+            "the card settles as sent: {settled:?}",
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("carry-no-frames"), vec![message]);
+        assert!(pending.is_empty(), "the dispatch that landed commits the claim");
+        assert!(held.is_empty(), "and nothing is left in flight");
+    }
+
+    /// **An aborted handoff's hand-back gives the claim back when the route
+    /// fails.** The live session cannot take the prompt, so its delivery goes
+    /// back to the sweep with the press's ending (#3225).
+    #[tokio::test]
+    async fn an_aborted_handoffs_hand_back_releases_a_failed_claims_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "claim-abort-handback");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        let handoff = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(handoff);
+        {
+            let mut domain = task.domain.lock();
+            domain.handoff.awaiting = true;
+            domain.handoff.swap_token = Some(handoff);
+        }
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-abort-handback"),
+            vec![message.clone()],
+        );
+        let claimed_len = claimed.len();
+        let held_by_window = workspace.hold_prompt(
+            &slot,
+            crate::handoff::HeldPrompt {
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Slack,
+                uuid: "slack-1".to_owned(),
+                sender: None,
+                slack_delivery: Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("claim-abort-handback".to_owned()),
+                    messages: claimed,
+                }),
+            },
+        );
+        assert!(held_by_window, "premise: the handoff window holds the prompt");
+        // The seat has no live session to take the hand-back, so its route
+        // fails: the delivery must go back to its sweep.
+        task.domain.lock().conn = None;
+        workspace.disable_test_dispatch_intercept();
+        task.abort_handoff("the handoff's brief never started");
+        assert!(!workspace.window_in_progress(&slot), "premise: the abort closed the window");
+
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-abort-handback"),
+            vec![message],
+        );
+        assert_eq!(
+            (pending.len(), held.len()),
+            (1, 0),
+            "the claim is free, so the next sweep re-offers it; claimed at seed was {claimed_len}",
+        );
+        assert!(held.is_empty(), "and it is not left in flight");
+        let mut settled = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                settled.push((uuid, state));
+            }
+        }
+        assert!(
+            settled.iter().any(|(_, state)| matches!(
+                state,
+                crate::protocol::PromptState::NotSent { reason }
+                    if reason == "the aborted handoff could not hand this prompt back"
+            )),
+            "and the press ends with the hand-back's reason: {settled:?}",
+        );
     }
 
     /// **A held delivery's claim goes back when its window fails.** The
@@ -6284,9 +6592,18 @@ mod tests {
             )),
             "the resumed session is handed the delivery the window held: {dispatched:?}",
         );
+        // Routed, not run: the claim waits for the CLI's own start.
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("resumed-window"),
+            vec![message.clone()],
+        );
+        assert!(pending.is_empty(), "the route keeps the claim in flight");
+        assert_eq!(held, vec!["100.000001".to_owned()], "and the sweep holds its cursor");
+        task.translate_event(command_lifecycle_event("slack-1", "started"));
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("resumed-window"), vec![message]);
-        assert!(pending.is_empty(), "committed with the carry");
+        assert!(pending.is_empty(), "committed when the successor starts it");
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
@@ -13342,6 +13659,20 @@ provider = "anthropic"
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+        }
+    }
+
+    /// A CLI `command_lifecycle` frame for `uuid` in `state`.
+    fn command_lifecycle_event(uuid: &str, state: &str) -> AgentEvent {
+        AgentEvent::SdkMessage {
+            session_id: "same-session-id".to_owned(),
+            msg: forge_primitives::Message::CommandLifecycle {
+                command_uuid: uuid.to_owned(),
+                state: state.to_owned(),
+                uuid: "lifecycle-1".to_owned(),
+                session_id: "same-session-id".to_owned(),
+                extras: forge_primitives::messages::Extras::new(),
+            },
         }
     }
 
