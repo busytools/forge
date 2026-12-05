@@ -117,7 +117,11 @@ impl LoggingRuntime {
 /// episode. A workspace Slack throttles is that workspace's own rate limit
 /// rather than forge's health, so the repeated numbers are `debug`; the
 /// dedicated target keeps the module's per-sweep chatter out of the default
-/// filter while these stay readable.
+/// filter while these stay readable. `forge_tools::slack::budget` carries
+/// the same per-pass accounting without a throttle - what each Web API
+/// method spent and what the thread slice deferred - which is how the
+/// budget is read against Slack's per-method tiers rather than inferred
+/// from 429s.
 ///
 /// `forge_workspace::drive` carries the drive's nudge record, which is a
 /// `debug` and would otherwise land nowhere: without the directive the
@@ -163,6 +167,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_tools::vault=debug,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
+    forge_tools::slack::budget=debug,\
     llama_cpp_2=error,\
     llama-cpp-2=error";
 
@@ -719,6 +724,25 @@ mod tests {
         assert!(
             caught.contains("slack sweep still throttled"),
             "the demoted record must land under the default directives: {caught}",
+        );
+    }
+
+    /// The budget record is the operator's read of the sweep's per-method
+    /// cost, so the default directives have to keep it: without the
+    /// directive the numbers land nowhere and the fit against Slack's tiers
+    /// is judged only from the 429s. Driven through the sweep's own
+    /// reporter, not a target written here.
+    #[test]
+    fn the_slack_sweep_budget_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_tools::slack::testing::emit_a_sweep_budget);
+
+        assert!(
+            caught.contains("slack sweep spent its calls"),
+            "the budget record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("users_conversations") && caught.contains("conversations_replies"),
+            "and carries the per-method counts: {caught}",
         );
     }
 

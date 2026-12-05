@@ -22,9 +22,10 @@ pub struct SlackConfig {
     #[serde(default = "default_poll_seconds")]
     pub poll_seconds: u64,
     /// Sweep interval for the DM class, in seconds. It covers every DM in the
-    /// workspace rather than a list, so it costs one history read per DM per
-    /// pass whatever the subscription count - which is why it runs on its own,
-    /// slower clock beside `poll_seconds`.
+    /// workspace rather than a list, so the clock bounds a pass rather than
+    /// the inbox: a pass reads its share of the history allowance and
+    /// resumes where it stopped, and the slower clock beside `poll_seconds`
+    /// is what keeps the class inside the allowance it shares.
     #[serde(default = "default_dm_poll_seconds")]
     pub dm_poll_seconds: u64,
     /// A followed thread with nothing new for this many days is dropped:
@@ -43,6 +44,20 @@ pub struct SlackConfig {
 /// own `poll_seconds`.
 pub const DEFAULT_POLL_SECONDS: u64 = 5;
 
+/// The fastest a workspace may set the conversation clock to. **The floor
+/// is a conservative margin, not an exact boundary.** A pass's slice is the
+/// share scaled to the interval, rounded down and then clamped to at least
+/// one call, so the sustained rate is `max(1, share * interval / 60) * 60 /
+/// interval`: a one-second clock spends sixty history and sixty reply calls
+/// a minute, past Tier 3, while two to four seconds stay under the share -
+/// and the per-pass clamp, not the clock, is what bounds a one-call burst.
+/// Five seconds is where a pass is exactly the share (three calls, the same
+/// thirty-six a minute a slower clock sustains), so the floor sits there
+/// rather than on the lowest value that happens to fit. The value is
+/// clamped up at pump start, and zero is refused at load because a zero
+/// clock spins without sleeping.
+pub const MIN_POLL_SECONDS: u64 = 5;
+
 /// Idle window a workspace gets when it names none.
 pub const DEFAULT_THREAD_IDLE_DAYS: u64 = 14;
 
@@ -51,23 +66,28 @@ pub const DEFAULT_STALE_AFTER_HOURS: u64 = 24;
 
 /// DM-class sweep interval a workspace gets when it names none.
 ///
-/// The two clocks spend one token's allowance for the same method, so the DM
-/// class has to fit beside the conversation pass rather than alone: at
-/// `poll_seconds` 5 that pass costs about 36 calls a minute (a directory list
-/// plus one history read per named conversation, and thread walks on top),
-/// against a measured 77. The largest inbox measured is 91 DMs, one history
-/// call each, so it needs at least 135 seconds and 150 is that with margin. The
-/// smaller inbox is comfortable either way: 48 DMs lands near 20 calls a minute.
+/// **The DM pass is sliced, so this interval bounds a pass, not the inbox.**
+/// A pass spends at most its share of the history allowance - twelve calls
+/// at this clock - and resumes where it stopped, so the largest inbox
+/// measured, 91 DMs, takes about eight passes to cycle, roughly twenty
+/// minutes at one hundred and fifty seconds a pass. Between passes it waits
+/// on its own clock, and its sustained rate is the twelve-call burst every
+/// 150 seconds, 4.8 calls a minute, not a call per DM per pass.
 ///
-/// The floor is real rather than tidy: at 77 calls a minute the token was
-/// measured clean - 30 back-to-back `conversations.history` calls, no 429 at
-/// all - and deliberately paced runs at 45 to 57 were comfortable, so 77 is the
-/// highest rate observed rather than a projection.
+/// The two clocks still spend one token's allowance for the same method, so
+/// the floor is the same fact it always was: at a measured 77 calls a minute
+/// the token was clean - 30 back-to-back `conversations.history` calls, no
+/// 429 at all - and deliberately paced runs at 45 to 57 were comfortable, so
+/// 77 is the highest rate observed rather than a projection.
 pub const DEFAULT_DM_POLL_SECONDS: u64 = 150;
 
-/// The slowest a workspace may set the DM clock to. Below this the class
-/// outruns the allowance it shares with the conversation pass, which is the
-/// overrun the key exists to prevent.
+/// The fastest a workspace may set the DM clock to. **A conservative
+/// margin, like [`MIN_POLL_SECONDS`]**: the sustained rate is `max(1, 12 *
+/// interval / 60) * 60 / interval`, exactly the twelve-call class share at
+/// ten seconds and under it down to five; only below five seconds does the
+/// per-pass clamp (one call) push the class past the allowance it shares
+/// with the conversation pass. The floor is set where the arithmetic is
+/// exactly the share rather than at the last value that happens to fit.
 pub const MIN_DM_POLL_SECONDS: u64 = 10;
 
 fn default_poll_seconds() -> u64 {
@@ -334,6 +354,14 @@ pub struct SlackThreadOwner {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlackThreadRecord {
     pub cursor: String,
+    /// Which instantiation of this row it is. A pruned thread re-created
+    /// under the same key carries a new value, so a walk that listed the old
+    /// row cannot write its reply page cursor onto the new one: the store
+    /// compares the generation the walk read against the row's inside the
+    /// write's own transaction. Zero is a row written before this field
+    /// existed.
+    #[serde(default)]
+    pub generation: u64,
     /// The newest edit stamp this thread has already handed over. Durable
     /// with the row: held in memory only, a restart re-offers every
     /// correction in the thread on the next whole read. A row written before
@@ -356,6 +384,13 @@ pub struct SlackThreadRecord {
     /// the cursor instead of reading the thread whole.
     #[serde(default)]
     pub participating: bool,
+    /// The conversation's class as a listing named it: `Some(true)` for a DM,
+    /// `Some(false)` for a channel, `None` until a listing classifies the
+    /// conversation. Durable so a learned class outlives the listing's TTL:
+    /// the directory is a cache and a TTL-sized gap is how a followed DM was
+    /// once walked as a channel and its replies skipped.
+    #[serde(default)]
+    pub dm_class: Option<bool>,
 }
 
 /// One followed thread as the pump sees it, minus the cursor it reads
@@ -363,6 +398,12 @@ pub struct SlackThreadRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackFollowedThread {
     pub parent_ts: String,
+    /// The row's generation, so a page cursor written from this listing only
+    /// lands on the row it was read from.
+    pub generation: u64,
+    /// The class a listing has already named for this row's conversation,
+    /// `None` until one does.
+    pub dm_class: Option<bool>,
     pub owners: Vec<SlackThreadOwner>,
     /// The sessions that posted into the thread; delivery is
     /// owners ∪ participants. Not the `participating` flag below: that one

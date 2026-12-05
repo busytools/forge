@@ -122,6 +122,95 @@ pub fn remove_watermark(db: &Db, workspace: &str, conversation: &str) -> anyhow:
     Ok(existed)
 }
 
+/// Mention hits already handed over, one JSON array of `(conversation, ts)`
+/// per workspace. The overlap re-offers every hit inside it on every pass,
+/// and the in-memory delivery memory starts empty after a restart, so this
+/// durable set is what keeps a delivered mention from being dispatched
+/// again. Only the newest entries are kept; anything older sits behind the
+/// cursor's overlap and cannot be re-offered.
+const MENTION_DELIVERED: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_mention_delivered");
+
+/// How many delivered mention hits a workspace keeps. A burst wider than
+/// this inside one overlap window would re-offer its oldest hits once; the
+/// window is five minutes, so 256 is far past a real workspace's rate.
+const MENTION_DELIVERED_KEEP: usize = 256;
+
+/// One workspace's delivered-mention set, or an empty set when it never
+/// wrote one. **An undecodable set is reported and healed, not silently
+/// reset**: a decode failure starts the set fresh, which can re-offer a
+/// hit the overlap still shows, and the operator should know why. The
+/// reset set is persisted on the spot, or the value would stay unreadable
+/// forever: the mention pass re-reads this set every fifteen seconds, and
+/// its write path skips empty passes before touching the row.
+fn decode_mention_set(value: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
+    serde_json::from_str(value)
+}
+
+pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let value = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(MENTION_DELIVERED) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        table.get(workspace)?.map(|value| value.value().to_owned())
+    };
+    let Some(value) = value else { return Ok(Vec::new()) };
+    match decode_mention_set(&value) {
+        Ok(seen) => Ok(seen),
+        Err(err) => {
+            tracing::warn!(
+                target: "forge_workspace::store::slack",
+                event_name = "slack_mention_set_decode_failed",
+                workspace,
+                error = %err,
+                "an undecodable delivered-mention set was reset",
+            );
+            let txn = db.database().begin_write()?;
+            {
+                let mut table = txn.open_table(MENTION_DELIVERED)?;
+                table.insert(workspace, "[]")?;
+            }
+            txn.commit()?;
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Record one mention hit as handed over, keeping the newest entries.
+pub fn mark_mentions_delivered(
+    db: &Db,
+    workspace: &str,
+    hits: &[(String, String)],
+) -> anyhow::Result<()> {
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let txn = db.database().begin_write()?;
+    {
+        let mut table = txn.open_table(MENTION_DELIVERED)?;
+        let mut seen = match table.get(workspace)? {
+            Some(value) => decode_mention_set(value.value()).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for (conversation, ts) in hits {
+            if !seen.iter().any(|(held, held_ts)| held == conversation && held_ts == ts) {
+                seen.push((conversation.clone(), ts.clone()));
+            }
+        }
+        seen.sort_by(|a, b| a.1.cmp(&b.1));
+        if seen.len() > MENTION_DELIVERED_KEEP {
+            seen.drain(..seen.len() - MENTION_DELIVERED_KEEP);
+        }
+        let value = serde_json::to_string(&seen)?;
+        table.insert(workspace, value.as_str())?;
+    }
+    txn.commit()?;
+    Ok(())
+}
+
 /// Every conversation with a sweep cursor in one workspace, including the
 /// `__mentions__` stream when present.
 pub fn watermark_conversations(db: &Db, workspace: &str) -> anyhow::Result<Vec<String>> {
@@ -250,7 +339,10 @@ pub fn threads_for_workspace(
     Ok(out)
 }
 
-/// Delete one thread row. Returns whether a row existed.
+/// Delete one thread row. Returns whether a row existed. **The thread's
+/// per-destination delivery high-waters go with it**: a row re-followed
+/// under the same parent starts from its new seed, and a stale high-water
+/// would then suppress the very replies the seed was chosen to deliver.
 pub fn remove_thread(
     db: &Db,
     workspace: &str,
@@ -258,13 +350,358 @@ pub fn remove_thread(
     parent_ts: &str,
 ) -> anyhow::Result<bool> {
     let key = thread_key(workspace, conversation, parent_ts);
+    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     let existed = {
         let mut table = txn.open_table(THREADS)?;
         table.remove(key.as_str())?.is_some()
     };
+    {
+        // **A failed iteration aborts the whole removal.** Taking only the
+        // keys that read cleanly and committing anyway would leave the
+        // high-waters behind a row that no longer exists, and a re-followed
+        // thread would inherit them and suppress the replies its new seed
+        // was chosen to deliver. The caller's prune warn reports the error.
+        // No test drives this arm: redb's range iterator offers no
+        // deterministic way to make one entry fail, so the `?` is exercised
+        // by construction rather than by a fixture.
+        let mut deliveries = txn.open_table(THREAD_DELIVERIES)?;
+        let mut stale: Vec<String> = Vec::new();
+        for entry in deliveries.range(prefix.as_str()..)? {
+            let (key, _) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            stale.push(key.value().to_owned());
+        }
+        for key in stale {
+            deliveries.remove(key.as_str())?;
+        }
+    }
+    {
+        // A reply page cursor belongs to the row: left behind, a re-followed
+        // thread would resume at a page of a thread that no longer exists.
+        let mut marks = txn.open_table(SWEEP_MARKS)?;
+        marks.remove(reply_key(workspace, conversation, parent_ts).as_str())?;
+    }
     txn.commit()?;
     Ok(existed)
+}
+
+/// The newest reply each destination was handed, per (thread, owner). The
+/// reply cursor is shared by the thread's destinations and must hold when a
+/// hand-off fails for one of them, so the cursor alone cannot say what a
+/// given destination already received; a revisit after the in-memory
+/// delivery memory lapses would otherwise re-deliver to everyone who did get
+/// it. Durable with the thread row, and removed with it.
+const THREAD_DELIVERIES: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_thread_deliveries");
+
+fn delivery_prefix(workspace: &str, conversation: &str, parent_ts: &str) -> String {
+    format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}\u{0}")
+}
+
+/// One destination's key under a thread's prefix. The role carries a
+/// one-character presence tag, so `None` and a role spelled as the empty
+/// string cannot collide.
+fn delivery_key(prefix: &str, owner: &SlackThreadOwner) -> String {
+    let role = match owner.team_role.as_deref() {
+        Some(role) => format!("1{role}"),
+        None => "0".to_owned(),
+    };
+    format!("{prefix}{}\u{0}{role}", owner.project)
+}
+
+/// The newest reply of a thread already handed to `owner`, or `None` when it
+/// never was.
+pub fn thread_delivery(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    owner: &SlackThreadOwner,
+) -> anyhow::Result<Option<String>> {
+    let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(THREAD_DELIVERIES) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(table.get(key.as_str())?.map(|value| value.value().to_owned()))
+}
+
+/// Record that `owner` was handed the thread's replies through `ts`. The
+/// value only moves forward: an edit handed later can carry an older stamp,
+/// and it must not lower what the destination has seen. Returns whether a
+/// write was actually committed: the no-row and unchanged-high-water arms
+/// commit nothing.
+pub fn set_thread_delivery(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    owner: &SlackThreadOwner,
+    ts: &str,
+    generation: u64,
+) -> anyhow::Result<bool> {
+    let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+    let thread_key = thread_key(workspace, conversation, parent_ts);
+    let txn = db.database().begin_write()?;
+    let wrote = {
+        // **The high-water follows the row the walk listed.** `remove_thread`
+        // deletes a thread's high-waters in its own transaction; a write
+        // racing it (a delivery whose row was just pruned) would otherwise
+        // leave an orphan high-water behind a thread that no longer exists,
+        // and a re-followed thread - a fresh generation under the same key -
+        // would inherit a position this walk never read.
+        let threads = txn.open_table(THREADS)?;
+        let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
+        drop(threads);
+        let same_row = row
+            .as_deref()
+            .and_then(|row| serde_json::from_str::<SlackThreadRecord>(row).ok())
+            .is_some_and(|record| record.generation == generation);
+        if !same_row {
+            return Ok(false);
+        }
+        let mut table = txn.open_table(THREAD_DELIVERIES)?;
+        let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
+        if current.as_deref().is_some_and(|current| ts <= current) {
+            // **An unchanged high-water is not a write.** Every hand-off
+            // re-records the block's newest ts, so a thread delivering
+            // nothing new would pay a redb commit per owner per pass for a
+            // value already stored.
+            drop(table);
+            return Ok(false);
+        }
+        table.insert(key.as_str(), ts)?;
+        true
+    };
+    txn.commit()?;
+    Ok(wrote)
+}
+
+/// Where each scope's sweep resumes: the conversation a throttled pass
+/// stopped at, and the followed thread its replies slice stopped before.
+/// Persisted rather than in memory, because a restart that lost it starts
+/// at the head of the listing again and the same tail starves.
+///
+/// Keyed `workspace\0scope\0kind`, the kind naming which of the two marks
+/// it is. A mark that is absent means the last pass finished cleanly and
+/// the next starts at the head.
+const SWEEP_MARKS: TableDefinition<&str, &str> = TableDefinition::new("slack_sweep_marks");
+
+/// `\u{0}` joins the pair. A workspace label is a TOML string and a scope is
+/// forge's own word, so neither carries one. **The kind is the function's,
+/// not the caller's**: two functions per kind, so a swap cannot silently
+/// read one mark under the other's key and degrade to "no mark".
+fn sweep_mark_key(workspace: &str, scope: &str) -> String {
+    format!("{workspace}\u{0}{scope}\u{0}conversation")
+}
+
+fn thread_mark_key(workspace: &str, scope: &str) -> String {
+    format!("{workspace}\u{0}{scope}\u{0}thread")
+}
+
+/// The mark a pass stopped on in `scope`, or `None` when it finished.
+pub fn sweep_resume(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &sweep_mark_key(workspace, scope))
+}
+
+/// Record the mark a pass stopped on, or clear it with `None`.
+pub fn set_sweep_resume(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    conversation: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &sweep_mark_key(workspace, scope), conversation)
+}
+
+/// The followed thread a pass's replies slice stopped before, or `None` when
+/// the slice reached the end of the set.
+pub fn thread_resume(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &thread_mark_key(workspace, scope))
+}
+
+/// Record the followed thread a pass's replies slice stopped before, or clear
+/// it with `None`.
+pub fn set_thread_resume(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    position: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &thread_mark_key(workspace, scope), position)
+}
+
+/// Clear a scope's thread resume mark only while it still names
+/// `conversation`, in one transaction. A read-then-clear pair raced the
+/// pump's own `set_thread_resume`: a mark a pass had just written for
+/// another conversation could land between the two calls and be erased,
+/// sending that pass back to the head of the walked set. Returns whether
+/// the mark named the conversation and was cleared.
+pub fn clear_thread_resume_if_names(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    conversation: &str,
+) -> anyhow::Result<bool> {
+    let key = thread_mark_key(workspace, scope);
+    let txn = db.database().begin_write()?;
+    let cleared = {
+        let mut table = txn.open_table(SWEEP_MARKS)?;
+        let names = match table.get(key.as_str())? {
+            Some(value) => {
+                value.value().split_once('\u{0}').is_some_and(|(marked, _)| marked == conversation)
+            }
+            None => false,
+        };
+        if names {
+            table.remove(key.as_str())?;
+        }
+        names
+    };
+    txn.commit()?;
+    Ok(cleared)
+}
+
+/// When a scope's previous pass started, as a Slack `ts`, keyed
+/// `workspace\0scope\0instant` in the same table. The first-sight DM seed
+/// reads it: the pass instant is the boundary between "existed before the
+/// last pass" and "was created while forge was down", and neither `now`
+/// minus an interval nor a process-local clock answers that after a
+/// restart.
+pub fn sweep_instant(db: &Db, workspace: &str, scope: &str) -> anyhow::Result<Option<String>> {
+    read_mark(db, &format!("{workspace}\u{0}{scope}\u{0}instant"))
+}
+
+/// Record the instant a scope's pass started.
+pub fn set_sweep_instant(
+    db: &Db,
+    workspace: &str,
+    scope: &str,
+    instant: &str,
+) -> anyhow::Result<()> {
+    write_mark(db, &format!("{workspace}\u{0}{scope}\u{0}instant"), Some(instant))
+}
+
+/// The page cursor one conversation's history walk stopped at, keyed under
+/// its own `history` prefix so a conversation id can never read a scope's
+/// mark. Persisted so a backlog wider than a pass's slice progresses instead
+/// of re-reading the same leading page every pass.
+pub fn history_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+) -> anyhow::Result<Option<String>> {
+    read_mark(db, &format!("history\u{0}{workspace}\u{0}{conversation}"))
+}
+
+/// Record a history walk's page cursor, or clear it with `None` when the
+/// walk completed.
+pub fn set_history_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    cursor: Option<&str>,
+) -> anyhow::Result<()> {
+    write_mark(db, &format!("history\u{0}{workspace}\u{0}{conversation}"), cursor)
+}
+
+/// The page cursor one THREAD's reply walk stopped at, keyed under its own
+/// `reply` prefix with the parent in the key. A thread wider than a pass's
+/// slice either resumes here or re-reads its first page on every pass and
+/// never completes - and a walk that never completes pins the threads
+/// behind it.
+pub fn reply_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<Option<String>> {
+    read_mark(db, &reply_key(workspace, conversation, parent_ts))
+}
+
+/// Record a reply walk's page cursor, or clear it with `None` when the walk
+/// completed. **The cursor follows the row.** A write racing a prune (a
+/// read whose thread was just dropped) would otherwise leave an orphan
+/// page cursor behind a thread that no longer exists, and a re-followed
+/// thread would start from a page nobody read.
+pub fn set_reply_resume(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    cursor: Option<&str>,
+    generation: u64,
+) -> anyhow::Result<()> {
+    let key = reply_key(workspace, conversation, parent_ts);
+    let thread = thread_key(workspace, conversation, parent_ts);
+    let txn = db.database().begin_write()?;
+    {
+        // **The write belongs to the row the walk listed.** A row pruned and
+        // re-created under the same key is a different thread with a new
+        // generation, and the old walk's page would start the new row's
+        // first whole read mid-thread. A row written before generations
+        // existed reads as zero, which matches only a zero caller.
+        let threads = txn.open_table(THREADS)?;
+        let row = threads.get(thread.as_str())?.map(|value| value.value().to_owned());
+        drop(threads);
+        let Some(row) = row else { return Ok(()) };
+        let same_row = serde_json::from_str::<SlackThreadRecord>(&row)
+            .is_ok_and(|record| record.generation == generation);
+        if !same_row {
+            return Ok(());
+        }
+        write_mark_txn(&txn, &key, cursor)?;
+    }
+    txn.commit()?;
+    Ok(())
+}
+
+fn reply_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
+    format!("reply\u{0}{workspace}\u{0}{conversation}\u{0}{parent_ts}")
+}
+
+fn read_mark(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(SWEEP_MARKS) {
+        Ok(t) => t,
+        // A fresh database has no table until the first write; an absent
+        // table is no mark, not an error.
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    match table.get(key)? {
+        Some(value) => Ok(Some(value.value().to_owned())),
+        None => Ok(None),
+    }
+}
+
+fn write_mark(db: &Db, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+    let txn = db.database().begin_write()?;
+    write_mark_txn(&txn, key, value)?;
+    txn.commit()?;
+    Ok(())
+}
+
+fn write_mark_txn(
+    txn: &redb::WriteTransaction,
+    key: &str,
+    value: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut table = txn.open_table(SWEEP_MARKS)?;
+    match value {
+        Some(value) => {
+            table.insert(key, value)?;
+        }
+        None => {
+            table.remove(key)?;
+        }
+    }
+    Ok(())
 }
 
 /// The newest messages forge posted itself, keyed
@@ -533,6 +970,8 @@ mod tests {
     fn thread_record(cursor: &str, owners: &[(&str, Option<&str>)]) -> SlackThreadRecord {
         SlackThreadRecord {
             cursor: cursor.to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             participating: false,
             participants: Vec::new(),
@@ -544,6 +983,274 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// **A thread's high-water and page cursor live and die with its row.**
+    /// The removal deletes both in the row's own transaction, and a write
+    /// that races the removal (a hand-off whose row was just pruned) cannot
+    /// leave an orphan behind: a re-followed thread must not inherit the old
+    /// destination's position.
+    #[test]
+    fn a_thread_high_water_lives_and_dies_with_its_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the row");
+
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0).expect("write");
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5"), 0).expect("write the page cursor");
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            Some("150.0".to_owned()),
+        );
+        assert_eq!(reply_resume(&db, "acme", "C1", "100.0").expect("read"), Some("5".to_owned()),);
+
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("remove"));
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            None,
+            "the high-water goes with the row",
+        );
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("read"),
+            None,
+            "and so does the reply page cursor",
+        );
+
+        // A hand-off racing the removal finds no row and writes nothing.
+        set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0).expect("a late write");
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("read"),
+            None,
+            "no row, no high-water",
+        );
+    }
+
+    /// The mention seen set, the scope instant and the two page cursors
+    /// round-trip through the store: each is keyed under its own prefix, so
+    /// a scope, a conversation and a thread cannot read one another's mark.
+    #[test]
+    fn the_new_slack_marks_round_trip() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        mark_mentions_delivered(
+            &db,
+            "acme",
+            &[("C1".to_owned(), "100.0".to_owned()), ("C2".to_owned(), "200.0".to_owned())],
+        )
+        .expect("mention write");
+        let seen = mention_delivered(&db, "acme").expect("mention read");
+        assert_eq!(seen.len(), 2, "both hits are remembered: {seen:?}");
+        assert!(mention_delivered(&db, "beta").expect("other workspace").is_empty());
+
+        set_sweep_instant(&db, "acme", "dms", "1700000000.000000").expect("instant write");
+        assert_eq!(
+            sweep_instant(&db, "acme", "dms").expect("instant read"),
+            Some("1700000000.000000".to_owned()),
+        );
+        assert_eq!(sweep_instant(&db, "acme", "conversations").expect("other scope"), None);
+
+        set_history_resume(&db, "acme", "C1", Some("3")).expect("history write");
+        assert_eq!(history_resume(&db, "acme", "C1").expect("history read"), Some("3".to_owned()));
+        set_history_resume(&db, "acme", "C1", None).expect("history clear");
+        assert_eq!(history_resume(&db, "acme", "C1").expect("history read"), None);
+
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the thread the page cursor belongs to");
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("5"), 0).expect("reply write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("reply read"),
+            Some("5".to_owned()),
+        );
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "200.0").expect("another thread"),
+            None,
+            "a reply cursor is keyed by its parent",
+        );
+        set_reply_resume(&db, "acme", "C1", "300.0", Some("9"), 0).expect("a rowless write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "300.0").expect("the rowless thread"),
+            None,
+            "a thread with no row gets no page cursor",
+        );
+    }
+
+    /// **An unchanged high-water is not a write.** The return says whether
+    /// the transaction committed, which is the no-commit assertion the
+    /// unchanged-skip needs: a repeated hand-off and an out-of-order older
+    /// one both answer false.
+    #[test]
+    fn an_unchanged_thread_high_water_is_not_a_write() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the row");
+
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+                .expect("first write"),
+            "a higher high-water is written",
+        );
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+                .expect("a repeated hand-off"),
+            "the same ts writes nothing",
+        );
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
+                .expect("an out-of-order hand-off"),
+            "an older ts does not move the high-water and writes nothing",
+        );
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0)
+                .expect("a later ts"),
+            "a newer ts writes",
+        );
+    }
+
+    /// **A page cursor lands only on the row it was read from.** A walk that
+    /// listed a thread before a prune must not write its page onto the row
+    /// that replaced it: the new row's first whole read would resume
+    /// mid-thread and skip the replies its seed was chosen to deliver.
+    #[test]
+    fn a_reply_page_cursor_from_a_replaced_row_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the first row");
+        // The walk listed generation 0. The row is pruned and a re-follow
+        // creates it again under the same key with a new generation.
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("prune"));
+        let mut fresh = thread_record("250.0", &[("forge", None)]);
+        fresh.generation = 7;
+        set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
+
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0).expect("the stale walk's write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
+            None,
+            "the stale generation's page cursor is refused",
+        );
+
+        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
+            .expect("the current row's write");
+        assert_eq!(
+            reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
+            Some("3".to_owned()),
+            "the row's own generation writes",
+        );
+    }
+
+    /// **A delivery high-water from a replaced row is refused.** The same
+    /// generation guard the page cursor carries: a walk that listed the old
+    /// row must not hand its position to the row that replaced it.
+    #[test]
+    fn a_thread_high_water_from_a_replaced_row_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the first row");
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("prune"));
+        let mut fresh = thread_record("250.0", &[("forge", None)]);
+        fresh.generation = 7;
+        set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
+
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+                .expect("the stale walk's write"),
+            "the stale generation's high-water is refused",
+        );
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
+            None,
+        );
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 7)
+                .expect("the current row's write"),
+            "the row's own generation writes",
+        );
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
+            Some("160.0".to_owned()),
+        );
+    }
+
+    /// **An undecodable mention set is healed, not re-read forever.** The
+    /// mention pass reads this set every fifteen seconds and its write path
+    /// skips empty passes, so a reset that is not persisted would make the
+    /// warn repeat for the life of the process and leave the durable set
+    /// unreadable.
+    #[test]
+    fn an_undecodable_mention_set_is_healed_on_the_first_read() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("write txn");
+            let mut table = txn.open_table(MENTION_DELIVERED).expect("the mention table");
+            table.insert("acme", "not json").expect("seed an undecodable set");
+            drop(table);
+            txn.commit().expect("commit");
+        }
+
+        assert!(
+            mention_delivered(&db, "acme").expect("the reset read").is_empty(),
+            "the undecodable set reads as empty",
+        );
+        {
+            // The heal itself: without the persisted reset this row still
+            // holds the undecodable bytes, and the second half of the test
+            // below cannot tell the difference.
+            let txn = db.database().begin_read().expect("read txn");
+            let table = txn.open_table(MENTION_DELIVERED).expect("the mention table");
+            let raw = table.get("acme").expect("raw read").expect("the healed row");
+            assert_eq!(raw.value(), "[]", "the reset set itself was persisted");
+        }
+        // The reset was persisted: a new hit appends to a valid set rather
+        // than replacing an unreadable one, and the next read decodes.
+        mark_mentions_delivered(&db, "acme", &[("C1".to_owned(), "100.0".to_owned())])
+            .expect("write after the heal");
+        assert_eq!(
+            mention_delivered(&db, "acme").expect("the healed read"),
+            vec![("C1".to_owned(), "100.0".to_owned())],
+            "the healed set holds the new hit and decodes",
+        );
+    }
+
+    /// **A thread resume mark is cleared only while it still names the
+    /// conversation.** The compare and the clear are one transaction, so a
+    /// mark a pass writes for another conversation between them cannot be
+    /// erased.
+    #[test]
+    fn a_thread_resume_mark_is_cleared_only_while_it_names_the_conversation() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        set_thread_resume(&db, "acme", "dms", Some("C1\u{0}100.0")).expect("seed the mark");
+        assert!(
+            !clear_thread_resume_if_names(&db, "acme", "dms", "C2")
+                .expect("a different conversation"),
+            "a mark naming another conversation is left alone",
+        );
+        assert_eq!(
+            thread_resume(&db, "acme", "dms").expect("the mark"),
+            Some("C1\u{0}100.0".to_owned()),
+            "and it still names the thread the walk needs",
+        );
+        assert!(
+            clear_thread_resume_if_names(&db, "acme", "dms", "C1").expect("the named conversation"),
+            "the mark naming the conversation is cleared",
+        );
+        assert_eq!(thread_resume(&db, "acme", "dms").expect("the mark"), None);
+        assert!(
+            !clear_thread_resume_if_names(&db, "acme", "dms", "C1").expect("an absent mark"),
+            "a second clear has nothing to do",
+        );
     }
 
     #[test]
@@ -860,6 +1567,12 @@ mod tests {
         }
         let back = thread(&db, "acme", "C1", "100.000001").expect("read").expect("present");
         assert!(back.participants.is_empty(), "an old row holds no participants");
+        assert_eq!(
+            back.dm_class, None,
+            "an old row's class is unknown, not channel: Some(false) here would walk legacy DM \
+             rows as channels",
+        );
+        assert_eq!(back.generation, 0, "an old row predates generations");
 
         let record = SlackThreadRecord {
             participants: vec![owner("forge", Some("tester")), owner("forge", None)],
@@ -885,5 +1598,58 @@ mod tests {
         assert_eq!(left.len(), 1, "one row left");
         assert_eq!(left[0].0, "200.000002", "and it is not the removed one");
         assert!(!remove_thread(&db, "acme", "C1", "100.000001").expect("remove again"));
+    }
+
+    /// The two marks survive a restart: they are what keeps a throttled pass
+    /// resuming where it stopped rather than at the head of the listing, and
+    /// in-memory marks would lose that on the restart a throttle is most
+    /// likely to precede. The kind is the function's, so a swap cannot read
+    /// one mark under the other's key.
+    #[test]
+    fn the_two_marks_round_trip_and_are_scoped_to_their_workspace_scope_and_kind() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        assert_eq!(
+            thread_resume(&db, "acme", "conversations").expect("a fresh database has no table"),
+            None,
+            "an absent table is no mark, not an error",
+        );
+
+        set_thread_resume(&db, "acme", "conversations", Some("C1\u{0}400.0")).expect("set");
+        set_sweep_resume(&db, "acme", "dms", Some("D1")).expect("set");
+
+        assert_eq!(
+            thread_resume(&db, "acme", "conversations").expect("read").as_deref(),
+            Some("C1\u{0}400.0"),
+            "the mark survives verbatim: a rounded cursor would move the slice",
+        );
+        assert_eq!(
+            sweep_resume(&db, "acme", "dms").expect("read").as_deref(),
+            Some("D1"),
+            "the two scopes keep their own marks",
+        );
+        assert_eq!(
+            thread_resume(&db, "beta", "conversations").expect("read"),
+            None,
+            "another workspace is not this one's",
+        );
+        assert_eq!(
+            sweep_resume(&db, "acme", "conversations").expect("read"),
+            None,
+            "and the two kinds do not share a slot",
+        );
+        assert_eq!(
+            thread_resume(&db, "acme", "dms").expect("read"),
+            None,
+            "nor does one scope's kind answer for another scope's",
+        );
+
+        set_thread_resume(&db, "acme", "conversations", None).expect("clear");
+        assert_eq!(
+            thread_resume(&db, "acme", "conversations").expect("read"),
+            None,
+            "a clean pass clears the mark",
+        );
     }
 }

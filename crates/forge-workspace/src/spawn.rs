@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use forge_agent::client::SessionLaunchSettings;
 use forge_tools::cron::{CronCooling, CronFireOutcome};
+use forge_tools::slack::SlackDelivery;
 
 use crate::mcp::gotify::types::GotifyNotification;
 use crate::mcp::peers::types::WrappedPrompt;
@@ -1000,9 +1001,27 @@ fn member_line(message: &SlackMessage) -> String {
     out
 }
 
-/// Deliver one conversation's matched Slack messages to its subscriber's
-/// session: dispatch them now when that session is running, buffer them on
-/// the session's own domain when it is still spawning. Mirrors
+/// [`deliver_slack_block`]'s answer reduced to whether the block was handed
+/// off whole, for a test that only asks that.
+#[cfg(test)]
+pub(crate) fn deliver_slack_message(
+    workspace: &Arc<Workspace>,
+    project: &str,
+    team_role: Option<&str>,
+    messages: Vec<SlackMessage>,
+) -> bool {
+    matches!(
+        deliver_slack_block(workspace, project, team_role, messages),
+        SlackDelivery::Committed { .. }
+    )
+}
+
+/// The block-level hand-off: dispatch one conversation's or thread's block
+/// to its destination session - now when that session is running, buffered
+/// on the session's own domain when it is still spawning or asleep - and
+/// report what this call itself handed over and whether another in-flight
+/// hand-off already held part of the block, so a caller never advances a
+/// shared cursor over a message whose outcome it does not know. Mirrors
 /// [`deliver_gotify_message`], including its rule that a worker-owned
 /// subscription falls through to the lead only when the worker is gone
 /// entirely: the despawn race (teardown removed its subscriptions first),
@@ -1012,35 +1031,51 @@ fn member_line(message: &SlackMessage) -> String {
 /// with the lead: a durable worker that later respawns does not
 /// re-receive it.
 ///
-/// Returns whether the batch reached a destination it can be read from:
-/// dispatched, or buffered for one that will. `false` tells the pump the
-/// cursor must not advance past this batch, so a sweep re-runs it - which is
-/// why the dedupe entries commit only after a successful hand-off.
-pub(crate) fn deliver_slack_message(
+/// **The dedupe entries are claimed before the hand-off and released when
+/// it fails**, rather than committed only on success: a re-run must skip
+/// what was already handed over, and a failed hand-off must not suppress
+/// re-delivery. Each successful early return (a worker spawned, a lead
+/// dispatched, a block parked) keeps the claim; every early return that
+/// fails releases it and answers [`SlackDelivery::Failed`], so the pump
+/// holds its cursor over the batch and the next sweep re-runs it.
+pub(crate) fn deliver_slack_block(
     workspace: &Arc<Workspace>,
     project: &str,
     team_role: Option<&str>,
     messages: Vec<SlackMessage>,
-) -> bool {
+) -> SlackDelivery {
+    fn outcome(dispatched: Vec<String>, held: Vec<String>) -> SlackDelivery {
+        if held.is_empty() {
+            SlackDelivery::Committed { dispatched }
+        } else {
+            SlackDelivery::Held { dispatched, held }
+        }
+    }
     // A sweep re-runs a batch after a 429, a failed watermark write or a
-    // crash; the re-run must drop what was already handed over. "Already
-    // delivered" is success for the caller: the cursor may advance.
-    let Some(head) = messages.first() else { return true };
-    let conversation = head.conversation.clone();
-    let workspace_label = head.workspace.clone();
-    let pending: Vec<SlackMessage> = messages
-        .into_iter()
-        .filter(|message| !workspace.slack.slack_delivery_seen(project, team_role, message))
-        .collect();
+    // crash; the re-run must drop what was already handed over. A message
+    // another hand-off holds in flight is NOT handed over: its outcome is
+    // unknown, so the caller must hold its cursor over it.
+    let Some(first) = messages.first() else {
+        return SlackDelivery::Committed { dispatched: Vec::new() };
+    };
+    let conversation = first.conversation.clone();
+    let workspace_label = first.workspace.clone();
+    // **Claim in one lock.** The mention sweep and a conversation walk can
+    // hold the same message at the same moment; a check here and a record
+    // after the dispatch would let both pass and both deliver. A failed
+    // hand-off below releases its claim.
+    let (pending, held) = workspace.slack.slack_delivery_claim(project, team_role, messages);
     if pending.is_empty() {
         tracing::debug!(
             target: "forge_workspace::spawn",
             project = %project,
             conversation = %conversation,
-            "every message in this slack batch was already delivered; dropping the re-run",
+            held = held.len(),
+            "every message in this slack batch was already delivered or in flight",
         );
-        return true;
+        return outcome(Vec::new(), held);
     }
+    let dispatched: Vec<String> = pending.iter().map(|message| message.ts.clone()).collect();
     let prose = slack_bundle_to_prose(
         &pending,
         workspace.slack.slack_stale_after(&workspace_label),
@@ -1069,23 +1104,25 @@ pub(crate) fn deliver_slack_message(
                     "slack deliver to running team worker failed",
                 );
                 send_dispatch_turn_error(workspace, worker_key, &err);
-                return false;
+                workspace.slack.slack_delivery_release(project, team_role, &pending);
+                return SlackDelivery::Failed;
             }
-            // Echo only once the dispatch lands: a failed one returns false so
-            // the sweep re-runs the batch, and an echo pushed before it would
-            // paint the block twice for a turn the LLM sees once.
+            // Echo only once the dispatch lands: a failed one answers
+            // `SlackDelivery::Failed` so the sweep re-runs the batch, and an
+            // echo pushed before it would paint the block twice for a turn
+            // the LLM sees once.
             push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
         } else {
-            // Still spawning: commit the dedupe (the sweep must not
-            // re-run it) and park it for the worker's slot, drained by
-            // its own first `Connected`. The slot carries the worker's
-            // own org and project, so a project dropped from forge.toml
-            // since its spawn still keys correctly.
+            // Still spawning: the claim records it (the sweep must not
+            // re-run it), and it is parked for the worker's slot, drained by
+            // its own first `Connected`. The slot carries the worker's own
+            // org and project, so a project dropped from forge.toml since
+            // its spawn still keys correctly.
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
             workspace.park_slack(&worker_key, pending);
         }
-        return true;
+        return outcome(dispatched, held);
     }
 
     let running_lead =
@@ -1109,27 +1146,30 @@ pub(crate) fn deliver_slack_message(
                 "slack deliver to running project failed",
             );
             send_dispatch_turn_error(workspace, target_key, &err);
-            return false;
+            workspace.slack.slack_delivery_release(project, team_role, &pending);
+            return SlackDelivery::Failed;
         }
         // Echo after the dispatch lands, so the sweep's re-run of a failed
         // delivery does not paint a second block for the same batch.
         push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
         workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        return true;
+        return outcome(dispatched, held);
     }
 
     // Asleep: park it for the project's lead and spawn the project (only
     // if it's a real forge.toml project). A target missing from
-    // forge.toml returns false uncommitted: the sweep re-runs it, and
-    // delivery resumes if the project returns or the subscription is
-    // removed - the pump sees a decision, not a silent drop.
+    // forge.toml answers `SlackDelivery::Failed` having released its claim:
+    // the sweep re-runs it, and delivery resumes if the project returns or
+    // the subscription is removed - the pump sees a decision, not a silent
+    // drop.
     let Some(view) = workspace.find_project_view_by_name(project) else {
         tracing::warn!(
             target: "forge_workspace::spawn",
             project = %project,
             "slack delivery target gone from forge.toml; leaving it for the next sweep",
         );
-        return false;
+        workspace.slack.slack_delivery_release(project, team_role, &pending);
+        return SlackDelivery::Failed;
     };
 
     workspace.slack.slack_delivery_commit(project, team_role, &pending);
@@ -1146,7 +1186,7 @@ pub(crate) fn deliver_slack_message(
             "slack fire SpawnProject dispatch failed",
         );
     }
-    true
+    outcome(dispatched, held)
 }
 
 /// The team worker labelled `label` in `project`, if a LIVE entry
@@ -3861,6 +3901,122 @@ provider = "anthropic"
         );
     }
 
+    /// **A claim another hand-off holds in flight answers Held.** The block
+    /// may contain messages this call never owned, and the caller must learn
+    /// which ts it may not advance past.
+    #[test]
+    fn an_in_flight_claim_answers_held_with_the_held_ts() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-held-claim");
+        let message = slack_msg("held elsewhere");
+        let (claimed, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]);
+        assert_eq!(claimed.len(), 1, "another hand-off holds the ts");
+        assert!(held.is_empty(), "and this claim is the one taken");
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![message.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "this call handed nothing over");
+                assert_eq!(held, vec![message.ts.clone()], "and learns the ts it must not pass");
+            }
+            SlackDelivery::Committed { .. } => panic!("an in-flight claim must answer Held"),
+            SlackDelivery::Failed => panic!("an in-flight claim is not a failure"),
+        }
+    }
+
+    /// **A partially held block reports what it dispatched.** The
+    /// post-dispatch returns carry the tri-state too; a claim another
+    /// hand-off holds must keep this call's block from counting as
+    /// committed, while the free messages still land.
+    #[test]
+    fn a_partially_held_block_answers_held_with_what_it_dispatched() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-half-held");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.enable_test_dispatch_intercept();
+
+        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
+        let free = slack_msg_at("100.000002", "U9", "free");
+        // Another hand-off already holds the first ts.
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![taken.clone()]);
+        assert_eq!(claimed.len(), 1, "the claim is taken");
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![taken.clone(), free.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert_eq!(
+                    dispatched,
+                    vec![free.ts.clone()],
+                    "only the free message is this call's"
+                );
+                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+            }
+            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
+        }
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == worker_key && text.contains("free")
+            )),
+            "the free message still reached the worker: {dispatched:?}",
+        );
+    }
+
+    /// **The lead path reports a partial hold too.** With a pooled lead as
+    /// the destination, a block whose first ts another hand-off holds still
+    /// dispatches the free message and answers Held with both sets.
+    #[test]
+    fn a_partially_held_block_for_a_running_lead_answers_held() {
+        let (workspace, _updates) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/forge-held-lead");
+        let lead = SessionSlot::lead("TestOrg", "forge");
+        // The pooled handle is what the running-lead branch resolves on.
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            lead.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "lead-session".to_owned(),
+            },
+        );
+        workspace.enable_test_dispatch_intercept();
+
+        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
+        let free = slack_msg_at("100.000002", "U9", "free");
+        // Another hand-off already holds the first ts.
+        let (claimed, _) = workspace.slack.slack_delivery_claim("forge", None, vec![taken.clone()]);
+        assert_eq!(claimed.len(), 1, "the claim is taken");
+
+        match deliver_slack_block(&workspace, "forge", None, vec![taken.clone(), free.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert_eq!(
+                    dispatched,
+                    vec![free.ts.clone()],
+                    "only the free message is this call's"
+                );
+                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+            }
+            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
+        }
+        let dispatched = workspace.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == lead && text.contains("free")
+            )),
+            "the free message still reached the lead: {dispatched:?}",
+        );
+    }
+
     /// A live delivery to a connected team worker dispatches the prose AND
     /// echoes the block into that worker's chat. The CLI never echoes a
     /// stdin-injected prompt back, so without the echo the agent works the
@@ -3903,6 +4059,44 @@ provider = "anthropic"
         assert!(
             echoed,
             "a connected worker's delivery emits a SlackMessageAppended echo with the body",
+        );
+    }
+
+    /// **A failed dispatch to a connected worker releases its claim too.**
+    /// The worker arm's failure is the one a live-but-wedged session takes;
+    /// the sweep's retry must deliver the message rather than read it as
+    /// already handed over.
+    #[test]
+    fn a_failed_worker_dispatch_releases_its_claim_for_the_retry() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
+        drop(rx);
+        ws.command_senders.lock().insert(worker_key.clone(), tx);
+
+        assert!(
+            !deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
+            "a failed worker dispatch tells the sweep to re-run",
+        );
+
+        ws.command_senders.lock().remove(&worker_key);
+        ws.enable_test_dispatch_intercept();
+        assert!(
+            deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
+            "the retry is delivered, not deduped",
+        );
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::Prompt { key, text, .. }
+                    | crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == worker_key && text.contains("hello")
+            )),
+            "and reaches the worker as a prompt: {dispatched:?}",
         );
     }
 
