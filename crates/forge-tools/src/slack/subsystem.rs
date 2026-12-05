@@ -1980,8 +1980,9 @@ impl Slack {
         }
     }
 
-    /// The generation of a followed thread's row, or `None` when it does not
-    /// exist.
+    /// The generation of a followed thread's row right now. `Ok(None)` when
+    /// it does not exist; an error means the store could not be read, which
+    /// is not "no row" and must not be treated as one.
     pub fn slack_thread_generation(
         &self,
         workspace: &str,
@@ -2169,7 +2170,9 @@ impl Slack {
     /// Advance a thread's judged edit stamp, through the store so a restart
     /// does not re-offer the correction it clears. The mark only moves
     /// forward: a caller that read a stale value must not roll a newer one
-    /// back.
+    /// back. Bound to the row the caller listed: `generation` is the row's
+    /// generation as the walk read it, and a row pruned and re-created since
+    /// takes no stamp from this walk.
     pub fn set_slack_thread_edit_watermark(
         &self,
         workspace: &str,
@@ -2183,14 +2186,15 @@ impl Slack {
             self.cache_slack_thread_edit_watermark(&key, ts);
             return;
         }
-        // No row: there is nothing durable to stamp, and a row created later
-        // seeds its own, so the mark is cached and no row is written. A row
-        // re-created under the same key is a different thread: neither its
-        // stamp nor the cache moves.
+        // **No row means no mark.** The stamp belonged to a row that no
+        // longer exists; caching it would let a stale walk's larger mark
+        // outlive a re-follow's own seed and drop an edit stamped between
+        // the two. A row created later seeds its own. A row re-created under
+        // the same key is a different thread: neither its stamp nor the
+        // cache moves.
         let mut cached: Option<String> = None;
         let mut update = |record: &mut Option<SlackThreadRecord>| {
             let Some(record) = record.as_mut() else {
-                cached = Some(ts.to_owned());
                 return;
             };
             if record.generation != generation {
