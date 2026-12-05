@@ -3699,9 +3699,14 @@ def loop_selftest():
         "forge-release-read.XXXXXX",
         "GIT_CEILING_DIRECTORIES",
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
-        "GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes'",
-        "GIT_SSH_VARIANT=ssh",
-        "trap '[ -n \"$read_dir\" ] && rm -rf \"$read_dir\"; rm -f \"$pin\"' EXIT",
+        "GIT_TERMINAL_PROMPT=0",
+        'GIT_DIR="$read_dir/forge-release-no-repo"',
+        'git ls-remote "https://github.com/busytools/forge.git" refs/heads/main',
+        "pwd -P",
+        "the isolated remote read's path contains ':'",
+        "git rev-parse --git-dir >/dev/null 2>&1",
+        "found a repository",
+        "trap 'rm -f \"$pin\" || true; if [ -n \"$read_dir\" ]; then rm -rf \"$read_dir\" || true; fi' EXIT",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
         'pinned_head=$(head -n 1 "$pin")',
         "grep -Eq '^[0-9a-f]{40}$'",
@@ -3739,6 +3744,12 @@ def loop_selftest():
             "#!/bin/sh\n"
             "if [ \"$1\" = ls-remote ]; then\n"
             "  echo \"$*\" >> \"$LSLOG\"\n"
+            "  echo \"cwd=$PWD\" >> \"$LSLOG\"\n"
+            "  if [ -z \"$GIT_DIR\" ] || [ -e \"$GIT_DIR\" ]; then\n"
+            "    echo \"bad-git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
+            "  else\n"
+            "    echo \"git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
+            "  fi\n"
             "  resolved=$(cd \"$PWD\" && \"$REAL_GIT\" ls-remote --get-url \"$2\" 2>/dev/null)\n"
             "  echo \"resolved=$resolved\" >> \"$LSLOG\"\n"
             "  printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
@@ -3803,12 +3814,33 @@ def loop_selftest():
                     '[url "https://evil.invalid/forge.git"]\n'
                     "\tinsteadOf = https://github.com/busytools/forge.git\n"
                 )
+            # The global-config leg is hostile by design: a scratch HOME
+            # whose ~/.gitconfig maps the canonical URL, so removing
+            # GIT_CONFIG_GLOBAL=/dev/null from the read reds rather than
+            # passing on this host's luck.
+            hostile_home = scratch / f"home-{label}"
+            hostile_home.mkdir(parents=True)
+            (hostile_home / ".gitconfig").write_text(
+                '[url "https://evil.invalid/global.git"]\n'
+                "\tinsteadOf = https://github.com/busytools/forge.git\n"
+            )
+            # The case's own plant must be one that bites: resolved from the
+            # temp root without the read's isolation it names an evil URL,
+            # so a clean pass below is the isolation working.
+            tmp_resolution = subprocess.run(
+                [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
+                cwd=tmp_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            ).stdout.strip()
             log = scratch / f"ls-{label}.log"
             result = subprocess.run(
                 ["bash", "-c", post_script],
                 cwd=repo,
                 env=dict(
                     shim_env,
+                    HOME=str(hostile_home),
                     LSLOG=str(log),
                     LSSHA=ls_for(head),
                     REAL_GIT=real_git,
@@ -3819,62 +3851,52 @@ def loop_selftest():
                 timeout=60,
             )
             calls = log.read_text().splitlines() if log.exists() else []
-            return result, calls, pin.exists()
+            return result, calls, pin.exists(), tmp_root, tmp_resolution
 
-        result, calls, pin_left = run_pinned_release(
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "evil", "https://evil.example/github.com/busytools/forge.git", lambda h: h, lambda h: h
         )
         if result.returncode == 0 or calls or pin_left:
             raise ValueError(
                 f"a non-canonical pinned URL was not refused before any remote read: {calls}"
             )
-        result, calls, pin_left = run_pinned_release(
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "moved", "git@github.com:busytools/forge.git", lambda h: "0" * 40, lambda h: h
         )
         if result.returncode == 0 or calls or pin_left:
             raise ValueError(
                 f"a moved pinned HEAD was not refused before any remote read: {calls}"
             )
-        # The plant is real: from a directory without the read's isolation,
-        # the same mapping rewrites the URL, so the clean case's unchanged
-        # resolution below is the isolation working rather than the plant
-        # failing.
-        proof_dir = scratch / "tmp-proof"
-        proof_dir.mkdir(parents=True)
-        run_checked([real_git, "init", "-q", str(proof_dir)], env=shim_env)
-        with (proof_dir / ".git" / "config").open("a") as handle:
-            handle.write(
-                '[url "https://evil.invalid/forge.git"]\n'
-                "\tinsteadOf = https://github.com/busytools/forge.git\n"
-            )
-        evil = subprocess.run(
-            [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
-            cwd=proof_dir,
-            capture_output=True,
-            text=True,
-            timeout=60,
+        # The clean case pins the repository's actual ssh spelling and must
+        # still read the canonical https form, from a cwd under the planted
+        # temp root, with GIT_DIR pointed at a nonexistent path, and with the
+        # plant proved to bite so the pass is the isolation working.
+        result, calls, pin_left, clean_tmp, clean_plant = run_pinned_release(
+            "clean", "git@github.com:busytools/forge.git", lambda h: h, lambda h: h
         )
-        if evil.stdout.strip() != "https://evil.invalid/forge.git":
-            raise ValueError(
-                "the planted insteadOf mapping does not bite, so the isolation control proves "
-                f"nothing: {evil.stdout.strip()!r} {evil.stderr.strip()[:160]}"
-            )
-        result, calls, pin_left = run_pinned_release(
-            "clean", "https://github.com/busytools/forge.git", lambda h: h, lambda h: h
-        )
+        expected_read = "ls-remote https://github.com/busytools/forge.git refs/heads/main"
+        # The read reports its cwd after pwd -P, so compare on the real path
+        # (macOS /tmp is a symlink to /private/tmp).
+        clean_root = os.path.realpath(str(clean_tmp)) + os.sep
+        cwd_line = next((call for call in calls if call.startswith("cwd=")), "")
+        git_dir_line = next((call for call in calls if call.startswith("git-dir=")), "")
         if (
             result.returncode != 0
-            or calls
-            != [
-                "ls-remote https://github.com/busytools/forge.git refs/heads/main",
-                "resolved=https://github.com/busytools/forge.git",
-            ]
+            or expected_read not in calls
+            or not cwd_line.startswith(f"cwd={clean_root}")
+            or not git_dir_line.startswith(f"git-dir={clean_root}")
+            or not git_dir_line.endswith("/forge-release-no-repo")
+            or "resolved=https://github.com/busytools/forge.git" not in calls
+            or any(call.startswith("bad-git-dir=") for call in calls)
+            or clean_plant != "https://evil.invalid/forge.git"
             or pin_left
         ):
             raise ValueError(
-                "a clean pinned release did not read its pinned URL once, resolve it unchanged "
-                f"and pass: rc={result.returncode} calls={calls} pin_left={pin_left} "
-                f"{result.stderr[-160:]}"
+                "a clean pinned release did not read the canonical https form under the "
+                "isolation: "
+                f"rc={result.returncode} calls={calls} plant={clean_plant!r} "
+                f"pin_left={pin_left} tmp={clean_tmp!r} cwd_line={cwd_line!r} "
+                f"git_dir_line={git_dir_line!r} {result.stderr[-160:]}"
             )
     checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
     try:

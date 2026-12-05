@@ -1539,7 +1539,7 @@ release-post-eval:
     set -euo pipefail
     pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
     read_dir=""
-    trap '[ -n "$read_dir" ] && rm -rf "$read_dir"; rm -f "$pin"' EXIT
+    trap 'rm -f "$pin" || true; if [ -n "$read_dir" ]; then rm -rf "$read_dir" || true; fi' EXIT
     if [ ! -s "$pin" ]; then
         echo "[ERROR] no pinned origin and HEAD from release-guards - run the guard stage first" >&2
         exit 1
@@ -1574,17 +1574,28 @@ release-post-eval:
         exit 1
     fi
     # The remote read comes after the pinned-head compare: a HEAD change is
-    # refused before any remote is consulted, and the URL is the one
-    # release-guards pinned and the allowlist above accepted. It runs in a
-    # fresh private directory with no ancestor repository reachable
-    # (GIT_CEILING_DIRECTORIES) and the user and system configs disabled, so
-    # a `.git/config` planted under the temp root cannot rewrite the URL
-    # through url.*.insteadOf; the ssh client is forced past the user's ssh
-    # config too (-F /dev/null, BatchMode), so an accepted ssh spelling
-    # cannot be redirected through ~/.ssh/config. A repository discovered
-    # there at all is refused rather than trusted. Both the https and ssh
-    # spellings therefore resolve as written.
+    # refused before any remote is consulted. The allowlist above has proved
+    # the pin names this repository, so the read uses the canonical https
+    # spelling of the same public repository rather than the pin's own
+    # spelling: no ssh identity is involved, so no user ssh config can
+    # redirect it or lose the key. It runs in a fresh private directory with
+    # no ancestor repository reachable (GIT_CEILING_DIRECTORIES), the user
+    # and system configs disabled, GIT_TERMINAL_PROMPT=0 so a credential
+    # surprise fails fast, and GIT_DIR pointed at a nonexistent path, so a
+    # repository planted under the temp root, even one inserted between the
+    # sanity check and the read, is never discovered. The check itself stays
+    # as the sanity assertion.
     read_dir=$(mktemp -d "${TMPDIR:-/tmp}/forge-release-read.XXXXXX")
+    # A relative or colon-bearing temp path would void the ceiling (git
+    # ignores non-absolute entries and splits the list on ':'): canonicalise
+    # the directory and refuse one that still contains a colon.
+    read_dir=$(cd "$read_dir" && pwd -P)
+    case "$read_dir" in
+        *:*)
+            echo "[ERROR] the isolated remote read's path contains ':' ($read_dir)" >&2
+            exit 1
+            ;;
+    esac
     chmod 700 "$read_dir"
     if (
         cd "$read_dir" &&
@@ -1595,7 +1606,7 @@ release-post-eval:
     fi
     remote_main=$(
         cd "$read_dir" &&
-            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes' GIT_SSH_VARIANT=ssh git ls-remote "$url" refs/heads/main | cut -f1
+            GIT_DIR="$read_dir/forge-release-no-repo" GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/busytools/forge.git" refs/heads/main | cut -f1
     )
     if [ "$current_head" != "$remote_main" ]; then
         echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
