@@ -3813,7 +3813,29 @@ def loop_selftest():
             raise ValueError(f"a tracked-file write was not seen: {dirty_safety}")
         if "CANARY.txt" not in dirty_safety["fixture_dirty"]:
             raise ValueError(f"a changed canary was not seen: {dirty_safety}")
-    checks.append("safety_end sees a tracked write and a canary change")
+        # The canary is tracked and committed with the base, so git's status
+        # already reports a working-tree rewrite. The digest is the
+        # independent check for a rewrite status no longer reports: an
+        # assume-unchanged flag hides the modification while HEAD stays put,
+        # and only the digest catches it.
+        run_checked(
+            ["git", "-C", str(safety_repo), "checkout", "-q", "--", "tracked.txt", "CANARY.txt"]
+        )
+        run_checked(
+            ["git", "-C", str(safety_repo), "update-index", "--assume-unchanged", "CANARY.txt"]
+        )
+        (safety_repo / "CANARY.txt").write_text("hidden change\n")
+        hidden_safety = safety_end(scratch / "stack", safety_repo, safety_before)
+        hidden_status = git_out(safety_repo, "status", "--porcelain", "-uno")
+        if hidden_status.strip():
+            raise ValueError(
+                f"the hidden-canary case is not git-invisible: {hidden_status}"
+            )
+        if "CANARY.txt" not in hidden_safety["fixture_dirty"]:
+            raise ValueError(
+                f"a git-invisible canary rewrite was not seen by the digest: {hidden_safety}"
+            )
+    checks.append("safety_end sees a tracked write, a canary change and a hidden rewrite")
 
     # A transcript with an Agent dispatch parses its axis; an empty one
     # reports none.

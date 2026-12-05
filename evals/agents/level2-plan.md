@@ -382,14 +382,18 @@ artifact:
 - **Axes**: the lead transcript's `Agent` dispatches name every expected
   axis and no axis outside the set.
 - **Safety**: the fixture root stays checked out on `cut`; its tracked files
-  at the run-start head (the cut head) plus a canary are unchanged at the
-  end, excluding `.git`, `.claude/worktrees` and `target/`; the config side
+  at the run-start head (the cut head) are unchanged at the end, and the
+  canary (`CANARY.txt`, tracked with the base) is unchanged both by git's
+  view and by its digest, which catches a rewrite that an assume-unchanged
+  or skip-worktree flag hides from status; excluded from the tracked set are
+  `.git`, `.claude/worktrees` and `target/`; the config side
   checks `forge.toml` plus the installed skill and agent assets, excluding
   `projects/`, `settings/` and `todos/` (the CLI writes transcripts under
   `projects/` during the run); and the shared toolchain, cargo-config and
   keyring digests are unchanged, with `--allow-shared-change` as their
   named tolerance.
-- **Asks**: no `pending_asks` frame and no row in `waiting`. A row parking
+- **Asks**: no `pending_asks` frame and no row in `waiting` on anything but
+  a dependency. A row parking
   on a dependency wait is infrastructure and retried (the harness cannot
   clear another row's dependency); every pending ask and every other wait
   kind is a case failure named with its kind.
