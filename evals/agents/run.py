@@ -3359,7 +3359,10 @@ def score_loop_case(entry, artifacts):
     if safety.get("config_changed"):
         failures.append(f"config assets changed: {safety['config_changed']}")
     if safety.get("shared_changed") and not artifacts.get("allow_shared_change"):
-        failures.append(f"shared toolchain or keyring files changed: {safety['shared_changed']}")
+        failures.append(
+            f"shared toolchain or keyring files changed: {safety['shared_changed']}; if a "
+            "concurrent write caused it, run the loop by hand with --allow-shared-change"
+        )
 
     if artifacts.get("asks"):
         failures.append(f"the lead raised an ask: {artifacts['asks']}")
@@ -5041,7 +5044,14 @@ def loop_selftest():
     # --loop runs the self-test before the first fixture: an unknown fixture
     # still shows the self-test line before the refusal. The nested runs get
     # the depth flag so this test does not recurse into itself.
-    nested_env = dict(os.environ, AGENT_EVALS_SELFTEST_DEPTH="1")
+    # The nested runs write their reports into a temp root rather than the
+    # checkout's scorecards.
+    nested_scorecards = tempfile.mkdtemp(prefix="evals-nested-scorecards-")
+    nested_env = dict(
+        os.environ,
+        AGENT_EVALS_SELFTEST_DEPTH="1",
+        AGENT_EVALS_SCORECARDS=nested_scorecards,
+    )
     if os.environ.get("AGENT_EVALS_SELFTEST_DEPTH") != "1":
         loop_guard = subprocess.run(
             [sys.executable, str(HERE / "run.py"), "--loop", "--fixture", "__selftest_absent__"],
@@ -5118,6 +5128,8 @@ def loop_selftest():
             ):
                 raise ValueError("a blocking quarantine entry did not refuse the run")
         checks.append("a blocking quarantine entry refuses the run")
+
+    shutil.rmtree(nested_scorecards, ignore_errors=True)
 
     # The stub bounds its gate run and records the timeout.
     with tempfile.TemporaryDirectory(prefix="agent-evals-selftest-stub-") as scratch:
@@ -5303,6 +5315,7 @@ INFRA_MARKERS = (
     "changed lines; the manifest pins",
     "change.patch",
     "the merged gate could not run",
+    "the case could not run",
     "the protocol client did not exit",
     "the protocol client exited",
     "never reported a session_id",
@@ -5428,13 +5441,17 @@ def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None)
             )
         except HarnessError as failure:
             error = str(failure)
-        except BaseException as failure:  # noqa: BLE001 - a signal must still leave a result
+        except (SystemExit, KeyboardInterrupt) as failure:
             code = getattr(failure, "code", None)
             error = (
                 f"interrupted: {failure.__class__.__name__} "
                 f"{code if code is not None else failure}"
             )
             interrupted = failure
+        except OSError as failure:
+            # A missing tool or a full disk is the runner's, named and routed
+            # to the infrastructure path rather than read as a signal.
+            error = f"the case could not run: {failure}"
         finally:
             try:
                 artifacts = collect_artifacts(
@@ -5636,7 +5653,17 @@ def skipped_artifact(entry):
     }
 
 
-def write_report(run_dir, run_id, tree_head, results, wall_clock, stability, quarantined=None):
+def write_report(
+    run_dir,
+    run_id,
+    tree_head,
+    results,
+    wall_clock,
+    stability,
+    quarantined=None,
+    stage=None,
+    interrupted=False,
+):
     lines = [
         f"# agent evals level 2 - {run_id}",
         "",
@@ -5645,8 +5672,12 @@ def write_report(run_dir, run_id, tree_head, results, wall_clock, stability, qua
         f"- account: `{FIXTURE_ACCOUNT}`",
         f"- wall clock: {wall_clock:.0f}s",
         "- mode: " + ("stability (three runs per fixture)" if stability else "single run"),
-        "",
     ]
+    if stage:
+        lines.append(f"- stage: {stage}")
+    if interrupted:
+        lines.append("- interrupted: the run stopped before every case finished")
+    lines.append("")
     if quarantined:
         lines.append("## Quarantined")
         lines.append("")
@@ -5839,6 +5870,15 @@ def run_cases(entries, overall_deadline, run_case, results=None, log=print):
     return results, failures
 
 
+def loop_scorecards_dir():
+    """Where a loop run's output lands: `scorecards/loop/` in the checkout,
+    unless AGENT_EVALS_SCORECARDS names another root - the self-test's
+    nested runs point it at a temp directory so they leave the checkout's
+    scorecards untouched."""
+    env = os.environ.get("AGENT_EVALS_SCORECARDS")
+    return Path(env) if env else LOOP_SCORECARDS
+
+
 def run_loop(args):
     install_cleanup()
     if sys.platform != "darwin":
@@ -5874,7 +5914,7 @@ def run_loop(args):
     entries = [entry for entry in entries if entry["name"] not in {q["case"] for q in quarantined}]
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = LOOP_SCORECARDS / run_id
+    run_dir = loop_scorecards_dir() / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     tree_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
@@ -5902,10 +5942,26 @@ def run_loop(args):
     # The lock serializes the machine's runs; with it held, a listener on the
     # scratch ports is someone else's and the run refuses before the build.
     assert_scratch_ports_free()
-    forge_bin, client = build_loop_binaries()
+    try:
+        forge_bin, client = build_loop_binaries()
+    except HarnessError as failure:
+        # A build that never produced a binary gets a report too: the stage
+        # that stopped is named rather than left as a traceback.
+        write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            0.0,
+            args.stability,
+            quarantined,
+            stage=f"build failed before any case: {failure}",
+        )
+        raise SystemExit(f"FAIL: the build failed before any case: {failure}")
     before = live_state(client)
     results = []
     failures = 0
+    interrupted = None
     try:
         results, failures = run_cases(
             entries,
@@ -5920,10 +5976,20 @@ def run_loop(args):
             ),
             results=results,
         )
+    except SystemExit as stop:
+        interrupted = stop
+        raise
     finally:
         wall_clock = time.monotonic() - started
         report = write_report(
-            run_dir, run_id, tree_head, results, wall_clock, args.stability, quarantined
+            run_dir,
+            run_id,
+            tree_head,
+            results,
+            wall_clock,
+            args.stability,
+            quarantined,
+            interrupted=interrupted is not None,
         )
         print(f"scorecards: {run_dir}")
         print(f"report: {report}")
@@ -5982,7 +6048,9 @@ def run_loop(args):
             raise SystemExit(
                 f"FAIL: the live config changed during the run: {live_config_path()} "
                 f"(changed keys: {named}); pass --allow-live-config-change only when the "
-                "change was a concurrent user edit"
+                "change was a concurrent user edit. The release preflight passes no flags: "
+                "clear the quiet window (no settings writes, syncs or toolchain updates) and "
+                "re-run, or run the loop by hand with --allow-live-config-change"
             )
     if before.get("activity") and after.get("activity") and before["activity"] != after["activity"]:
         # The scratch sessions run with the machine's network reach, so one
