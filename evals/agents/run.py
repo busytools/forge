@@ -4046,7 +4046,7 @@ def loop_selftest():
             time.monotonic(),
             None,
             gate_stack / "case-floor",
-            time.monotonic() + 30,
+            time.monotonic() + MERGED_GATE_FLOOR_SECS - 1,
         )
         if not floor_artifacts.get("timeout"):
             raise ValueError("a floor-starved merged gate did not mark the case's timeout")
