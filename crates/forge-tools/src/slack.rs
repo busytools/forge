@@ -11824,7 +11824,7 @@ mod tests {
             .lines()
             .filter(|line| line.contains("WARN") && line.contains("slack_thread_walk_failed"))
             .count();
-        assert_eq!(warns, 1, "the Slack failure's warn is not consumed by the marker read: {log}",);
+        assert_eq!(warns, 1, "the Slack failure's warn is not consumed by the marker read: {log}");
     }
 
     /// **A failed cursor-walk call charges the history slice.** That walk is
