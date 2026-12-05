@@ -44,6 +44,19 @@ internal data class ShareAnswer(
   val text: String? = null,
 )
 
+/**
+ * What one share's first answer is: a rendered answer, or the copy to run.
+ *
+ * **Pure so a JVM test pins the dispatch**: `answer()` contains no branch of
+ * its own, so a words-only share answered as empty - or a many-file share
+ * rendered instead of refused - reds the test.
+ */
+internal sealed interface ShareDecision {
+  data class Done(val value: ShareAnswer) : ShareDecision
+
+  object Copy : ShareDecision
+}
+
 /** The delivery the page acknowledges: the sequence number it was handed. */
 @InvokeArg
 // Field for field with `AckShare` in the shell's `share` module.
@@ -208,20 +221,15 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Answer one share: words, files, or the neutral answer for nothing. */
   private fun answer(streams: List<String>, text: String?, done: (JSObject) -> Unit) {
-    if (streams.isEmpty()) {
+    when (val decision = SharePlugin.answerFor(streams, text)) {
       // **Words alone are a share**: the sheet sends them as an ordinary
       // prompt with no upload. A SEND that carried neither is a share of
       // nothing, not a failure: the payload says so with its own flag, so the
       // sheet draws its neutral "carried no files" rather than an error it
       // did not meet.
-      done(payload(SharePlugin.wordsOnlyAnswer(text)))
-      return
+      is ShareDecision.Done -> done(payload(decision.value))
+      ShareDecision.Copy -> copy(streams, text, done)
     }
-    if (streams.size > MAX_FILES) {
-      done(payload(SharePlugin.refusedAnswer("one share carries at most $MAX_FILES files")))
-      return
-    }
-    copy(streams, text, done)
   }
 
   /**
@@ -441,6 +449,15 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     /** The share this process last answered; cleared by a new process. */
     @Volatile private var answered: String? = null
 
+    /** The first answer a share with `streams` and `text` is owed. */
+    internal fun answerFor(streams: List<String>, text: String?): ShareDecision =
+      when {
+        streams.isEmpty() -> ShareDecision.Done(wordsOnlyAnswer(text))
+        streams.size > MAX_FILES ->
+          ShareDecision.Done(refusedAnswer("one share carries at most $MAX_FILES files"))
+        else -> ShareDecision.Copy
+      }
+
     /**
      * The answer a share carries words alone: the share's own facts decide
      * whether there is a prompt or the neutral line.
@@ -485,7 +502,6 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       )
 
     internal fun payload(answer: ShareAnswer): JSObject {
-      val fields = payloadFields(answer)
       val rows = JSArray()
       for (file in answer.files) {
         val row = JSObject()
@@ -496,10 +512,14 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         rows.put(row)
       }
       val payload = JSObject()
+      // **Every scalar comes from the same map the tests pin**: a field the
+      // map carries cannot be dropped here without reddening a JVM test
+      // (#3221 review).
+      for ((key, value) in payloadFields(answer)) {
+        if (key == "files") continue
+        payload.put(key, value)
+      }
       payload.put("files", rows)
-      payload.put("error", fields["error"])
-      payload.put("empty", fields["empty"])
-      payload.put("text", fields["text"])
       return payload
     }
 

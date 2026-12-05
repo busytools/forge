@@ -173,6 +173,35 @@ class SharePluginTest {
   }
 
   /**
+   * **`answer()`'s dispatch is the pure decision** (#3221 review, Important
+   * 1): words alone and the neutral share answer themselves, too many files
+   * are refused in the share's own words, and a file share copies. A
+   * regression answering a text-only share as empty reds this.
+   */
+  @Test
+  fun answerDispatchesByTheSharesFacts() {
+    val words = SharePlugin.answerFor(emptyList(), "look at this")
+    assertTrue("a words-only share answers itself", words is ShareDecision.Done)
+    assertEquals(
+      SharePlugin.wordsOnlyAnswer("look at this"),
+      (words as ShareDecision.Done).value,
+    )
+
+    val nothing = SharePlugin.answerFor(emptyList(), null)
+    assertTrue((nothing as ShareDecision.Done).value.empty)
+
+    val many = SharePlugin.answerFor(List(257) { "content://$it" }, null)
+    val refused = (many as ShareDecision.Done).value
+    assertTrue("a share over the file cap is refused", refused.error?.contains("at most") == true)
+
+    assertEquals(
+      "a file share copies",
+      ShareDecision.Copy,
+      SharePlugin.answerFor(listOf("content://a"), "a caption"),
+    )
+  }
+
+  /**
    * **Files and words ride together through the whole answer** (#3193
    * review): a photo shared with a caption keeps both streams and words, the
    * token names both, and `copy()`'s answer carries the copied file and the
