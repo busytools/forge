@@ -5087,6 +5087,47 @@ def loop_selftest():
         raise ValueError("check_loop_prereqs no longer probes the engine version")
     checks.append("the signing probe pins its batch prompt-error clear-sign form")
     checks.append("the engine version is probed with the prerequisites")
+    # The live account block's two refusals are named rather than left as
+    # tracebacks: a missing live config and a config without the account. A
+    # temp CLAUDE_CONFIG_DIR drives both, and a real block proves the
+    # negatives fail for their own reason.
+    with tempfile.TemporaryDirectory(prefix="evals-liveconfig-") as scratch:
+        previous = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = scratch
+        try:
+            try:
+                live_account_block()
+            except HarnessError as error:
+                if "does not exist" not in str(error):
+                    raise ValueError(
+                        f"the missing live config refused for another reason: {error}"
+                    )
+            else:
+                raise ValueError("a missing live config was accepted")
+            live_path = Path(scratch) / "forge" / "forge.toml"
+            live_path.parent.mkdir(parents=True)
+            live_path.write_text("[server]\nport = 1\n")
+            try:
+                live_account_block()
+            except HarnessError as error:
+                if "no OpenRouter-TM account" not in str(error):
+                    raise ValueError(
+                        f"an account-less config refused for another reason: {error}"
+                    )
+            else:
+                raise ValueError("a live config without the account was accepted")
+            live_path.write_text(
+                '[[accounts]]\ndisplay_name = "OpenRouter-TM"\n'
+                '[accounts.env]\nOPENROUTER_API_KEY = "selftest"\n'
+            )
+            if 'display_name = "OpenRouter-TM"' not in live_account_block():
+                raise ValueError("the account block was not read back from its own config")
+        finally:
+            if previous is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = previous
+    checks.append("the live account block names its two refusals")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
