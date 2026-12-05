@@ -5884,6 +5884,29 @@ mod tests {
         );
     }
 
+    /// **A created row's first-sight hold starts fresh.** A stale first
+    /// sight left under the key would read as an expired hold for the new
+    /// row and let its first partial read persist a page cursor ahead of
+    /// replies nobody has delivered.
+    #[tokio::test]
+    async fn a_created_row_clears_the_stale_first_sight() {
+        let h = harness();
+        assert!(h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(), "first sight");
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        assert!(
+            h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(),
+            "the follow's created row starts its hold fresh",
+        );
+
+        assert!(h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(), "first sight");
+        h.slack.join_slack_thread("acme", "C1", "200.0", &owner("forge", Some("tester")), "250.0");
+        assert!(
+            h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(),
+            "the join's created row starts its hold fresh",
+        );
+    }
+
     /// **The cursor-write warn names its cause and repeats at debug.**
     #[test]
     fn a_failing_cursor_write_warns_once_and_repeats_at_debug() {
@@ -6032,6 +6055,69 @@ mod tests {
             "with the empty wording too: {listing}",
         );
         assert!(listing.contains(&format!("cursor={empty}")), "its cursor: {listing}");
+    }
+
+    /// **The prune names both participating drop shapes.** A row that aged
+    /// out names its window; a row that lost its last owner and participant
+    /// names that instead. The two wordings are the operator's only signal
+    /// for why a thread the user is in stopped delivering.
+    #[test]
+    fn the_prune_names_both_participating_drop_shapes() {
+        let h = harness();
+        let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
+            SlackThreadRecord {
+                cursor: stale_cursor.clone(),
+                generation: 0,
+                dm_class: None,
+                edit_watermark: None,
+                owners: Vec::new(),
+                participants: vec![owner("forge", Some("tester"))],
+                participating: true,
+            },
+        );
+        let empty_cursor = recent_ts();
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), "200.0".to_owned()),
+            SlackThreadRecord {
+                cursor: empty_cursor.clone(),
+                generation: 0,
+                dm_class: None,
+                edit_watermark: None,
+                owners: Vec::new(),
+                participants: Vec::new(),
+                participating: true,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        h.slack.prune_slack_threads("acme");
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("slack_participating_thread_dropped"))
+            .collect();
+        assert_eq!(lines.len(), 2, "both drops are named: {log}");
+        let idle = lines
+            .iter()
+            .find(|line| line.contains("parent=100.0"))
+            .unwrap_or_else(|| panic!("the idle drop is named: {log}"));
+        assert!(idle.contains("idle_window_days=56"), "with its window: {idle}");
+        assert!(idle.contains(&format!("cursor={stale_cursor}")), "and its cursor: {idle}");
+        let empty = lines
+            .iter()
+            .find(|line| line.contains("parent=200.0"))
+            .unwrap_or_else(|| panic!("the empty drop is named: {log}"));
+        assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}",);
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff
