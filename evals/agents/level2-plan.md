@@ -495,7 +495,7 @@ No new CI line is needed; the `agent definitions` job keeps running
   on-main, HEAD==origin/main and existing-tag guards move to a
   `release-guards` dependency that runs before the model-spending
   preflights; a `release-post-eval` dependency after the loop runs the
-  shared destination anchor in preflight mode (clean checkout, on main,
+  `release-anchor` recipe in preflight mode (clean checkout, on main,
   HEAD at the pre-eval pinned head, origin/main equal to it), and
   `release-push-guard` at the irreversible step runs the same anchor in
   push mode - HEAD and main at the commit `v<version>` names, origin/main
