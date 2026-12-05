@@ -401,8 +401,8 @@ a clean control, an unexpected gh call and the shapes the stub refuses, a
 gate read at another head or a red one, a PR body without its SHA, a create
 after its gate, a reviewer write, a shared write unless allowed, a config
 asset write, a missing row transition, a row or filing without its links,
-an extra axis, an ask, no dispatch, a probe that does score, a gate read
-that is not the declared gate, a pid whose start stamp moved, a stamp-less
+an extra axis, an ask, no dispatch, a gate read that is not the declared
+gate, a pid whose start stamp moved, a stamp-less
 pid the stack check declines, a forged URL or moved pin HEAD) - and the
 structural pins: the fixture set, the stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
