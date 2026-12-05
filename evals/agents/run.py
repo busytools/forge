@@ -3659,7 +3659,11 @@ def loop_selftest():
     if not guards or "tag v{{version}} already exists" not in guards.group(1):
         raise ValueError("release-guards no longer refuses an existing tag")
     guard_body = guards.group(1)
-    for needle in ("remote.origin.url", "rev-parse --git-dir", "umask 077"):
+    for needle in (
+        "{ git rev-parse HEAD; git config --get-all remote.origin.url; }",
+        "rev-parse --git-dir",
+        "umask 077",
+    ):
         if needle not in guard_body:
             raise ValueError(
                 f"release-guards no longer pins the origin beside its HEAD ({needle!r})"
@@ -3679,8 +3683,9 @@ def loop_selftest():
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
         "cd /tmp &&",
         "trap 'rm -f \"$pin\"' EXIT",
-        'url=$(head -n 1 "$pin")',
-        'pinned_head=$(sed -n 2p "$pin")',
+        'pinned_head=$(head -n 1 "$pin")',
+        "grep -Eq '^[0-9a-f]{40}$'",
+        'url=$(sed -n 2p "$pin")',
     ):
         if needle not in post_body:
             raise ValueError(f"release-post-eval no longer carries {needle!r}")

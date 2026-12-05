@@ -1516,8 +1516,11 @@ release-guards version:
     # pinned HEAD line outright, so the guarantee here is to catch a
     # checkout move that does not attack the pin, and the eval's own
     # checkout guard (`checkout_state` in evals/agents/run.py, compared after
-    # the case loop) covers the move inside the run.
-    @(umask 077 && { git config --get-all remote.origin.url; git rev-parse HEAD; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
+    # the case loop) covers the move inside the run. The file is one HEAD
+    # line followed by the origin URL(s), so a multi-URL checkout still
+    # parses; only the first URL is consulted for the compare, and any
+    # further URL is recorded beside it.
+    @(umask 077 && { git rev-parse HEAD; git config --get-all remote.origin.url; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
 
 # The eval fixtures run the model with the machine's write reach and then
 # the release tags this checkout: after the preflights, re-assert the
@@ -1536,8 +1539,12 @@ release-post-eval:
         echo "[ERROR] no pinned origin and HEAD from release-guards - run the guard stage first" >&2
         exit 1
     fi
-    url=$(head -n 1 "$pin")
-    pinned_head=$(sed -n 2p "$pin")
+    pinned_head=$(head -n 1 "$pin")
+    if ! printf '%s' "$pinned_head" | grep -Eq '^[0-9a-f]{40}$'; then
+        echo "[ERROR] the pinned HEAD line is not a commit id: $pinned_head" >&2
+        exit 1
+    fi
+    url=$(sed -n 2p "$pin")
     # The allowlist is the exact canonical spellings, not a suffix match: an
     # evil host path or a file:// or ext:: URL must not pass. This runs
     # before any remote is consulted.
