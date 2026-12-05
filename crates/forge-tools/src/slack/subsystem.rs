@@ -117,6 +117,45 @@ fn report_thread_clock_read_failure(
     }
 }
 
+/// **A participating row's drop is nameable.** Losing a thread the user is
+/// in stops its replies for good - the parent is outside the newest page,
+/// so nothing re-anchors it - and the default filter drops debug, so every
+/// site that removes such a row names it here. `idle_days` is the window
+/// the row aged past, `None` when it lost its last owner and participant
+/// instead.
+fn report_participating_thread_drop(
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    cursor: &str,
+    idle_days: Option<u64>,
+) {
+    if let Some(window) = idle_days {
+        tracing::info!(
+            target: "forge_tools::slack",
+            event_name = "slack_participating_thread_dropped",
+            workspace,
+            conversation,
+            parent = %parent_ts,
+            cursor = %cursor,
+            idle_window_days = window,
+            "dropping a participating Slack thread past its idle window; its \
+             cursor is the newest reply delivered, so the row saw no news for \
+             the whole window",
+        );
+    } else {
+        tracing::info!(
+            target: "forge_tools::slack",
+            event_name = "slack_participating_thread_dropped",
+            workspace,
+            conversation,
+            parent = %parent_ts,
+            cursor = %cursor,
+            "dropping a participating Slack thread with no owners or participants left",
+        );
+    }
+}
+
 /// `(workspace, conversation, parent ts)`, the key every per-thread clock
 /// and cache uses.
 type SlackThreadKey = (String, String, String);
@@ -1863,9 +1902,9 @@ impl Slack {
             // judged on the row as it stands, never overwritten from a stale
             // copy.
             let mut kept = None;
-            let mut expired = false;
-            let mut idle = false;
-            let mut idle_facts: Option<(String, u64, bool)> = None;
+            // `(cursor, idle window when the row aged out, participating)`:
+            // what the drop line needs, captured inside the guarded update.
+            let mut drop_facts: Option<(String, Option<u64>, bool)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let empty;
                 let stale;
@@ -1889,10 +1928,6 @@ impl Slack {
                         idle_days
                     };
                     stale = !empty && thread_idle_days(&existing.cursor) >= window;
-                    if stale {
-                        idle_facts =
-                            Some((existing.cursor.clone(), window, existing.participating));
-                    }
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -1904,9 +1939,12 @@ impl Slack {
                         });
                         return;
                     }
+                    drop_facts = Some((
+                        existing.cursor.clone(),
+                        stale.then_some(window),
+                        existing.participating,
+                    ));
                 }
-                expired = empty;
-                idle = stale;
                 *record = None;
             };
             if let Err(error) =
@@ -1923,37 +1961,26 @@ impl Slack {
                 );
                 continue;
             }
-            if expired || idle {
+            if let Some((cursor, window_days, participating)) = &drop_facts {
                 self.forget_thread_clocks(workspace, conversation, &parent_ts);
                 self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
-                if idle {
-                    // **A participating row's drop is nameable.** Losing a
-                    // thread the user is in stops its replies for good (the
-                    // parent is outside the newest page, so nothing
-                    // re-anchors it), and the default filter drops debug.
-                    if let Some((cursor, window, true)) = &idle_facts {
-                        tracing::info!(
-                            target: "forge_tools::slack",
-                            event_name = "slack_participating_thread_dropped",
-                            workspace,
-                            conversation,
-                            parent = %parent_ts,
-                            cursor = %cursor,
-                            idle_window_days = window,
-                            "dropping a participating Slack thread past its idle window; its \
-                             cursor is the newest reply delivered, so the row saw no news for \
-                             the whole window",
-                        );
-                    } else {
-                        tracing::debug!(
-                            target: "forge_tools::slack",
-                            workspace,
-                            conversation,
-                            parent = %parent_ts,
-                            "dropping an idle Slack thread",
-                        );
-                    }
+                if *participating {
+                    report_participating_thread_drop(
+                        workspace,
+                        conversation,
+                        &parent_ts,
+                        cursor,
+                        *window_days,
+                    );
+                } else if window_days.is_some() {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        workspace,
+                        conversation,
+                        parent = %parent_ts,
+                        "dropping an idle Slack thread",
+                    );
                 }
                 continue;
             }
@@ -2723,13 +2750,15 @@ impl Slack {
             if !record.participants.contains(owner) {
                 continue;
             }
-            let mut dropped = false;
+            // `(cursor, participating)`: what the drop line needs, captured
+            // inside the guarded update.
+            let mut dropped: Option<(String, bool)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
                 existing.participants.retain(|participant| participant != owner);
                 if existing.owners.is_empty() && existing.participants.is_empty() {
+                    dropped = Some((existing.cursor.clone(), existing.participating));
                     *record = None;
-                    dropped = true;
                 }
             };
             if let Err(error) =
@@ -2746,9 +2775,18 @@ impl Slack {
                 );
                 continue;
             }
-            if dropped {
+            if let Some((cursor, participating)) = &dropped {
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts);
                 self.clear_thread_resume_naming(workspace, &conversation);
+                if *participating {
+                    report_participating_thread_drop(
+                        workspace,
+                        &conversation,
+                        &parent_ts,
+                        cursor,
+                        None,
+                    );
+                }
             }
         }
     }
@@ -2792,8 +2830,9 @@ impl Slack {
             // The row is re-read and re-pruned inside one guarded update, so
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
-            let mut dropped = false;
-            let mut dropped_facts: Option<(String, u64, bool, bool)> = None;
+            // `(cursor, idle window when the row aged out, participating)`:
+            // what the drop line needs, captured inside the guarded update.
+            let mut dropped_facts: Option<(String, Option<u64>, bool)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
                 existing.owners.retain(|owner| {
@@ -2807,10 +2846,12 @@ impl Slack {
                 };
                 let idle = !empty && thread_idle_days(&existing.cursor) >= window;
                 if empty || idle {
-                    dropped_facts =
-                        Some((existing.cursor.clone(), window, existing.participating, idle));
+                    dropped_facts = Some((
+                        existing.cursor.clone(),
+                        idle.then_some(window),
+                        existing.participating,
+                    ));
                     *record = None;
-                    dropped = true;
                 }
             };
             if let Err(error) =
@@ -2827,32 +2868,15 @@ impl Slack {
                 );
                 continue;
             }
-            if dropped {
-                if let Some((cursor, window, true, idle)) = &dropped_facts {
-                    if *idle {
-                        tracing::info!(
-                            target: "forge_tools::slack",
-                            event_name = "slack_participating_thread_dropped",
-                            workspace,
-                            conversation = %conversation,
-                            parent = %parent_ts,
-                            cursor = %cursor,
-                            idle_window_days = window,
-                            "dropping a participating Slack thread past its idle window; its \
-                             cursor is the newest reply delivered, so the row saw no news for \
-                             the whole window",
-                        );
-                    } else {
-                        tracing::info!(
-                            target: "forge_tools::slack",
-                            event_name = "slack_participating_thread_dropped",
-                            workspace,
-                            conversation = %conversation,
-                            parent = %parent_ts,
-                            "dropping a participating Slack thread with no owners or participants \
-                             left",
-                        );
-                    }
+            if let Some((cursor, window_days, participating)) = &dropped_facts {
+                if *participating {
+                    report_participating_thread_drop(
+                        workspace,
+                        &conversation,
+                        &parent_ts,
+                        cursor,
+                        *window_days,
+                    );
                 }
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts);
                 self.clear_thread_resume_naming(workspace, &conversation);
@@ -5912,6 +5936,75 @@ mod tests {
         assert!(line.contains("parent=100.0"), "the thread: {line}");
         assert!(line.contains(&format!("cursor={stale_cursor}")), "its cursor: {line}");
         assert!(line.contains("idle_window_days=56"), "and the window: {line}");
+    }
+
+    /// **Every site that removes a participating row names the drop.** The
+    /// listing's idle branch was the first to carry the line; teardown
+    /// stripping a row's last participant, and the listing pruning an empty
+    /// one, are the same permanent loss for the user and stayed silent.
+    #[tokio::test]
+    async fn every_site_that_drops_a_participating_row_names_it() {
+        let h = harness();
+        let parent = recent_ts();
+        let seat = owner("forge", Some("a"));
+        // The join creates a participating row whose only member is the
+        // joining seat: no owner, one participant.
+        h.slack.join_slack_thread("acme", "C1", &parent, &seat, "150.0");
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        // Teardown strips the row's only participant and deletes it.
+        h.slack.remove_slack_subscriptions_for_worker("forge", "a");
+
+        // A participating row already empty is the listing's own empty
+        // branch, the other site that removes one.
+        let empty = recent_ts();
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), empty.clone()),
+            SlackThreadRecord {
+                cursor: empty.clone(),
+                generation: 0,
+                dm_class: None,
+                edit_watermark: None,
+                owners: Vec::new(),
+                participants: Vec::new(),
+                participating: true,
+            },
+        );
+        let _ = h.slack.slack_followed_threads("acme", "C1");
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("slack_participating_thread_dropped"))
+            .collect();
+        assert_eq!(lines.len(), 2, "both drops are named: {log}");
+        let teardown = lines
+            .iter()
+            .find(|line| line.contains(&format!("parent={parent}")))
+            .unwrap_or_else(|| panic!("the teardown drop is named: {log}"));
+        assert!(teardown.contains("INFO"), "at info: {teardown}");
+        assert!(teardown.contains("workspace=\"acme\""), "the workspace: {teardown}");
+        assert!(teardown.contains("conversation=\"C1\""), "the conversation: {teardown}");
+        assert!(
+            teardown.contains("no owners or participants"),
+            "with the empty wording: {teardown}",
+        );
+        let listing = lines
+            .iter()
+            .find(|line| line.contains(&format!("parent={empty}")))
+            .unwrap_or_else(|| panic!("the listing's empty drop is named: {log}"));
+        assert!(
+            listing.contains("no owners or participants"),
+            "with the empty wording too: {listing}",
+        );
+        assert!(listing.contains(&format!("cursor={empty}")), "its cursor: {listing}");
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff
