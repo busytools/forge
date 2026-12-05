@@ -4431,9 +4431,9 @@ def loop_selftest():
         shim_dir = scratch / "bin"
         shim_dir.mkdir()
         shim = shim_dir / "git"
-        # Two arms are load-bearing: error-peeled fails only the peeled read
-        # and fallback-error fails only the plain fallback, so the two
-        # transport refusals are asserted independently; LSTAG_OBJECT models
+        # Two pieces are load-bearing: fallback-error is the only arm that
+        # fails just the plain fallback (error-peeled's absence is
+        # indistinguishable from the default exit 2), and LSTAG_OBJECT models
         # the tag object's SHA for an unpeeled read, which is what makes a
         # simplified first read red.
         shim.write_text(
