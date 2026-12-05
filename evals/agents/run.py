@@ -2506,13 +2506,8 @@ def pid_alive(pid):
         return True
 
 
-def pid_touches_stack(pid, stack):
-    """Whether this pid is still this stack's: it holds one of the scratch
-    ports, or its command line carries this stack's boot script or forge log
-    path. A pid a crash recycled to another program matches neither, and is
-    left alone."""
-    if pid in set(listener_pids(STACK_SOCKET_PORT)) | set(listener_pids(STACK_GATEWAY_PORT)):
-        return True
+def pid_command(pid):
+    """The pid's command line, or None when nothing could be read."""
     try:
         result = subprocess.run(
             ["ps", "-p", str(pid), "-o", "command="],
@@ -2521,9 +2516,27 @@ def pid_touches_stack(pid, stack):
             timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    command = result.stdout or ""
+        return None
+    return result.stdout or ""
+
+
+def pid_stack_match(pid, stack):
+    """True when the pid holds a scratch port or carries this stack's boot
+    or log path, False when it demonstrably does not, None when nothing
+    could be read."""
+    if pid in set(listener_pids(STACK_SOCKET_PORT)) | set(listener_pids(STACK_GATEWAY_PORT)):
+        return True
+    command = pid_command(pid)
+    if command is None:
+        return None
     return str(stack / "forge.log") in command or str(stack / "boot.sh") in command
+
+
+def pid_touches_stack(pid, stack):
+    """Whether this pid is still this stack's: a pid a crash recycled to
+    another program matches neither its ports nor its paths, so it is not
+    signalled. An unreadable check reads as no match here."""
+    return pid_stack_match(pid, stack) is True
 
 
 def pid_start_stamp(pid):
@@ -2611,6 +2624,19 @@ def teardown_stack(stack, keep, pids):
         if stamp is not None and pid_start_stamp(pid) != stamp:
             print(f"teardown: pid {pid} changed identity (a recycled pid); not signalling it")
             continue
+        if stamp is None:
+            # No start stamp (the process exited between pgrep and ps, or ps
+            # could not be read): fall back to the stack check. A pid that
+            # demonstrably does not hold this stack is declined; a check that
+            # cannot read at all keeps the kill, since the pid was collected
+            # from this tree moments ago.
+            match = pid_stack_match(pid, stack)
+            if match is False:
+                print(
+                    f"teardown: pid {pid} has no start stamp and does not hold this stack "
+                    "(a recycled pid); not signalling it"
+                )
+                continue
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
