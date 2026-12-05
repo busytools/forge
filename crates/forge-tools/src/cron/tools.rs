@@ -181,9 +181,21 @@ impl Tool for Create {
          firing. A run-once cron is a poor fit for retrying a transient failure - a rate limit \
          or a blip clears in seconds, so the retry fires later as a user turn into a session \
          that has moved on. There is no cron update tool: to correct a stored prompt, create the \
-         corrected cron first, confirm it exists, then delete the old one. The cron is registered \
+         corrected cron first, confirm it exists, then delete the old one. A recreated cron gets \
+         a new id, so give every job that may be referenced later - in another cron's prompt, a \
+         board row or a note to the user - a description, the name a job is found by in \
+         `cron__list`, and resolve the id from there at use time, before a delete or a \
+         correction; a \
+         job with no description is headlined in the UI by its prompt's first line, and the \
+         whole prompt is returned, so any distinctive text in it finds the job. The cron is registered \
          to you, and cron__list and cron__delete act \
-         on the crons you registered. Any session in the project may create crons."
+         on the crons you registered. Any session in the project may create crons, but a worker \
+         does not create a project cron - one that should still fire if the worker were \
+         despawned tomorrow. A worker's own cron is invisible to the lead, and for a \
+         worktree-isolated worker it fires into a worktree that will be removed. A worker hands \
+         the lead the schedule, description and prompt, and the lead creates it and confirms it \
+         in the lead's own cron__list; the one cron a worker creates is the cron whose purpose \
+         is to wake that worker itself."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -288,7 +300,8 @@ impl Tool for List {
 
     fn description(&self) -> &'static str {
         "List the durable crons you registered, in your project. Returns a JSON array of {id, \
-         project, schedule, prompt, next_fire}. Use an id with cron__delete. An empty array means \
+         project, schedule, prompt, next_fire}, plus `description` when one was set and `wake: \
+         false` when a job may not wake a sleeping owner. Use an id with cron__delete. An empty array means \
          you have no crons registered; an unresolvable caller, or a run that could not read the \
          durable cron store, is an error rather than an empty list. A cron's prompt is not used \
          until it fires, so a forge tool rename leaves it instructing a call that no longer exists \
@@ -787,6 +800,137 @@ mod tests {
             list_desc.contains("could not read the durable cron store"),
             "the description must name the failed durable read: {list_desc}",
         );
+    }
+
+    /// The shape sentence must name every field the read returns,
+    /// including the two that appear only when set. The required keys come
+    /// from a fully populated `cron_to_json` sample and are checked inside
+    /// the sentence's shape literal, so a new field in the read reddens
+    /// here until this test's SHAPE and the sentence both name it;
+    /// `cron_list_emits_description_and_wake_only_when_set` pins the read
+    /// the sentence promises.
+    #[test]
+    fn cron_list_description_names_every_field_it_returns() {
+        const SHAPE: &str = "{id, project, schedule, prompt, next_fire}";
+        let list = List { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
+        let desc = list.description();
+        let mut entry = sample_entry("full");
+        entry.description = Some("morning summary".to_owned());
+        entry.wake = false;
+        let json = cron_to_json(&entry);
+        let obj = json.as_object().expect("one cron renders as a JSON object");
+
+        assert!(desc.contains(SHAPE), "the shape sentence carries the required fields: {desc}");
+        let mut required: Vec<&str> = obj
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !matches!(*key, "description" | "wake"))
+            .collect();
+        required.sort_unstable();
+        for key in required {
+            assert!(
+                SHAPE.contains(key),
+                "the shape literal omits the returned field '{key}': {desc}",
+            );
+        }
+        // The optional fields are asserted as their backticked tokens:
+        // `wake` also occurs in the prose ("wake a sleeping owner"), so a
+        // plain substring check would pass with the field removed;
+        // `description` occurs only as its token.
+        assert!(
+            obj.contains_key("description") && obj.contains_key("wake"),
+            "the sample exercises both optional fields: {obj:?}",
+        );
+        for token in ["`description`", "`wake: false`"] {
+            assert!(
+                desc.contains(token),
+                "the shape sentence must name the optional field as {token}: {desc}",
+            );
+        }
+    }
+
+    /// A description that promises `description` and `wake` must be kept
+    /// by the read itself: the first appears when set, the second only
+    /// when false. A later drop of the insert in `cron_to_json` would
+    /// leave the sentence promising a field the output no longer carries.
+    #[tokio::test]
+    async fn cron_list_emits_description_and_wake_only_when_set() {
+        let mut described = sample_entry("described");
+        described.description = Some("morning summary".to_owned());
+        described.wake = false;
+        // A description on a wakeable job proves the two inserts are
+        // independent: nesting the description behind `wake: false`
+        // would redden here.
+        let mut described_awake = sample_entry("described-awake");
+        described_awake.description = Some("weekly page".to_owned());
+        let mock = Arc::new(MockCronFacade::new());
+        *mock.crons.lock() = vec![described, described_awake, sample_entry("plain")];
+        let tool = List { facade: mock.clone(), slot: caller_slot() };
+
+        let out = tool.call(input(serde_json::json!({}))).await;
+        assert!(!out.is_error, "the list succeeds: {}", text_of(&out));
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&text_of(&out)).expect("the list is a JSON array");
+
+        let described = rows.iter().find(|row| row["id"] == "described").expect("described row");
+        assert_eq!(described["description"], "morning summary", "set description is returned");
+        assert_eq!(described["wake"], false, "wake: false is returned");
+        let awake =
+            rows.iter().find(|row| row["id"] == "described-awake").expect("described-awake row");
+        assert_eq!(
+            awake["description"], "weekly page",
+            "a description is returned on a wakeable job too",
+        );
+        assert!(awake.get("wake").is_none(), "wake stays out on a wakeable job: {awake}");
+        let plain = rows.iter().find(|row| row["id"] == "plain").expect("plain row");
+        assert!(plain.get("description").is_none(), "no description when unset: {plain}");
+        assert!(plain.get("wake").is_none(), "wake appears only when false: {plain}");
+    }
+
+    /// A worker's cron is scoped to its own session and pointed at a
+    /// worktree the despawn removes, so the caller is told to hand the
+    /// lead a project cron's spec; and a recreated cron's id is a
+    /// version, so jobs are recorded by description.
+    #[test]
+    fn cron_create_description_scopes_a_project_cron_to_the_lead() {
+        let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
+        let desc = create.description();
+        for (clause, why) in [
+            (
+                "a worker does not create a project cron - one that should still fire if the \
+                 worker were despawned tomorrow",
+                "the rule's handle and its decision test",
+            ),
+            (
+                "A worker's own cron is invisible to the lead, and for a worktree-isolated \
+                 worker it fires into a worktree that will be removed",
+                "why the worker cannot own it",
+            ),
+            ("A worker hands the lead the schedule, description and prompt", "the hand-off"),
+            (
+                "the lead creates it and confirms it in the lead's own cron__list",
+                "the lead's confirmation step",
+            ),
+            (
+                "the one cron a worker creates is the cron whose purpose is to wake that worker \
+                 itself",
+                "the self-wake carve-out",
+            ),
+            (
+                "A recreated cron gets a new id, so give every job that may be referenced later \
+                 - in another cron's prompt, a board row or a note to the user - a description, \
+                 the name a job is found by in `cron__list`, and resolve the id from there at \
+                 use time, before a delete or a correction",
+                "the id is a version, not a name, with the reference sites and the moment named",
+            ),
+            (
+                "a job with no description is headlined in the UI by its prompt's first line, \
+                 and the whole prompt is returned, so any distinctive text in it finds the job",
+                "the optional field's fallback is named and scoped to the UI headline",
+            ),
+        ] {
+            assert!(desc.contains(clause), "cron__create drops '{clause}' ({why}): {desc}");
+        }
     }
 
     /// A worker's directory can be gone with its row kept, and then

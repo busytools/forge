@@ -1130,7 +1130,15 @@ impl Tool for Update {
          EFFECT ON THE WORKER'S NEXT RESPAWN, NOT IMMEDIATELY - a session's \
          system prompt and tool list are fixed when the session spawns, so \
          a running worker keeps what it started with; use \
-         agents__send_message to redirect it now. \
+         agents__send_message to redirect it now. agents__list shows the \
+         running session's spawn-time copy, not this stored record, so a \
+         charter it prints can be older than what was stored; before \
+         rewriting a charter that looks stale, recover the stored text from \
+         the transcript that ran the update - your own session's, or an \
+         earlier lead session's, found by the worker's label - the `charter` \
+         argument of the last `agents__update` call for that label that \
+         supplied one - and edit from that, never from the list view. A charter set only at spawn has no update \
+         call: the spawn's `charter` argument is then the record. \
          `mcp_families` revises which MCP families the worker gets, \
          validated exactly as agents__spawn validates it: a list replaces \
          the stored selection, and an empty list restores every family. \
@@ -2395,6 +2403,42 @@ mod tests {
             serde_json::json!(["charter"]),
             "only the supplied field is reported as changed",
         );
+    }
+
+    /// The listing serves the running session's spawn-time charter, not
+    /// the stored record, so a lead rewriting a charter that looks stale
+    /// must not read the stored text off the list view.
+    #[test]
+    fn update_description_says_the_list_is_the_spawn_time_copy() {
+        let host = host();
+        let tool =
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+        for (clause, why) in [
+            (
+                "agents__list shows the running session's spawn-time copy, not this stored \
+                 record",
+                "the list is not the store",
+            ),
+            (
+                "recover the stored text from the transcript that ran the update - your own \
+                 session's, or an earlier lead session's, found by the worker's label - the \
+                 `charter` argument of the last `agents__update` call for that label that \
+                 supplied one - and edit from that, never from the list view",
+                "the stored text's recovery route names the transcript that ran the update and \
+                 the argument that supplied a charter",
+            ),
+            (
+                "A charter set only at spawn has no update call: the spawn's `charter` argument \
+                 is then the record",
+                "the no-update case has its own route",
+            ),
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "agents__update drops '{clause}' ({why}): {}",
+                tool.description(),
+            );
+        }
     }
 
     #[tokio::test]

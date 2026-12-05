@@ -25,6 +25,8 @@ Zero decisions is the bar. An implementer should never have to choose; they shou
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Steps
