@@ -2125,8 +2125,9 @@ impl Slack {
                     .all(|owner| destinations.contains(owner))
                 // **The cursor only moves forward.** Two walks of one thread
                 // can land their writes in either order, and a backwards
-                // move would offer replies a later tail walk never carried
-                // while the high-water hides them.
+                // move would re-read replies the later walk already carried:
+                // wasted calls, and a duplicate for any destination whose
+                // high-water sits above them.
                 && ts > record.cursor.as_str()
             {
                 ts.clone_into(&mut record.cursor);
@@ -7162,10 +7163,12 @@ mod tests {
         assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.len(), 1,);
         h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
 
-        // The measured 725-thread cycle is about 20 minutes; age the memory
-        // past that, and the held replies are still a repeat, not news.
+        // The worst measured 725-thread cycle is about 30 minutes; age the
+        // memory past that plus a pass, and the held replies are still a
+        // repeat, not news. A memory that only covered the common 20-minute
+        // cycle would re-deliver at the tail of a busy set.
         let at = std::time::Instant::now()
-            .checked_sub(Duration::from_secs(22 * 60))
+            .checked_sub(Duration::from_secs(35 * 60))
             .expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
             *mark = DeliveryMark::Delivered(at);
@@ -7173,7 +7176,7 @@ mod tests {
 
         assert!(
             h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.is_empty(),
-            "a thread the slice revisits after 20 minutes is a re-run, not a redelivery",
+            "a thread the slice revisits after the worst cycle is a re-run, not a redelivery",
         );
     }
 

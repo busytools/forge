@@ -144,9 +144,12 @@ pub trait SlackHost: Send + Sync {
     /// `destinations`**: that set is the walk's snapshot taken before its
     /// fetch, and a follower added since has not seen the block, so
     /// advancing the shared cursor would put those replies above it for that
-    /// follower forever. The cursor is compared as a string, and the
-    /// per-tick read sends one microsecond below it as the walk's `oldest` -
-    /// see `just_below` - so a reply at the cursor is re-read for an edit.
+    /// follower forever. **The cursor only moves forward**: two walks of one
+    /// thread can land their writes in either order, and a backwards move
+    /// would re-read replies the later walk already carried. The cursor is
+    /// compared as a string, and the per-tick read sends one microsecond
+    /// below it as the walk's `oldest` - see `just_below` - so a reply at
+    /// the cursor is re-read for an edit.
     fn set_thread_watermark(
         &self,
         workspace: &str,
@@ -7898,8 +7901,9 @@ mod tests {
             destinations: &[SlackThreadOwner],
         ) {
             // Mirror the host: only the row the walk listed moves, a missing
-            // row is a pruned thread rather than a new one, and an owner
-            // added since the walk's snapshot holds the cursor.
+            // row is a pruned thread rather than a new one, an owner added
+            // since the walk's snapshot holds the cursor, and the cursor
+            // only moves forward.
             let mut threads = self.threads.lock().expect("lock");
             if let Some(record) =
                 threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
@@ -7909,6 +7913,7 @@ mod tests {
                     .iter()
                     .chain(record.participants.iter())
                     .all(|owner| destinations.contains(owner))
+                && ts > record.cursor.as_str()
             {
                 record.cursor = ts.to_owned();
             }
@@ -9480,8 +9485,8 @@ mod tests {
     /// shows it, and a restart does not forget it.** The floor derives from
     /// the cursor, not wall time, so the newest hit sits inside the window
     /// until a later mention moves the cursor five minutes past it; the
-    /// in-memory delivery memory lapsed after thirty minutes and starts
-    /// empty after a restart, and either re-dispatched a prompt turn.
+    /// in-memory delivery memory lapses after two hours and starts empty
+    /// after a restart, and either re-dispatched a prompt turn.
     #[tokio::test]
     async fn a_delivered_mention_is_not_re_offered_by_the_overlap_or_a_restart() {
         let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
@@ -11880,8 +11885,10 @@ mod tests {
     /// line says three - window, page, 429 - and the pass stops there.
     #[tokio::test]
     async fn a_mid_read_429_charges_the_pages_and_the_attempt() {
-        let host =
-            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+        ]);
         host.set_watermark("acme", "C1", "500.0");
         // The window lands, the walk's first page lands, its second is 429.
         host.seed_history_pages(
@@ -11893,6 +11900,13 @@ mod tests {
             ],
         );
         host.rate_limit_history_at(2);
+        // A readable conversation behind it: without the 429's stop the
+        // slice check would move the mark here instead of holding it at C1.
+        host.set_watermark("acme", "C2", "050.0");
+        host.seed_history(
+            "C2",
+            vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+        );
 
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -11916,7 +11930,7 @@ mod tests {
         assert_eq!(
             host.conversation_mark("conversations").as_deref(),
             Some("C1"),
-            "the pass stops at the conversation it could not finish",
+            "the 429's own stop holds the mark at C1, not the slice check at C2",
         );
         let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
         let budget = log
