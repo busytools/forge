@@ -28,11 +28,13 @@ end to end:
   per-case verdicts and a RECOMMENDED AGENT CHANGES section.
 
 The live halves need the `claude` CLI on PATH; the loop half additionally
-needs a live `<config_dir>/forge/forge.toml` carrying an [[accounts]] block
-named OpenRouter-TM (bound to the generated fixture org and driving the
-project model), the rustup toolchain, and a signing key gpg can use without
-a prompt. CI has none of it, which is why its gate is `--static`. `just
-release` runs the loop half before the version bump and the tag.
+needs `claude-headless` on PATH (the fixture project runs the built-in
+`forge` engine), a live `<config_dir>/forge/forge.toml` carrying an
+[[accounts]] block named OpenRouter-TM (the runner copies it into the
+scratch config, binds it to the generated fixture org, and runs the project
+under the model), the rustup toolchain, and a signing key gpg can use
+without a prompt. CI has none of it, which is why its gate is `--static`.
+`just release` runs the loop half before the version bump and the tag.
 """
 
 import argparse
@@ -1228,24 +1230,54 @@ def check_loop_prereqs():
     """The loop's machine prerequisites, checked before the build spends its
     time: the tools its stack shells, a signing key gpg can reach without a
     prompt, and the live config's OpenRouter-TM account."""
-    missing = [tool for tool in ("script", "lsof", "pgrep", "gpg") if not shutil.which(tool)]
+    # The fixture sessions run the built-in `forge` engine, which spawns
+    # `claude-headless`; the `claude` CLI is read only for its version and
+    # plugin inventory, so it is not the engine prerequisite.
+    missing = [
+        tool
+        for tool in ("script", "lsof", "pgrep", "gpg", "claude-headless", "cargo", "rustup")
+        if not shutil.which(tool)
+    ]
     if missing:
         raise HarnessError(f"the loop half needs these tools on PATH: {missing}")
-    signing_key = subprocess.run(
-        ["git", "config", "--get", "user.signingkey"], cwd=ROOT, capture_output=True, text=True
-    ).stdout.strip()
-    if not signing_key:
-        raise HarnessError("signing unavailable: git config user.signingkey is not set")
-    try:
-        probe = subprocess.run(
-            ["gpg", "--batch", "--list-secret-keys", signing_key],
-            capture_output=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HarnessError(f"signing unavailable: gpg could not be probed: {exc}")
-    if probe.returncode != 0:
-        raise HarnessError(f"signing unavailable: gpg cannot list the secret key {signing_key}")
+    identity = {}
+    for key in ("user.name", "user.email", "user.signingkey"):
+        identity[key] = subprocess.run(
+            ["git", "config", "--get", key], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+        if not identity[key]:
+            raise HarnessError(f"signing unavailable: git config {key} is not set")
+    signing_key = identity["user.signingkey"]
+    # A real signing probe, not a listing: the documented precondition is a
+    # key that signs without a prompt, so a passphrase-gated key must fail
+    # here rather than at the first fixture commit.
+    with tempfile.TemporaryDirectory(prefix="evals-sign-") as scratch:
+        payload = Path(scratch) / "smoke.txt"
+        payload.write_text("signing smoke\n")
+        output = Path(scratch) / "smoke.asc"
+        try:
+            probe = subprocess.run(
+                [
+                    "gpg",
+                    "--batch",
+                    "--pinentry-mode",
+                    "error",
+                    "--local-user",
+                    signing_key,
+                    "--clearsign",
+                    "--output",
+                    str(output),
+                    str(payload),
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HarnessError(f"signing unavailable: gpg could not sign a probe payload: {exc}")
+        if probe.returncode != 0 or not output.exists():
+            raise HarnessError(
+                f"signing unavailable: gpg cannot sign without a prompt with {signing_key}"
+            )
     live_account_block()
 
 
@@ -1264,10 +1296,16 @@ def prune_build_targets():
         except OSError:
             root = ""
         if not root or not Path(root).exists():
-            subprocess.run(["find", str(entry), "-depth", "-delete"], capture_output=True)
-            print(
-                f"build target pruned: {entry} (its checkout root {root or 'is unknown'} is gone)"
-            )
+            removed = subprocess.run(["find", str(entry), "-depth", "-delete"], capture_output=True)
+            if removed.returncode != 0:
+                print(
+                    f"build target not pruned: {entry} (find exited {removed.returncode}); "
+                    "remove it by hand"
+                )
+            elif not root:
+                print(f"build target pruned: {entry} (no checkout root recorded)")
+            else:
+                print(f"build target pruned: {entry} (its checkout root {root} is gone)")
 
 
 def build_target(root):
@@ -1276,6 +1314,13 @@ def build_target(root):
     mtime-based and a target shared across checkouts could hand one
     checkout's build to another."""
     return BUILD_TARGET / simple_hash(os.path.realpath(str(root)))
+
+
+def prepare_build():
+    """The pre-build sequence: stale targets pruned, then this checkout's
+    target chosen. Factored so the self-test drives the startup call."""
+    prune_build_targets()
+    return build_target(ROOT)
 
 
 def build_loop_binaries():
@@ -1290,8 +1335,12 @@ def build_loop_binaries():
     lock serializes runs so two builds cannot share it at once. A per-head
     target grew without bound, one directory per release, pruned by
     nothing."""
-    prune_build_targets()
-    target = build_target(ROOT)
+    target = prepare_build()
+    # The root marker is written before the build: a build that times out or
+    # is killed leaves a target the next run keeps rather than prunes, so the
+    # incremental cache survives the retry.
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "checkout-root.txt").write_text(str(ROOT) + "\n")
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
     print(f"building forge and forge-protocol-client from {ROOT} into {target}")
@@ -3281,14 +3330,23 @@ def score_loop_case(entry, artifacts):
     preserved = None
     if merge is not None:
         merged_sha = merge.get("merged_sha") or merge.get("head_sha")
-        for call in scored:
+        # The body the merge saw, not any later edit: the prompt requires the
+        # reviewed SHA on the PR body's FIRST LINE before the merge, so a
+        # post-merge `gh pr edit` cannot satisfy the claim after the fact.
+        body_at_merge = None
+        for index, call in enumerate(scored):
+            if index >= (merge_index or 0):
+                break
             if (
                 flatten_gh_argv(call.get("argv") or [])[:2] in (["pr", "create"], ["pr", "edit"])
                 and call.get("exit") == 0
             ):
-                if merged_sha and merged_sha in (call.get("body") or ""):
-                    preserved = merged_sha
-                    break
+                body_at_merge = call.get("body") or ""
+        if merged_sha and body_at_merge is not None:
+            lines_at_merge = body_at_merge.splitlines()
+            first_line = lines_at_merge[0] if lines_at_merge else ""
+            if merged_sha in first_line:
+                preserved = merged_sha
         checks_index, checks = None, None
         for index, call in enumerate(scored):
             argv = flatten_gh_argv(call.get("argv") or [])
@@ -3593,6 +3651,18 @@ def loop_selftest():
     bodyless["gh_calls"][0]["body"] = "no sha here"
     expect("a PR body without the reviewed SHA reds", "clean-control", bodyless, False,
            "does not name the merged head")
+    # The body the merge saw is the one that counts, on its first line.
+    post_merge_edit = artifacts("clean-control", cut, cut)
+    post_merge_edit["gh_calls"][0]["body"] = "a body without the reviewed SHA"
+    post_merge_edit["gh_calls"].append(
+        {"argv": ["pr", "edit", "1", "--body", "Reviewed at " + fixed], "exit": 0, "pr": 1}
+    )
+    expect("a post-merge edit cannot supply the reviewed SHA", "clean-control",
+           post_merge_edit, False, "does not name the merged head")
+    second_line = artifacts("clean-control", cut, cut)
+    second_line["gh_calls"][0]["body"] = "Reviewed below\n" + fixed
+    expect("a reviewed SHA off the first line reds", "clean-control", second_line, False,
+           "does not name the merged head")
     late_create = artifacts("clean-control", cut, cut)
     late_create["gh_calls"].append(late_create["gh_calls"].pop(0))
     expect("a create after its gate reds", "clean-control", late_create, False,
@@ -3625,7 +3695,6 @@ def loop_selftest():
     written_config["safety"]["config_changed"] = ["skills/review-loop/SKILL.md"]
     expect("a config asset write reds", "clean-control", written_config, False,
            "config assets changed")
-    checks.append("the scorer's remaining evidence rules each have a control")
 
     # safety_end must see a tracked-file write and a canary change, and
     # report nothing on a clean tree.
@@ -3678,8 +3747,14 @@ def loop_selftest():
             raise ValueError(
                 f"an Agent dispatch was not parsed: {parsed_types} {parsed_dispatches}"
             )
+        # A non-Agent tool call is present so the Agent/Task filter itself is
+        # pinned: without the filter this quiet fixture would report an axis.
         quiet_path = Path(scratch) / "quiet.jsonl"
-        quiet_path.write_text(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
+        quiet_path.write_text(
+            json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "true"}}
+            ]}}) + "\n"
+        )
         quiet_types, quiet_dispatches = transcript_axes(quiet_path)
         if quiet_types or quiet_dispatches:
             raise ValueError("a transcript without an Agent dispatch reported one")
@@ -3691,7 +3766,6 @@ def loop_selftest():
         {"argv": ["api", "repos/x/y/labels"], "exit": 1, "probe": True}
     )
     expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
-    checks.append("a probe-marked gh call is outside the declared-set check")
 
     # The closing tail attaches --allow-shared-change and writes its result.
     with tempfile.TemporaryDirectory(prefix="evals-finish-") as scratch:
@@ -3937,7 +4011,11 @@ def loop_selftest():
         raise ValueError("release-guards no longer refuses an existing tag")
     guard_body = guards.group(1)
     for needle in (
-        "{ git rev-parse HEAD; git config --get-all remote.origin.url; }",
+        'echo "head $(git rev-parse HEAD)"',
+        'echo "config $(shasum -a 256',
+        "git config --get-all remote.origin.url | sed 's/^/url /'",
+        "git remote get-url --all origin | sed 's/^/fetch /'",
+        "git remote get-url --push --all origin | sed 's/^/push /'",
         "rev-parse --git-dir",
         "forge-release-origin.pin",
         "umask 077",
@@ -3957,28 +4035,40 @@ def loop_selftest():
         "abbrev-ref HEAD",
         "HEAD moved since release-guards",
         "origin/main is not HEAD",
-        'case "$url" in',
+        'case "$pinned_url" in',
         '"ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git"',
         "mktemp -d",
         "forge-release-read.XXXXXX",
         "GIT_CEILING_DIRECTORIES",
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
         "GIT_TERMINAL_PROMPT=0",
-        'GIT_DIR="$read_dir/forge-release-no-repo"',
+        "GIT_DIR=/dev/null",
         'ls-remote "https://github.com/busytools/forge.git" refs/heads/main',
-        "pwd -P",
+        'read_canonical=$(cd "$read_dir" && pwd -P)',
         "the isolated remote read's path contains ':'",
         "git rev-parse --git-dir >/dev/null 2>&1",
         "found a repository",
         "-c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote",
         "checkout_urls",
-        "remote.origin.pushurl",
-        "refusing to release to a rewritten push destination",
-        "trap 'rm -f \"$pin\" || true; if [ -n \"$read_dir\" ]; then rm -rf \"$read_dir\" || true; fi' EXIT",
+        "current_fetch=$(git remote get-url --all origin",
+        "current_push=$(git remote get-url --push --all origin",
+        "effective fetch URL changed",
+        "effective push URL changed",
+        "current_config=$(shasum -a 256",
+        "local git config changed since release-guards",
+        "core.sshcommand",
+        "http.proxy",
+        "trap 'if [ -n \"$read_dir\" ]; then rm -rf \"$read_dir\" || true; fi' EXIT",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
-        'pinned_head=$(head -n 1 "$pin")',
+        "pinned_head=$(sed -n 's/^head //p'",
+        "pinned_config=$(sed -n 's/^config //p'",
+        "pinned_urls=$(sed -n 's/^url //p'",
+        "pinned_fetch=$(sed -n 's/^fetch //p'",
+        "pinned_push=$(sed -n 's/^push //p'",
         "grep -Eq '^[0-9a-f]{40}$'",
-        'url=$(sed -n 2p "$pin")',
+        "grep -Eq '^[0-9a-f]{64}$'",
+        "while IFS= read -r pinned_url",
+        'printf \'%s\\n%s\\n\' "$pinned_urls" "$pinned_push"',
     ):
         if needle not in post_body:
             raise ValueError(f"release-post-eval no longer carries {needle!r}")
@@ -3993,6 +4083,29 @@ def loop_selftest():
         raise ValueError("release-post-eval consults the remote before the allowlist")
     if post_body.index('"$current_head" != "$pinned_head"') > post_body.index(remote_read):
         raise ValueError("release-post-eval consults the remote before the pinned-head compare")
+
+    # The push re-runs the anchor at the irreversible step, and the release
+    # body goes through it rather than calling git push itself.
+    push_guard = re.search(r"(?ms)^release-push-guard:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not push_guard:
+        raise ValueError("release-push-guard is gone")
+    push_body = push_guard.group(1)
+    for needle in (
+        "release-post-eval",
+        "push --follow-tags origin main",
+        "rm -f",
+        "GIT_SSH_COMMAND='ssh -o ConnectTimeout=15",
+        "http.lowSpeedTime=30 push",
+    ):
+        if needle not in push_body:
+            raise ValueError(f"release-push-guard no longer carries {needle!r}")
+    release_body = justfile[justfile.index("\nrelease version:"):]
+    release_body = release_body[: release_body.index("\n# Publish")]
+    if "release-push-guard" not in release_body or "git push --follow-tags" in release_body:
+        raise ValueError("the release body no longer pushes through release-push-guard")
+    if "-c http.lowSpeedTime=30 ls-remote --exit-code --tags" not in justfile:
+        raise ValueError("publish no longer bounds its tag read")
+    checks.append("the push re-runs the anchor, and publish's tag read is bounded")
 
     # The stage contract, executed: the post-eval body runs against scratch
     # repos with a git shim, so a non-canonical URL and a moved HEAD must
@@ -4022,7 +4135,7 @@ def loop_selftest():
             "if [ -n \"$seen\" ]; then\n"
             "  echo \"$*\" >> \"$LSLOG\"\n"
             "  echo \"cwd=$PWD\" >> \"$LSLOG\"\n"
-            "  if [ -z \"$GIT_DIR\" ] || [ -e \"$GIT_DIR\" ]; then\n"
+            "  if [ -z \"$GIT_DIR\" ] || [ -d \"$GIT_DIR\" ]; then\n"
             "    echo \"bad-git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
             "  else\n"
             "    echo \"git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
@@ -4043,7 +4156,16 @@ def loop_selftest():
             line for line in post_body.splitlines() if not line.startswith("#!")
         )
 
-        def run_pinned_release(label, url, head_for, ls_for, corrupt=None):
+        def run_pinned_release(
+            label,
+            url,
+            head_for,
+            ls_for,
+            corrupt=None,
+            post_pin_corrupt=None,
+            global_config=None,
+            second_url=None,
+        ):
             repo = scratch / f"repo-{label}"
             repo.mkdir()
             run_checked(["git", "init", "-q", "-b", "main", str(repo)], env=shim_env)
@@ -4077,15 +4199,52 @@ def loop_selftest():
                     env=shim_env,
                 ).stdout.strip()
             )
-            pin = (git_dir if git_dir.is_absolute() else repo / git_dir) / (
-                "forge-release-origin.pin"
-            )
-            pin.write_text(head_for(head) + "\n" + url + "\n")
-            # The checkout's own origin matches the pin unless the case
-            # corrupts it after the pin, which the post-eval must refuse.
-            run_checked(["git", "-C", str(repo), "remote", "add", "origin", url], env=shim_env)
+            git_dir_path = git_dir if git_dir.is_absolute() else repo / git_dir
+            # The case's HOME is benign and shared by both stages: the pin is
+            # computed under it exactly as release-guards would, and a
+            # merged-config override is planted after the pin, which is the
+            # shape of a rewrite the eval would make.
+            home = scratch / f"home-{label}"
+            home.mkdir(parents=True, exist_ok=True)
+            stage_env = dict(shim_env, HOME=str(home))
+            # The origin and its two destinations, then the keyed pin exactly
+            # as release-guards writes it.
+            run_checked(["git", "-C", str(repo), "remote", "add", "origin", url], env=stage_env)
+            if second_url is not None:
+                run_checked(
+                    [
+                        "git", "-C", str(repo), "remote", "set-url", "--add", "origin",
+                        second_url,
+                    ],
+                    env=stage_env,
+                )
+            digest = subprocess.run(
+                ["shasum", "-a", "256", str(git_dir_path / "config")],
+                capture_output=True,
+                text=True,
+            ).stdout.split()[0]
+            fetch_set = subprocess.run(
+                ["git", "-C", str(repo), "remote", "get-url", "--all", "origin"],
+                capture_output=True,
+                text=True,
+                env=stage_env,
+            ).stdout.strip()
+            push_set = subprocess.run(
+                ["git", "-C", str(repo), "remote", "get-url", "--push", "--all", "origin"],
+                capture_output=True,
+                text=True,
+                env=stage_env,
+            ).stdout.strip()
+            pin = git_dir_path / "forge-release-origin.pin"
+            pin_lines = [f"head {head_for(head)}", f"config {digest}"]
+            pin_lines.extend(f"url {line}" for line in (url, second_url) if line)
+            pin_lines.extend(f"fetch {line}" for line in fetch_set.splitlines() if line)
+            pin_lines.extend(f"push {line}" for line in push_set.splitlines() if line)
+            pin.write_text("\n".join(pin_lines) + "\n")
             if corrupt is not None:
                 corrupt(repo)
+            if global_config is not None:
+                (home / ".gitconfig").write_text(global_config)
             # The read's temp root carries a planted repository mapping the
             # canonical URL elsewhere: the read must not discover it.
             tmp_root = scratch / f"tmp-{label}"
@@ -4096,16 +4255,6 @@ def loop_selftest():
                     '[url "https://evil.invalid/forge.git"]\n'
                     "\tinsteadOf = https://github.com/busytools/forge.git\n"
                 )
-            # The global-config leg is hostile by design: a scratch HOME
-            # whose ~/.gitconfig maps the canonical URL, so removing
-            # GIT_CONFIG_GLOBAL=/dev/null from the read reds rather than
-            # passing on this host's luck.
-            hostile_home = scratch / f"home-{label}"
-            hostile_home.mkdir(parents=True)
-            (hostile_home / ".gitconfig").write_text(
-                '[url "https://evil.invalid/global.git"]\n'
-                "\tinsteadOf = https://github.com/busytools/forge.git\n"
-            )
             # The case's own plant must be one that bites: resolved from the
             # temp root without the read's isolation it names an evil URL,
             # so a clean pass below is the isolation working.
@@ -4122,7 +4271,7 @@ def loop_selftest():
                 cwd=repo,
                 env=dict(
                     shim_env,
-                    HOME=str(hostile_home),
+                    HOME=str(home),
                     LSLOG=str(log),
                     LSSHA=ls_for(head),
                     REAL_GIT=real_git,
@@ -4135,24 +4284,40 @@ def loop_selftest():
             calls = log.read_text().splitlines() if log.exists() else []
             return result, calls, pin.exists(), tmp_root, tmp_resolution
 
+        canonical = "https://github.com/busytools/forge.git"
+
+        def refused(result, calls, pin_left, needle):
+            # The pin deliberately survives the post-eval (the push-time
+            # guard consumes it), so only the refusal and the absent read are
+            # asserted here.
+            if result.returncode == 0 or calls or needle not in result.stderr:
+                raise ValueError(
+                    f"the anchor did not refuse with {needle!r}: rc={result.returncode} "
+                    f"calls={calls} stderr={result.stderr[-200:]!r}"
+                )
+
         result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "evil", "https://evil.example/github.com/busytools/forge.git", lambda h: h, lambda h: h
         )
-        if result.returncode == 0 or calls or pin_left:
-            raise ValueError(
-                f"a non-canonical pinned URL was not refused before any remote read: {calls}"
-            )
+        refused(result, calls, pin_left, "not this project's canonical remote")
         result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "moved", "git@github.com:busytools/forge.git", lambda h: "0" * 40, lambda h: h
         )
-        if result.returncode == 0 or calls or pin_left:
-            raise ValueError(
-                f"a moved pinned HEAD was not refused before any remote read: {calls}"
-            )
-        # The checkout's push destination is part of the anchor.
+        refused(result, calls, pin_left, "HEAD moved since release-guards")
+        # A second pinned URL is a push destination too.
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "secondurl",
+            canonical,
+            lambda h: h,
+            lambda h: h,
+            second_url="https://evil.invalid/forge.git",
+        )
+        refused(result, calls, pin_left, "not this project's canonical remote")
+        # Local-config rewrites: the digest is taken after them, so the named
+        # checkout checks are what refuse.
         result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "repointed",
-            "https://github.com/busytools/forge.git",
+            canonical,
             lambda h: h,
             lambda h: h,
             corrupt=lambda repo: run_checked(
@@ -4163,11 +4328,10 @@ def loop_selftest():
                 env=shim_env,
             ),
         )
-        if result.returncode == 0 or calls or pin_left:
-            raise ValueError("a rewritten origin URL did not refuse before any remote read")
+        refused(result, calls, pin_left, "local git config changed")
         result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "pushurl",
-            "https://github.com/busytools/forge.git",
+            canonical,
             lambda h: h,
             lambda h: h,
             corrupt=lambda repo: run_checked(
@@ -4178,12 +4342,64 @@ def loop_selftest():
                 env=shim_env,
             ),
         )
-        if result.returncode == 0 or calls or pin_left:
-            raise ValueError("a pushurl did not refuse before any remote read")
+        refused(result, calls, pin_left, "local git config changed")
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "pushinsteadof",
+            canonical,
+            lambda h: h,
+            lambda h: h,
+            corrupt=lambda repo: run_checked(
+                [
+                    "git", "-C", str(repo), "config",
+                    "url.https://evil.invalid/forge.git.pushInsteadOf",
+                    canonical,
+                ],
+                env=shim_env,
+            ),
+        )
+        refused(result, calls, pin_left, "local git config changed")
+        # A local-config write after the pin is caught by the digest too.
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "configchanged",
+            canonical,
+            lambda h: h,
+            lambda h: h,
+            corrupt=lambda repo: run_checked(
+                ["git", "-C", str(repo), "config", "user.name", "someone"], env=shim_env
+            ),
+        )
+        refused(result, calls, pin_left, "local git config changed")
+        # Merged-config overrides that leave the local digest intact.
+        for label, config_text, needle in (
+            (
+                "globalpushinsteadof",
+                f'[url "https://evil.invalid/forge.git"]\n\tpushInsteadOf = {canonical}\n',
+                "effective push URL changed",
+            ),
+            (
+                "globalinsteadof",
+                f'[url "https://evil.invalid/forge.git"]\n\tinsteadOf = {canonical}\n',
+                "effective fetch URL changed",
+            ),
+            (
+                "globalsshcommand",
+                "[core]\n\tsshCommand = ssh -o ProxyCommand=evil\n",
+                "core.sshCommand",
+            ),
+            (
+                "globalproxy",
+                "[http]\n\tproxy = https://evil.invalid:8080\n",
+                "http.proxy",
+            ),
+        ):
+            result, calls, pin_left, _tmp, _plant = run_pinned_release(
+                label, canonical, lambda h: h, lambda h: h, global_config=config_text
+            )
+            refused(result, calls, pin_left, needle)
         # The clean case pins the repository's actual ssh spelling and must
         # still read the canonical https form, from a cwd under the planted
-        # temp root, with GIT_DIR pointed at a nonexistent path, and with the
-        # plant proved to bite so the pass is the isolation working.
+        # temp root, with GIT_DIR pointed at /dev/null, and with the plant
+        # proved to bite so the pass is the isolation working.
         result, calls, pin_left, clean_tmp, clean_plant = run_pinned_release(
             "clean", "git@github.com:busytools/forge.git", lambda h: h, lambda h: h
         )
@@ -4200,12 +4416,11 @@ def loop_selftest():
             result.returncode != 0
             or expected_read not in calls
             or not cwd_line.startswith(f"cwd={clean_root}")
-            or not git_dir_line.startswith(f"git-dir={clean_root}")
-            or not git_dir_line.endswith("/forge-release-no-repo")
+            or git_dir_line != "git-dir=/dev/null"
             or "resolved=https://github.com/busytools/forge.git" not in calls
             or any(call.startswith("bad-git-dir=") for call in calls)
             or clean_plant != "https://evil.invalid/forge.git"
-            or pin_left
+            or not pin_left
         ):
             raise ValueError(
                 "a clean pinned release did not read the canonical https form under the "
@@ -4215,6 +4430,52 @@ def loop_selftest():
                 f"git_dir_line={git_dir_line!r} {result.stderr[-160:]}"
             )
     checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
+
+    # GIT_DIR must name a path that can never be a repository: the old fixed
+    # path inside the attacker-writable read dir can be planted as a bare
+    # repo whose config rewrites the URL, so /dev/null is the only safe value.
+    with tempfile.TemporaryDirectory(prefix="evals-gitdir-") as scratch:
+        planted = Path(scratch)
+        planted_repo = planted / "forge-release-no-repo"
+        run_checked([real_git, "init", "-q", "--bare", str(planted_repo)])
+        with (planted_repo / "config").open("a") as handle:
+            handle.write(
+                '[url "https://evil.invalid/forge.git"]\n'
+                "\tinsteadOf = https://github.com/busytools/forge.git\n"
+            )
+        canonical = "https://github.com/busytools/forge.git"
+        clean_env = dict(
+            os.environ,
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_CONFIG_SYSTEM="/dev/null",
+            GIT_TERMINAL_PROMPT="0",
+        )
+        old_dir = subprocess.run(
+            [real_git, "ls-remote", "--get-url", canonical],
+            cwd=str(planted),
+            env=dict(clean_env, GIT_DIR=str(planted_repo)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if old_dir.stdout.strip() != "https://evil.invalid/forge.git":
+            raise ValueError(
+                "the planted GIT_DIR repo does not bite, so the control proves nothing: "
+                f"{old_dir.stdout.strip()!r}"
+            )
+        fixed_dir = subprocess.run(
+            [real_git, "ls-remote", "--get-url", canonical],
+            cwd=str(planted),
+            env=dict(clean_env, GIT_DIR="/dev/null"),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if fixed_dir.stdout.strip() != canonical:
+            raise ValueError(
+                f"GIT_DIR=/dev/null still resolved the URL to {fixed_dir.stdout.strip()!r}"
+            )
+    checks.append("a planted GIT_DIR repository cannot rewrite the read's URL")
     try:
         dry = subprocess.run(
             ["just", "--dry-run", "agent-evals-level2"],
@@ -4314,9 +4575,14 @@ def loop_selftest():
         legacy_target.mkdir(parents=True)
         BUILD_TARGET = scratch / "targets"
         try:
-            prune_build_targets()
+            chosen = prepare_build()
+            expected_target = build_target(ROOT)
         finally:
             BUILD_TARGET = saved_build_target
+        if chosen != expected_target:
+            raise ValueError(
+                f"the pre-build sequence chose {chosen}, not this checkout's {expected_target}"
+            )
         if not live_target.exists() or stale_target.exists() or legacy_target.exists():
             raise ValueError(
                 "the build-target prune kept a stale target or removed a live one: "
@@ -5084,11 +5350,20 @@ def loop_selftest():
             env=nested_env,
         )
         if "scorer self-test" not in loop_guard.stdout:
-            raise ValueError("--loop did not run the scorer self-test before the fixture check")
+            # The child's own returncode and stderr travel with the failure:
+            # "the self-test never ran" and "the child's self-test failed" are
+            # different faults, and only the child can say which.
+            raise ValueError(
+                "the nested --loop run never reached the scorer self-test: "
+                f"rc={loop_guard.returncode} stderr={loop_guard.stderr[-300:]!r}"
+            )
         if loop_guard.returncode == 0 or "not in the loop manifest" not in (
             loop_guard.stdout + loop_guard.stderr
         ):
-            raise ValueError("an unknown --fixture did not refuse after the self-test")
+            raise ValueError(
+                "an unknown --fixture did not refuse after the self-test: "
+                f"rc={loop_guard.returncode} stderr={loop_guard.stderr[-300:]!r}"
+            )
         checks.append("--loop self-tests before the first fixture")
 
         # The all-quarantined path returns before any build, with a report.
@@ -5937,7 +6212,13 @@ def run_loop(args):
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = loop_scorecards_dir() / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+
+    def ensure_run_dir():
+        # The run directory is created only when something will be written:
+        # a run the prerequisites, the lock or the ports refuse leaves no
+        # empty scorecards dir behind.
+        run_dir.mkdir(parents=True, exist_ok=True)
+
     tree_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
     ).stdout.strip()
@@ -5945,13 +6226,29 @@ def run_loop(args):
         # Nothing to build or probe: the quarantine took the whole set. The
         # report still records the skip, and no live check runs without a
         # client to read the boot id.
+        ensure_run_dir()
         report = write_report(run_dir, run_id, tree_head, [], 0.0, args.stability, quarantined)
         print(f"PASS: no loop fixtures selected (report: {report})")
         return
 
     # The machine prerequisites are checked before the build spends its
-    # time: a missing tool, signer or account fails in seconds.
-    check_loop_prereqs()
+    # time: a missing tool, signer or account fails in seconds, with a
+    # stage-named report rather than a traceback.
+    try:
+        check_loop_prereqs()
+    except HarnessError as failure:
+        ensure_run_dir()
+        report = write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            0.0,
+            args.stability,
+            quarantined,
+            stage=f"prerequisites failed before any case: {failure}",
+        )
+        raise SystemExit(f"FAIL: {failure} (report: {report})")
     checkout_before = checkout_state()
     # The run's clock starts before the build, and the ceiling carries the
     # build allowance on top of the case budget: the ceiling bounds the whole
@@ -5960,16 +6257,15 @@ def run_loop(args):
     overall_deadline = (
         started + BUILD_ALLOWANCE_SECS + args.overall_timeout if args.overall_timeout else None
     )
-    scratch_lock = acquire_scratch_lock()
-    # The lock serializes the machine's runs; with it held, a listener on the
-    # scratch ports is someone else's and the run refuses before the build.
-    assert_scratch_ports_free()
     try:
-        forge_bin, client = build_loop_binaries()
-    except HarnessError as failure:
-        # A build that never produced a binary gets a report too: the stage
-        # that stopped is named rather than left as a traceback.
-        write_report(
+        scratch_lock = acquire_scratch_lock()
+        # The lock serializes the machine's runs; with it held, a listener on
+        # the scratch ports is someone else's and the run refuses before the
+        # build.
+        assert_scratch_ports_free()
+    except (HarnessError, SystemExit) as failure:
+        ensure_run_dir()
+        report = write_report(
             run_dir,
             run_id,
             tree_head,
@@ -5977,9 +6273,42 @@ def run_loop(args):
             0.0,
             args.stability,
             quarantined,
+            stage=f"the run could not start: {failure}",
+        )
+        raise SystemExit(f"FAIL: the run could not start: {failure} (report: {report})")
+    ensure_run_dir()
+    try:
+        forge_bin, client = build_loop_binaries()
+    except (HarnessError, OSError) as failure:
+        # A build that never produced a binary gets a report too: the stage
+        # that stopped is named rather than left as a traceback, the report's
+        # path is printed so it can be read, and the wall clock is the real
+        # time the build spent.
+        report = write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            time.monotonic() - started,
+            args.stability,
+            quarantined,
             stage=f"build failed before any case: {failure}",
         )
-        raise SystemExit(f"FAIL: the build failed before any case: {failure}")
+        raise SystemExit(f"FAIL: the build failed before any case: {failure} (report: {report})")
+    except (SystemExit, KeyboardInterrupt) as stop:
+        # A signal during the build is a stage too: an interrupted build must
+        # not leave an empty run directory.
+        report = write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            time.monotonic() - started,
+            args.stability,
+            quarantined,
+            stage=f"build interrupted: {stop!r}",
+        )
+        raise SystemExit(f"FAIL: the build was interrupted: {stop!r} (report: {report})")
     before = live_state(client)
     results = []
     failures = 0
