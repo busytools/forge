@@ -208,7 +208,7 @@ pub async fn client_share_upload(
         // **A lost progress message names its upload and seat, once.** A
         // webview reload mid-upload fails every remaining send, and a warning
         // per chunk would bury the one line that matters. Later failures of
-        // the same upload are debug: they are the same fact.
+        // the same upload are the same fact and are not logged.
         let named = seat_named(&seat);
         let mut upload_seen: Option<u64> = None;
         let mut lost = false;

@@ -73,8 +73,9 @@ into the app's cache under its display name, because a provider's grant is scope
 activity and would not survive a later upload. The page never sees a URI: it is handed absolute
 cache paths, and the shell reads those bytes.
 
-**The words ride `EXTRA_TEXT` on a single `ACTION_SEND`**, trimmed and carried beside the files
-when it sent any; a blank extra is no text at all. **A cold start's share is the activity's launch
+**The words ride `EXTRA_TEXT` on `ACTION_SEND` and `ACTION_SEND_MULTIPLE` alike**, trimmed and
+carried beside the files when the share sent any - a photo's caption and a multiple share's title
+both reach the box; a blank extra is no text at all. **A cold start's share is the activity's launch
 intent**, which the page asks for once; a share into a running app arrives as an event and opens
 the sheet over whatever the reader was on. Both answer the same payload: a share that carried just
 words opens the sheet as the prompt; one that carried neither is drawn as its neutral line; one
