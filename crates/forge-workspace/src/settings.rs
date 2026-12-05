@@ -2957,6 +2957,7 @@ base_url = "https://openrouter.ai/api"
 token = "t"
 models = ["glm-5.3-flash"]
 model_slugs = { "glm-5.3-flash" = "z-ai/glm-5.3-flash" }
+model_aliases = { "glm-5.3-flash" = ["glm-flash"] }
 
 [accounts.env]
 PROVIDER_FLAG = "1"
@@ -2990,6 +2991,7 @@ PROJECT_FLAG = "1"
             ("accounts[].token", "accounts.Primary.token"),
             ("accounts[].env.*", "accounts.Primary.env.PROVIDER_FLAG"),
             ("accounts[].model_slugs.*", "accounts.Primary.model_slugs.glm-5.3-flash"),
+            ("accounts[].model_aliases.*", "accounts.Primary.model_aliases.glm-5.3-flash"),
             ("slack[].token", "slack.Test Slack.token"),
             ("models.*.auto_compact_window", "models.glm-5.3-flash.auto_compact_window"),
             ("env.*", "env.GLOBAL_FLAG"),
@@ -3011,6 +3013,7 @@ PROJECT_FLAG = "1"
             "accounts[].token",
             "accounts[].env.*",
             "accounts[].model_slugs.*",
+            "accounts[].model_aliases.*",
             "slack[].token",
             "models.*.auto_compact_window",
             "env.*",
