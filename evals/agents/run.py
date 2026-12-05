@@ -3827,6 +3827,15 @@ def loop_selftest():
         raise ValueError("the activity fingerprint dropped the vault record")
     checks.append("the vault's lock flag is outside the activity fingerprint")
 
+    # The fingerprint carries both home-derived keys whatever their value:
+    # a dropped key would silently stop comparing that part of the home.
+    activity_keys = json.loads(
+        live_activity({"projects": [], "agents": [], "vault": None, "biometric": []})
+    )
+    if "vault" not in activity_keys or "biometric" not in activity_keys:
+        raise ValueError("the activity fingerprint dropped the vault or biometric key")
+    checks.append("the activity fingerprint carries the vault and biometric keys")
+
     # The descendant sweep finds a child and a grandchild, each with a start
     # stamp the escalation can re-check before it signals.
     found = {}
@@ -3940,6 +3949,8 @@ def loop_selftest():
     )
     if "replace `<reviewed sha>`" not in note:
         raise ValueError("the lead prompt does not say to replace the SHA placeholder")
+    if "--head cut" not in note or "refs/heads/cut" not in note:
+        raise ValueError("the lead prompt does not name the cut branch as the PR head")
     # The no-progress failure is the server's only when no snapshot came
     # back: snapshots arriving with nothing moving is the lead's, and must
     # carry no infrastructure flag.
