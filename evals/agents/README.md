@@ -198,7 +198,9 @@ runner or the account rather than the loop is marked `infra` and gets no
 agent-change proposal. The run's `report.md` carries the per-case verdicts, the
 quarantined cases, the axes each case dispatched, and a RECOMMENDED AGENT
 CHANGES section naming every failure and the agent or loop change it
-implies, or stating that none is warranted. `scorecards/` is gitignored;
+implies, or stating that none is warranted. A run whose quarantine left no
+case to run fails the gate: it writes the stage-named report and exits
+non-zero. `scorecards/` is gitignored;
 single runs are kept for diagnosis, and old ones are pruned when needed
 (`find evals/agents/scorecards/loop -mindepth 1 -depth -mtime +30 -delete`
 keeps a month). The durable record of a loop run is the entry the lead

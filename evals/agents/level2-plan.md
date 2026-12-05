@@ -509,7 +509,10 @@ No new CI line is needed; the `agent definitions` job keeps running
 - **Quarantine**: `evals/agents/quarantine.json` is tracked and written only
   by the lead, through a normal PR. Each entry names the case, the reason,
   the date and `blocking`. The release gate fails on any `blocking` entry and
-  skips and prints non-blocking ones. The runner never writes it.
+  skips and prints non-blocking ones, and it fails too when the skips leave
+  no case to run: a run that gated nothing writes its stage-named report and
+  exits non-zero, so a wholly quarantined manifest cannot pass the release.
+  The runner never writes the file.
 - **Case bound**: the loop manifest's `timeout_s` applies; `--case-timeout`
   overrides it only when passed, and must be positive. The evidence
   collection after a case is charged to its bound, and `--overall-timeout`
