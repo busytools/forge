@@ -1543,7 +1543,7 @@ release-guards version:
     # re-checks it at the push and removes it only after the push succeeds,
     # a pin left by an aborted release is overwritten by the next
     # release-guards, and a post-eval that finds none refuses to run.
-    @{{just_executable()}} --justfile {{justfile()}} release-pin
+    @"{{just_executable()}}" --justfile "{{justfile()}}" release-pin
 
 # The pin release-guards writes and both release stages read. It runs under
 # `set -euo pipefail`: a failed read refuses rather than writing a partial
