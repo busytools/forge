@@ -122,10 +122,12 @@ export interface Row {
    */
   failedTurn: WireTime | null;
   /**
-   * The engine the seat's last launch resolved, or `null` while the seat
-   * holds no launch record. The rail marks a row running a non-default
-   * engine and draws nothing otherwise, so a default seat reads exactly as
-   * it did before the mark existed.
+   * The non-default engine the seat's last launch resolved, or `null` for
+   * the built-in `forge` engine and while the seat holds no launch record.
+   * The rail marks a row stating one and draws nothing otherwise, so the
+   * default seat reads exactly as it did before the mark existed. On a
+   * mixed install the row draws what the word means to this client: an
+   * older server's `default` is no engine, and its `forge` is the old chip.
    */
   engine: EngineName | null;
 }

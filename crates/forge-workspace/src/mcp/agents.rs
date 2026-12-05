@@ -646,7 +646,7 @@ impl Tool for Spawn {
 
     fn description(&self) -> &'static str {
         "Spawn a new worker session inside YOUR project (lead-only). \
-         The worker is a full forge session - its own claude subprocess, \
+         The worker is a full forge session - its own engine subprocess, \
          own chat view, own permissions - addressable from your session \
          by its label, via agents__send_message with your own \
          org and project. `charter` is the worker's mission, threaded \
@@ -748,20 +748,22 @@ impl Tool for Spawn {
          a DIFFERENT tree on a `resume_session` is refused - move a \
          worker between trees by despawning and spawning fresh. PICK \
          THE ENGINE FOR THIS ONE \
-         WORKER WITH `engine`: `forge` runs the experimental \
-         `claude-headless` port (it must be installed on PATH), and \
-         `default` runs the `claude` CLI. A stated value beats the \
-         project's `engine` in forge.toml, which beats its org's, and \
-         omitting the argument falls through to them exactly as before on \
-         a fresh spawn; a resume of a worker whose row records an engine \
-         takes that instead. The choice is stored on the worker, so its \
+         WORKER WITH `engine`: `cli` runs the `claude` CLI, and `forge` \
+         runs the certified `claude-headless` port (it must be \
+         installed on PATH). The built-in engine is `forge`. A stated \
+         value beats the project's `engine` in forge.toml, which beats \
+         its org's, and omitting the argument falls through to them on a \
+         fresh spawn; a resume of a worker whose \
+         row records an engine takes that instead. The choice is stored \
+         on the worker, so its \
          restart and heal, and a `resume_session` while its row still \
          exists, come back on the same engine even if the project's key \
          changes meanwhile; a resume that states one revises it. A despawn \
          deletes that row, so a spawn after a despawn states the engine \
          again or takes the project's key. A machine with no \
-         `claude-headless` fails this spawn with an error naming the \
-         argument, never falling back to `claude`. This tool errors if \
+         `claude-headless` fails a spawn on the port - the omitted \
+         default included - with an error naming what chose it, never \
+         falling back to `claude`. This tool errors if \
          called \
          from a worker session; only the project lead may spawn."
     }
@@ -810,7 +812,7 @@ impl Tool for Spawn {
                 "engine": {
                     "type": "string",
                     "enum": engines,
-                    "description": "Optional engine for THIS worker only. `default` is the `claude` CLI; `forge` is the experimental `claude-headless` port, which must be installed on PATH. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else `default`; a resume of a worker whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the worker: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A machine without `claude-headless` fails the spawn with an error naming this argument, never falling back to `claude`.",
+                    "description": "Optional engine for THIS worker only. `cli` is the `claude` CLI; `forge` is the certified `claude-headless` port, which must be installed on PATH and is the built-in when nothing names one. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else the built-in `forge`; a resume of a worker whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the worker: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A machine without `claude-headless` fails a spawn that names `forge` with an error naming this argument, never falling back to `claude`; the omitted default needs the port too, and fails naming the built-in.",
                 },
             },
             "required": ["label", "charter"],
@@ -940,7 +942,7 @@ impl Tool for Despawn {
 
     fn description(&self) -> &'static str {
         "Despawn (close + clean up) a worker in YOUR project by label \
-         (lead-only). Kills the worker's claude subprocess, removes it \
+         (lead-only). Kills the worker's engine subprocess, removes it \
          from agents__list, AND cleans up its git worktree. A CLEAN \
          worktree is removed as \
          part of the despawn; a DIRTY one (uncommitted/untracked changes \
@@ -1543,9 +1545,9 @@ mod tests {
             tool.description(),
         );
         assert!(
-            tool.description().contains("experimental")
+            tool.description().contains("certified")
                 && tool.description().contains("claude-headless"),
-            "the port is marked experimental where the argument is described: {}",
+            "the port is marked certified where the argument is described: {}",
             tool.description(),
         );
         let engines: Vec<&str> = schema["properties"]["engine"]["enum"]
@@ -1554,19 +1556,63 @@ mod tests {
             .iter()
             .map(|value| value.as_str().expect("an engine name is a string"))
             .collect();
-        assert_eq!(engines, ["default", "forge"], "the schema advertises the two engines");
+        assert_eq!(engines, ["cli", "forge"], "the schema advertises the two engines");
         assert!(
             !required.iter().any(|value| value == "engine"),
             "the engine stays optional: omitting it falls through to the config",
+        );
+        // **The values mean what the resolver reads.** A description that
+        // still said `default` ran the CLI would send a lead to a word the
+        // loader refuses, and a swapped meaning would send it to the wrong
+        // binary; both surfaces are pinned.
+        let schema_text = schema["properties"]["engine"]["description"]
+            .as_str()
+            .expect("the engine argument carries a description");
+        for (surface, text) in
+            [("the tool description", tool.description()), ("the engine schema", schema_text)]
+        {
+            assert!(
+                !text.contains("`default`"),
+                "{surface} still names the loader's old value: {text}",
+            );
+        }
+        for needed in
+            ["`cli` runs the `claude` CLI", "`forge` runs the certified `claude-headless` port"]
+        {
+            assert!(
+                tool.description().contains(needed),
+                "the tool description states {needed}: {}",
+                tool.description(),
+            );
+        }
+        for needed in
+            ["`cli` is the `claude` CLI", "`forge` is the certified `claude-headless` port"]
+        {
+            assert!(
+                schema_text.contains(needed),
+                "the engine schema states {needed}: {schema_text}",
+            );
+        }
+        // **The built-in is forge on both surfaces.** Flipping either to
+        // `cli` would send an omitted argument to the CLI while the
+        // resolver runs the port.
+        assert!(
+            tool.description().contains("The built-in engine is `forge`."),
+            "the tool description names the built-in: {}",
+            tool.description(),
+        );
+        assert!(
+            schema_text.contains(
+                "`forge` is the certified `claude-headless` port, which must be installed on \
+                 PATH and is the built-in when nothing names one"
+            ),
+            "the schema names forge as the built-in, not just the phrase: {schema_text}",
         );
         // The promise's two bounds, in both shipped surfaces: a resume
         // keeps the engine only while the row exists, and a despawn deletes
         // that row. An unscoped "a resume keeps it" is a promise the
         // despawn-then-resume flow cannot keep.
-        let engine_text = schema["properties"]["engine"]["description"]
-            .as_str()
-            .expect("the engine argument carries a description")
-            .to_lowercase();
+        let engine_text = schema_text.to_lowercase();
         for text in [tool.description().to_lowercase(), engine_text] {
             for needed in ["a `resume_session` while its row still exists", "a despawn deletes"] {
                 assert!(
@@ -2748,8 +2794,8 @@ mod tests {
 
     /// The engine argument reaches the facade as the parsed choice: a
     /// stated value wins for this one worker, and an absent argument is
-    /// `None` so the config keeps answering exactly as before. `default`
-    /// is stated as a value, not dropped, because a worker told to run the
+    /// `None` so the config keeps answering exactly as before. `cli` is
+    /// stated as a value, not dropped, because a worker told to run the
     /// CLI must stay on it after its project moves.
     #[tokio::test]
     async fn spawn_passes_the_stated_engine_and_omits_an_absent_one() {
@@ -2759,11 +2805,9 @@ mod tests {
         *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
         let tool = spawn_tool(&host);
 
-        for (stated, expected) in [
-            (Some("forge"), Some(Engine::Forge)),
-            (Some("default"), Some(Engine::Default)),
-            (None, None),
-        ] {
+        for (stated, expected) in
+            [(Some("forge"), Some(Engine::Forge)), (Some("cli"), Some(Engine::Cli)), (None, None)]
+        {
             let mut value = serde_json::json!({"label": "reviewer", "charter": "c"});
             if let Some(stated) = stated {
                 value["engine"] = serde_json::json!(stated);
@@ -2799,7 +2843,7 @@ mod tests {
 
         assert!(output.is_error, "an unknown engine must refuse");
         let text = text_of(&output);
-        for needed in ["claude", "default", "forge"] {
+        for needed in ["claude", "cli", "forge"] {
             assert!(text.contains(needed), "the refusal names {needed}: {text}");
         }
         assert!(host.workers.spawn_calls.lock().is_empty(), "nothing is dispatched");

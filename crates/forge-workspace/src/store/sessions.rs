@@ -105,10 +105,10 @@ pub struct SessionRecord {
     #[serde(default)]
     pub cwd: Option<String>,
     /// The engine this worker's own `agents__spawn` argument chose:
-    /// `default` (the `claude` CLI) or `forge` (the certified
+    /// `cli` (the `claude` CLI) or `forge` (the certified
     /// `claude-headless` port). Absent on a worker whose spawn stated no
     /// engine, so its launches keep resolving the project's key exactly
-    /// as they always have. `default` is a stated choice, not absence: a
+    /// as they always have. `cli` is a stated choice, not absence: a
     /// worker told to run the CLI stays on it after the project moves.
     #[serde(default)]
     pub engine: Option<forge_agent::client::Engine>,
@@ -215,6 +215,58 @@ impl SweepOutcome {
     pub fn drained(&self) -> bool {
         self.moved == self.rows
     }
+}
+
+/// Rewrite the engine spelling a row written before the built-in flip
+/// carries: `"default"` meant the `claude` CLI, and the engine type's serde
+/// now accepts only `"cli"` and `"forge"`.
+///
+/// **A durable-store rewrite, not a decode shim.** Without it an old body
+/// fails to decode: `list_all` skips the row with a warning, so the boot
+/// wave never re-spawns that worker, and `get` errors on its seat. The
+/// enum's own serde stays strict, so `forge.toml` and the wire still refuse
+/// the old word and the boot migration is the one place it is understood.
+/// Every other row keeps its exact bytes.
+///
+/// Non-fatal at the call site, like the sibling sweep: a failure leaves the
+/// old rows unread for this boot and the next one tries again.
+pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
+    let stale = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(SESSIONS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        let mut stale: Vec<((String, String, String), Vec<u8>)> = Vec::new();
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(value.value()) else {
+                continue;
+            };
+            let Some(engine) = body.get_mut("engine") else { continue };
+            if engine.as_str() != Some("default") {
+                continue;
+            }
+            *engine = serde_json::Value::String("cli".to_owned());
+            let bytes = serde_json::to_vec(&body).context("encode the migrated session record")?;
+            let (org, project, label) = key.value();
+            stale.push(((org.to_owned(), project.to_owned(), label.to_owned()), bytes));
+        }
+        stale
+    };
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let txn = db.database().begin_write()?;
+    {
+        let mut table = txn.open_table(SESSIONS)?;
+        for ((org, project, label), bytes) in &stale {
+            table.insert((org.as_str(), project.as_str(), label.as_str()), bytes.as_slice())?;
+        }
+    }
+    txn.commit()?;
+    Ok(stale.len())
 }
 
 /// Move any `dynamic_workers` rows onto `sessions`, and take each one out
@@ -646,8 +698,8 @@ mod tests {
     /// A worker's own engine survives the store with its wire spelling, and
     /// a row written before the field existed decodes as absent - which is
     /// the config's key, exactly the behaviour every older worker has.
-    /// `default` is a stated choice here, not an absence: a worker spawned
-    /// with `engine = "default"` must stay on the `claude` CLI after its
+    /// `cli` is a stated choice here, not an absence: a worker spawned
+    /// with `engine = "cli"` must stay on the `claude` CLI after its
     /// project's key moves to `forge`.
     #[test]
     fn the_workers_engine_round_trips_and_old_rows_stay_absent() {
@@ -660,7 +712,7 @@ mod tests {
         row.engine = Some(Engine::Forge);
         put(&db, &row).expect("write");
         let mut plain = record("Personal", "forge", "cli-hand", None);
-        plain.engine = Some(Engine::Default);
+        plain.engine = Some(Engine::Cli);
         put(&db, &plain).expect("write");
 
         let read = get(&db, "Personal", "forge", "port-hand").expect("read").expect("row");
@@ -676,14 +728,111 @@ mod tests {
         );
         assert_eq!(
             get(&db, "Personal", "forge", "cli-hand").expect("read").and_then(|row| row.engine),
-            Some(Engine::Default),
-            "an explicitly stated default is stored, not dropped as absence",
+            Some(Engine::Cli),
+            "an explicitly stated CLI is stored, not dropped as absence",
         );
 
         let legacy = br#"{"session_id":null}"#;
         let decoded =
             decode("Personal", "forge", "old", legacy).expect("a legacy body still decodes");
         assert_eq!(decoded.engine, None, "an absent engine stays absent, never an invented one");
+    }
+
+    /// **A row written before the built-in flip still reads.** v1.2.26's
+    /// stored spelling for an explicitly stated CLI was `"default"`; the
+    /// enum's serde now accepts only `"cli"` and `"forge"`, so that body
+    /// fails to decode - `list_all` skips the worker and `get` errors on
+    /// its seat. The boot migration rewrites the word in place, keeps the
+    /// rest of the body, and leaves every other row's bytes alone.
+    #[test]
+    fn the_old_engine_spelling_is_migrated_in_place() {
+        use forge_agent::client::Engine;
+
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        put_raw_for_test(
+            &db,
+            "Personal",
+            "forge",
+            "cli-hand",
+            br#"{"session_id":"old-id","engine":"default"}"#,
+        )
+        .expect("plant the old body");
+        put_raw_for_test(
+            &db,
+            "Personal",
+            "forge",
+            "second-hand",
+            br#"{"session_id":"old-id-two","engine":"default"}"#,
+        )
+        .expect("plant a second old body");
+        // The finding itself, before the migration: the rows do not read.
+        assert!(
+            get(&db, "Personal", "forge", "cli-hand").is_err(),
+            "an old `default` body must not decode, which is why the migration exists",
+        );
+
+        let rewritten = migrate_engine_spelling(&db).expect("the migration runs");
+        assert_eq!(rewritten, 2, "every stale row is rewritten, not just the first");
+
+        let read = get(&db, "Personal", "forge", "cli-hand")
+            .expect("the migrated row reads")
+            .expect("the row is there");
+        assert_eq!(
+            read.session_id.as_deref(),
+            Some("old-id"),
+            "the rest of the body survives the rewrite",
+        );
+        assert_eq!(read.engine, Some(Engine::Cli), "`default` meant the CLI, and now says so");
+        assert_eq!(
+            get(&db, "Personal", "forge", "second-hand")
+                .expect("the second migrated row reads")
+                .expect("the row is there")
+                .engine,
+            Some(Engine::Cli),
+            "a per-row early return would leave this one unreadable",
+        );
+
+        // A second pass finds nothing, and a row already in the new
+        // spelling keeps its exact bytes.
+        put(&db, &record("Personal", "forge", "port-hand", Some("new-id"))).expect("write");
+        let before = raw_for_test(&db, "Personal", "forge", "port-hand").expect("raw");
+        assert_eq!(
+            migrate_engine_spelling(&db).expect("second pass"),
+            0,
+            "nothing left to rewrite",
+        );
+        assert_eq!(
+            raw_for_test(&db, "Personal", "forge", "port-hand").expect("raw"),
+            before,
+            "a row the migration had no business touching keeps its bytes",
+        );
+    }
+
+    /// A row that is not JSON at all is left exactly as it was: the
+    /// migration only understands the old engine word, and a corrupt body
+    /// must not be rewritten or dropped by it.
+    #[test]
+    fn the_migration_leaves_a_corrupt_row_alone() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        put_raw_for_test(&db, "Personal", "forge", "stale", br#"{"engine":"default"}"#)
+            .expect("plant the stale row");
+        put_raw_for_test(&db, "Personal", "forge", "corrupt", b"{not json")
+            .expect("plant the corrupt row");
+        let corrupt_before = raw_for_test(&db, "Personal", "forge", "corrupt").expect("raw");
+
+        assert_eq!(
+            migrate_engine_spelling(&db).expect("the migration runs"),
+            1,
+            "only the stale row is rewritten",
+        );
+        assert_eq!(
+            raw_for_test(&db, "Personal", "forge", "corrupt").expect("raw"),
+            corrupt_before,
+            "the corrupt row's bytes are untouched",
+        );
     }
 
     /// The worker's own tree survives the store: written as spawned, read

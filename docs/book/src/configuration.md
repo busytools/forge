@@ -65,7 +65,7 @@ An array of tables. At least one is required, or the load fails with
 | `accounts`          | array of strings | yes      | Each entry must match an `[[accounts]]` `display_name`.             |
 | `fallback_accounts` | array of strings | no       | Accounts the walk reaches after the pinned ones. Absent means none. |
 | `browser_profile`   | string           | no       | The browser profile the org's projects drive unless they override it. Absent is `default`. |
-| `engine`            | string           | no       | The engine every project in the org launches on unless a project overrides it, a worker's own record names one, or the spawn states one: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). See [The engine](#the-engine). Absent is `default`. |
+| `engine`            | string           | no       | The engine every project in the org launches on unless a project overrides it, a worker's own record names one, or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). See [The engine](#the-engine). Absent is `forge`. |
 | `slack`             | table            | no       | Written as `[orgs.slack]` with `workspace = "<label>"`: the `[[slack]]` every project in the org acts in. A project's own binding overrides it. Absent means no project in the org has one unless it binds its own. |
 | `projects`          | array of tables  | yes      | Written as `[[orgs.projects]]`. An org with none fails the load.    |
 
@@ -122,40 +122,49 @@ per-project settings hang off.
 [[orgs]]
 name = "Busytools"
 accounts = ["Subspace"]
-engine = "forge"
+engine = "cli"
 
 [[orgs.projects]]
 name = "forge"
 path = "~/Projects/forge"
-engine = "default"
+engine = "forge"
 ```
 
 `engine` names the binary a session's subprocess runs on, at either the org
 or the project level. Two values:
 
-- `"default"` - the `claude` CLI on `PATH`. This is forge's own behaviour,
-  and what an absent key means.
 - `"forge"` - the certified `claude-headless` port, resolved by name on
-  `PATH`.
+  `PATH`. This is the built-in engine, and what an absent key means. The
+  port is *certified* when its behaviour matches the reference `claude` CLI
+  under the port's own differential verification; the
+  [install page](./install.md) names the current certified build and says
+  where the artifact comes from.
+- `"cli"` - the `claude` CLI on `PATH`.
 
 The key resolves at spawn: a worker's own `engine` argument (see the
-`agents__spawn` tool; a lead states it to try the port on one worker)
-beats the project's own `engine`, which beats its org's, which beats
-`default`. Both levels accept both values, so a project sets `"default"`
-under an org set to `"forge"` to run the `claude` CLI. An unknown value at
-either level fails the load, naming the org or project, the value and the
-accepted values (`default`, `forge`); an unknown value in the spawn
-argument is refused by name at the call.
+`agents__spawn` tool; a lead states it to run the `claude` CLI on one
+worker), or the engine recorded on the worker's row when a resume or boot
+re-spawn adopts it, beats the project's own `engine`, which beats its org's,
+which beats the built-in `forge`. Both levels accept both values, so a
+project sets `"cli"` under an org left at the port to run the `claude` CLI.
+An unknown value at either level fails the load, naming the org or project,
+the value and the accepted values (`cli`, `forge`); an unknown value in the
+spawn argument is refused by name at the call. `default` is not a value: it
+was the CLI's old spelling, and a config that still says it fails the load
+rather than being read as either engine - write `cli`.
 
 The setting is portable across a synced `forge.toml`; the binary it names is
 a per-machine artifact, installed on `PATH` like the `claude` CLI (see
-[Install and build](./install.md)). A machine whose key - or whose spawn
-argument - asks for `forge` and whose `PATH` has no `claude-headless`
-**fails that spawn rather than falling back to `claude`**, and the failure
-names the binary and the setting or argument that chose it:
+[Install and build](./install.md)). Wherever the resolved engine is
+`forge` - an explicit key, a worker's record, a spawn argument, or the
+built-in default - and the machine's `PATH` has no `claude-headless`, that
+spawn **fails rather than falling back to `claude`**, and the failure names
+the binary and what chose it: an org or project key with its setting path,
+the built-in engine, or the `agents__spawn` argument that set a stored
+worker row's engine.
 
 ```
-engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'default'.
+engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'cli'.
 ```
 
 The engine applies to the next session: a running session keeps the binary
@@ -165,9 +174,22 @@ the exception: its choice is recorded on the worker's row, so its restart,
 heal, `/new`, `/resume` and a `resume_session` while that row still exists
 come back on that engine even if the project's key changes meanwhile. A
 despawn deletes the row, so spawning the label again after one states the
-engine anew or takes the project's key. Rollback is setting the key back to
-`default`, or despawning the worker and spawning it again with
-`engine = "default"` - a live label cannot be spawned twice.
+engine anew or takes the project's key. Rollback to the CLI is setting the
+key to `cli`, or despawning the worker and spawning it again with
+`engine = "cli"` - a live label cannot be spawned twice. A binary older
+than this vocabulary does not know `cli`: a config that still sets it at
+any level fails that binary's load. Before it runs, put each `engine` key
+back to `forge` - the project or org then launches the port, so that
+machine needs `claude-headless` - or remove the key, which leaves the
+enclosing level's key when that level names an engine, and otherwise that
+binary's own default, the `claude` CLI.
+Any stored worker row recording `cli` - from a spawn argument under this
+vocabulary, or rewritten at boot from the old `default` spelling - is
+equally unreadable to it: the older binary skips that row with a warning
+and does not re-spawn the worker until a binary that reads `cli` runs
+again. The transcript is untouched, so re-upgrading brings the worker
+back; despawn a worker whose label must run under the older binary now,
+and a downgrade that can wait needs no despawn.
 
 ## `[[accounts]]`
 
@@ -351,7 +373,7 @@ quietly applying nothing.
 | `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree, so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
-| `engine`          | string  | the org's | The engine this project's sessions launch on unless a worker's own record names one or the spawn states one: `"default"` (the `claude` CLI) or `"forge"` (the certified `claude-headless` port). Absent keeps the org's, and an unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
+| `engine`          | string  | the org's | The engine this project's sessions launch on unless a worker's own record names one or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). Absent keeps the org's, and with neither set `forge` runs. An unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
 | `slack`           | table   | the org's | Written as `[orgs.projects.slack]` with `workspace = "<label>"`: the `[[slack]]` this project's sessions act in. Absent keeps the org's binding. |
 
 `permission_mode` stamps a permission mode onto every session the

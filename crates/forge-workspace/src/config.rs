@@ -624,7 +624,7 @@ struct OrgEntry {
     #[serde(default)]
     browser_profile: Option<String>,
     /// The engine every project in the org launches on unless it sets its
-    /// own. Absent is `default`, the `claude` CLI.
+    /// own. Absent is `forge`, the certified `claude-headless` port.
     #[serde(default)]
     engine: Option<String>,
     /// The Slack workspace every project in the org inherits. Absent
@@ -702,7 +702,8 @@ struct ProjectEntry {
     /// the org's.
     #[serde(default)]
     browser_profile: Option<String>,
-    /// The engine this project launches on. Absent keeps the org's.
+    /// The engine this project launches on. Absent keeps the org's, and
+    /// with neither set the built-in `forge` engine runs.
     #[serde(default)]
     engine: Option<String>,
     /// This project's Slack workspace, overriding the org's. Absent keeps
@@ -1010,6 +1011,12 @@ pub(crate) struct LoadedConfig {
     /// The fingerprint of the raw file text this load read, which the
     /// settings document carries and a save compares against.
     pub raw_fingerprint: String,
+    /// The raw file text itself, kept so the settings surfaces can answer
+    /// whether the file names a key: the loaded structs hold resolved
+    /// values (a loader default, an inherited org value), so presence is
+    /// not recoverable from them. Never printed by `Debug` - it carries the
+    /// file's credentials.
+    pub raw_toml: String,
 }
 
 /// Hand-written so a field added later cannot print through it until it
@@ -1046,6 +1053,9 @@ impl std::fmt::Debug for LoadedConfig {
             .field("usage_poll_interval", &self.usage_poll_interval)
             .field("sessions", &self.sessions)
             .field("raw_fingerprint", &self.raw_fingerprint)
+            // Deliberately redacted: the raw text carries the file's
+            // credentials.
+            .field("raw_toml", &"<redacted>")
             .finish()
     }
 }
@@ -1165,8 +1175,9 @@ pub(crate) struct LoadedProject {
     /// refusing with the key to add.
     pub slack_workspace: Option<String>,
     /// The engine this project's sessions launch on: the project's own
-    /// key, else its org's, else the `claude` CLI. The scope rides along
-    /// so a missing `forge` binary can name the key that asked for it.
+    /// key, else its org's, else the built-in `forge`. The scope rides
+    /// along so a missing `forge` binary can name the key that asked for
+    /// it.
     pub engine: EngineSetting,
 }
 
@@ -1277,6 +1288,7 @@ impl LoadedConfig {
             usage_poll_interval: Duration::from_secs(DEFAULT_USAGE_POLL_SECONDS),
             sessions: SessionsConfig::default(),
             raw_fingerprint: String::new(),
+            raw_toml: String::new(),
         }
     }
 }
@@ -1426,6 +1438,25 @@ fn scrub_quoted(message: &str) -> String {
     }
 }
 
+/// An env layer the loader drops the gateway keys from before the layers
+/// merge.
+///
+/// One list, two readers: the loader trims every layer it names, and
+/// `settings`' index derives its rowless patterns from it - a table holding
+/// only dropped keys has no document row, so presence must read the file
+/// itself. A third layer is an arm in the three exhaustive matches below
+/// and in `settings`, not a silent `false`.
+#[derive(Clone, Copy)]
+pub(crate) enum GatewayEnvLayer {
+    /// The top-level `[env]` table.
+    Global,
+    /// Each account's `[accounts.env]` table.
+    Account,
+}
+
+pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
+    [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
+
 /// Load + validate `forge.toml`. Returns the parsed orgs + projects
 /// with `~` expanded.
 pub(crate) fn load_from_dir(config_dir: &Path) -> Result<LoadedConfig, WorkspaceError> {
@@ -1523,7 +1554,11 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         ];
         let mut dropped: Vec<&str> = Vec::new();
         for key in gateway_keys {
-            for env in [&mut global_env, &mut entry.env] {
+            for layer in GATEWAY_KEY_ENV_LAYERS {
+                let env = match layer {
+                    GatewayEnvLayer::Global => &mut global_env,
+                    GatewayEnvLayer::Account => &mut entry.env,
+                };
                 if env.remove(key).is_some() {
                     dropped.push(key);
                 }
@@ -1770,7 +1805,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                         engine,
                         scope: EngineScope::Org { org: org_entry.name.clone() },
                     },
-                    None => EngineSetting::cli(),
+                    None => EngineSetting::built_in(),
                 },
             };
             projects.push(LoadedProject {
@@ -1953,6 +1988,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         usage_poll_interval,
         sessions,
         raw_fingerprint: fingerprint_of(raw),
+        raw_toml: raw.to_owned(),
     })
 }
 
@@ -4070,11 +4106,11 @@ provider = "anthropic"
         );
     }
 
-    /// The engine resolves project, then org, then the `claude` default.
+    /// The engine resolves project, then org, then the built-in `forge`.
     /// Each level is pinned by a case that would answer differently if
     /// another level were read instead.
     #[test]
-    fn the_engine_resolves_project_over_org_over_default() {
+    fn the_engine_resolves_project_over_org_over_built_in() {
         let dir = tempdir().expect("tempdir");
         write_config(
             dir.path(),
@@ -4082,7 +4118,7 @@ provider = "anthropic"
 [[orgs]]
 name = "Alpha"
 accounts = ["Stargate"]
-engine = "forge"
+engine = "cli"
 
 [[orgs.projects]]
 name = "inherit"
@@ -4091,7 +4127,7 @@ path = "~/Projects/inherit"
 [[orgs.projects]]
 name = "override"
 path = "~/Projects/override"
-engine = "default"
+engine = "forge"
 
 [[orgs]]
 name = "Beta"
@@ -4111,11 +4147,7 @@ provider = "anthropic"
         let config = load_from_dir(dir.path()).expect("both engine values are valid");
 
         let inherit = named(&config, "inherit");
-        assert_eq!(
-            inherit.engine.engine,
-            Engine::Forge,
-            "a project with no engine takes its org's"
-        );
+        assert_eq!(inherit.engine.engine, Engine::Cli, "a project with no engine takes its org's");
         assert_eq!(
             inherit.engine.scope,
             EngineScope::Org { org: "Alpha".to_owned() },
@@ -4123,15 +4155,15 @@ provider = "anthropic"
         );
         assert_eq!(
             config.org_engines.get("Alpha"),
-            Some(&Engine::Forge),
+            Some(&Engine::Cli),
             "the org's own value resolves for the settings document",
         );
 
         let override_project = named(&config, "override");
         assert_eq!(
             override_project.engine.engine,
-            Engine::Default,
-            "a project's own `default` beats its org's `forge`",
+            Engine::Forge,
+            "a project's own `forge` beats its org's `cli`",
         );
         assert_eq!(
             override_project.engine.scope,
@@ -4140,28 +4172,32 @@ provider = "anthropic"
         );
 
         let plain = named(&config, "plain");
-        assert_eq!(plain.engine.engine, Engine::Default, "nothing set is the `claude` CLI");
+        assert_eq!(
+            plain.engine.engine,
+            Engine::Forge,
+            "nothing set is the built-in `forge` engine"
+        );
         assert_eq!(plain.engine.scope, EngineScope::Default, "and no key chose it");
         assert!(!config.org_engines.contains_key("Beta"), "an org with no engine key keeps no row");
     }
 
     /// Every combination of the two levels: the project's own value wins,
-    /// then the org's, then the default.
+    /// then the org's, then the built-in `forge`.
     #[test]
     fn every_engine_combination_resolves_by_precedence() {
         let project_scope =
             || EngineScope::Project { org: "Alpha".to_owned(), project: "forge".to_owned() };
         let org_scope = || EngineScope::Org { org: "Alpha".to_owned() };
         let cases = [
-            (None, None, Engine::Default, EngineScope::Default),
+            (None, None, Engine::Forge, EngineScope::Default),
             (None, Some("forge"), Engine::Forge, project_scope()),
-            (None, Some("default"), Engine::Default, project_scope()),
+            (None, Some("cli"), Engine::Cli, project_scope()),
             (Some("forge"), None, Engine::Forge, org_scope()),
             (Some("forge"), Some("forge"), Engine::Forge, project_scope()),
-            (Some("forge"), Some("default"), Engine::Default, project_scope()),
-            (Some("default"), None, Engine::Default, org_scope()),
-            (Some("default"), Some("forge"), Engine::Forge, project_scope()),
-            (Some("default"), Some("default"), Engine::Default, project_scope()),
+            (Some("forge"), Some("cli"), Engine::Cli, project_scope()),
+            (Some("cli"), None, Engine::Cli, org_scope()),
+            (Some("cli"), Some("forge"), Engine::Forge, project_scope()),
+            (Some("cli"), Some("cli"), Engine::Cli, project_scope()),
         ];
         for (org, project, engine, scope) in cases {
             let org_key = org.map(|value| format!("engine = \"{value}\"\n")).unwrap_or_default();
@@ -4228,9 +4264,42 @@ provider = "anthropic"
             "the error names the key, the value and the org, got: {message}",
         );
         assert!(
-            message.contains("default") && message.contains("forge"),
+            message.contains("cli") && message.contains("forge"),
             "the error lists the accepted values, got: {message}",
         );
+    }
+
+    /// **`default` no longer names an engine.** The flip renamed the CLI's
+    /// stored spelling to `cli`, and a config that kept the old word is a
+    /// load error quoting the accepted set - never a quiet reading of it as
+    /// the built-in, and never a compatibility shim (rule 31).
+    #[test]
+    fn the_old_default_spelling_fails_the_load_naming_the_new_values() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Alpha"
+accounts = ["Stargate"]
+engine = "default"
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        );
+        let err = load_from_dir(dir.path()).expect_err("the old spelling must not load");
+        let message = err.to_string();
+        for needed in ["engine", "\"default\"", "\"cli\"", "\"forge\"", "Alpha"] {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
     }
 
     #[test]

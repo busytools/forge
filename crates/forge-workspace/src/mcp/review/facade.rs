@@ -557,7 +557,7 @@ mod resolve_scope_tests {
             browser_profile: forge_primitives::browser::ProfileKey::of("TestOrg", "default")
                 .expect("a profile key"),
             slack_workspace: None,
-            engine: forge_agent::client::EngineSetting::cli(),
+            engine: forge_agent::client::EngineSetting::built_in(),
         });
         let (ws, _rx) = Workspace::testing_stub_with_config(
             PathBuf::from("/tmp/forge-review-testing-stub"),

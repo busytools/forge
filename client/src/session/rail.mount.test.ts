@@ -153,23 +153,22 @@ function chips(): { text: string; title: string | null }[] {
   }));
 }
 
-describe('the rail on a seat running the forge engine', () => {
+describe('the rail on a seat running a named engine', () => {
   /**
-   * The chip's guard has two halves - each row skips both `null` and
-   * `default` - so a pair that leaves either half unexercised stays green
-   * when the guard is dropped. The table covers every engine on both rows,
-   * and the absent engine on each.
+   * The chip is drawn for any engine the server states, labelled by that
+   * engine's own name, and skipped for an absent one. The table covers both
+   * engines on both rows, and the absent engine on each.
    */
   const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
-    { lead: 'forge', worker: 'forge', drawn: ['forge', 'forge'] },
-    { lead: 'default', worker: 'default', drawn: [] },
+    { lead: 'cli', worker: 'cli', drawn: ['CLI', 'CLI'] },
+    { lead: 'forge', worker: 'forge', drawn: ['Forge', 'Forge'] },
     { lead: null, worker: null, drawn: [] },
-    { lead: 'forge', worker: 'default', drawn: ['forge'] },
-    { lead: 'default', worker: 'forge', drawn: ['forge'] },
-    { lead: null, worker: 'forge', drawn: ['forge'] },
-    { lead: 'forge', worker: null, drawn: ['forge'] },
-    { lead: 'default', worker: null, drawn: [] },
-    { lead: null, worker: 'default', drawn: [] },
+    { lead: 'cli', worker: 'forge', drawn: ['CLI', 'Forge'] },
+    { lead: 'forge', worker: 'cli', drawn: ['Forge', 'CLI'] },
+    { lead: null, worker: 'cli', drawn: ['CLI'] },
+    { lead: 'cli', worker: null, drawn: ['CLI'] },
+    { lead: 'forge', worker: null, drawn: ['Forge'] },
+    { lead: null, worker: 'forge', drawn: ['Forge'] },
   ];
 
   for (const { lead, worker, drawn } of cases) {
