@@ -620,9 +620,15 @@
 
   /* **The field's focus is said by the box, as the composer's is by its own**
      (#3193 design review, WCAG 2.4.7): the textarea drops its outline so the
-     ring is drawn once, on the surface that holds the caret. */
+     ring is drawn once, on the surface that holds the caret. **The ring is
+     the house's 2px accent**, not the 1px border alone: a slate->accent
+     border change is a 2.06:1 same-pixel shift, under WCAG 2.2 AA 2.4.11's
+     3:1 for the focus mark. The composer's shared 1px `.surf` mark is
+     unchanged here; its upgrade is filed separately (rule 16). */
   .box:focus-within {
     border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .acts {

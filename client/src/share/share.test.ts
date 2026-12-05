@@ -603,6 +603,11 @@ describe('the share box focus', () => {
     expect(shareSource, 'no focus-within rule is declared for the box').toMatch(
       /\.box\s*:focus-within\s*\{[^}]*border-color:\s*var\(--accent\)/,
     );
+    // **2 CSS px, not the border alone**: WCAG 2.2 AA 2.4.11 wants a 3:1
+    // mark, and the 1px slate->accent border is 2.06:1 on the same pixels.
+    expect(shareSource, 'the focus mark is thinner than the house ring').toMatch(
+      /\.box\s*:focus-within\s*\{[^}]*outline:\s*2px solid var\(--accent\)/,
+    );
   });
 });
 
