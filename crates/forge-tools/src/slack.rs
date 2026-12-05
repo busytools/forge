@@ -240,12 +240,11 @@ pub trait SlackHost: Send + Sync {
     ) -> Option<String>;
 
     /// Record that `owner` has been handed the thread's replies through
-    /// `ts`. The writer keeps the newest value: a later hand-off of an older
-    /// reply (an out-of-order edit) must not move the high-water back.
-    /// Record a delivery high-water, but only on the row the caller listed:
-    /// `generation` is the row's generation as the walk read it. A row
-    /// pruned and re-created since is a different thread and takes no
-    /// position from this walk.
+    /// `ts`, but only on the row the caller listed: `generation` is the
+    /// row's generation as the walk read it, and a row pruned and re-created
+    /// since is a different thread that takes no position from this walk.
+    /// The writer keeps the newest value: a later hand-off of an older reply
+    /// (an out-of-order edit) must not move the high-water back.
     fn set_thread_delivery(
         &self,
         workspace: &str,
