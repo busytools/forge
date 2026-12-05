@@ -5083,16 +5083,19 @@ def loop_selftest():
                     f"the guards' remote tag read mishandled {lstag}: "
                     f"rc={guarded.returncode} stderr={guarded.stderr[-200:]!r}"
                 )
-        guard_argv = (scratch / "guards-tag-absent.log").read_text()
-        if 'refs/tags/v9.9.9' not in guard_argv or '"v9.9.9"' in guard_argv:
+        guard_log = (scratch / "guards-tag-absent.log").read_text().strip()
+        guard_reads = [line for line in guard_log.splitlines() if line.startswith("tag-read ")]
+        if not guard_reads or guard_reads[-1].split()[-1] != "refs/tags/v9.9.9":
             raise ValueError(
-                "the guards' tag read did not carry the exact refs/tags refspec: "
-                f"{guard_argv[-200:]!r}"
+                "the guards' tag read did not end with the exact refs/tags refspec: "
+                f"{guard_log[-200:]!r}"
             )
         checks.append("release-guards classifies tag absence, presence and read failure")
         checks.append("release-guards' tag read carries the exact refs/tags refspec")
 
         publish_lines = code_of(publish.group(1)).splitlines()
+        if not any(line.strip() == "set -euo pipefail" for line in publish_lines):
+            raise ValueError("publish no longer sets its own strict mode")
         peeled_start = next(
             i
             for i, line in enumerate(publish_lines)
@@ -5171,6 +5174,21 @@ def loop_selftest():
                     **extra,
                 ),
             )
+            tag_log = (scratch / f"peel-{lstag}.log").read_text()
+            reads = [line for line in tag_log.splitlines() if line.startswith("tag-read ")]
+            # The last read each mode leaves logged: a failing first read
+            # exits before the fallback, so only the lightweight and
+            # fallback-error modes end on the plain ref.
+            expected_ref = (
+                "refs/tags/v9.9.9"
+                if lstag in ("lightweight", "fallback-error")
+                else "refs/tags/v9.9.9^{}"
+            )
+            if not reads or reads[-1].split()[-1] != expected_ref:
+                raise ValueError(
+                    f"publish's {lstag} read did not end with {expected_ref}: "
+                    f"{tag_log[-240:]!r}"
+                )
             if (
                 compared.returncode != expected_rc
                 or (needle and needle not in compared.stderr)
