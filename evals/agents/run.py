@@ -5540,8 +5540,19 @@ def loop_selftest():
         {"live_listening": True},
         {"live_listening": True, "activity": "a", "boot_id": "b", "probe": "ok"},
     )
-    if "baseline_lost" in retained or retained.get("activity") != "a":
+    if (
+        "baseline_lost" in retained
+        or retained.get("activity") != "a"
+        or retained.get("boot_id") != "b"
+        or retained.get("probe") != "ok"
+    ):
         raise ValueError("a healthy post-build read was misread as a lost baseline")
+    untouched = merge_post_build_state(
+        {"live_listening": False, "activity": "old"},
+        {"live_listening": True, "activity": "new"},
+    )
+    if untouched.get("activity") != "old" or "baseline_lost" in untouched:
+        raise ValueError("a baseline taken while the server was down was refreshed")
     checks.append("the post-build baseline merge names only a lost server")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
