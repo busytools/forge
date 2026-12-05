@@ -382,9 +382,28 @@ interface Delimiter {
   len: number;
   /** How many of the run's characters a closer has already eaten from its start. */
   head: number;
+  /** The run's whole length, before any pairing - what rule 9/10 reads. */
+  orig: number;
   ch: string;
   open: boolean;
   close: boolean;
+}
+
+/**
+ * CommonMark's rule of three (spec rules 9 and 10).
+ *
+ * **A pair is refused where either run can both open and close, the two
+ * runs' lengths sum to a multiple of 3, and neither length is itself a
+ * multiple of 3.** `a*a**` is the worked case: the renderer draws no
+ * emphasis at all, where a matcher reading only flanking pairs a star and
+ * strips marks the page would have drawn.
+ */
+function ruleOfThreeBlocks(opener: Delimiter, closer: Delimiter): boolean {
+  const either = (opener.open && opener.close) || (closer.open && closer.close);
+  if (!either) return false;
+  return (
+    (opener.orig + closer.orig) % 3 === 0 && (opener.orig % 3 !== 0 || closer.orig % 3 !== 0)
+  );
 }
 
 /**
@@ -447,7 +466,7 @@ function pairedSpans(text: string): MarkSpan[] {
     const right = !isSpace(prev) && (!isPunct(prev) || isSpace(next) || isPunct(next));
     const open = ch === '_' ? left && (!right || isPunct(prev)) : left;
     const close = ch === '_' ? right && (!left || isPunct(next)) : right;
-    runs.push({ pos: at, len: end - at, head: 0, ch, open, close });
+    runs.push({ pos: at, len: end - at, head: 0, orig: end - at, ch, open, close });
     at = end - 1;
   }
   const openers: Delimiter[] = [];
@@ -459,10 +478,12 @@ function pairedSpans(text: string): MarkSpan[] {
       let found = -1;
       for (let at = openers.length - 1; at >= 0; at -= 1) {
         const held = openers[at];
-        if (held !== undefined && held.ch === run.ch && held.len > 0) {
-          found = at;
-          break;
-        }
+        if (held === undefined || held.ch !== run.ch || held.len <= 0) continue;
+        // A refused opener is not a match: the search carries on to the one
+        // before it, and the skipped delimiter stays live for another closer.
+        if (ruleOfThreeBlocks(held, run)) continue;
+        found = at;
+        break;
       }
       if (found < 0) break;
       const opener = openers[found];

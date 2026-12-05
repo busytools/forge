@@ -295,6 +295,17 @@ describe('the text a command produced, as a page draws it', () => {
     expect(cut, 'no half mark at the cut').not.toContain('*');
   });
 
+  it('refuses a pair the rule of three refuses (#3206)', () => {
+    // `a*a**`: the runs are 1 and 2, the 2-run can both open and close, and
+    // 1+2 is a multiple of 3 with neither length a multiple of 3. The
+    // renderer draws no emphasis at all, where pairing on flanking alone
+    // stripped marks the page would have drawn (markdown-it: `a*a**`).
+    expect(withoutMarks('a*a**')).toBe('a*a**');
+    // And the rule does not reach a pair where neither run is both-ways:
+    // `*a**b*` draws `<em>a**b</em>`, so its outer stars do pair.
+    expect(withoutMarks('*a**b*')).toBe('a**b');
+  });
+
   it('takes paired marks off a plain-text surface, literals untouched (#3206)', () => {
     expect(withoutMarks('***Verdict:*** done')).toBe('Verdict: done');
     expect(withoutMarks('the **fold** and `code`')).toBe('the fold and code');
