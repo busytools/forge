@@ -397,13 +397,13 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs eighty-eight
-controls (thirty-four rejection controls, fifty-four structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs ninety-three
+controls (thirty-five rejection controls, fifty-eight structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself:
 
 - two correct artifact sets (the exact fix and an equivalent-form fix),
-thirty-two mutations that must red or be declined - illustrative, not
+thirty-three mutations that must red or be declined - illustrative, not
 exhaustive: a missed defect, a kept defect text, a merged head off its
 base, a red, rewritten, hung, floor-starved or anchor-less merged gate, a
 clean control with a commit, an extra and a missing issue create, an issue
