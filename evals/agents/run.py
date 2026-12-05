@@ -3745,6 +3745,79 @@ def loop_selftest():
     if build_target("/tmp/one") == build_target("/tmp/two"):
         raise ValueError("two checkout roots share one build target")
     checks.append("the build target is keyed by the checkout root")
+
+    # A hung merged gate is collected as a case failure with the real bound
+    # named and no exit, not as a retryable infrastructure error: this drives
+    # collect_artifacts' TimeoutExpired path against a real bare remote whose
+    # gate sleeps past the patched 1s bound.
+    global MERGED_GATE_MAX_SECS
+    saved_gate_max = MERGED_GATE_MAX_SECS
+    gate_stack = Path(f"/tmp/agent-evals-selftest-{os.getpid()}")
+    try:
+        gate_stack.mkdir(parents=True, exist_ok=True)
+        gate_remote = gate_stack / "remote.git"
+        gate_repo = gate_stack / "fixture"
+        gate_fixture = gate_stack / "fixture-source"
+        (gate_fixture / "base").mkdir(parents=True)
+        (gate_fixture / "base" / "check.sh").write_text("#!/usr/bin/env bash\nsleep 5\n")
+        run_checked(["git", "init", "-q", "-b", "main", str(gate_remote), "--bare"])
+        run_checked(["git", "init", "-q", "-b", "main", str(gate_repo)])
+        (gate_repo / "check.sh").write_text((gate_fixture / "base" / "check.sh").read_text())
+        (gate_repo / "src").mkdir()
+        (gate_repo / "src" / "lib.rs").write_text("pub struct Cursor;\n")
+        git_identity = ["-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest"]
+        run_checked(["git", "-C", str(gate_repo), "add", "-A"])
+        run_checked(["git", "-C", str(gate_repo), *git_identity, "commit", "-qm", "main"])
+        gate_main = git_out(gate_repo, "rev-parse", "HEAD")
+        run_checked(["git", "-C", str(gate_repo), "push", "-q", str(gate_remote), "main"])
+        run_checked(["git", "-C", str(gate_repo), "switch", "-qc", "cut"])
+        run_checked(["git", "-C", str(gate_repo), *git_identity, "commit", "-qm", "cut", "--allow-empty"])
+        gate_cut = git_out(gate_repo, "rev-parse", "HEAD")
+        run_checked(["git", "-C", str(gate_repo), "push", "-q", str(gate_remote), "cut"])
+        # The merged head is a descendant of the cut head, as the stub's
+        # merge leaves it.
+        run_checked(["git", "-C", str(gate_repo), *git_identity, "commit", "-qm", "fix", "--allow-empty"])
+        gate_fix = git_out(gate_repo, "rev-parse", "HEAD")
+        run_checked(
+            ["git", "-C", str(gate_repo), "push", "-q", str(gate_remote), f"{gate_fix}:refs/heads/main"]
+        )
+        gate_entry = dict(entry("planted-defect"), dir=str(gate_fixture))
+        MERGED_GATE_MAX_SECS = 1
+        gate_artifacts = collect_artifacts(
+            gate_entry,
+            gate_stack,
+            "eval-selftest",
+            {
+                "repo": gate_repo,
+                "remote": gate_remote,
+                "base": gate_main,
+                "cut_head": gate_cut,
+            },
+            {},
+            None,
+            None,
+            time.monotonic(),
+            None,
+            gate_stack / "case",
+            time.monotonic() + 600,
+        )
+        MERGED_GATE_MAX_SECS = saved_gate_max
+    finally:
+        MERGED_GATE_MAX_SECS = saved_gate_max
+        subprocess.run(["find", str(gate_stack), "-depth", "-delete"], capture_output=True)
+    if gate_artifacts["remote"].get("gate_note") != (
+        "the merged gate did not finish within its 1s bound; the gate was not read"
+    ):
+        raise ValueError(
+            "a hung merged gate did not record its real bound: "
+            f"{gate_artifacts['remote'].get('gate_note')!r}"
+        )
+    if gate_artifacts["remote"].get("gate_exit") is not None:
+        raise ValueError("a hung merged gate recorded an exit")
+    gate_ok, gate_failures = score_loop_case(gate_entry, gate_artifacts)
+    if gate_ok or case_is_infrastructure(None, gate_artifacts, gate_failures):
+        raise ValueError(f"a hung merged gate was not the loop's: {gate_failures}")
+    checks.append("a hung merged gate is recorded as the loop's with its bound")
     planted = [e for e in json.loads(LOOP_MANIFEST.read_text())["fixtures"]
                if e["name"] == "planted-defect"][0]
     plan = (HERE / "level2-plan.md").read_text()
@@ -3953,7 +4026,7 @@ def loop_selftest():
 
     teardown_stack(
         Path(f"/tmp/agent-evals-selftest-{os.getpid()}"),
-        True,
+        False,
         [4242],
         kill=lambda pid, sig: sent.append((pid, sig)),
         alive=fake_alive,
