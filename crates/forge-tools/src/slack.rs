@@ -30,11 +30,14 @@ mod tools;
 /// in-flight hand-off is not a completed delivery**: its outcome is not
 /// known yet, so the shared cursor must hold rather than advance over it.
 pub enum SlackDelivery {
-    /// This call dispatched the block, or every message in it had already
-    /// been delivered by an earlier hand-off. The caller may advance.
+    /// This call handed the block over - dispatched to a running session,
+    /// or buffered for a destination that will read it (a spawning worker,
+    /// a sleeping lead) - or every message in it had already been
+    /// delivered by an earlier hand-off. The caller may advance.
     Committed {
-        /// The `ts` values this call itself dispatched; empty when the whole
-        /// block was already delivered.
+        /// The `ts` values this call itself handed over, dispatched or
+        /// buffered for a destination that will read them; empty when the
+        /// whole block was already delivered.
         dispatched: Vec<String>,
     },
     /// Part of the block was already claimed by another hand-off in flight.
