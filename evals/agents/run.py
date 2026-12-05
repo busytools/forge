@@ -6695,7 +6695,7 @@ def loop_selftest():
             text=True,
             timeout=60,
         )
-        if plain_list.returncode != 0 or "fixture/fixture" not in plain_list.stdout:
+        if plain_list.returncode != 0 or plain_list.stdout.strip() != "fixture/fixture":
             raise ValueError(
                 "the stub refuses a plain repo list: "
                 f"rc={plain_list.returncode} {plain_list.stderr[-200:]}"
