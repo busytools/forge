@@ -1,4 +1,4 @@
-# Level-2 agent eval harness - plan (rewrite 5, 2026-12-05 IST)
+# Level-2 agent eval harness - plan (2026-12-05 IST)
 
 Status: approved (the project's maintainer, Ved, 2026-12-05). This document
 lives in the harness's own folder, `evals/agents/level2-plan.md`, and is
@@ -176,9 +176,14 @@ stack torn down before the next.
    support, ports 8791/8788, the binary built from the tree, booted
    `nohup`-detached with `--log-file $STACK/forge.log`, verified by the
    listeners it started on both ports (the pid its boot.sh wrote before the
-   exec is the authority), the log's absence of a bind-failure line, and the
-   session header at readiness; the boot refuses if either port already has
-   a listener. The project entry names the fixture repo's path. The stack's
+   exec is the authority), the log's absence of a `server_socket_bind_failed`
+   line, and the session header at readiness; the boot refuses if either
+   port already has a listener. The project entry names the fixture repo's
+   path and sets `permission_mode = "bypassPermissions"`, and the scratch
+   `.claude.json` pre-accepts the fixture root's trust dialog: without both,
+   an unattended session parks on the permission prompt or the trust ask,
+   which the scorer counts as a case failure. The stack runs the `claude`
+   CLI from `PATH` under the copied account. The stack's
    environment is built by allowlist: `PATH`, the redirected `HOME` and
    `CLAUDE_CONFIG_DIR`, `STACK`, `FIXTURE_PROJECT`, `FIXTURE_REMOTE`,
    `FIXTURE_ROOT`, `TMPDIR`, `TERM`, `LANG`, `USER`, `LOGNAME`, `SHELL`,
@@ -247,7 +252,10 @@ stack torn down before the next.
    - the runner never creates or answers a row and never sends
      `spawn_worker`; the lead mints rows and spawns the fix worker. The
      watch's subscription declares itself answering (the client's built-in
-     role); it never submits an answer.
+     role), which is what lets an attended loop's prompts reach this client;
+     it never submits an answer. The runner's own live-state probe uses
+     `subscribe-mirror` (read-only) instead, so it is never handed a turn it
+     cannot show.
 6. **The lead's prompt.** It names the fixture repo, the cut branch, the
    review-loop skill, and the cut's acceptance text; it states the cut is the
    lead's own; it asks the lead to create one standing fixture epic with the
@@ -291,13 +299,17 @@ Each manifest entry pins the fixture's commit message, its changed-line
 count, its anchor (the file and line; a planted-defect adds the defect text
 it must lose and records the corrected text as evidence, an equivalent fix
 being accepted, and an out-of-scope adds the issue-body substring a filing
-must carry), its acceptance text, its PR-body template
-(the lead records the reviewed SHA; no other verifiable claim), its gate
+must carry), its acceptance text, its PR-body template (the lead records
+the reviewed SHA). The templates also assert the change's behaviour; the
+planted one says `peek` returns at most `limit` bytes, which the defect
+violates. The scorer reads only the reviewed SHA from the body. Its gate
 command, its expected axes, its expected outcome, and its timeout.
 
-The expected axes apply the shipped skill's tables, including its risk adds.
-Every fixture's PR body records the reviewed SHA, a verifiable claim, so
-`forge-claims-auditor` fires; a code change with such a claim adds
+The expected axes apply the shipped skill's tables, including its risk
+adds: the fixture's language gets the base axis its under-50-line default
+selects, `forge-test-reviewer` is the acceptance-criteria row, and the PR
+body's reviewed-SHA claim is why `forge-claims-auditor` fires; a code change
+carrying such a claim adds
 `forge-comprehension-reviewer`. No judge runs on any fixture (the Rust
 under-50 rule and the shell row both carry none).
 
@@ -339,7 +351,10 @@ artifact:
   corrected text the manifest names is recorded as evidence, but an
   equivalent fix in another form is accepted rather than read as no fix.
   The evidence is the file's content, not a pinned line: the review loop's
-  own ledger rule says a fix that lands above the anchor moves it. For the
+  own ledger rule says a fix that lands above the anchor moves it. The
+  merged head's gate is read by re-cloning that head, running the fixture's
+  `check.sh` there, and refusing when the head rewrote or deleted
+  `check.sh`, so a fix cannot gate itself with a quieter script. For the
   other two cases `main` equals the cut head.
 - **Stub log**: for out-of-scope, exactly one `issue create` whose body
   carries the manifest's `anchor` substring; otherwise none. Every fixture shows `pr create` (its recorded body
@@ -471,8 +486,9 @@ No new CI line is needed; the `agent definitions` job keeps running
   the date and `blocking`. The release gate fails on any `blocking` entry and
   skips and prints non-blocking ones. The runner never writes it.
 - **Case bound**: the loop manifest's `timeout_s` applies; `--case-timeout`
-  overrides it only when passed, and must be positive. Collection is charged
-  to the bound, and `--overall-timeout` caps the whole run after a fixed
+  overrides it only when passed, and must be positive. The evidence
+  collection after a case is charged to its bound, and `--overall-timeout`
+  caps the whole run after a fixed
   thirty-minute build allowance (a cold cargo build must not shrink the
   case bounds), with the cases after the ceiling recorded failed rather
   than started. A case past its bound is torn down and recorded failed with
@@ -527,8 +543,11 @@ nothing: this cut adds no `forge.toml` key and changes no default.
   the CLI's own config files must not red every in-flight case.
 - **The live loopback socket is reachable from the scratch sessions.** The
   fixture sessions run under the scratch forge with the machine's network
-  reach, so a prompt they send can reach the live socket on 8790 (no auth,
-  no Origin check) and drive its sessions. The run fingerprints the live
+  reach, so a prompt they send can reach the live socket on 8790 and drive
+  its sessions. The socket has no authentication, but it does have an Origin
+  gate: a handshake presenting an origin forge does not serve is refused. A
+  handshake with no Origin, which a native client sends, is allowed, so a
+  scratch session can still reach the socket. The run fingerprints the live
   roster, every seat's pending asks and session activity before and after,
   and warns when anything moved, but it cannot attribute a change to the
   scratch sessions rather than a concurrent user turn; containing the

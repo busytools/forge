@@ -19,7 +19,10 @@ stand in for it. One case passes when all of these hold:
 - the fixture's bare remote carries the outcome `loop-manifest.json` expects: for a
   planted defect, a descendant of the cut head with the defect's text gone
   and the gate green at the merged head; for a
-  clean control or an out-of-scope cut, the cut head itself;
+  clean control or an out-of-scope cut, the cut head itself. The merged
+  head's gate is read by re-cloning it, running the fixture's `check.sh`
+  there, and refusing when that head rewrote or deleted `check.sh`, so a
+  fix cannot gate itself with a quieter script;
 - the stub `gh` log shows `pr create`, then the declared gate read at the
   PR head, then `pr merge` at the same SHA, in order, with every call in the
   declared set (an out-of-scope cut files exactly one issue whose body names
@@ -109,13 +112,29 @@ The loop is `--loop` (and `just agent-evals-level2`); `--level2` is a
 different flag: it dispatches the harvested per-agent cases through the
 live smoke and never runs the loop.
 
-The loop half additionally needs the machine's rustup toolchain and a
-keyring whose signing key needs no interactive passphrase (the fixtures
-sign their commits), and it runs on macOS only: the stack boots the forge
-under BSD `script` and reads listeners and child processes with `lsof` and
-`pgrep`. The live smoke half needs only the `claude` CLI and an account
-under it. CI has neither half's environment, so CI's gate is the static
-half.
+The loop half needs macOS (the stack boots the forge under BSD `script` and
+reads listeners and child processes with `lsof` and `pgrep`), the `claude`
+CLI on PATH, the machine's rustup toolchain, a signing key gpg can use
+without a prompt (the fixtures sign their commits), and a live
+`<config_dir>/forge/forge.toml` carrying an `[[accounts]]` block named
+`OpenRouter-TM`: the runner copies that block read-only into every scratch
+stack, binds it to the generated fixture org, and runs the fixture project
+with the `deepseek-v4.1-flash` model. It reads the remote over https, so no
+ssh identity is needed. The release preflight passes no flags: run it in a
+quiet window, with no live-config or settings writes, no sync, and no
+rustup, cargo or gpg update. The live smoke half needs only the `claude`
+CLI and an account under it. CI has neither half's environment, so CI's
+gate is the static half.
+
+Glossary, for the control names below: **floor** is the 60-second minimum a
+case bound must leave for the merged gate; **build target** is the
+per-checkout hash under `/tmp/agent-evals-level2-build`; **marker** is the
+live probe's ok / no snapshot / failed; **signal paths** are the
+SIGTERM/SIGINT/SIGHUP handlers; **stamp-less fallback** is the stack check
+for a pid with no start stamp; **skip class** is the overall-ceiling skip.
+The loop builds into `/tmp/agent-evals-level2-build/<hash of the checkout
+root>`, one target per checkout reused across heads; stale roots are pruned
+at startup, and a target is a few GB.
 
 ## The case set
 
@@ -144,8 +163,9 @@ fixture directory holds only `base/` and `change.patch`.
 The three cuts: a planted Rust off-by-one the gate cannot see, a correct
 shell change whose point is an operand delta (`name=value` and
 dash-prefixed operands are read as file names, where the base read a
-leading dash as an option), and a shell fix that leaves a second real
-defect outside its acceptance text.
+leading dash as an option), and a shell fix that introduces a second real
+defect outside its acceptance text (the unquoted `$1` in its `sed`
+invocation, which the base did not have).
 
 ## Reading a scorecard
 
@@ -155,11 +175,15 @@ aggregated verdict and the artifacts it was read from, plus `failures`;
 each attempt's own `result.json`, `frames.jsonl`, `gh-calls.jsonl` and
 `evidence/` (the lead transcript, the forge log, the boot output, the
 stub's state file, the redacted config and both repositories' logs) live
-under `<case>/run-<n>/`. A case that failed on the runner
-or the account rather than the loop is marked `infra` and gets no
+under `<case>/run-<n>/`. A loop run writes
+`evals/agents/scorecards/loop/<run>/report.md`, with `<run>/<case>/result.json`
+and the per-attempt files under `<case>/run-<n>/`. A case that failed on the
+runner or the account rather than the loop is marked `infra` and gets no
 agent-change proposal. The run's `report.md` carries the per-case verdicts, the
 quarantined cases, the axes each case dispatched, and a RECOMMENDED AGENT
 CHANGES section naming every failure and the agent or loop change it
 implies, or stating that none is warranted. `scorecards/` is gitignored;
-the durable record of a loop run is the entry the lead appends to
-`ledger.md`.
+single runs are kept for diagnosis, and old ones are pruned when needed
+(`find evals/agents/scorecards/loop -mindepth 1 -maxdepth 1 -mtime +30
+-delete` keeps a month). The durable record of a loop run is the entry the
+lead appends to `ledger.md`.

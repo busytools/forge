@@ -84,6 +84,10 @@ agent-evals-static:
 # `--stability`, which runs every fixture three times: 3 fixtures x 3
 # attempts x 3600s is exactly the tripled ceiling. The runner adds a fixed
 # thirty-minute build allowance once on top of whichever ceiling is passed.
+# The release preflight passes no flags: run it in a quiet window (no
+# live-config or settings writes, no sync, no rustup/cargo/gpg update), and
+# use --allow-live-config-change / --allow-shared-change by hand if a
+# concurrent edit was the cause.
 agent-evals-level2 *args:
     #!/usr/bin/env bash
     set -euo pipefail
