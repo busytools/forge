@@ -3534,6 +3534,15 @@ async fn sweep_pass(
                 // forever; the next cycle reaches it again.
                 thread_walk.spent += 1;
                 thread_walk.last = Some(key);
+                // **The slice fires here, not at the loop's own check**: this
+                // arm continues before that check, so without this a store
+                // that cannot answer walks the whole followed set in one
+                // pass.
+                let exhausted = thread_walk.spent >= thread_walk.budget;
+                if exhausted {
+                    thread_walk.exhausted = true;
+                    calls.deferred = true;
+                }
                 // Once per process, then at debug; a kind of its own so the
                 // store-mark reads do not consume this warn.
                 if host.first_sweep_mark_failure(workspace, scope.name(), "thread-cursor-read") {
@@ -3556,6 +3565,9 @@ async fn sweep_pass(
                         %error,
                         "reading a thread cursor still fails; skipping the thread this tick",
                     );
+                }
+                if exhausted {
+                    break;
                 }
                 continue;
             }
@@ -6800,6 +6812,10 @@ mod tests {
         /// error, so a test can fail a page mid-walk (or only the cursor
         /// walk) while the window read lands.
         history_fail_at: std::sync::Mutex<Option<usize>>,
+        /// Fails every per-thread cursor read, so the walk's store-read arm
+        /// can be driven: a store that cannot answer must not walk the whole
+        /// followed set.
+        fail_thread_watermark_reads: std::sync::atomic::AtomicBool,
         /// Per channel, the next this many `conversations.history` calls
         /// answer 429 with a 1 s Retry-After. Keyed per channel so each
         /// pump's episode does not depend on how the two interleave.
@@ -7083,6 +7099,11 @@ mod tests {
         /// answer a non-429 error.
         fn fail_history_call_at(&self, call: usize) {
             *self.history_fail_at.lock().expect("lock") = Some(call);
+        }
+
+        /// Fail every per-thread cursor read.
+        fn fail_thread_watermark_reads(&self) {
+            self.fail_thread_watermark_reads.store(true, std::sync::atomic::Ordering::SeqCst);
         }
 
         /// Resolve the user id late, or leave it unresolved with `None` -
@@ -7857,6 +7878,9 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
         ) -> Result<Option<String>, String> {
+            if self.fail_thread_watermark_reads.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the thread cursor read failed".to_owned());
+            }
             Ok(self
                 .threads
                 .lock()
@@ -11582,6 +11606,55 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn across the episode: {log}");
         assert_eq!(level_lines("DEBUG"), 2, "the repeats are reported at debug: {log}");
+    }
+
+    /// **A failing store cursor read must not walk the whole followed set.**
+    /// The arm continues before the loop's slice check, so it fires the slice
+    /// itself: five threads produce the slice's three reports, not five.
+    #[tokio::test]
+    async fn a_failing_cursor_read_stops_the_walk_at_the_slice() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        for parent in ["100.0", "200.0", "300.0", "400.0", "500.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "1700000000.000000",
+            );
+        }
+        host.fail_thread_watermark_reads();
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(host.replies_calls(), 0, "no API call was ever attempted");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_thread_cursor_read_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across the episode: {log}");
+        assert_eq!(level_lines("DEBUG"), 2, "the slice's repeats, not five: {log}");
     }
 
     /// **A failed batch replies call is a spent call too.** The batch's
