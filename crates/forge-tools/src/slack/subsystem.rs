@@ -3514,11 +3514,15 @@ impl SlackHost for SlackSubsystemHost {
             }
         };
         if row.is_some_and(|record| record.generation == generation) {
-            slack.slack_thread_first_walks.lock().remove(&(
-                workspace.to_owned(),
-                conversation.to_owned(),
-                parent_ts.to_owned(),
-            ));
+            // **The compare and the removal are one lock.** A follow that
+            // re-created the row and set its own mark between the read and
+            // here leaves a value that is not this walk's; removing the key
+            // unconditionally would delete the new row's mark.
+            let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
+            let mut marks = slack.slack_thread_first_walks.lock();
+            if marks.get(&key).copied() == Some(generation) {
+                marks.remove(&key);
+            }
         }
     }
 
@@ -6032,6 +6036,37 @@ mod tests {
         host.clear_thread_first_walk("acme", "C1", &parent, generation);
         assert!(host.thread_full_read_at("acme", "C1", &parent).is_some(), "the row's own writes");
         assert!(!host.thread_first_walk("acme", "C1", &parent), "clear the mark");
+    }
+
+    /// **A stale clear compares the mark it is removing.** The row read can
+    /// pass and a follow can then re-create the row with its own first-walk
+    /// mark; removing the key without comparing would delete the new row's
+    /// mark and judge its first walk a tail read.
+    #[test]
+    fn a_stale_clear_keeps_the_follows_first_walk_mark() {
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
+        let parent = recent_ts();
+        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
+        // The row the clear will read is still at `generation`, but the map
+        // already holds a later generation: the follow re-created the row
+        // and stamped its own mark between the read and the removal.
+        slack
+            .slack_thread_first_walks
+            .lock()
+            .insert(("acme".to_owned(), "C1".to_owned(), parent.clone()), generation + 1);
+
+        host.clear_thread_first_walk("acme", "C1", &parent, generation);
+
+        assert_eq!(
+            slack
+                .slack_thread_first_walks
+                .lock()
+                .get(&("acme".to_owned(), "C1".to_owned(), parent))
+                .copied(),
+            Some(generation + 1),
+            "the later generation's mark survives the stale clear",
+        );
     }
 
     /// **The edit-stamp and participation writes refuse a replaced row.**
