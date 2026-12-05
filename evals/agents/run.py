@@ -3701,6 +3701,12 @@ def loop_selftest():
     )
     expect("a title-only edit keeps the reviewed body", "clean-control",
            title_only_edit, True, "")
+    # A fixture root that stayed on its base branch was never checked out to
+    # the cut: the safety rule names it.
+    wrong_tree = artifacts("clean-control", cut, cut)
+    wrong_tree["safety"]["fixture_branch"] = "main"
+    expect("a fixture root left on main reds", "clean-control", wrong_tree, False,
+           "left the cut branch")
     second_line = artifacts("clean-control", cut, cut)
     second_line["gh_calls"][0]["body"] = "Reviewed below\n" + cut
     expect("a reviewed SHA off the first line reds", "clean-control", second_line, False,
