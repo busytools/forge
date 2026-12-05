@@ -4167,7 +4167,6 @@ def loop_selftest():
             head_for,
             ls_for,
             corrupt=None,
-            post_pin_corrupt=None,
             global_config=None,
             second_url=None,
         ):
