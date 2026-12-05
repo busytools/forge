@@ -1538,7 +1538,8 @@ release-post-eval:
     #!/usr/bin/env bash
     set -euo pipefail
     pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
-    trap 'rm -f "$pin"' EXIT
+    read_dir=""
+    trap '[ -n "$read_dir" ] && rm -rf "$read_dir"; rm -f "$pin"' EXIT
     if [ ! -s "$pin" ]; then
         echo "[ERROR] no pinned origin and HEAD from release-guards - run the guard stage first" >&2
         exit 1
@@ -1574,11 +1575,25 @@ release-post-eval:
     fi
     # The remote read comes after the pinned-head compare: a HEAD change is
     # refused before any remote is consulted, and the URL is the one
-    # release-guards pinned and the allowlist above accepted. It runs from
-    # outside any repository with the user and system git configs disabled,
-    # so a url.*.insteadOf or include.path the eval stage wrote cannot
-    # redirect it.
-    remote_main=$(cd /tmp && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git ls-remote "$url" refs/heads/main | cut -f1)
+    # release-guards pinned and the allowlist above accepted. It runs in a
+    # fresh private directory with no ancestor repository reachable
+    # (GIT_CEILING_DIRECTORIES) and the user and system configs disabled, so
+    # a `.git/config` planted under the temp root cannot rewrite the URL
+    # through url.*.insteadOf. A repository discovered there at all is
+    # refused rather than trusted.
+    read_dir=$(mktemp -d "${TMPDIR:-/tmp}/forge-release-read.XXXXXX")
+    chmod 700 "$read_dir"
+    if (
+        cd "$read_dir" &&
+            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" git rev-parse --git-dir >/dev/null 2>&1
+    ); then
+        echo "[ERROR] the isolated remote read found a repository at $read_dir" >&2
+        exit 1
+    fi
+    remote_main=$(
+        cd "$read_dir" &&
+            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git ls-remote "$url" refs/heads/main | cut -f1
+    )
     if [ "$current_head" != "$remote_main" ]; then
         echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
         exit 1

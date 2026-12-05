@@ -3695,9 +3695,11 @@ def loop_selftest():
         "origin/main is not HEAD",
         'case "$url" in',
         '"ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git"',
+        "mktemp -d",
+        "forge-release-read.XXXXXX",
+        "GIT_CEILING_DIRECTORIES",
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
-        "cd /tmp &&",
-        "trap 'rm -f \"$pin\"' EXIT",
+        "trap '[ -n \"$read_dir\" ] && rm -rf \"$read_dir\"; rm -f \"$pin\"' EXIT",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
         'pinned_head=$(head -n 1 "$pin")',
         "grep -Eq '^[0-9a-f]{40}$'",
@@ -3733,13 +3735,13 @@ def loop_selftest():
         shim = shim_dir / "git"
         shim.write_text(
             "#!/bin/sh\n"
-            "for a in \"$@\"; do\n"
-            "  if [ \"$a\" = ls-remote ]; then\n"
-            "    echo \"$*\" >> \"$LSLOG\"\n"
-            "    printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
-            "    exit 0\n"
-            "  fi\n"
-            "done\n"
+            "if [ \"$1\" = ls-remote ]; then\n"
+            "  echo \"$*\" >> \"$LSLOG\"\n"
+            "  resolved=$(cd \"$PWD\" && \"$REAL_GIT\" ls-remote --get-url \"$2\" 2>/dev/null)\n"
+            "  echo \"resolved=$resolved\" >> \"$LSLOG\"\n"
+            "  printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
+            "  exit 0\n"
+            "fi\n"
             f"exec {shlex.quote(real_git)} \"$@\"\n"
         )
         shim.chmod(0o755)
@@ -3789,11 +3791,27 @@ def loop_selftest():
                 "forge-release-origin.pin"
             )
             pin.write_text(head_for(head) + "\n" + url + "\n")
+            # The read's temp root carries a planted repository mapping the
+            # canonical URL elsewhere: the read must not discover it.
+            tmp_root = scratch / f"tmp-{label}"
+            tmp_root.mkdir(parents=True)
+            run_checked([real_git, "init", "-q", str(tmp_root)], env=shim_env)
+            with (tmp_root / ".git" / "config").open("a") as handle:
+                handle.write(
+                    '[url "https://evil.invalid/forge.git"]\n'
+                    "\tinsteadOf = https://github.com/busytools/forge.git\n"
+                )
             log = scratch / f"ls-{label}.log"
             result = subprocess.run(
                 ["bash", "-c", post_script],
                 cwd=repo,
-                env=dict(shim_env, LSLOG=str(log), LSSHA=ls_for(head)),
+                env=dict(
+                    shim_env,
+                    LSLOG=str(log),
+                    LSSHA=ls_for(head),
+                    REAL_GIT=real_git,
+                    TMPDIR=str(tmp_root),
+                ),
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -3815,15 +3833,46 @@ def loop_selftest():
             raise ValueError(
                 f"a moved pinned HEAD was not refused before any remote read: {calls}"
             )
+        # The plant is real: from a directory without the read's isolation,
+        # the same mapping rewrites the URL, so the clean case's unchanged
+        # resolution below is the isolation working rather than the plant
+        # failing.
+        proof_dir = scratch / "tmp-proof"
+        proof_dir.mkdir(parents=True)
+        run_checked([real_git, "init", "-q", str(proof_dir)], env=shim_env)
+        with (proof_dir / ".git" / "config").open("a") as handle:
+            handle.write(
+                '[url "https://evil.invalid/forge.git"]\n'
+                "\tinsteadOf = https://github.com/busytools/forge.git\n"
+            )
+        evil = subprocess.run(
+            [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
+            cwd=proof_dir,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if evil.stdout.strip() != "https://evil.invalid/forge.git":
+            raise ValueError(
+                "the planted insteadOf mapping does not bite, so the isolation control proves "
+                f"nothing: {evil.stdout.strip()!r} {evil.stderr.strip()[:160]}"
+            )
         result, calls, pin_left = run_pinned_release(
             "clean", "https://github.com/busytools/forge.git", lambda h: h, lambda h: h
         )
-        if result.returncode != 0 or calls != [
-            "ls-remote https://github.com/busytools/forge.git refs/heads/main"
-        ] or pin_left:
+        if (
+            result.returncode != 0
+            or calls
+            != [
+                "ls-remote https://github.com/busytools/forge.git refs/heads/main",
+                "resolved=https://github.com/busytools/forge.git",
+            ]
+            or pin_left
+        ):
             raise ValueError(
-                f"a clean pinned release did not read its pinned URL once and pass: "
-                f"rc={result.returncode} calls={calls} pin_left={pin_left} {result.stderr[-160:]}"
+                "a clean pinned release did not read its pinned URL once, resolve it unchanged "
+                f"and pass: rc={result.returncode} calls={calls} pin_left={pin_left} "
+                f"{result.stderr[-160:]}"
             )
     checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
     try:
