@@ -159,7 +159,9 @@ a per-machine artifact, installed on `PATH` like the `claude` CLI (see
 `forge` - an explicit key, a worker's record, a spawn argument, or the
 built-in default - and the machine's `PATH` has no `claude-headless`, that
 spawn **fails rather than falling back to `claude`**, and the failure names
-the binary and what chose it:
+the binary and what chose it: an org or project key with its setting path,
+the built-in engine, or the `agents__spawn` argument a worker's recorded
+engine is carried as.
 
 ```
 engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'cli'.
@@ -174,18 +176,18 @@ come back on that engine even if the project's key changes meanwhile. A
 despawn deletes the row, so spawning the label again after one states the
 engine anew or takes the project's key. Rollback to the CLI is setting the
 key to `cli`, or despawning the worker and spawning it again with
-`engine = "cli"` - a live label cannot be spawned twice. An older release
-cannot read this engine vocabulary: before one runs, put each `engine`
-key back to `forge` - the project or org then launches the port, so that
-machine needs `claude-headless` - or remove the key, which leaves the
-older binary's own default, the `claude` CLI. Any stored worker row
-recording `cli` - from a spawn argument under this release, or rewritten
-at boot from the old `default` spelling - is equally unreadable to it:
-the older binary skips that row with a warning and does not re-spawn the
-worker until this release runs again. The transcript is untouched, so a
-re-upgrade brings the worker back; despawn a worker whose label must run
-under the older binary now, and a downgrade that can wait needs no
-despawn.
+`engine = "cli"` - a live label cannot be spawned twice. A binary older
+than the one this page documents cannot read this engine vocabulary:
+before it runs, put each `engine` key back to `forge` - the project or org
+then launches the port, so that machine needs `claude-headless` - or
+remove the key, which leaves that binary's own default, the `claude` CLI.
+Any stored worker row recording `cli` - from a spawn argument under this
+vocabulary, or rewritten at boot from the old `default` spelling - is
+equally unreadable to it: the older binary skips that row with a warning
+and does not re-spawn the worker until a binary that reads `cli` runs
+again. The transcript is untouched, so re-upgrading brings the worker
+back; despawn a worker whose label must run under the older binary now,
+and a downgrade that can wait needs no despawn.
 
 ## `[[accounts]]`
 
