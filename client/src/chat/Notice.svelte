@@ -103,12 +103,15 @@
 {/snippet}
 
 {#if notice.body !== undefined}
-  <!-- **A sub-agent's ending draws as one row that names the agent.** The line
-       is which agent finished - the transcript's label, or the card the agents
-       strip reads - with its status word as a chip and the card's tokens and
-       duration after it. The report itself is the body behind the fold;
-       drawn as the row's line it was pages of raw markdown mid-conversation,
-       and a preview built out of it hid the one fact the row exists to state
+  <!-- **A folded ending draws as one row that names its ending.** A
+       sub-agent's ending states which agent finished - the transcript's
+       label, or the card the agents strip reads - with its status word as a
+       chip and the card's tokens and duration after it; an ending nothing
+       proves is an agent's draws its own bounded preview instead, and a
+       proven one neither names is the bare "Agent finished" (the module
+       comment above). The report itself is the body behind the fold; drawn
+       as the row's line it was pages of raw markdown mid-conversation, and a
+       preview built out of it hid the one fact the row exists to state
        (#3206). -->
   <details class="leaf ending" bind:open={opened}>
     <summary>
