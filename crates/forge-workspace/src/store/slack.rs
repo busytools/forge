@@ -1145,6 +1145,42 @@ mod tests {
         );
     }
 
+    /// **A delivery high-water from a replaced row is refused.** The same
+    /// generation guard the page cursor carries: a walk that listed the old
+    /// row must not hand its position to the row that replaced it.
+    #[test]
+    fn a_thread_high_water_from_a_replaced_row_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+
+        set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
+            .expect("seed the first row");
+        assert!(remove_thread(&db, "acme", "C1", "100.0").expect("prune"));
+        let mut fresh = thread_record("250.0", &[("forge", None)]);
+        fresh.generation = 7;
+        set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
+
+        assert!(
+            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+                .expect("the stale walk's write"),
+            "the stale generation's high-water is refused",
+        );
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
+            None,
+        );
+        assert!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 7)
+                .expect("the current row's write"),
+            "the row's own generation writes",
+        );
+        assert_eq!(
+            thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
+            Some("160.0".to_owned()),
+        );
+    }
+
     /// **An undecodable mention set is healed, not re-read forever.** The
     /// mention pass reads this set every fifteen seconds and its write path
     /// skips empty passes, so a reset that is not persisted would make the

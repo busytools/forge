@@ -756,9 +756,10 @@ impl Slack {
         // every pass - for as long as the stall lasts. The walk is bounded
         // by [`REQUEST_TIMEOUT`] whatever client asked, and the wait for a
         // walker one second longer, so a waiter cannot outlast the walk it
-        // waits behind. The wait bound is a guard for a holder outside this
-        // method's contract: in process the walk's own timeout drops the
-        // guard first, so no test can make the wait itself expire.
+        // waits behind. The wait bound guards a holder outside this method's
+        // contract: on the production path the walk's own timeout drops the
+        // guard first, and a caller that holds the lock itself reaches the
+        // wait arm deterministically (the paused-time test below does).
         let Ok(_walk) =
             tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(1), walk.lock()).await
         else {
