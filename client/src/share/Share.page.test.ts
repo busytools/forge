@@ -120,6 +120,7 @@ function mountSheet(
     seats?: SessionSlot[];
     files?: { path: string; name: string; size: number; mime: null }[];
     text?: string | null;
+    preselect?: SessionSlot | null;
   } = {},
 ): void {
   app = mount(Share, {
@@ -135,6 +136,7 @@ function mountSheet(
         empty: false,
         text: over.text ?? null,
       },
+      preselect: over.preselect ?? null,
       dictate,
       onclose: () => {},
     },
@@ -146,6 +148,15 @@ function box(): HTMLTextAreaElement {
   const field = document.querySelector('textarea');
   if (field === null) throw new Error('the sheet drew no box');
   return field;
+}
+
+/** The send chip, by its own label. */
+function sendChip(): HTMLButtonElement | null {
+  return (
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'send',
+    ) ?? null
+  );
 }
 
 /** Choose a seat through the page-drawn sheet. */
@@ -423,6 +434,169 @@ describe('the share take', () => {
     );
     flushSync();
     expect(box().value, 'a cancelled take placed words it never produced').toBe('my words');
+  });
+
+  /// **Another surface's cancelled end is not this sheet's** (#3221 review):
+  /// the frame names no seat of this page's take, so the arm stands.
+  it("ignores another surface's cancelled end", async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    fake.emit({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: 'cancelled',
+          generation: 7,
+          surface: 'composer',
+        },
+      },
+    });
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'still mine',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, "another surface's cancellation disarmed this take").toBe('still mine');
+  });
+
+  /**
+   * **A landed end is not a cancellation** (#3221 review, Te2): the arm must
+   * stand through the take's own landed frame, or the carried re-hand that
+   * follows a fresh install (no stored generation) is refused.
+   */
+  it('keeps the arm when the take ends landed, so its carried landing places', async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    fake.emit({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'landed here', truncated: false } },
+          generation: 7,
+          surface: 'share',
+        },
+      },
+    });
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'landed here',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a landed end dropped the arm and refused its own landing').toBe(
+      'landed here',
+    );
+  });
+
+  /**
+   * **An arm left on a seat that has gone must not adopt another seat's
+   * words** (#3221 review, V3): the guard asks whether the arm stands for
+   * THIS seat, not whether any arm does.
+   */
+  it("refuses another seat's carried landing while an arm stands on the old seat", async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true, { seats: [SLOT, other] });
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    // The reader moves to another seat; the old seat's arm still stands.
+    pick('busymail');
+    localStorage.setItem(
+      `forge.dictate.take.${[other.org, other.project, other.label].join('\u0000')}`,
+      '7',
+    );
+    push(
+      record({
+        kind: 'landed',
+        text: 'their words',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, "another seat's carried words were adopted").toBe('');
+  });
+
+  /**
+   * **A preselect that is gone leaves no pick** (#3221 review, V3): the
+   * sheet was opened for that session, and falling back to the roster's
+   * first seat would bind the share to one the person never chose.
+   */
+  it('opens with no pick when its preselected seat is gone', () => {
+    const gone: SessionSlot = { org: 'Busytools', project: 'gone', label: 'lead' };
+    mountSheet(fakeConnection().connection, false, { preselect: gone });
+    expect(sendChip()?.disabled, 'a share with no chosen seat can send').toBe(true);
+  });
+
+  /**
+   * **Closing the sheet abandons its live take** (#3221 review, V2): Android
+   * Back or close unmounts the page, and a take left recording would stream
+   * until the server's cap and strand its words.
+   */
+  it('abandons a live take when the sheet closes', async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+
+    await unmount(app as Record<string, unknown>);
+    app = null;
+    const stop = fake.sent.find((command) => 'dictate_stop' in command);
+    expect(stop, 'the sheet went without ending its take').toBeDefined();
+    expect((stop?.dictate_stop as { submit?: boolean } | undefined)?.submit).toBe(false);
   });
 
   /**

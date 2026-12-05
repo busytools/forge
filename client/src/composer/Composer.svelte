@@ -279,6 +279,11 @@
               ? 'feedback'
               : 'composer';
     },
+    // **The take's own start frame names its generation before the record
+    // may ever draw the take** (a busy seat's first whole read has not
+    // landed): the box that armed keeps it, so a carried re-hand still
+    // proves itself this page's.
+    onStarted: (seat, generation) => lineBox?.landing.noteTake(boxKey(seat), generation),
     onLine: (line) => {
       const target = lineBox ?? box;
       target.dictateLine = line;

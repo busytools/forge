@@ -220,10 +220,9 @@ pub async fn client_share_upload(
                 // **Later failures of the same upload are the same fact and
                 // are not logged**: the shipped filter keeps Info for this
                 // crate, so a debug arm here would hold a line nobody reads.
-                if lost {
+                if !first_loss(&mut lost) {
                     return;
                 }
-                lost = true;
                 let upload =
                     upload_seen.map_or_else(|| "not begun".to_owned(), |id| id.to_string());
                 tauri_plugin_log::log::warn!(
@@ -234,6 +233,21 @@ pub async fn client_share_upload(
         };
         upload(&socket, &mut progress, seat, checked, upload_id).await
     }
+}
+
+/// Whether this is the first lost progress message of an upload.
+///
+/// **One warning per upload**, however many frames the webview drops: the
+/// repeats are the same fact, and the shipped filter keeps no debug line for
+/// this crate anyway. Host-testable on purpose, since the closure around it
+/// is Android-only.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn first_loss(lost: &mut bool) -> bool {
+    if *lost {
+        return false;
+    }
+    *lost = true;
+    true
 }
 
 /// A seat as a log line names it: `org/project/label`, blanks when absent.
@@ -910,6 +924,19 @@ mod tests {
         .expect("a captioned photo");
         assert_eq!(captioned.files.len(), 1);
         assert_eq!(captioned.text.as_deref(), Some("a caption"));
+    }
+
+    /// **One lost progress message is reported once per upload** (#3221
+    /// review): a webview reload fails every remaining send, and the warning
+    /// is the first failure's alone.
+    #[test]
+    fn one_lost_progress_message_is_reported_once_per_upload() {
+        let mut lost = false;
+        assert!(first_loss(&mut lost), "the first loss is reported");
+        assert!(!first_loss(&mut lost), "the second is the same fact");
+        assert!(!first_loss(&mut lost), "and so is every later one");
+        let mut other = false;
+        assert!(first_loss(&mut other), "a new upload reports its own first loss");
     }
 
     /// **The words survive the channel's own parse**, as the delivery number

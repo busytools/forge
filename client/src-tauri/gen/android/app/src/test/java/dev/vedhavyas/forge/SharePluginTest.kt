@@ -136,6 +136,43 @@ class SharePluginTest {
   }
 
   /**
+   * **The rendered answer is pinned, not just the decision** (#3221 review,
+   * Te5): the map the page receives for a words-only share is not empty and
+   * carries its words - the defect's original shape was an answered-empty
+   * text share.
+   */
+  @Test
+  fun payloadFieldsCarryAWordsOnlyAnswer() {
+    val fields = SharePlugin.payloadFields(SharePlugin.wordsOnlyAnswer("look at this"))
+    assertEquals(false, fields["empty"])
+    assertEquals("look at this", fields["text"])
+    assertNull(fields["error"])
+    assertEquals(emptyList<Any?>(), fields["files"])
+  }
+
+  /// **The rendered answer pins the empty share and a captioned file**: the
+  /// neutral line's flag and the files+words payload are both what the page
+  /// reads.
+  @Test
+  fun payloadFieldsCarryTheEmptyAndCaptionedAnswers() {
+    val nothing = SharePlugin.payloadFields(SharePlugin.wordsOnlyAnswer(null))
+    assertEquals(true, nothing["empty"])
+    assertNull(nothing["text"])
+
+    val file = SharedFile("/cache/share/1/photo.jpg", "photo.jpg", 5, "image/png")
+    val captioned =
+      SharePlugin.payloadFields(SharePlugin.copiedAnswer(listOf(file), null, "a caption"))
+    assertEquals("a caption", captioned["text"])
+    assertNull(captioned["error"])
+    assertEquals(false, captioned["empty"])
+    @Suppress("UNCHECKED_CAST")
+    val files = captioned["files"] as List<Map<String, Any?>>
+    assertEquals(1, files.size)
+    assertEquals(5L, files.single()["size"])
+    assertEquals("photo.jpg", files.single()["name"])
+  }
+
+  /**
    * **Files and words ride together through the whole answer** (#3193
    * review): a photo shared with a caption keeps both streams and words, the
    * token names both, and `copy()`'s answer carries the copied file and the

@@ -211,6 +211,16 @@ export class Landing {
   }
 
   /**
+   * **Whether the arm stands for THIS seat**, which is what a page's
+   * carried-landing guard must ask: an arm begun on one seat (whose session
+   * has since gone) must not let a carried landing for another seat place
+   * into the box (#3221 review).
+   */
+  holdsArm(seat: string): boolean {
+    return this.#armed !== null && this.#armed.seat === seat;
+  }
+
+  /**
    * Whether this box is holding the notice's words: its own take's landing is
    * on its way, or the words were placed here and the notice is the one they
    * came from. The cut row reads this, and it has to read true on every read

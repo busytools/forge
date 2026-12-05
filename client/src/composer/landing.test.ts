@@ -286,6 +286,25 @@ describe('a landing', () => {
     expect(landing.armed, 'and the arm survives for the landing it is owed').toBe(true);
   });
 
+  /// **The take's own start frame wins over a record draw** (#3221 review):
+  /// the record can still be showing the previous take when the arm is set,
+  /// and the frame that answers this page's own start is the current number.
+  it('lets the take frame replace a generation the record drew', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'the current take',
+      truncated: false,
+      generation: 9,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.noteTake(SEAT, 9);
+    expect(landing.place(SEAT, own, null)).toBe('the current take');
+  });
+
   /// **The arm is tied to its seat and its take's generation** (#3193
   /// review): a carried record for another seat, or for another take on the
   /// same seat, is not this arm's - and the arm survives both for its own.

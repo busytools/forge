@@ -20,6 +20,7 @@
   import type { PickOption } from '../components/picker';
   import {
     Dictation,
+    abandonOnDestroy,
     openCapture,
     takeCounts,
     takePhase,
@@ -88,10 +89,18 @@
   // preselection; a roster with no last seat opens on the first one, so the
   // sheet is usable without a pick and the person can change it. Read once,
   // at mount, on purpose: after that the picker is the reader's.
+  //
+  // **A preselect that is GONE is not replaced by a stranger**: the sheet
+  // was opened to carry this share to that session, and silently adopting
+  // the roster's first seat would let a take - and a carried landing - bind
+  // to a seat the person never picked (#3221 review). Nothing is picked
+  // until they choose.
   let pickedKey = $state<string | null>(
     untrack(() => {
-      if (preselect !== null && seats.some((slot) => seatKey(slot) === seatKey(preselect))) {
-        return seatKey(preselect);
+      if (preselect !== null) {
+        return seats.some((slot) => seatKey(slot) === seatKey(preselect))
+          ? seatKey(preselect)
+          : null;
       }
       const firstSeat = seats.length === 0 ? undefined : seats[0];
       return firstSeat === undefined ? null : seatKey(firstSeat);
@@ -207,6 +216,10 @@
       dictateLine = line;
     },
   });
+  // **Closing the sheet abandons a take it began**: Android Back or close
+  // unmounts the page, and a take left recording would stream until the
+  // server's cap and strand its words (#3221 review).
+  abandonOnDestroy(() => dictate);
 
   const rowPhase = $derived(picked === null ? null : takePhase(dictate, composer.take, picked));
   const rowWire = $derived(picked === null ? null : takeCounts(dictate, picked));
@@ -232,10 +245,11 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
-    // **Whether this sheet is the one that began the take**, read before
-    // placing: the placement spends the arm, and the guard below is about a
-    // record re-hand this sheet has no claim on.
-    const armedHere = landing.armed;
+    // **Whether this sheet is the one that began the take ON THIS SEAT**,
+    // read before placing: the placement spends the arm, and an arm begun on
+    // a seat whose session has since gone must not adopt another seat's
+    // carried landing (#3221 review).
+    const armedHere = landing.holdsArm(seatId);
     const words = landing.place(seatId, composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     // **A carried notice is the record re-handing words to a box this sheet

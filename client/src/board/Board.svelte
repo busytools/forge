@@ -11,6 +11,7 @@
   import { boxKey } from '../composer/box.svelte';
   import {
     Dictation,
+    abandonOnDestroy,
     openCapture,
     takeCounts,
     takePhase,
@@ -130,6 +131,10 @@
             if (takeBox !== null) boardLanding.arm(boxKey(lead), seatComposer.notice);
             takeLine = null;
           },
+          // **The take's own start frame names its generation before the
+          // record may ever draw the take** (a busy seat's first whole read
+          // has not landed): the arm keeps it here, as every surface does.
+          onStarted: (seat, generation) => boardLanding.noteTake(boxKey(seat), generation),
           onLine: (line) => {
             // A failed take leaves its line in the box that pressed, and no
             // landing is coming to consume the arm.
@@ -142,6 +147,9 @@
             takeLine = line;
           },
         });
+  // **The board closing under a live take abandons it**: the microphone is
+  // the client's, and nothing else would end a take no surface draws.
+  abandonOnDestroy(() => dictate);
 
   /** The page's memory of the seat's takes, under the board's own surface. */
   const boardLanding = new Landing('board');

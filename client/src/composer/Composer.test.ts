@@ -464,10 +464,13 @@ async function beginTakeOn(
 }
 
 /** The record a begun take leaves: the seat's composer showing it. */
-function showTake(harness: { page: { record: ComposerRecord } }): void {
+function showTake(
+  harness: { page: { record: ComposerRecord } },
+  over: Record<string, unknown> = {},
+): void {
   const held = harness.page.record;
   const composer = typeof held.composer === 'object' && held.composer !== null ? held.composer : {};
-  harness.page.record = { ...held, composer: { ...composer, take: take(), notice: null } };
+  harness.page.record = { ...held, composer: { ...composer, take: take(over), notice: null } };
   flushSync();
 }
 
@@ -3314,6 +3317,93 @@ describe('a landing the seat carries', () => {
   it('places a carried landing a record without a surface re-hands', () => {
     open({ record: withNotice({ ...LANDED, carried: true }), dictation: true });
     expect(field().value, 'the old server has no surface to refuse').toBe(LANDED.text);
+  });
+
+  /**
+   * **A busy seat's record never drew the take** (#3221 review, V1): the
+   * composer draws before the seat's first whole read lands, so the take
+   * frames are dropped and the record never shows the take. The take's own
+   * start frame still names its generation, and the carried re-hand that
+   * follows is the only delivery - it must place.
+   */
+  /**
+   * **A record draw with no notice still seeds the take's generation**
+   * (#3221 review, Te3): the composer's empty-notice branch of the landing
+   * effect is where a take drawn on the record (and its generation) is
+   * first seen on a fresh install, and the carried re-hand after it must
+   * place.
+   */
+  it('keeps the take generation from a record draw with no notice', async () => {
+    const harness = open({ dictation: true });
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+
+    // The record draws the take with no notice: the generation is learned
+    // from this draw.
+    showTake(harness, { generation: 1 });
+    // A composer patch drops the take; no notice arrives.
+    harness.page.record = withNotice(null);
+    flushSync();
+    // The core's end finds no take in the record and is dropped.
+    endTake(harness);
+    flushSync();
+
+    harness.page.record = withNotice({
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 1,
+      carried: true,
+      surface: 'composer',
+    });
+    flushSync();
+    expect(
+      field().value,
+      'the empty-notice draw lost the generation and refused its landing',
+    ).toContain('the words');
+  });
+
+  it('places its own carried landing when the record never drew the take', async () => {
+    const harness = open({ dictation: true });
+    key('ControlRight', 'keydown');
+    await opened();
+    key('ControlRight', 'keyup');
+
+    // The take's own start frame names generation 7; the record shows no
+    // take at any point.
+    harness.say({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    flushSync();
+    // The core's end finds no take in the record, so its live notice is
+    // dropped; the carried re-hand is the only delivery.
+    harness.say({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: { landed: { text: 'the words', truncated: false } },
+          generation: 7,
+        },
+      },
+    });
+    flushSync();
+
+    harness.page.record = withNotice({
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'composer',
+    });
+    flushSync();
+    expect(
+      field().value,
+      "the arm missed the start frame and the seat's carried landing was dropped",
+    ).toContain('the words');
   });
 });
 

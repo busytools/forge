@@ -473,7 +473,19 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
      * reason. **`text` is the share's words**, which the sheet sends as an
      * ordinary prompt when no file rides with them.
      */
+    internal fun payloadFields(answer: ShareAnswer): Map<String, Any?> =
+      mapOf(
+        "files" to
+          answer.files.map { file ->
+            mapOf("path" to file.path, "name" to file.name, "size" to file.size, "mime" to file.mime)
+          },
+        "error" to answer.error,
+        "empty" to answer.empty,
+        "text" to answer.text,
+      )
+
     internal fun payload(answer: ShareAnswer): JSObject {
+      val fields = payloadFields(answer)
       val rows = JSArray()
       for (file in answer.files) {
         val row = JSObject()
@@ -485,9 +497,9 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       }
       val payload = JSObject()
       payload.put("files", rows)
-      payload.put("error", answer.error)
-      payload.put("empty", answer.empty)
-      payload.put("text", answer.text)
+      payload.put("error", fields["error"])
+      payload.put("empty", fields["empty"])
+      payload.put("text", fields["text"])
       return payload
     }
 
