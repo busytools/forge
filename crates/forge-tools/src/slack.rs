@@ -13499,11 +13499,18 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         sweep(&host, &host, "acme").await.expect("the first pass");
+        // The second pass counts on its own: the first pass's second arm
+        // already emits a debug line, so an unqualified count would pass
+        // with the repeat silent.
+        let first_pass_len = capture.0.lock().expect("lock").len();
         // Reset the window so the batch path runs again and the repeat shows.
         host.set_watermark("acme", "C1", "050.0");
         sweep(&host, &host, "acme").await.expect("the second pass");
 
-        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let bytes = capture.0.lock().expect("lock");
+        let log = String::from_utf8_lossy(&bytes).into_owned();
+        let second =
+            String::from_utf8_lossy(&bytes[first_pass_len.min(bytes.len())..]).into_owned();
         let level_lines = |level: &str| {
             log.lines()
                 .filter(|line| {
@@ -13512,7 +13519,13 @@ mod tests {
                 .count()
         };
         assert_eq!(level_lines("WARN"), 1, "one warn across two failing passes: {log}");
-        assert!(level_lines("DEBUG") >= 1, "the repeat is reported at debug: {log}");
+        let second_debug = second
+            .lines()
+            .filter(|line| {
+                line.contains("DEBUG") && line.contains("slack_thread_generation_read_failed")
+            })
+            .count();
+        assert_eq!(second_debug, 2, "the second pass repeats both arms at debug: {second}");
         assert!(log.contains("conversation=C1"), "the line names the conversation: {log}");
         assert!(log.contains("parent=100.0"), "and the thread: {log}");
         assert!(

@@ -5861,6 +5861,8 @@ mod tests {
         assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
         assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "and the thread: {log}");
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
