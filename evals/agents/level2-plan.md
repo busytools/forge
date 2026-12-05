@@ -423,7 +423,7 @@ out-of-scope adds the substring the issue body must carry), `acceptance`,
 `timeout_s`. The fixture's `CLAUDE.md` is authoritative for the gate
 command; the manifest records the same string for the scorer, and the
 scorer implements exactly the conditions its `Remote`, `Stub log`, `Row`,
-`Axes`, `Safety` and `Asks` bullets state.
+`Axes`, `Safety`, `Asks` and `No dispatch` bullets state.
 
 ## The static gate changes
 
