@@ -98,7 +98,7 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 | `reactions:write` | `reactions.add`, `reactions.remove` | `slack__react` |
 | `files:read` | `files.info`, the authenticated GET of a private file's bytes | resolving and fetching a file for `slack__attachment` |
 | `files:write` | `files.getUploadURLExternal`, `files.completeUploadExternal` | uploading a file with `slack__attachment` |
-| `search:read` | `search.messages` | the mention search and `slack__search` |
+| `search:read` | `search.messages` | the mention search, the thread probe (a periodic search for threads the user started) and `slack__search` |
 | `search:read.public` | `search.messages` | the public-channel half of the same search |
 | `users:read` | `users.info`, `users.list` | author names, `slack__user`, `slack__users` |
 | `pins:read` | `pins.list` | `slack__pins` |
