@@ -72,10 +72,10 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  ninety-nine controls - thirty-six rejection controls (four passing
-  artifact sets - the exact fix, an equivalent-form fix, a title-only edit
-  and a session's own probe - plus thirty-two mutations that must red or
-  be declined) and sixty-three
+  one hundred two controls - thirty-six classification controls (four
+  passing artifact sets - the exact fix, an equivalent-form fix, a
+  title-only edit and a session's own probe - plus thirty-two that must
+  red or be refused) and sixty-six
   structural pins (the fixture set, the stability
   aggregation, the report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
@@ -87,7 +87,10 @@ Anything else fails the case with the artifact it was read from.
   the stub's gate forms and `pr create`, and the fingerprint's keys), so a
   scorer regression fails before any fixture spends a model call. The
   suite prints its own partition with the verdict line, so the counts here
-  come from that line. `--stability` runs each fixture three times and requires the
+  come from that line, and the suite asserts those numbers appear in this
+  file and the plan. A control that must be refused demands the code under
+  test refuse the artifact (the anchor's own `[ERROR]` exit); a scored red
+  is an artifact set failing a scorer condition. `--stability` runs each fixture three times and requires the
   expected verdict in at least two; `--case-timeout N` overrides a
   fixture's bound; `--overall-timeout N` caps the whole run, checked at case
   boundaries and clamping each case's deadline (the recipe passes three

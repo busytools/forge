@@ -3620,6 +3620,7 @@ def loop_selftest():
     # other check is a structural pin. The docs quote this line, so the
     # counts cannot drift from the suite.
     rejections = [0]
+    passing_sets = [0]
     checks.append("the signal handlers are installed")
 
     def expect(label, klass, mutated, passed, keyword, only=None):
@@ -3631,6 +3632,8 @@ def loop_selftest():
         if only is not None and len(failures) != 1:
             raise ValueError(f"{label}: expected exactly one failure, got {failures}")
         rejections[0] += 1
+        if passed:
+            passing_sets[0] += 1
         checks.append(label)
 
     correct = artifacts("planted-defect", fixed, fixed)
@@ -6534,11 +6537,49 @@ def loop_selftest():
             raise ValueError("the stub created a PR for a branch not on the remote")
     checks.append("the stub answers the bare issue view, both gate forms and pr create")
 
-    structural = len(checks) - rejections[0]
+    total = len(checks) + 1  # this control's own label
+    structural = total - rejections[0]
+
+    def numwords(number):
+        ones = (
+            "zero one two three four five six seven eight nine ten eleven twelve "
+            "thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+        ).split()
+        tens = "none none twenty thirty forty fifty sixty seventy eighty ninety".split()
+        if number < 20:
+            return ones[number]
+        if number < 100:
+            return tens[number // 10] + ("-" + ones[number % 10] if number % 10 else "")
+        rest = number % 100
+        return ones[number // 100] + " hundred" + (" " + numwords(rest) if rest else "")
+
+    # The docs quote the printed line; a control added without a doc update
+    # reds here instead of drifting the counts by hand. Only the outermost
+    # run asserts: a nested run skips the checks the nested block adds, so
+    # its own count is not the one the docs quote.
+    for path, name in (
+        ((HERE / "README.md", "README"), (HERE / "level2-plan.md", "the plan"))
+        if os.environ.get("AGENT_EVALS_SELFTEST_DEPTH") != "1"
+        else ()
+    ):
+        text = re.sub(r"\s+", " ", path.read_text())
+        for needle in (
+            f"{numwords(total)} controls",
+            f"{numwords(rejections[0])} classification controls",
+            f"{numwords(structural)} structural pins",
+        ):
+            if needle not in text:
+                raise ValueError(
+                    f"{name} does not carry {needle!r}; the suite prints "
+                    f"{total} controls: {rejections[0]} classification controls "
+                    f"({passing_sets[0]} passing), {structural} structural pins"
+                )
+    checks.append("the docs quote the suite's partition")
     print(
         f"PASS: scorer self-test ({len(checks)} controls: "
-        f"{rejections[0]} rejection controls, {structural} structural pins): "
-        + "; ".join(checks)
+        f"{rejections[0]} classification controls "
+        f"({passing_sets[0]} passing, the rest must red or be refused), "
+        f"{structural} structural pins): " + "; ".join(checks)
     )
 
 

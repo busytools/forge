@@ -407,15 +407,15 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs ninety-nine
-controls (thirty-six rejection controls, sixty-three structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred two
+controls (thirty-six classification controls, sixty-six structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
 - four passing artifact sets (the exact fix, an equivalent-form fix, a
 title-only edit and a session's own probe), thirty-two mutations that must
-red or be declined, and sixty-three structural pins: the fixture set, the
+red or be refused, and sixty-six structural pins: the fixture set, the
 stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
 recommendation, a flake names its failing run, a retried run is named), the
