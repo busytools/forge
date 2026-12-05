@@ -21,10 +21,13 @@
   distributed and forge does not ship it: it comes from the private port
   repository's certification record, which names the certified build's
   commit (`404493f2` at the time of writing). A reader without access to
-  that record sets `engine = "cli"` on every org and every project that
-  names one, until they have the certified port; a stored worker row that
-  records `forge` outranks those keys, so resume that worker with
-  `engine = "cli"` or despawn it. Never install the port as `claude`:
+  that record sets `engine = "cli"` on every org and on every project the
+  org names, adding the key where one is absent - an absent key resolves
+  the built-in `forge`, which also needs the port - until they have the
+  certified port; a stored worker row that records `forge` outranks those
+  keys, so resume that worker through `agents__spawn` with `resume_session`
+  and the `engine` argument `cli` (a resume that states an engine revises
+  the row), or despawn it. Never install the port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
   CLI session running the port. It takes the same arguments, stdin and
   environment as `claude -p`, and needs no config or side file; it must
