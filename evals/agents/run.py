@@ -7698,7 +7698,7 @@ def run_loop(args):
     # The fingerprint half of the same baseline, now that a client exists:
     # its window starts here rather than at the run's start, because the
     # probe needs the binary the build just produced.
-    merge_post_build_state(before, live_state(client))
+    before = merge_post_build_state(before, live_state(client))
     results = []
     failures = 0
     interrupted = None
