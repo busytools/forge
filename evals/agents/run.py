@@ -4089,6 +4089,14 @@ def loop_selftest():
     # edit that drops the dependency, or a --static that stops running the
     # manifest self-test, reds here.
     justfile = (ROOT / "justfile").read_text()
+
+    def code_of(body):
+        """The body with its comment lines dropped. A needle that matches a
+        comment has pinned prose, not the command: `release-pin` appears in
+        the comment above its own invocation, so a search over the raw body
+        still finds it after the line is deleted."""
+        return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+
     release_line = re.search(r"(?m)^release version: (.*)$", justfile)
     expected_order = (
         "(release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval"
@@ -4101,14 +4109,14 @@ def loop_selftest():
     guards = re.search(r"(?ms)^release-guards version:\n(.*?)(?=\n\S|\Z)", justfile)
     if not guards or "tag v{{version}} already exists" not in guards.group(1):
         raise ValueError("release-guards no longer refuses an existing tag")
-    guard_body = guards.group(1)
+    guard_code = code_of(guards.group(1))
     for needle in (
         "release-pin",
         "GIT_SSH_COMMAND='ssh -F /dev/null",
         "StrictHostKeyChecking=yes",
         "http.lowSpeedTime=30 fetch",
     ):
-        if needle not in guard_body:
+        if needle not in guard_code:
             raise ValueError(
                 f"release-guards no longer pins the origin beside its HEAD ({needle!r})"
             )
@@ -4120,6 +4128,7 @@ def loop_selftest():
     if not pin_recipe:
         raise ValueError("release-pin is gone")
     pin_body = pin_recipe.group(1)
+    pin_code = code_of(pin_body)
     for needle in (
         "set -euo pipefail",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
@@ -4137,12 +4146,13 @@ def loop_selftest():
         'mv "$tmp" "$pin"',
         "umask 077",
     ):
-        if needle not in pin_body:
+        if needle not in pin_code:
             raise ValueError(f"release-pin no longer carries {needle!r}")
     anchor = re.search(r"(?ms)^release-anchor mode version:\n(.*?)(?=\n\S|\Z)", justfile)
     if not anchor:
         raise ValueError("release-anchor is gone")
     anchor_body = anchor.group(1)
+    anchor_code = code_of(anchor_body)
     for needle in (
         'mode="{{mode}}"',
         'version="{{version}}"',
@@ -4201,20 +4211,20 @@ def loop_selftest():
         "grep -Eq '^[0-9a-f]{64}$'",
         "while IFS= read -r pinned_url",
     ):
-        if needle not in anchor_body:
+        if needle not in anchor_code:
             raise ValueError(f"release-anchor no longer carries {needle!r}")
     # The allowlist, the stage's head compare and every local check run
     # before any remote is consulted; the read itself is isolated from
     # repository and user config, so a url.*.insteadOf the eval stage wrote
     # cannot redirect it.
     remote_read = 'ls-remote "https://github.com/busytools/forge.git"'
-    if anchor_body.index("the pinned origin is not this project's canonical remote") > anchor_body.index(
+    if anchor_code.index("the pinned origin is not this project's canonical remote") > anchor_code.index(
         remote_read
     ):
         raise ValueError("release-anchor consults the remote before the allowlist")
-    if anchor_body.index("HEAD moved since release-guards") > anchor_body.index(remote_read):
+    if anchor_code.index("HEAD moved since release-guards") > anchor_code.index(remote_read):
         raise ValueError("release-anchor consults the remote before the pinned-head compare")
-    if anchor_body.index("the main branch is not the release tag's commit") > anchor_body.index(
+    if anchor_code.index("the main branch is not the release tag's commit") > anchor_code.index(
         remote_read
     ):
         raise ValueError("release-anchor consults the remote before the push head compare")
@@ -4226,7 +4236,7 @@ def loop_selftest():
     # goes through the versioned push stage rather than calling git push
     # itself - the documented recovery routes through it too.
     post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
-    if not post_eval or "release-anchor preflight" not in post_eval.group(1):
+    if not post_eval or "release-anchor preflight" not in code_of(post_eval.group(1)):
         raise ValueError("release-post-eval no longer runs the anchor in preflight mode")
     push_guard = re.search(r"(?ms)^release-push-guard version:\n(.*?)(?=\n\S|\Z)", justfile)
     if not push_guard:
@@ -4242,11 +4252,12 @@ def loop_selftest():
         "GIT_TERMINAL_PROMPT=0",
         "http.lowSpeedTime=30 push",
     ):
-        if needle not in push_body:
+        if needle not in code_of(push_body):
             raise ValueError(f"release-push-guard no longer carries {needle!r}")
     release_body = justfile[justfile.index("\nrelease version:"):]
     release_body = release_body[: release_body.index("\n# Publish")]
-    if "release-push-guard {{version}}" not in release_body or "git push --follow-tags" in release_body:
+    release_code = code_of(release_body)
+    if "release-push-guard {{version}}" not in release_code or "git push --follow-tags" in release_code:
         raise ValueError("the release body no longer pushes through the versioned release-push-guard")
     # The recovery the recipes and docs point at is the anchored push, never
     # a raw git push that would skip the destination checks.
@@ -4265,6 +4276,17 @@ def loop_selftest():
     ):
         if needle not in justfile:
             raise ValueError(f"publish no longer carries {needle!r}")
+    # Each invocation is a command line, not a comment: commenting one out
+    # leaves the recipe inert while the prose above it still matched.
+    for recipe, body, command in (
+        ("release-guards", guard_code, "release-pin"),
+        ("release-post-eval", code_of(post_eval.group(1)), "release-anchor preflight"),
+        ("release-push-guard", code_of(push_body), "release-anchor push"),
+        ("release", release_code, "release-push-guard {{version}}"),
+    ):
+        if command not in body:
+            raise ValueError(f"{recipe} no longer runs {command!r} as a command")
+    checks.append("the release invocations are command lines, not comments")
     checks.append("the push re-runs the anchor, and publish's tag read is bounded and classified")
 
     # The stage contract, executed: the post-eval body runs against scratch
