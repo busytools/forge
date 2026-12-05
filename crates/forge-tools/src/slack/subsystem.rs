@@ -4000,6 +4000,10 @@ mod tests {
         /// Fails every thread write while leaving reads working: a witness
         /// for what a failed seed write still answers.
         fail_thread_writes: AtomicBool,
+        /// Fails every per-row thread read, so the read-side clock error
+        /// arms can be driven: a store that cannot answer must read as no
+        /// clock, named once per process.
+        fail_thread_reads: AtomicBool,
         /// Fails every thread-delivery read, so the host's error arm is
         /// exercised: a store that cannot answer must read as "not
         /// delivered", once per process.
@@ -4202,6 +4206,9 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
         ) -> Result<Option<SlackThreadRecord>, String> {
+            if self.fail_thread_reads.load(Ordering::SeqCst) {
+                return Err("the thread read failed".to_owned());
+            }
             let row = self.thread(workspace, conversation, parent_ts);
             // The follow lands after the read cloned its row: the stale copy
             // a two-call shape writes back does not carry it.
@@ -5944,9 +5951,56 @@ mod tests {
         assert!(log.contains("parent=100.0"), "and the thread: {log}");
     }
 
-    /// **A participating thread's drop names itself at info.** Losing a
-    /// thread the user is in stops its replies for good, and the default
-    /// filter drops debug.
+    /// **A failed clock row read is named once, then at debug.** Both
+    /// read-side clocks answer no clock on a store error; silencing that
+    /// would hide the whole-read backoff being defeated and a first walk
+    /// being judged a tail read.
+    #[test]
+    fn a_failing_clock_row_read_warns_once_and_repeats_at_debug() {
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
+        let parent = recent_ts();
+        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
+        // Both clocks must hold an entry before the failing reads, or their
+        // lookups answer without ever reaching the store.
+        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+        store.fail_thread_reads.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        assert!(
+            !host.thread_first_walk("acme", "C1", &parent),
+            "a store error is not a first walk",
+        );
+        assert!(
+            host.thread_full_read_at("acme", "C1", &parent).is_none(),
+            "nor a whole-read stamp",
+        );
+        assert!(
+            !host.thread_first_walk("acme", "C1", &parent),
+            "the second failing read of the process",
+        );
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_thread_clock_row_read_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across three failing reads: {log}");
+        assert_eq!(level_lines("DEBUG"), 2, "the two repeats are reported at debug: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
+        assert!(log.contains(&format!("parent={parent}")), "and the thread: {log}");
+    }
     #[test]
     fn a_participating_thread_drop_names_itself_at_info() {
         let h = harness();
