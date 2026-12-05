@@ -153,13 +153,17 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
     ) -> Option<std::time::Instant>;
 
-    /// Record a whole-thread read attempt at `at`.
+    /// Record a whole-thread read attempt at `at`, but only on the row the
+    /// walk listed: `generation` is the row's generation as the walk read
+    /// it, so a stale walk's backoff cannot suppress the first walk of a row
+    /// re-created under the same key.
     fn mark_thread_full_read(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
         at: std::time::Instant,
+        generation: u64,
     );
 
     /// Whether this thread's next walk is its first since the row was
@@ -195,8 +199,17 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
     ) -> Option<Duration>;
 
-    /// Clear the first-walk mark, once that walk has actually read the thread.
-    fn clear_thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str);
+    /// Clear the first-walk mark, once that walk has actually read the
+    /// thread. Bound to the row the walk listed: `generation` is the row's
+    /// generation as the walk read it, so a stale walk cannot clear a row
+    /// re-created under the same key.
+    fn clear_thread_first_walk(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        generation: u64,
+    );
 
     /// The newest edit stamp a whole read has already judged. A whole read
     /// tests `edited` against this, never against the reply cursor: the cheap
@@ -3393,7 +3406,13 @@ async fn sweep_pass(
             // stopped on is the mark: the resumed pass retries there.
             Err(SlackError::RateLimited { retry_after, .. }) => {
                 if whole_read {
-                    host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+                    host.mark_thread_full_read(
+                        workspace,
+                        conversation_id,
+                        parent_ts,
+                        now,
+                        walked.generation,
+                    );
                 }
                 rate_limited = Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
                 thread_walk.exhausted = true;
@@ -3404,7 +3423,13 @@ async fn sweep_pass(
             // with the threads after it, and the cursor stays where it was.
             Err(error) => {
                 if whole_read {
-                    host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+                    host.mark_thread_full_read(
+                        workspace,
+                        conversation_id,
+                        parent_ts,
+                        now,
+                        walked.generation,
+                    );
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -3461,11 +3486,17 @@ async fn sweep_pass(
         // The whole read completed: the interval starts here, not at the
         // attempt.
         if whole_read && !hold_cursor {
-            host.mark_thread_full_read(workspace, conversation_id, parent_ts, now);
+            host.mark_thread_full_read(
+                workspace,
+                conversation_id,
+                parent_ts,
+                now,
+                walked.generation,
+            );
         }
         let replies = walk.messages;
         if first_walk && !hold_cursor {
-            host.clear_thread_first_walk(workspace, conversation_id, parent_ts);
+            host.clear_thread_first_walk(workspace, conversation_id, parent_ts, walked.generation);
         }
         // **Participation is a fact about the USER, delivery is a rule
         // about the conversation.** A DM delivers every reply whoever
@@ -7452,6 +7483,9 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
         ) -> Result<Option<u64>, String> {
+            if self.fail_thread_generation.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the thread row cannot be read".to_owned());
+            }
             Ok(self
                 .threads
                 .lock()
@@ -7510,11 +7544,20 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             at: std::time::Instant,
+            generation: u64,
         ) {
-            self.thread_full_reads
+            let same_row = self
+                .threads
                 .lock()
                 .expect("lock")
-                .insert(format!("{workspace}/{conversation}/{parent_ts}"), at);
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .is_some_and(|record| record.generation == generation);
+            if same_row {
+                self.thread_full_reads
+                    .lock()
+                    .expect("lock")
+                    .insert(format!("{workspace}/{conversation}/{parent_ts}"), at);
+            }
         }
 
         fn thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) -> bool {
@@ -7524,11 +7567,25 @@ mod tests {
                 .contains(&format!("{workspace}/{conversation}/{parent_ts}"))
         }
 
-        fn clear_thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) {
-            self.thread_first_walks
+        fn clear_thread_first_walk(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            generation: u64,
+        ) {
+            let same_row = self
+                .threads
                 .lock()
                 .expect("lock")
-                .remove(&format!("{workspace}/{conversation}/{parent_ts}"));
+                .get(&format!("{workspace}/{conversation}/{parent_ts}"))
+                .is_some_and(|record| record.generation == generation);
+            if same_row {
+                self.thread_first_walks
+                    .lock()
+                    .expect("lock")
+                    .remove(&format!("{workspace}/{conversation}/{parent_ts}"));
+            }
         }
 
         fn thread_edit_watermark(

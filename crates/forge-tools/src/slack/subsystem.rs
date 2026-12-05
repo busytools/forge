@@ -1434,7 +1434,11 @@ impl Slack {
             // The edits this row must judge start at its seed: anything older
             // was the previous row's, and the first walk is ts-only anyway.
             self.slack_thread_edit_watermarks.lock().insert(key.clone(), since.to_owned());
-            self.slack_thread_first_walks.lock().insert(key);
+            self.slack_thread_first_walks.lock().insert(key.clone());
+            // **A re-created row carries no previous backoff.** A stale
+            // walk's whole-read stamp left here would suppress this row's
+            // first whole read for the whole interval.
+            self.slack_thread_full_reads.lock().remove(&key);
         }
     }
 
@@ -3237,12 +3241,24 @@ impl SlackHost for SlackSubsystemHost {
         conversation: &str,
         parent_ts: &str,
         at: Instant,
+        generation: u64,
     ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack
-            .slack_thread_full_reads
-            .lock()
-            .insert((workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()), at);
+        // **The backoff belongs to the row the walk listed.** A stale walk
+        // of a pruned row must not stamp a backoff on the row that replaced
+        // it and suppress its first whole read.
+        let same_row = slack
+            .store
+            .thread(workspace, conversation, parent_ts)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.generation == generation);
+        if same_row {
+            slack
+                .slack_thread_full_reads
+                .lock()
+                .insert((workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()), at);
+        }
     }
 
     fn thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) -> bool {
@@ -3254,13 +3270,29 @@ impl SlackHost for SlackSubsystemHost {
         ))
     }
 
-    fn clear_thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+    fn clear_thread_first_walk(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        generation: u64,
+    ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.slack_thread_first_walks.lock().remove(&(
-            workspace.to_owned(),
-            conversation.to_owned(),
-            parent_ts.to_owned(),
-        ));
+        // A re-created row's first walk is its own; a stale walk must not
+        // clear the marker the follow just set.
+        let same_row = slack
+            .store
+            .thread(workspace, conversation, parent_ts)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.generation == generation);
+        if same_row {
+            slack.slack_thread_first_walks.lock().remove(&(
+                workspace.to_owned(),
+                conversation.to_owned(),
+                parent_ts.to_owned(),
+            ));
+        }
     }
 
     fn thread_edit_watermark(
@@ -6419,10 +6451,16 @@ mod tests {
             Some(since.as_str()),
             "the edit watermark starts at the row's seed",
         );
-        host.clear_thread_first_walk("acme", "C1", "100.0");
+        let generation = slack
+            .store
+            .thread("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the row the follow created")
+            .generation;
+        host.clear_thread_first_walk("acme", "C1", "100.0", generation);
         assert!(!host.thread_first_walk("acme", "C1", "100.0"), "and is cleared once read");
 
-        host.mark_thread_full_read("acme", "C1", "100.0", Instant::now());
+        host.mark_thread_full_read("acme", "C1", "100.0", Instant::now(), generation);
         assert!(
             host.thread_full_read_at("acme", "C1", "100.0").is_some(),
             "a whole-read attempt is stamped",
