@@ -4321,17 +4321,24 @@ def loop_selftest():
     ):
         if needle not in justfile:
             raise ValueError(f"publish no longer carries {needle!r}")
-    # Each invocation is a command line, not a comment: commenting one out
-    # leaves the recipe inert while the prose above it still matched.
+    # Each invocation is a command line of the release's own shape, not a
+    # comment and not an echo: commenting one out or replacing it with
+    # `@echo "release-pin"` leaves the recipe inert while a bare substring
+    # search still matched.
+    invocation = re.compile(
+        r'^\s*@?"\{\{just_executable\(\)\}\}" --justfile "\{\{justfile\(\)\}\}" '
+    )
     for recipe, body, command in (
         ("release-guards", guard_code, "release-pin"),
         ("release-post-eval", code_of(post_eval.group(1)), "release-anchor preflight"),
         ("release-push-guard", code_of(push_body), "release-anchor push"),
         ("release", release_code, "release-push-guard {{version}}"),
     ):
-        if command not in body:
+        if not any(
+            invocation.match(line) and command in line for line in body.splitlines()
+        ):
             raise ValueError(f"{recipe} no longer runs {command!r} as a command")
-    checks.append("the release invocations are command lines, not comments")
+    checks.append("the release invocations carry the release's command shape")
     checks.append("the push re-runs the anchor, and publish's tag read is bounded and classified")
 
     # The stage contract, executed: the post-eval body runs against scratch
