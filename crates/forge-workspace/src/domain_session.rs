@@ -676,8 +676,8 @@ impl DomainSession {
     /// when it changes.
     ///
     /// The queued prompts are handed back rather than dropped: they died with
-    /// the process that held them, so the caller owns the row each one still
-    /// deserves.
+    /// the process that held them, so the caller carries them to a successor
+    /// or owns the row each one still deserves.
     pub(crate) fn drop_background_tasks(&mut self) -> Vec<crate::protocol::QueuedPrompt> {
         self.background_work = false;
         self.background_tasks.clear();

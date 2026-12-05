@@ -58,6 +58,10 @@ const CHASE_CADENCE_SECS: u64 = 30 * 60;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     Delivered,
+    /// The seat was replacing its occupant and the prompt was held for the
+    /// successor: accepted, not run yet. A rung counts it as reached and
+    /// logs it like any other landing, but it is not a delivery that ran.
+    Held,
     /// The dispatch failed, carrying the error it returned: a caller that
     /// names why a delivery did not land reads it from here.
     NoSession(String),
@@ -720,9 +724,14 @@ impl Workspace {
             _ => {}
         }
         let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
-        let delivered = target
-            .as_ref()
-            .is_some_and(|target| deliver.to_seat(target, &crossing.text) == Delivery::Delivered);
+        let delivered = target.as_ref().is_some_and(|target| {
+            match deliver.to_seat(target, &crossing.text) {
+                // A held prompt is accepted for the seat's successor: the
+                // seat was reached, and the words run there.
+                Delivery::Delivered | Delivery::Held => true,
+                Delivery::NoSession(_) => false,
+            }
+        });
         self.record_chase(&TaskChase {
             task_id: crossing.task_id.clone(),
             subject: crossing.subject.clone(),
@@ -897,7 +906,8 @@ impl Deliver for PromptDeliver {
             crate::protocol::PromptSource::Board,
             uuid,
         ) {
-            Ok(()) => Delivery::Delivered,
+            Ok(crate::workspace::PromptDisposition::Routed) => Delivery::Delivered,
+            Ok(crate::workspace::PromptDisposition::Held) => Delivery::Held,
             Err(error) => Delivery::NoSession(error.to_string()),
         }
     }

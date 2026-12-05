@@ -1137,6 +1137,74 @@ pub(crate) struct HeldPrompt {
     /// never reaches a successor answers that sender, the way the parked
     /// bucket does, rather than only telling the seat.
     pub sender: Option<SessionSlot>,
+    /// The Slack claim this prompt carries, when it is one of a delivery's
+    /// messages: the drain that hands the prompt to a live session commits
+    /// it, and a window that ends without a successor releases it, so the
+    /// message is neither counted delivered before it ran nor lost (#3190).
+    pub slack_delivery: Option<SlackHeldDelivery>,
+}
+
+/// The Slack delivery a held prompt carries: the batch one hand-off claimed,
+/// and the destination that claim was taken under, so whichever way the
+/// window closes can settle the claim instead of leaving it in flight.
+#[derive(Debug, Clone)]
+pub(crate) struct SlackHeldDelivery {
+    pub project: String,
+    pub team_role: Option<String>,
+    pub messages: Vec<forge_primitives::slack::SlackMessage>,
+}
+
+impl SlackHeldDelivery {
+    /// The prompt landed on a live session: the delivery is carried, so its
+    /// claim becomes delivered and the sweep stops re-offering it.
+    pub(crate) fn commit(&self, workspace: &crate::Workspace) {
+        workspace.slack.slack_delivery_commit(
+            &self.project,
+            self.team_role.as_deref(),
+            &self.messages,
+        );
+    }
+
+    /// The prompt will never run: give the claim back so the next sweep
+    /// re-offers the message rather than counting it delivered.
+    pub(crate) fn release(&self, workspace: &crate::Workspace) {
+        workspace.slack.slack_delivery_release(
+            &self.project,
+            self.team_role.as_deref(),
+            &self.messages,
+        );
+    }
+}
+
+/// One seat's occupant-replacement window: what opened it, the occupant it is
+/// waiting for, and the prompts it holds.
+#[derive(Debug)]
+pub(crate) struct Window {
+    pub kind: WindowKind,
+    /// The session the window is waiting for, once it is known: the id a
+    /// `/new`/`/resume` minted, or the one a handoff build recorded. A
+    /// connect under any other id is a different occupant and closes
+    /// nothing; `None` (a handoff still in its judgment turn) closes on the
+    /// next connect, as it always has.
+    pub successor: Option<String>,
+    /// Who opened it: a live session task's own identity, or `None` for the
+    /// workspace itself (a `/resume` on a seat with no task). **A task's
+    /// teardown closes only a window it owns**, so a superseded task dying
+    /// in the gap cannot remove the window a later spawn opened.
+    pub owner: Option<usize>,
+    pub held: Vec<HeldPrompt>,
+}
+
+/// Which kind of window a seat is under. The kind decides what its close
+/// means - a handoff's build may still spawn under its token, a respawn owns
+/// no handoff gate - and how a failure words the prompts it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowKind {
+    /// A handoff owns the seat; the token keeps a build that lost it from
+    /// spawning.
+    Handoff(u64),
+    /// A plain `/new` or `/resume` is replacing the occupant.
+    Respawn,
 }
 
 /// The handoff a session arrived by, while its first turns are measured.
@@ -1224,15 +1292,138 @@ impl crate::Workspace {
     /// Mark the seat as swapping its occupant: from the moment the brief is
     /// built until the successor connects, a prompt aimed at it is held
     /// rather than run by the session on its way out.
-    pub(crate) fn begin_swap(&self, slot: &SessionSlot) -> u64 {
+    ///
+    /// **One window per seat, checked and taken in one lock.** `None` means
+    /// another window already owns the seat - a handoff's or a plain
+    /// `/new`/`/resume` respawn's - so this handoff must not begin: a
+    /// handoff-side drain that closed a respawn's window would settle holds
+    /// it never took.
+    /// Open the handoff's window, recording which task owns it. A handoff's
+    /// build runs under a live task, so production always records one; a
+    /// test may pass `None` for the workspace.
+    pub(crate) fn begin_swap_owned(&self, slot: &SessionSlot, owner: Option<usize>) -> Option<u64> {
+        let mut windows = self.windows.lock();
+        if windows.contains_key(slot) {
+            return None;
+        }
         let token = self.swap_epochs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.swapping.lock().insert(slot.clone(), token);
-        token
+        windows.insert(
+            slot.clone(),
+            Window { kind: WindowKind::Handoff(token), successor: None, owner, held: Vec::new() },
+        );
+        Some(token)
     }
 
-    /// Whether a swap is in flight on this seat.
+    /// Name the successor a handoff's window is waiting for, once the build
+    /// has minted it: the window then closes only on that occupant's connect,
+    /// so a login or logout landing mid-build cannot take its holds.
+    pub(crate) fn set_window_successor(&self, slot: &SessionSlot, token: u64, successor: &str) {
+        let mut windows = self.windows.lock();
+        if let Some(window) = windows.get_mut(slot)
+            && window.kind == WindowKind::Handoff(token)
+        {
+            window.successor = Some(successor.to_owned());
+        }
+    }
+
+    /// Whether a handoff's swap is in flight on this seat. A respawn's window
+    /// is a different kind and owns none of the handoff gates; see
+    /// [`Self::window_in_progress`] for the generic test.
     pub(crate) fn swap_in_progress(&self, slot: &SessionSlot) -> bool {
-        self.swapping.lock().contains_key(slot)
+        matches!(
+            self.windows.lock().get(slot).map(|window| window.kind),
+            Some(WindowKind::Handoff(_))
+        )
+    }
+
+    /// Mark the seat as respawning its occupant for a plain `/new` or
+    /// `/resume`: from the moment the respawn reaches the session until
+    /// `successor` connects, a prompt aimed at it is held rather than written
+    /// into the process on its way out.
+    ///
+    /// **A second respawn supersedes the first**: the id is the newest
+    /// successor's, so the window closes on the occupant that actually
+    /// starts and what it holds follows. A handoff's swap already owns the
+    /// seat, and its gates must not learn a second kind of window: this
+    /// returns without marking when one is in progress.
+    pub(crate) fn begin_respawn(&self, slot: &SessionSlot, successor: &str) {
+        self.begin_respawn_owned(slot, successor, None);
+    }
+
+    /// [`Self::begin_respawn`] recording which task owns the window, or
+    /// `None` for the workspace's own open on a task-less `/resume`.
+    ///
+    /// **A newer respawn takes the window**, successor and owner both: the
+    /// id is the newest successor's, and the task that opened it last is the
+    /// one whose teardown may still close it.
+    pub(crate) fn begin_respawn_owned(
+        &self,
+        slot: &SessionSlot,
+        successor: &str,
+        owner: Option<usize>,
+    ) {
+        let mut windows = self.windows.lock();
+        match windows.get_mut(slot) {
+            Some(window) if window.kind == WindowKind::Respawn => {
+                window.successor = Some(successor.to_owned());
+                window.owner = owner;
+            }
+            Some(_) => {}
+            None => {
+                windows.insert(
+                    slot.clone(),
+                    Window {
+                        kind: WindowKind::Respawn,
+                        successor: Some(successor.to_owned()),
+                        owner,
+                        held: Vec::new(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// End the window `session_id` is a successor of, answering it and what
+    /// it held. **A window that names another successor is another
+    /// occupant's**: a login or logout connect leaves it open, and its holds
+    /// wait for the session the respawn actually started. A window with no
+    /// successor named yet (a handoff whose build has not minted one) closes
+    /// on any connect, as it always has.
+    pub(crate) fn end_swap_for(
+        &self,
+        slot: &SessionSlot,
+        session_id: &str,
+    ) -> (Option<WindowKind>, Vec<HeldPrompt>) {
+        let mut windows = self.windows.lock();
+        if windows
+            .get(slot)
+            .and_then(|window| window.successor.as_deref())
+            .is_some_and(|expected| expected != session_id)
+        {
+            return (None, Vec::new());
+        }
+        match windows.remove(slot) {
+            Some(window) => (Some(window.kind), window.held),
+            None => (None, Vec::new()),
+        }
+    }
+
+    /// Whether any window - a handoff's swap or a plain respawn - is in
+    /// flight on this seat: the occupant is being replaced, so nothing new
+    /// may begin on it.
+    pub(crate) fn window_in_progress(&self, slot: &SessionSlot) -> bool {
+        self.windows.lock().contains_key(slot)
+    }
+
+    /// End a respawn window alone, answering what it held. A handoff's window
+    /// is left untouched: its close is its brief's successor, never a first
+    /// connect.
+    pub(crate) fn end_respawn(&self, slot: &SessionSlot) -> Vec<HeldPrompt> {
+        let mut windows = self.windows.lock();
+        if !matches!(windows.get(slot).map(|window| window.kind), Some(WindowKind::Respawn)) {
+            return Vec::new();
+        }
+        windows.remove(slot).map(|window| window.held).unwrap_or_default()
     }
 
     /// Whether a handoff owns this seat's composer right now: its judgment
@@ -1264,7 +1455,10 @@ impl crate::Workspace {
     /// one; only the token says whether the NewSession this build is about
     /// to dispatch is still its own.
     pub(crate) fn swap_is_current(&self, slot: &SessionSlot, token: u64) -> bool {
-        self.swapping.lock().get(slot) == Some(&token)
+        matches!(
+            self.windows.lock().get(slot).map(|window| window.kind),
+            Some(WindowKind::Handoff(held)) if held == token,
+        )
     }
 
     /// Dispatch a peer message's prompt, holding it for the successor when a
@@ -1283,6 +1477,7 @@ impl crate::Workspace {
             source: crate::protocol::PromptSource::Peer,
             uuid: uuid.clone(),
             sender: Some(caller.clone()),
+            slack_delivery: None,
         };
         if self.hold_prompt(key, held) {
             return Ok(());
@@ -1302,19 +1497,77 @@ impl crate::Workspace {
         result
     }
 
-    /// Hold a prompt for the successor. `true` when a swap took it.
+    /// Hold a prompt for the successor. `true` when a handoff swap or a
+    /// respawn took it - both end at the successor's connect, which drains
+    /// what they held.
+    ///
+    /// **The check and the hold are one lock**: a window closing between
+    /// them would leave a prompt held for a successor nothing is bringing.
     pub(crate) fn hold_prompt(&self, slot: &SessionSlot, prompt: HeldPrompt) -> bool {
-        if !self.swap_in_progress(slot) {
+        let mut windows = self.windows.lock();
+        let Some(window) = windows.get_mut(slot) else {
             return false;
-        }
-        self.held_prompts.lock().entry(slot.clone()).or_default().push(prompt);
+        };
+        window.held.push(prompt);
         true
     }
 
-    /// End the swap and take everything held for it, in arrival order.
-    pub(crate) fn end_swap(&self, slot: &SessionSlot) -> Vec<HeldPrompt> {
-        self.swapping.lock().remove(slot);
-        self.held_prompts.lock().remove(slot).unwrap_or_default()
+    /// End the swap or respawn, answering which kind of window it was (so a
+    /// failure can word its prompts for the swap that actually happened) and
+    /// everything held for it, in arrival order.
+    ///
+    /// **The seat's own death close.** The `ConnectionFailed` arm owns the
+    /// seat's window: its child's failure is what ends it, before the task's
+    /// release. A task's teardown is not this - it may run after a later
+    /// spawn opened its own window - so it uses [`Self::end_swap_owned`].
+    pub(crate) fn end_swap(&self, slot: &SessionSlot) -> (Option<WindowKind>, Vec<HeldPrompt>) {
+        let window = self.windows.lock().remove(slot);
+        match window {
+            Some(window) => (Some(window.kind), window.held),
+            None => (None, Vec::new()),
+        }
+    }
+
+    /// End the window `owner` opened, if it is still that window.
+    ///
+    /// **A superseded task's teardown owns nothing.** The seat's window may
+    /// have been replaced - a task-less `/resume` opens one in the gap
+    /// between a task's release and its drop - and removing it by seat alone
+    /// would strand the successor's holds.
+    pub(crate) fn end_swap_owned(
+        &self,
+        slot: &SessionSlot,
+        owner: usize,
+    ) -> (Option<WindowKind>, Vec<HeldPrompt>) {
+        let mut windows = self.windows.lock();
+        if windows.get(slot).is_none_or(|window| window.owner != Some(owner)) {
+            return (None, Vec::new());
+        }
+        match windows.remove(slot) {
+            Some(window) => (Some(window.kind), window.held),
+            None => (None, Vec::new()),
+        }
+    }
+
+    /// End the handoff window `token` opened, if it is still that window. The
+    /// handoff's own closers use the token: a later handoff's window on the
+    /// same seat is not theirs to take.
+    pub(crate) fn end_swap_token(
+        &self,
+        slot: &SessionSlot,
+        token: u64,
+    ) -> (Option<WindowKind>, Vec<HeldPrompt>) {
+        let mut windows = self.windows.lock();
+        if !matches!(
+            windows.get(slot).map(|window| window.kind),
+            Some(WindowKind::Handoff(held)) if held == token
+        ) {
+            return (None, Vec::new());
+        }
+        match windows.remove(slot) {
+            Some(window) => (Some(window.kind), window.held),
+            None => (None, Vec::new()),
+        }
     }
 
     /// Write one handoff to the store, which is what `at_percent` is tuned
@@ -1505,7 +1758,12 @@ impl crate::Workspace {
             session_id: Some(request.to),
         }) {
             self.clear_pending_brief(&request.slot);
-            let held = self.end_swap(&request.slot);
+            // Only the window this build opened is its to close: a seat taken
+            // again while it dispatched has another handoff's holds.
+            let held = match request.token {
+                Some(token) => self.end_swap_token(&request.slot, token).1,
+                None => Vec::new(),
+            };
             if !held.is_empty() {
                 tracing::warn!(
                     target: "forge_workspace::handoff",
@@ -1516,6 +1774,11 @@ impl crate::Workspace {
                 );
             }
             for prompt in &held {
+                // Nothing held here will run: a Slack delivery it carried
+                // goes back to its sweep rather than reading as delivered.
+                if let Some(claim) = &prompt.slack_delivery {
+                    claim.release(&self);
+                }
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = crate::session_task::forge_not_sent(
@@ -2570,7 +2833,7 @@ fix the parser, then the client row.";
         assert!(workspace.handoff_in_flight(&slot), "the judgment turn owns it");
         workspace.domain_session_for(&slot).expect("the domain").lock().handoff.awaiting = false;
 
-        workspace.begin_swap(&slot);
+        let _ = workspace.begin_swap_owned(&slot, None);
         assert!(workspace.handoff_in_flight(&slot), "the swap's build and spawn own it");
         workspace.end_swap(&slot);
         assert!(!workspace.handoff_in_flight(&slot), "the successor hands the seat back");
@@ -2585,7 +2848,7 @@ fix the parser, then the client row.";
 
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::lead("Busytools", "forge");
-        workspace.begin_swap(&slot);
+        let _ = workspace.begin_swap_owned(&slot, None);
 
         workspace
             .dispatch_workspace_prompt_under(
@@ -2596,11 +2859,50 @@ fix the parser, then the client row.";
             )
             .expect("a held prompt is an accepted prompt");
 
-        let held = workspace.end_swap(&slot);
+        let (_, held) = workspace.end_swap(&slot);
         assert_eq!(held.len(), 1, "the delivery is held, not run: {held:?}");
         assert_eq!(held[0].text, "the cron fired");
         assert_eq!(held[0].source, PromptSource::Cron, "and it keeps who sent it");
         assert!(!workspace.swap_in_progress(&slot), "the gate closes with the take");
+    }
+
+    /// **A plain `/new` or `/resume` respawn holds deliveries without owning
+    /// the seat.** The window is the swap's smallest half - a prompt aimed at
+    /// the seat waits for its successor - and nothing handoff-shaped may read
+    /// it: the composer stays live and a handoff exit is still refused,
+    /// because no handoff is running (#3190).
+    #[test]
+    fn a_respawn_holds_prompts_without_reading_as_a_handoff() {
+        use crate::protocol::PromptSource;
+
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("Busytools", "forge");
+        workspace.begin_respawn(&slot, "slack-successor");
+
+        assert!(!workspace.swap_in_progress(&slot), "no handoff opened a swap");
+        assert!(!workspace.handoff_in_flight(&slot), "and the composer stays live");
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+            )
+            .expect("a held prompt is an accepted prompt");
+        let (_, held) = workspace.end_swap(&slot);
+        assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
+        assert_eq!(held[0].uuid, "slack-1", "under the id it was accepted with");
+        assert!(!workspace.window_in_progress(&slot), "and the window closes with the take");
+
+        // **A handoff's swap is the authority while it runs.** A respawn
+        // begun on it is refused, so the build's token still names the seat.
+        let token = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
+        workspace.begin_respawn(&slot, "respawn-successor");
+        assert!(
+            workspace.swap_is_current(&slot, token),
+            "a respawn must leave a running handoff's swap alone",
+        );
+        let _ = workspace.end_swap(&slot);
     }
 
     fn swap_request(slot: &SessionSlot, token: Option<u64>) -> SwapRequest {
@@ -2630,7 +2932,7 @@ fix the parser, then the client row.";
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
         let slot = SessionSlot::lead("Busytools", "forge");
-        let token = workspace.begin_swap(&slot);
+        let token = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
 
         Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
 
@@ -2649,21 +2951,52 @@ fix the parser, then the client row.";
         );
     }
 
-    /// A new swap on the seat invalidates the token that opened the last one,
-    /// and a closed gate owns nothing.
+    /// **One window per seat.** A second begin is refused while one is open,
+    /// so a handoff can never take a seat a swap or a respawn already owns;
+    /// closing the window leaves a token naming nothing.
     #[test]
-    fn a_new_swap_invalidates_the_previous_token() {
+    fn a_second_begin_is_refused_while_a_window_is_open() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::lead("Busytools", "forge");
-        let first = workspace.begin_swap(&slot);
+        let first = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
         assert!(workspace.swap_is_current(&slot, first), "the opener owns the gate");
 
-        let second = workspace.begin_swap(&slot);
-        assert!(!workspace.swap_is_current(&slot, first), "the replacement owns the seat now");
-        assert!(workspace.swap_is_current(&slot, second));
+        assert_eq!(workspace.begin_swap_owned(&slot, None), None, "a second begin is refused");
+        assert!(workspace.swap_is_current(&slot, first), "and the opener still owns it");
 
-        workspace.end_swap(&slot);
-        assert!(!workspace.swap_is_current(&slot, second), "a closed gate owns nothing");
+        let (window, held) = workspace.end_swap(&slot);
+        assert_eq!(window, Some(WindowKind::Handoff(first)), "the close says what it ended");
+        assert!(held.is_empty(), "nothing was held: {held:?}");
+        assert!(!workspace.swap_is_current(&slot, first), "a closed gate owns nothing");
+    }
+
+    /// **A second respawn supersedes the first.** The window's successor is
+    /// the newest id, so the occupant that actually starts closes it, and the
+    /// superseded id's connect no longer takes its holds.
+    #[test]
+    fn a_second_respawn_supersedes_the_windows_successor() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("Busytools", "forge");
+        workspace.begin_respawn(&slot, "first-id");
+        workspace.begin_respawn(&slot, "second-id");
+        // What the first window held follows the newest successor.
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                crate::protocol::PromptSource::You,
+                "held-1".to_owned(),
+            )
+            .expect("the window holds it");
+
+        let (window, _) = workspace.end_swap_for(&slot, "first-id");
+        assert_eq!(window, None, "the superseded id closes nothing");
+        assert!(workspace.window_in_progress(&slot), "the window waits for the second");
+
+        let (window, held) = workspace.end_swap_for(&slot, "second-id");
+        assert_eq!(window, Some(WindowKind::Respawn), "which closes it");
+        assert_eq!(held.len(), 1, "and takes the hold the first window kept: {held:?}");
+        assert!(!workspace.window_in_progress(&slot));
     }
 
     /// **A build that loses the seat mid-read writes nothing.** The token is
@@ -2680,7 +3013,7 @@ fix the parser, then the client row.";
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
         let slot = SessionSlot::lead("Busytools", "forge");
-        let token = workspace.begin_swap(&slot);
+        let token = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
         let mut build =
             Box::pin(Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))));
 
@@ -2691,8 +3024,10 @@ fix the parser, then the client row.";
             matches!(build.as_mut().poll(&mut cx), Poll::Pending),
             "precondition: the build suspended on its read",
         );
-        // A second swap takes the seat while the first is still reading.
-        workspace.begin_swap(&slot);
+        // The seat's window closes and another takes it while the first
+        // build is still reading, so the token it holds names nothing.
+        let _ = workspace.end_swap(&slot);
+        let _ = workspace.begin_swap_owned(&slot, None);
         build.await;
 
         assert!(
@@ -2757,10 +3092,11 @@ fix the parser, then the client row.";
         Arc::clone(&workspace).run_handoff(swap_request(&slot, None)).await;
         assert_eq!(machine_turns(&mut rx), vec![None], "no token, no machine turn");
 
-        // The seat taken again before the build looks at it.
+        // The seat closed and taken again before the build looks at it.
         let (workspace, mut rx) = crate::Workspace::testing_stub();
-        let token = workspace.begin_swap(&slot);
-        workspace.begin_swap(&slot);
+        let token = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
+        let _ = workspace.end_swap(&slot);
+        let _ = workspace.begin_swap_owned(&slot, None);
         Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
         assert_eq!(machine_turns(&mut rx), vec![None], "a seat lost before the build");
     }
@@ -2772,7 +3108,7 @@ fix the parser, then the client row.";
     async fn a_build_whose_successor_cannot_start_hands_the_machine_turn_back() {
         let (workspace, mut rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::lead("TestOrg", "forge");
-        let token = workspace.begin_swap(&slot);
+        let token = workspace.begin_swap_owned(&slot, None).expect("the seat is free");
 
         Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
 

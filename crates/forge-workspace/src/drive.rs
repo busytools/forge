@@ -506,7 +506,10 @@ impl Workspace {
                 continue;
             }
             match deliver.to_seat(&lead, &text) {
-                Delivery::Delivered => {
+                // **A held nudge is accepted for the lead's successor.** The
+                // lead was reached and the words run there, so the clock
+                // moves as for any landing; only the failure arm holds it.
+                Delivery::Delivered | Delivery::Held => {
                     let recovered = {
                         let mut clocks = self.drive_clocks.lock();
                         clocks.get_mut(&lead).is_some_and(|clock| {

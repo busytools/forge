@@ -21,6 +21,17 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
+/// What a machinery prompt's dispatch did with it: ran it in the seat's live
+/// session, or held it in the occupant-replacement window for the successor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptDisposition {
+    /// Handed to the live session's task.
+    Routed,
+    /// Held for the successor of a handoff's swap or a `/new`/`/resume`
+    /// respawn; the successor's connect drains it.
+    Held,
+}
+
 /// `path` with its longest existing prefix resolved through symlinks and the
 /// rest kept as spelled: `canonicalize` fails wholesale once the last
 /// component is gone, and the two sides of a comparison then use different
@@ -1019,16 +1030,14 @@ pub struct Workspace {
     /// the impl block in [`crate::handoff`] can reach it.
     pub(crate) pending_handoffs:
         Mutex<std::collections::HashMap<SessionSlot, crate::handoff::PendingBrief>>,
-    /// Seats whose occupant is being swapped by a handoff: from the moment
-    /// the brief is built until the successor connects, a prompt aimed at one
-    /// is held rather than run by the session leaving.
-    pub(crate) swapping: Mutex<std::collections::HashMap<SessionSlot, u64>>,
+    /// Seats whose occupant is being replaced - by a handoff's swap or by a
+    /// plain `/new`/`/resume` respawn - from the decision or command until
+    /// the successor connects. A prompt aimed at one is held in the window
+    /// rather than run by the session leaving, and the window's kind says
+    /// what its close means.
+    pub(crate) windows: Mutex<std::collections::HashMap<SessionSlot, crate::handoff::Window>>,
     /// Mints a swap's token, so a build that lost the seat cannot spawn.
     pub(crate) swap_epochs: std::sync::atomic::AtomicU64,
-    /// Prompts held for a swapping seat, delivered to its successor after the
-    /// brief, in arrival order.
-    pub(crate) held_prompts:
-        Mutex<std::collections::HashMap<SessionSlot, Vec<crate::handoff::HeldPrompt>>>,
     /// Active Gotify subscriptions (`mcp__forge__gotify`). The set the
     /// stream matches each inbound message against. Durable ones (lead /
     /// team-worker) are also persisted to `db` and reloaded here
@@ -2779,9 +2788,8 @@ impl Workspace {
             tasks_load_failed: std::sync::atomic::AtomicBool::new(tasks_load_failed),
             parked_by_slot: Mutex::new(HashMap::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
-            swapping: Mutex::new(HashMap::new()),
+            windows: Mutex::new(HashMap::new()),
             swap_epochs: std::sync::atomic::AtomicU64::new(0),
-            held_prompts: Mutex::new(HashMap::new()),
             gotify_subs: Mutex::new(gotify_subs),
             db,
             catalog_loaded,
@@ -6360,19 +6368,38 @@ impl Workspace {
                 _ => forge_sdk::request_id::next_prompt_id(),
             },
         )
+        .map(|_| ())
     }
 
     /// [`Self::dispatch_workspace_prompt_from`] with the id supplied by the
     /// caller, for a site that already minted one: the typed update a delivery
     /// also sends carries the same id, so the row drawn at the CLI's `started`
     /// and the prompt's lifecycle frames are one thing by id.
+    ///
+    /// The answer says whether the prompt was run here or held for the
+    /// successor of a swap or respawn, so a delivery whose hand-off it commits
+    /// on an accepted prompt can tell "delivered" from "carried" (#3190).
     pub fn dispatch_workspace_prompt_under(
         self: &Arc<Self>,
         key: &SessionSlot,
         text: String,
         source: PromptSource,
         uuid: String,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<PromptDisposition, DispatchError> {
+        self.dispatch_workspace_prompt_claiming(key, text, source, uuid, None)
+    }
+
+    /// [`Self::dispatch_workspace_prompt_under`] carrying the Slack claim a
+    /// held delivery must settle: the drain that hands the prompt to a
+    /// successor commits it, and a window that ends without one releases it.
+    pub(crate) fn dispatch_workspace_prompt_claiming(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        text: String,
+        source: PromptSource,
+        uuid: String,
+        slack_delivery: Option<crate::handoff::SlackHeldDelivery>,
+    ) -> Result<PromptDisposition, DispatchError> {
         // A prompt arriving while the seat swaps its occupant waits for the
         // successor: the session on its way out must not start a turn the new
         // one would never carry. Every machinery delivery - peer, cron,
@@ -6385,13 +6412,14 @@ impl Workspace {
                 source,
                 uuid: uuid.clone(),
                 sender: None,
+                slack_delivery,
             },
         ) {
             // A held prompt never reaches `route`, so it records its own op:
             // the runtime took the delivery and parked it, and that is the
             // last thing it was asked to do here.
             self.progress.record_op(crate::progress::seat_op(key, "PromptUnder"));
-            return Ok(());
+            return Ok(PromptDisposition::Held);
         }
         // The row a refusal draws, built before the command takes the prompt's
         // words. The typed update a delivery also sends no longer forges a row,
@@ -6421,7 +6449,7 @@ impl Workspace {
         {
             self.send_never_routed_row(key, frame, source);
         }
-        result
+        result.map(|()| PromptDisposition::Routed)
     }
 
     /// Send the row a prompt never got: `route` refused it before the session
@@ -6566,7 +6594,7 @@ impl Workspace {
         // alike only while they are one fact (#2198).
         let source = crate::protocol::PromptSource::Forge;
         let result = if holdable {
-            self.dispatch_workspace_prompt_under(key, text, source, uuid)
+            self.dispatch_workspace_prompt_under(key, text, source, uuid).map(|_| ())
         } else {
             self.route(Command::PromptUnder {
                 key: key.clone(),
@@ -6895,9 +6923,24 @@ impl Workspace {
     ) -> Result<(), DispatchError> {
         if key.is_lead() {
             self.note_running_session_id(key, session_id);
+            // **The window opens here, workspace-side.** A seat with no live
+            // task has no `SessionTask` to open one, and the first connect
+            // this starts is the successor's: a delivery arriving before then
+            // is held and drained by that connect, instead of being routed
+            // into a task that is not there after its caller committed it as
+            // delivered (#3190).
+            self.begin_respawn(key, session_id);
             // The failure is surfaced by the frame the handler emits; this
             // recovery path has no caller to answer with it.
-            let _ = crate::spawn::handle_spawn_project(self, key.project(), launch_settings);
+            if crate::spawn::handle_spawn_project(self, key.project(), launch_settings).is_err() {
+                // Nothing started, so nothing will connect: give back what
+                // the window took.
+                self.settle_unstarted_window(
+                    key,
+                    self.end_respawn(key),
+                    "the resume failed before this prompt could run",
+                );
+            }
             return Ok(());
         }
         let Some(view) = self
@@ -6926,6 +6969,9 @@ impl Workspace {
         // the insert below would append a second entry for the slot and the
         // by-slot reads would move the tombstone instead of the new entry.
         self.clear_failed_worker(&view.key, key.label());
+        // The window opens before the spawn: from here until the new task's
+        // first connect, a delivery aimed at the seat waits for it (#3190).
+        self.begin_respawn(key, session_id);
         let (return_to, mut reply) = tokio::sync::oneshot::channel();
         let outcome = self.dispatch(Command::SpawnWorker {
             project_key: view.key,
@@ -6955,10 +7001,65 @@ impl Workspace {
         });
         // The handler answers before it returns, so a restore that was
         // refused says why instead of echoing as accepted.
-        if let Ok(Err(reason)) = reply.try_recv() {
-            self.notice(key, NoticeSeverity::Error, &format!("the resume was refused: {reason}"));
+        let refused = match reply.try_recv() {
+            Ok(Err(reason)) => {
+                self.notice(
+                    key,
+                    NoticeSeverity::Error,
+                    &format!("the resume was refused: {reason}"),
+                );
+                true
+            }
+            _ => false,
+        };
+        if outcome.is_err() || refused {
+            // Nothing started, so nothing will connect: give back what the
+            // window took.
+            self.settle_unstarted_window(
+                key,
+                self.end_respawn(key),
+                "the resume failed before this prompt could run",
+            );
         }
         outcome
+    }
+
+    /// Settle what a window held when nothing will connect for it: a Slack
+    /// claim goes back to its sweep and each press ends unsent under
+    /// `reason`. The caller has already closed the window.
+    fn settle_unstarted_window(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        held: Vec<crate::handoff::HeldPrompt>,
+        reason: &str,
+    ) {
+        for prompt in held {
+            if let Some(claim) = &prompt.slack_delivery {
+                claim.release(self);
+            }
+            let (state, source) =
+                crate::session_task::forge_not_sent(reason, "the session never started");
+            if let Some(domain) = self.domain_session_for(key) {
+                domain.lock().record_queue_ending(
+                    prompt.text.clone(),
+                    reason.to_owned(),
+                    prompt.source,
+                );
+            }
+            let _ = self.update_sender().send(SessionUpdate::PromptLifecycle {
+                key: key.clone(),
+                uuid: prompt.uuid.clone(),
+                state,
+                source,
+            });
+            if let Some(sender) = &prompt.sender {
+                self.notice_undelivered_message(
+                    sender,
+                    key,
+                    crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                );
+            }
+        }
     }
 
     /// Fill in the launch settings a caller did not build.
@@ -14397,6 +14498,10 @@ provider = "anthropic"
             attachments: Vec::new(),
         });
         assert!(sent.is_ok(), "the resume is taken rather than refused: {sent:?}");
+        // **The lead's resume opens the window too.** The wake starts the
+        // seat asynchronously, so at this point the successor has not
+        // connected and a delivery must already be held for it (#3190).
+        assert!(workspace.window_in_progress(&key), "the lead's resume opens the window");
 
         let connected = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(seat) = updates.recv().await {
@@ -14431,6 +14536,60 @@ provider = "anthropic"
         };
         assert_eq!(stored.as_deref(), Some(known), "and the row names it for the next boot");
         forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A `/resume` on a seat with no live task opens the replacement window
+    /// before it starts.** There is no `SessionTask` to open one, and the
+    /// first connect the resume starts is the successor's: a delivery landing
+    /// in between is held for that connect instead of being routed into a
+    /// task that is not there after its caller committed it as delivered
+    /// (#3190).
+    #[test]
+    fn a_taskless_resume_opens_the_window_before_it_starts() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let project_key = workspace.project_key_for_name("forge").expect("project");
+        let named = "22222222-3333-4444-5555-666666666666";
+        workspace
+            .record_worker_row(
+                &project_key,
+                "labourer",
+                named,
+                "the stored charter",
+                None,
+                None,
+                true,
+                crate::mcp::workers::types::WorkerTree {
+                    is_git_repo: false,
+                    cwd: Some(project.path().to_string_lossy().into_owned()),
+                },
+                None,
+                None,
+            )
+            .expect("seed the worker row");
+        workspace.enable_test_dispatch_intercept();
+        let key = SessionSlot::worker("Default", "forge", "labourer");
+
+        workspace
+            .resume_without_task(&key, named, SessionLaunchSettings::default())
+            .expect("the resume is accepted");
+
+        assert!(workspace.window_in_progress(&key), "the window opens with the resume");
+        assert!(!workspace.swap_in_progress(&key), "as a respawn, not a handoff");
+        let disposition = workspace
+            .dispatch_workspace_prompt_under(
+                &key,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+            )
+            .expect("a held prompt is an accepted prompt");
+        assert_eq!(
+            disposition,
+            PromptDisposition::Held,
+            "a delivery in the pre-connect window waits for the successor",
+        );
     }
 
     /// A workspace whose lead can actually spawn, over a mock CLI that
@@ -14963,6 +15122,26 @@ provider = "anthropic"
                 kick: None,
             },
         );
+        // **A delivery in the window waits for the successor.** The window is
+        // opened here so the refusal lands on a held delivery: it must give
+        // the claim back with the reason, not lose the message.
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message.clone()]);
+        workspace.begin_respawn(&slot, named);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                crate::protocol::PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("labourer".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
         let mut updates = workspace.subscribe_mirror();
 
         let sent = workspace.dispatch_from_view(Command::Prompt {
@@ -14987,6 +15166,30 @@ provider = "anthropic"
         assert_eq!(said.0, NoticeSeverity::Error, "as a failure the reader can act on");
         assert!(said.1.contains("the resume was refused"), "and it says what happened: {}", said.1);
         assert!(said.1.contains("already live"), "with the handler's own reason: {}", said.1);
+
+        // **The refused start settles what its window held.** The claim goes
+        // back to the sweep, and the press ends under the resume's own
+        // reason rather than a handoff's.
+        assert!(!workspace.window_in_progress(&slot), "the refusal closes the window");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message]);
+        assert_eq!(pending.len(), 1, "the delivery's claim is free for the next sweep");
+        assert!(held.is_empty(), "and it is not left in flight");
+        let mut settled_reason = None;
+        while let Ok(seat) = updates.try_recv() {
+            if let SessionUpdate::PromptLifecycle {
+                state: crate::protocol::PromptState::NotSent { reason },
+                ..
+            } = &*seat.update
+            {
+                settled_reason = Some(reason.clone());
+            }
+        }
+        assert_eq!(
+            settled_reason.as_deref(),
+            Some("the resume failed before this prompt could run"),
+            "and the press ends with the resume's reason",
+        );
     }
 
     /// The worker door refuses, by name, what it cannot restore: a project

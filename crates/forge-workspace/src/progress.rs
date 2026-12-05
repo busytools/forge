@@ -468,7 +468,7 @@ mod tests {
     fn a_held_prompt_records_its_op() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let key = SessionSlot::new("Busytools", "forge", "lead");
-        workspace.begin_swap(&key);
+        let _ = workspace.begin_swap_owned(&key, None);
 
         workspace
             .dispatch_workspace_prompt_under(
