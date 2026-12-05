@@ -15541,6 +15541,85 @@ mod tests {
         );
     }
 
+    /// **A mention another hand-off holds is not handed.** The cursor holds
+    /// and the follow is skipped until a later pass owns the hit; a claim
+    /// in flight is not a delivery.
+    #[tokio::test]
+    async fn a_held_mention_delivery_holds_the_cursor_and_the_follow() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_watermark("acme", MENTION_CURSOR, "100.0");
+        host.seed_search(vec![search_match("150.0", "C9", "ping <@U1>")]);
+        host.delivery_held.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let outcome = sweep_mentions(&host, &host, "acme").await.expect("sweep");
+        assert_eq!(outcome.delivered, 0, "the held mention is not counted");
+        assert_eq!(
+            host.watermark("acme", MENTION_CURSOR).expect("watermark"),
+            Some("100.0".to_owned()),
+            "the cursor holds over the claim",
+        );
+        assert!(host.auto_subscribed().is_empty(), "a held mention subscribes nothing");
+
+        host.delivery_held.store(false, std::sync::atomic::Ordering::SeqCst);
+        let outcome = sweep_mentions(&host, &host, "acme").await.expect("the retry");
+        assert_eq!(outcome.delivered, 1, "the retry delivers the hit");
+        assert_eq!(
+            host.watermark("acme", MENTION_CURSOR).expect("watermark"),
+            Some("150.0".to_owned()),
+            "and the cursor advances",
+        );
+    }
+
+    /// **A partially held conversation block holds the cursor over the held
+    /// message.** This call's dispatched messages still land; the held one
+    /// is neither recorded as delivered nor passed by the cursor, so a later
+    /// pass re-offers it.
+    #[tokio::test]
+    async fn a_partially_held_conversation_block_holds_the_cursor() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history(
+            "C1",
+            vec![
+                history_message("100.0", "U9", "dispatched"),
+                history_message("200.0", "U9", "held elsewhere"),
+            ],
+        );
+        *host.held_from.lock().expect("lock") = Some("200.0".to_owned());
+
+        sweep(&host, &host, "acme").await.expect("the partially held pass");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "100.0"),
+            "the dispatched message lands: {:?}",
+            host.delivered(),
+        );
+        assert!(
+            !host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the held message is not recorded as delivered: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.watermark("acme", "C1").expect("watermark"),
+            Some("050.0".to_owned()),
+            "the cursor holds over the claim",
+        );
+
+        *host.held_from.lock().expect("lock") = None;
+        sweep(&host, &host, "acme").await.expect("the released pass");
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the next pass delivers the held message: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.watermark("acme", "C1").expect("watermark"),
+            Some("200.0".to_owned()),
+            "and the cursor advances",
+        );
+    }
+
     /// Two owners on one conversation: a partial fan-out failure holds
     /// the cursor at its previous value, the same semantics the thread
     /// walk enforces.

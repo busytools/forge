@@ -3901,6 +3901,29 @@ provider = "anthropic"
         );
     }
 
+    /// **A claim another hand-off holds in flight answers Held.** The block
+    /// may contain messages this call never owned, and the caller must learn
+    /// which ts it may not advance past.
+    #[test]
+    fn an_in_flight_claim_answers_held_with_the_held_ts() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-held-claim");
+        let message = slack_msg("held elsewhere");
+        let (claimed, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]);
+        assert_eq!(claimed.len(), 1, "another hand-off holds the ts");
+        assert!(held.is_empty(), "and this claim is the one taken");
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![message.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "this call handed nothing over");
+                assert_eq!(held, vec![message.ts.clone()], "and learns the ts it must not pass");
+            }
+            SlackDelivery::Committed { .. } => panic!("an in-flight claim must answer Held"),
+            SlackDelivery::Failed => panic!("an in-flight claim is not a failure"),
+        }
+    }
+
     /// A live delivery to a connected team worker dispatches the prose AND
     /// echoes the block into that worker's chat. The CLI never echoes a
     /// stdin-injected prompt back, so without the echo the agent works the
