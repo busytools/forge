@@ -1167,18 +1167,21 @@ def prepare_stack(stack):
 
 
 def build_loop_binaries():
-    """Build the tree's forge and protocol client into one stable target.
+    """Build the tree's forge and protocol client into one target per
+    checkout root.
 
-    **One target, not one per head.** Cargo keys its artifacts by content, so
-    a build after a head move recompiles what changed and the binaries left
-    from the previous head cannot be read as the new one's; the scratch-ports
-    lock serializes runs, so two builds never share the directory at once. A
-    per-head target grew without bound, one directory per release, pruned by
+    **Keyed by the checkout, not by the head and not by the machine.**
+    Cargo's freshness for path sources is mtime-based, not content-keyed, so
+    two checkouts sharing one target could satisfy each other's builds and a
+    run could exercise a tree other than the one its report records; within
+    one checkout the target is reused across heads, and the scratch-ports
+    lock serializes runs so two builds cannot share it at once. A per-head
+    target grew without bound, one directory per release, pruned by
     nothing."""
-    target = BUILD_TARGET / "current"
+    target = BUILD_TARGET / simple_hash(os.path.realpath(str(ROOT)))
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
-    print(f"building forge and forge-protocol-client from the tree into {target}")
+    print(f"building forge and forge-protocol-client from {ROOT} into {target}")
     run_checked(
         [
             "cargo",
