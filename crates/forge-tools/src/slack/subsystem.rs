@@ -3859,6 +3859,22 @@ mod tests {
         SlackThreadOwner { project: project.to_owned(), team_role: team_role.map(str::to_owned) }
     }
 
+    /// One conversation as a directory walk returns it.
+    fn listing(id: &str) -> SlackConversation {
+        SlackConversation {
+            id: id.to_owned(),
+            name: Some(id.to_lowercase()),
+            is_channel: true,
+            is_private: false,
+            is_im: false,
+            is_mpim: false,
+            is_archived: false,
+            user: None,
+            purpose: None,
+            topic: None,
+        }
+    }
+
     /// A sink for a test that asserts what a warn line carries.
     #[derive(Clone, Default)]
     struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
@@ -4962,20 +4978,12 @@ mod tests {
     async fn a_fresh_listing_walk_clears_the_gone_verdict() {
         let h = harness();
         let api = Arc::new(CountingApi::default());
-        api.listed.lock().expect("lock").push(SlackConversation {
-            id: "C1".to_owned(),
-            name: Some("c1".to_owned()),
-            is_channel: true,
-            is_private: false,
-            is_im: false,
-            is_mpim: false,
-            is_archived: false,
-            user: None,
-            purpose: None,
-            topic: None,
-        });
+        api.listed.lock().expect("lock").push(listing("C1"));
         h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C1".to_owned()));
         h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C9".to_owned()));
+        // Another workspace's verdict for the same conversation id: the
+        // clear is per workspace.
+        h.slack.slack_gone_conversations.lock().insert(("beta".to_owned(), "C1".to_owned()));
 
         let walk = h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
 
@@ -4988,6 +4996,35 @@ mod tests {
         assert!(
             gone.contains(&("acme".to_owned(), "C9".to_owned())),
             "a conversation the listing does not name keeps its verdict",
+        );
+        assert!(
+            gone.contains(&("beta".to_owned(), "C1".to_owned())),
+            "another workspace's verdict for the same id is untouched",
+        );
+    }
+
+    /// **The cache-hit path does not clear a gone verdict.** Only a fresh
+    /// walk is evidence; a cached answer is the same listing that sent the
+    /// conversation gone, and clearing on it would re-arm the retry for the
+    /// whole TTL.
+    #[tokio::test]
+    async fn the_cached_listing_does_not_clear_a_gone_verdict() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.listed.lock().expect("lock").push(listing("C1"));
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
+        assert_eq!(first.pages, 1, "the cold cache walked");
+        let calls = api.calls();
+
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C1".to_owned()));
+        let hit = h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the hit");
+
+        assert_eq!(hit.pages, 0, "the cache answered");
+        assert_eq!(api.calls(), calls, "no extra walk behind the hit");
+        assert!(
+            h.slack.slack_gone_conversations.lock().contains(&("acme".to_owned(), "C1".to_owned())),
+            "a cache hit is not evidence and does not clear the verdict",
         );
     }
 

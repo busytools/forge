@@ -2328,8 +2328,8 @@ async fn sweep_pass(
     // unnamed conversation untouched until a listing names its class. A
     // fresh walk has already cleared the gone verdicts for the conversations
     // it names, whichever caller asked for the walk, so a verdict still
-    // standing here is evidence the directory does not name the
-    // conversation.
+    // standing here means the last fresh walk did not name the conversation
+    // - or this call was served from the cache.
     let listed: HashSet<String> = conversations.iter().map(|held| held.id.clone()).collect();
     // A subscription can name a conversation the token's user never joined:
     // a mention pulled us into a public channel, and users.conversations is
@@ -2721,9 +2721,9 @@ async fn sweep_pass(
                 }
                 // **A gone channel is recorded per conversation.** The
                 // subscription stays, but every later pass skips the read
-                // until the directory names the conversation again; the
-                // glyph is the pass's outcome and must not follow this one
-                // conversation.
+                // until a fresh directory walk names the conversation or a
+                // new watch is created for it; the glyph is the pass's
+                // outcome and must not follow this one conversation.
                 if gone {
                     if !host.conversation_gone(workspace, &conversation.id) {
                         tracing::info!(
@@ -2733,7 +2733,7 @@ async fn sweep_pass(
                             conversation = %conversation.id,
                             %error,
                             "a watched conversation is gone from Slack; its read is skipped until \
-                             the directory names it again",
+                             a fresh directory walk names it or a new watch is created for it",
                         );
                     }
                     host.set_conversation_gone(workspace, &conversation.id, true);
@@ -16760,10 +16760,12 @@ mod tests {
         assert!(!host.conversation_gone("acme", "D1"), "the DM carve-out earns no gone verdict");
     }
 
-    /// **Only a fresh directory walk clears a gone verdict.** A cached
-    /// answer is the same listing that sent the conversation gone; clearing
-    /// on it re-arms the retry and spends a history call on stale evidence
-    /// every pass until the cache expires.
+    /// **A fresh directory walk is one of the two releases of a gone
+    /// verdict, and a cached answer is not it.** (The other release is a new
+    /// watch for the conversation.) A cached answer is the same listing that
+    /// sent the conversation gone; clearing on it re-arms the retry and
+    /// spends a history call on stale evidence every pass until the cache
+    /// expires.
     #[tokio::test]
     async fn a_cached_listing_does_not_re_arm_a_gone_conversation() {
         let host =
