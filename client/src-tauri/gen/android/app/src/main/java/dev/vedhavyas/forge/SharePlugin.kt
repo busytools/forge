@@ -201,8 +201,8 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       // sheet draws its neutral "carried no files" rather than an error it
       // did not meet.
       done(
-        if (text != null) payload(emptyList(), null, text = text)
-        else payload(emptyList(), null, empty = true),
+        if (SharePlugin.emptyShare(streams, text)) payload(emptyList(), null, empty = true)
+        else payload(emptyList(), null, text = text),
       )
       return
     }
@@ -519,15 +519,28 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     /**
      * The words an intent shares, or `null` when it carries none.
      *
-     * **Words ride `ACTION_SEND`; a multiple share is about its files.** A
-     * blank string is not words: some senders attach an empty `EXTRA_TEXT` to
-     * a photo, and the sheet must draw its neutral line for a share that
+     * **Both share actions can carry `EXTRA_TEXT`**: a photo sent with a
+     * caption keeps it, and a SEND_MULTIPLE with a title is a share of the
+     * files plus its words. Only an intent that is not a share takes none.
+     * A blank string is not words: some senders attach an empty `EXTRA_TEXT`
+     * to a photo, and the sheet must draw its neutral line for a share that
      * carried nothing rather than an empty prompt.
      */
-    internal fun words(text: String?): String? {
+    internal fun words(action: String?, text: String?): String? {
+      if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
       val trimmed = text?.trim()
       return if (trimmed.isNullOrEmpty()) null else trimmed
     }
+
+    /**
+     * Whether a share that carried no files is a share of nothing.
+     *
+     * **Words alone are a share**: only a SEND with neither a stream nor
+     * words draws the sheet's neutral line - an answered-empty text share
+     * would say "This share carried no files" over the words it did carry.
+     */
+    internal fun emptyShare(streams: List<String>, text: String?): Boolean =
+      streams.isEmpty() && text == null
 
     /**
      * Whether this ask should answer the share.
@@ -632,11 +645,11 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   /**
    * The words this activity's newest intent carries.
    *
-   * **Only `ACTION_SEND` carries them**: a multiple share is about its files,
-   * and a sender's empty `EXTRA_TEXT` beside a photo is no words at all.
+   * **Both `ACTION_SEND` and `ACTION_SEND_MULTIPLE` carry `EXTRA_TEXT`**: a
+   * photo with a caption keeps it, and a sender's empty extra is no words.
    */
   private fun textOf(intent: Intent?): String? {
-    if (intent == null || intent.action != Intent.ACTION_SEND) return null
-    return SharePlugin.words(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+    if (intent == null) return null
+    return SharePlugin.words(intent.action, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
   }
 }
