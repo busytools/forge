@@ -113,8 +113,18 @@ export class Landing {
   /** Which surface this memory belongs to: the name its own takes carry. */
   readonly #surface: Surface;
   #seat: string | null = null;
-  /** The seat this page's own capture began a take on, and the notice it was set under. */
-  #armed: { seat: string; under: string | null } | null = null;
+  /**
+   * The seat this page's own capture began a take on, the notice it was set
+   * under, and the take's own generation once the record shows it.
+   *
+   * **The generation is what ties a carried record re-hand to THIS take**: the
+   * seat patch that carries the landed words replaces the whole composer, so
+   * the take whose generation would prove the pairing is gone by the time the
+   * notice arrives. Read off the record while the take is drawn, it is kept
+   * here - and a re-hand whose generation differs is another take's words,
+   * however much the surface matches.
+   */
+  #armed: { seat: string; under: string | null; generation: number | null } | null = null;
   /** The notice whose words this box took, by identity. */
   #placed: string | null = null;
 
@@ -138,7 +148,25 @@ export class Landing {
    * there left the new take's own words nowhere to go.
    */
   arm(seat: string, under: Notice | null): void {
-    this.#armed = { seat, under: under === null ? null : noticeIdentity(under) };
+    this.#armed = { seat, under: under === null ? null : noticeIdentity(under), generation: null };
+  }
+
+  /**
+   * The take's own start frame named its `generation`: the arm keeps it, so a
+   * carried re-hand can be proved this take's own even when the seat's record
+   * never drew the take - a busy seat whose first whole read has not landed
+   * drops the take frames, and a fresh install has no stored generation to
+   * fall back on (#3193 review).
+   *
+   * **The record's own draws feed the same field** (`place`), so a surface
+   * calls this only when the take's frame is the earliest source it has.
+   */
+  noteTake(seat: string, generation: number): void {
+    if (this.#armed === null || this.#armed.seat !== seat) return;
+    // **The take's own frame wins over a record draw**: the record may still
+    // be showing the previous take when the arm is set, and the frame that
+    // answers this page's own start is the current number.
+    this.#armed.generation = generation;
   }
 
   /**
@@ -202,6 +230,19 @@ export class Landing {
       this.#seat = seat;
       this.#placed = null;
     }
+    // **The record's own draw of the take feeds the arm its generation.**
+    // Every surface passes the in-flight take's number here, so the pairing
+    // that proves a carried re-hand this take's own is kept wherever the take
+    // is drawn - rather than each surface having to call a second method
+    // (#3193 review). Only the arming seat and the first number count.
+    if (
+      this.#armed !== null &&
+      this.#armed.seat === seat &&
+      this.#armed.generation === null &&
+      inFlight !== null
+    ) {
+      this.#armed.generation = inFlight;
+    }
     if (notice === null) {
       // **The placed memory survives the take's start** (#1360). The words it
       // remembers are still in the box: a carried re-hand of the same notice
@@ -230,10 +271,30 @@ export class Landing {
     // holds while its take is drawn, is what tells its own words from an
     // older re-hand (#2283). Without it the arm stands for ever and the words
     // arrive late or not at all.
+    //
+    // **And the seat's composer patch takes the take away with it** (#3193):
+    // at a landing the whole composer is replaced, which drops the take this
+    // page's own capture began, so its re-handed notice arrives with nothing
+    // left to match its generation against. The arm still says this page
+    // began a take on this seat, the surface says the words were that take's,
+    // and the generation the arm kept while the take was drawn is what proves
+    // the pairing - accept it as this box's landing rather than refusing it
+    // for want of the take the patch removed. A record with no generation
+    // (an older server) falls back to the arm, seat and surface alone.
+    const ownLanding =
+      this.#armed !== null &&
+      this.#armed.seat === seat &&
+      notice.kind === 'landed' &&
+      notice.carried === true &&
+      notice.surface === this.#surface &&
+      inFlight === null &&
+      (notice.generation === undefined ||
+        (this.#armed.generation !== null && notice.generation === this.#armed.generation));
     if (
       this.#armed !== null &&
       notice.kind === 'landed' &&
       notice.carried === true &&
+      !ownLanding &&
       (inFlight === null || notice.generation !== inFlight)
     ) {
       return null;
@@ -261,8 +322,15 @@ export class Landing {
     // A take in flight already proves the words are this client's own. Only
     // the reload case - no take in flight - needs the stored generation. A
     // server older than the generation field cannot route per client, so its
-    // re-hand places as it always did.
-    if (notice.carried === true && inFlight === null && notice.generation !== undefined) {
+    // re-hand places as it always did. **This page's own landing needs no
+    // stored generation either**: the arm is fresher proof than storage, and
+    // the first take on a fresh install has none to compare against (#3193).
+    if (
+      notice.carried === true &&
+      inFlight === null &&
+      !ownLanding &&
+      notice.generation !== undefined
+    ) {
       if (notice.generation !== lastTake(seat)) return null;
     }
     // **Every landing this page places seeds the generation a reload reads**,

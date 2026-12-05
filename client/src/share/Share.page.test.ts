@@ -59,18 +59,29 @@ function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
 }
 
-/** One seat's record with a landed notice, as the sheet reads it. */
-function record(notice: Record<string, unknown> | null): unknown {
-  return { wire: { composer: { take: null, notice, machine: null } }, refused: null };
+/** One seat's record with a landed notice (and the take it may show), as the sheet reads it. */
+function record(
+  notice: Record<string, unknown> | null,
+  take: Record<string, unknown> | null = null,
+): unknown {
+  return { wire: { composer: { take, notice, machine: null } }, refused: null };
 }
 
 let app: Record<string, unknown> | null = null;
 
-/** A socket that records the commands the sheet sends. */
-function fakeConnection(): { sent: Record<string, unknown>[]; connection: Connection } {
+/** A socket that records the commands the sheet sends, and pushes frames on demand. */
+function fakeConnection(): {
+  sent: Record<string, unknown>[];
+  connection: Connection;
+  emit: (message: unknown) => void;
+} {
   const sent: Record<string, unknown>[] = [];
+  const listeners = new Set<(message: unknown) => void>();
   return {
     sent,
+    emit: (message: unknown) => {
+      for (const fn of [...listeners]) fn(message);
+    },
     connection: {
       settings: () => null,
       dispatch(command: unknown): null {
@@ -79,22 +90,38 @@ function fakeConnection(): { sent: Record<string, unknown>[]; connection: Connec
       },
       status: () => 'open',
       onStatus: () => () => {},
-      onMessage: () => () => {},
+      onMessage: (fn: (message: unknown) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
       frame: () => true,
     } as unknown as Connection,
   };
 }
 
-function mountSheet(connection: Connection, dictate = false): void {
+function mountSheet(
+  connection: Connection,
+  dictate = false,
+  over: {
+    seats?: SessionSlot[];
+    files?: { path: string; name: string; size: number; mime: null }[];
+    text?: string | null;
+  } = {},
+): void {
   app = mount(Share, {
     target: document.body,
     props: {
       connection,
-      seats: [SLOT],
+      seats: over.seats ?? [SLOT],
       shared: {
-        files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
+        files: over.files ?? [
+          { path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null },
+        ],
         error: null,
         empty: false,
+        text: over.text ?? null,
       },
       dictate,
       onclose: () => {},
@@ -107,6 +134,18 @@ function box(): HTMLTextAreaElement {
   const field = document.querySelector('textarea');
   if (field === null) throw new Error('the sheet drew no box');
   return field;
+}
+
+/** Choose a seat through the page-drawn sheet. */
+function pick(label: string): void {
+  document.querySelector<HTMLButtonElement>('.pick')?.click();
+  flushSync();
+  const row = [...document.querySelectorAll<HTMLElement>('.pickopt')].find((option) =>
+    option.textContent?.includes(label),
+  );
+  if (row === undefined) throw new Error(`the sheet offers no seat named ${label}`);
+  row.click();
+  flushSync();
 }
 
 beforeEach(() => {
@@ -174,6 +213,7 @@ describe('the share seat picker', () => {
           files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
           error: null,
           empty: false,
+          text: null,
         },
         dictate: false,
         onclose: () => {},
@@ -201,6 +241,234 @@ describe('the share take', () => {
     button.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
     button.click();
   }
+
+  /**
+   * **The seat's record re-hand inside the sheet's own take is its landing**
+   * (#3193). At a landing the whole composer is replaced by the seat patch,
+   * which drops the take the sheet began, so the re-handed notice arrives
+   * carried with nothing to match its generation against - the arm is what
+   * still says the words are this box's. They place once, and the next
+   * re-hand appends nothing.
+   */
+  it('places a carried landing its own take produced, once', async () => {
+    mountSheet(fakeConnection().connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    // The record shows the take while it runs, which is where the arm keeps
+    // the generation that proves the carried re-hand this take's own.
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+
+    // Finish the take, as the person's second press does: the words land
+    // after the microphone is let go.
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    const notice = {
+      kind: 'landed',
+      text: 'hello there',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    push(record(notice));
+    flushSync();
+    expect(box().value, "the sheet's own landing was dropped").toBe('hello there');
+
+    // The record re-hands the same words on every write; the box takes them
+    // once.
+    push(record(notice));
+    flushSync();
+    expect(box().value, 'the re-hand appended the words again').toBe('hello there');
+  });
+
+  /**
+   * **The take's own start frame feeds the arm its generation** (#3193
+   * review, U2): on a busy seat whose first whole read has not landed the
+   * record drops every take frame, so a landing carried after the take still
+   * has to be proved this sheet's - by the generation the started frame
+   * named.
+   */
+  it('places its carried landing from the start frame alone, with no take drawn', async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    // The record never draws the take; only its own start frame arrives.
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    flushSync();
+
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'from the frame',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'the arm missed the started generation').toBe('from the frame');
+  });
+
+  /**
+   * **The core's own cancelled end drops the arm** (#3193 review, L1/U3): a
+   * mid-take composer patch is not an end, so the drop must come from the
+   * take's frame, not from the record's take vanishing.
+   */
+  it("drops the arm on the core's cancelled end, not on a composer patch", async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    flushSync();
+
+    // A composer patch dropping the take mid-flight is not a cancellation:
+    // the record goes empty while this side is still recording.
+    push(record(null));
+    flushSync();
+    expect(document.querySelector('.tc'), 'the local take is still live').not.toBeNull();
+
+    fake.emit({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: 'cancelled',
+          generation: 7,
+          surface: 'share',
+        },
+      },
+    });
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'never produced',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a cancelled take placed words it never produced').toBe('');
+  });
+
+  /**
+   * **A cancelled take takes its arm with it** (#3193 review). The core ends
+   * a cancelled take with no notice at all, so nothing spends the arm unless
+   * the sheet does: left standing, it would accept a later carried landing
+   * the sheet's own take never produced.
+   */
+  it('drops the arm with a cancelled take, so a carried landing places nothing', async () => {
+    mountSheet(fakeConnection().connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+
+    const abandon = document.querySelector<HTMLButtonElement>('.tc .x');
+    if (abandon === null) throw new Error('the card drew no abandon control');
+    abandon.click();
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'someone else',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a cancelled take placed words it never produced').toBe('');
+  });
+
+  /**
+   * **The arm belongs to its seat and its generation** (#3193 review). A
+   * carried re-hand after the picker moves is another seat's words, and one
+   * with a different generation is another take's; the sheet's own seat and
+   * take still place after the picker comes back.
+   */
+  it('places its own carried landing only for its own seat and generation', async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    mountSheet(fakeConnection().connection, true, { seats: [SLOT, other] });
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    const own = {
+      kind: 'landed',
+      text: 'my words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    // Another generation is another take's words, even on this seat.
+    push(record({ ...own, generation: 8 }));
+    flushSync();
+    expect(box().value, "a different take's carried words placed").toBe('');
+
+    // Another seat is not the arm's, whichever generation it carries.
+    pick('busymail');
+    push(record(own));
+    flushSync();
+    expect(box().value, 'another seat placed the landing').toBe('');
+
+    // The sheet's own seat and take still place after the picker returns.
+    pick('forge');
+    push(record(own));
+    flushSync();
+    expect(box().value, "the sheet's own landing was dropped after a picker change").toBe(
+      'my words',
+    );
+  });
 
   /**
    * **The card is not the whole row.** A take started on the share page is

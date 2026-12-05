@@ -14,10 +14,10 @@ sheet draws "this share carried no files" and cannot upload.
 
 | Part | Shows | Read from |
 |---|---|---|
-| File list | each shared file's display name and size, and the share's total against the 200 MB cap | the shell's share intake |
+| File list | each shared file's display name and size, and the share's total against the 200 MB cap; absent for a words-only share | the shell's share intake |
 | Seat | one seat from the roster, the reader's last seat preselected, the roster's first when there is no last one, chosen from a sheet the page draws | the home's `agents` |
-| Box | the words that go with the files, with the composer's own dictation control | the reader, and the seat's `composer` notice |
-| Progress | one line naming the file and its percentage, a bar labelled by that line, and - only when the send had a previous upload - whether it is resuming or starting over | the upload's own channel |
+| Box | the words that ride with the files - or the words the share carried, when it carried none - with the composer's own dictation control | the reader, the share's own text, and the seat's `composer` notice |
+| Progress | one line naming the file and its percentage from the begin onwards, a bar labelled by that line, and - only when the send had a previous upload - whether it is resuming or starting over | the upload's own channel, one report per 64 KiB chunk |
 | Ending | the reason and a retry, or the seat it was sent to and the paths the prompt names | the upload's answer, and the prompt's dispatch |
 
 ## The seat picker
@@ -37,9 +37,14 @@ answered the paths it wrote, so a failed upload sends nothing. A retry continues
 the server already holds while it still holds the upload, and starts over when it does not - a
 restart or the one-hour grace window took it - and the sheet says which of the two it is doing.
 
+**Words alone are a share.** A text share opens with its words in the box, draws no file list,
+and sends as an ordinary prompt with no upload at all; words shared beside files are the message
+that goes with them.
+
 **The prompt is ordinary text**: the reader's words, a blank line, then one `file: <absolute
 path>` line per file. Nothing is attached, and the chat draws it as a normal user message; the
-agent reads the files with its own tools.
+agent reads the files with its own tools. A words-only share sends its words alone, with no
+blank line and no path.
 
 ## Where the files land
 
@@ -68,10 +73,12 @@ into the app's cache under its display name, because a provider's grant is scope
 activity and would not survive a later upload. The page never sees a URI: it is handed absolute
 cache paths, and the shell reads those bytes.
 
-**A cold start's share is the activity's launch intent**, which the page asks for once; a share
-into a running app arrives as an event and opens the sheet over whatever the reader was on. Both
-answer the same payload: a share that carried no file is drawn as its neutral line, one that could
-not be read is drawn with the intake's reason, and neither opens on an empty form. **A share that
+**The words ride `EXTRA_TEXT` on a single `ACTION_SEND`**, trimmed and carried beside the files
+when it sent any; a blank extra is no text at all. **A cold start's share is the activity's launch
+intent**, which the page asks for once; a share into a running app arrives as an event and opens
+the sheet over whatever the reader was on. Both answer the same payload: a share that carried just
+words opens the sheet as the prompt; one that carried neither is drawn as its neutral line; one
+that could not be read is drawn with the intake's reason, and none of them opens on an empty form. **A share that
 arrives before the page announces its listener is buffered** and delivered when the announcement
 lands or the page asks, whichever comes first; the answered share is remembered for this process
 only, so a reload does not prompt twice while a share that re-delivers a launch intent after a
@@ -82,14 +89,15 @@ second history entry.
 
 ## The states
 
-The sheet draws the idle form with its files, seat and box; the seat picker's open bottom sheet,
-the current seat marked and cancel below the list; an upload in flight with the line and the bar;
-a take running with its unchanged card, the live orange mic and the disabled send; a failure with
-the server's own reason and a retry; the sent ending with the seat and the paths; "this share
-carried no files" for a share that carried none - a SEND with no stream, or the route visited
-with no share behind it; the intake's reason for a share that could not be read; "no seat is
-running to send to" when the roster is empty; and the refused home read when the fleet would not
-answer.
+The sheet draws the idle form with its files, seat and box; a words-only share with its words in
+the box and no file list; the seat picker's open bottom sheet, the current seat marked and cancel
+below the list; an upload in flight with the line and the bar, moved by every chunk's report from
+the begin onwards; a take running with its unchanged card, the live orange mic and the disabled
+send; a failure with the server's own reason and a retry; the sent ending with the seat and the
+paths; "this share carried no files" for a share that carried neither files nor words - a SEND
+with no stream and no `EXTRA_TEXT`, or the route visited with no share behind it; the intake's
+reason for a share that could not be read; "no seat is running to send to" when the roster is
+empty; and the refused home read when the fleet would not answer.
 
 **"Starting over from the first byte" is drawn only after an attempt.** A first send has no
 previous upload to restart, so the sheet does not claim one.

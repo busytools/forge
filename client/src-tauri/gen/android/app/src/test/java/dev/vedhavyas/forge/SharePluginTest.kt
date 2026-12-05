@@ -49,14 +49,75 @@ class SharePluginTest {
   @Test
   fun aShareWithNoStreamStillHasAToken() {
     // **A SEND that carried no stream is still a share this app takes**: the
-    // token is what lets the sheet say it carried no file instead of opening
-    // on nothing. Only an intent that is not a share has none.
+    // token is what lets the sheet say it carried no file - or send the words
+    // it did carry - instead of opening on nothing. Only an intent that is not
+    // a share has none.
     assertEquals(
-      listOf(LAUNCH.toString(), Intent.ACTION_SEND, "image/png", "").joinToString("\u0000"),
+      listOf(LAUNCH.toString(), Intent.ACTION_SEND, "image/png", "", "").joinToString("\u0000"),
       SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "image/png", emptyList()),
     )
     assertNull(SharePlugin.shareToken(LAUNCH, Intent.ACTION_MAIN, "image/png", listOf("content://a")))
     assertNull(SharePlugin.shareToken(LAUNCH, null, null, emptyList()))
+  }
+
+  /// **The words identify the share too**: a second text share in one launch
+  /// is not the first one re-delivered.
+  @Test
+  fun theWordsArePartOfTheShareToken() {
+    val first = SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "text/plain", emptyList(), "a")
+    val second = SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "text/plain", emptyList(), "b")
+    assertNotEquals(first, second)
+    assertEquals(
+      first,
+      SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "text/plain", emptyList(), "a"),
+    )
+  }
+
+  /// **A blank string is not words**: senders attach an empty `EXTRA_TEXT` to
+  /// photos, and the sheet must still draw its neutral line for a share that
+  /// carried nothing. **Both share actions carry words** (#3193 review): a
+  /// photo with a caption and a multiple share with a title keep them.
+  @Test
+  fun blankWordsAreNoWords() {
+    assertNull(SharePlugin.words(Intent.ACTION_SEND, null))
+    assertNull(SharePlugin.words(Intent.ACTION_SEND, ""))
+    assertNull(SharePlugin.words(Intent.ACTION_SEND, "   \n\t "))
+    assertEquals("hello", SharePlugin.words(Intent.ACTION_SEND, "  hello \n"))
+    assertEquals(
+      "a caption",
+      SharePlugin.words(Intent.ACTION_SEND_MULTIPLE, "a caption"),
+    )
+    assertNull(
+      "an intent that is not a share takes no words",
+      SharePlugin.words(Intent.ACTION_MAIN, "hello"),
+    )
+  }
+
+  /// **A text-only share is not a share of nothing**: `empty` is what draws
+  /// the neutral line, and a words-only answer must not set it (#3193
+  /// review).
+  @Test
+  fun aWordsOnlyShareIsNotEmpty() {
+    assertTrue(SharePlugin.emptyShare(emptyList(), null))
+    assertTrue(!SharePlugin.emptyShare(emptyList(), "look at this"))
+    assertTrue(!SharePlugin.emptyShare(listOf("content://a"), null))
+  }
+
+  /// **Files and words ride together**: a photo shared with a caption keeps
+  /// both, and the token names both so a changed caption is another share.
+  @Test
+  fun filesAndWordsRideTheSameShare() {
+    val streams = listOf("content://media/1")
+    val token =
+      SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "image/png", streams, "a caption")
+    assertNotEquals(
+      token,
+      SharePlugin.shareToken(LAUNCH, Intent.ACTION_SEND, "image/png", streams),
+    )
+    assertEquals(
+      streams,
+      SharePlugin.streamStrings(Intent.ACTION_SEND, "content://media/1", null),
+    )
   }
 
   @Test
