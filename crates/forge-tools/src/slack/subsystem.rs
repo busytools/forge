@@ -947,17 +947,20 @@ impl Slack {
     /// [`Self::slack_delivery_release`], so the next sweep re-delivers
     /// instead of losing the messages behind a cursor that moved on. The
     /// batch is taken by value and the unclaimed remainder dropped: the
-    /// claim is the only record of what this call now owns.
+    /// claim is the only record of what this call now owns. The second
+    /// value is the `ts` of the messages another hand-off holds in flight
+    /// right now: their outcome is unknown, so a caller must not advance a
+    /// shared cursor or a per-destination high-water past them.
     pub fn slack_delivery_claim(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: Vec<SlackMessage>,
-    ) -> (Vec<SlackMessage>, bool) {
+    ) -> (Vec<SlackMessage>, Vec<String>) {
         let mut seen = self.slack_recently_delivered.lock();
         seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
         let mut claimed = Vec::new();
-        let mut in_flight = false;
+        let mut held = Vec::new();
         for message in messages {
             let key = Self::slack_delivery_key(project, team_role, &message);
             match seen.entry(key) {
@@ -969,12 +972,12 @@ impl Slack {
                     // **Another hand-off holds this message right now.** Its
                     // outcome is unknown, which is not "already delivered".
                     if matches!(entry.get(), DeliveryMark::InFlight(_)) {
-                        in_flight = true;
+                        held.push(message.ts);
                     }
                 }
             }
         }
-        (claimed, in_flight)
+        (claimed, held)
     }
 
     /// Record that a claimed batch was handed over: its marks become
@@ -6705,18 +6708,18 @@ mod tests {
         let message = message("C1", "200.1");
         let batch = || vec![message.clone()];
 
-        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
         assert_eq!(pending.len(), 1, "the first delivery is claimed");
-        assert!(!in_flight, "and nothing held it");
+        assert!(held.is_empty(), "and nothing held it");
         // A claim in flight is not a delivery: the same ts is Held, not a
         // re-run, until the claim commits.
-        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
         assert!(pending.is_empty(), "another in-flight hand-off holds it");
-        assert!(in_flight, "and the caller must treat it as held");
+        assert_eq!(held, vec!["200.1".to_owned()], "and the caller learns which ts is held");
         h.slack.slack_delivery_commit("forge", None, &batch());
-        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
         assert!(pending.is_empty(), "the same ts after a commit is a re-run");
-        assert!(!in_flight, "which is delivered, not held");
+        assert!(held.is_empty(), "which is delivered, not held");
 
         // A failed hand-off gives the claim back, so the sweep retries it.
         h.slack.slack_delivery_release("forge", None, &batch());

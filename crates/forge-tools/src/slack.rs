@@ -44,6 +44,12 @@ pub enum SlackDelivery {
         /// The `ts` values this call itself dispatched, never the ones it
         /// only found claimed.
         dispatched: Vec<String>,
+        /// The `ts` values another in-flight hand-off held. A caller that
+        /// records per-destination delivery may only record through the
+        /// newest reply below the lowest of these: a high-water above one
+        /// would filter that reply out of every later pass if the holding
+        /// hand-off failed.
+        held: Vec<String>,
     },
     /// The destination refused the block; the claims were released.
     Failed,
@@ -3056,7 +3062,8 @@ async fn sweep_pass(
             let delivery =
                 host.deliver(&subscription.project, subscription.team_role.as_deref(), &messages);
             let dispatched: HashSet<&str> = match &delivery {
-                SlackDelivery::Committed { dispatched } | SlackDelivery::Held { dispatched } => {
+                SlackDelivery::Committed { dispatched }
+                | SlackDelivery::Held { dispatched, .. } => {
                     dispatched.iter().map(String::as_str).collect()
                 }
                 SlackDelivery::Failed => HashSet::new(),
@@ -3860,12 +3867,19 @@ async fn sweep_pass(
                     // owners that did receive it.
                     walk_failed = true;
                 }
-                SlackDelivery::Committed { dispatched } | SlackDelivery::Held { dispatched } => {
-                    // **A claim held by another hand-off holds the shared
-                    // cursor.** This call cannot say those messages arrived.
-                    if matches!(hand_off, SlackDelivery::Held { .. }) {
+                SlackDelivery::Committed { dispatched }
+                | SlackDelivery::Held { dispatched, .. } => {
+                    // **A reply another hand-off holds caps the high-water
+                    // below it.** This call cannot say that reply arrived,
+                    // and a high-water above it would filter it out of every
+                    // later walk if the holding hand-off failed with its own
+                    // retry gone. The claim also holds the shared cursor.
+                    let held_floor = if let SlackDelivery::Held { held, .. } = &hand_off {
                         walk_failed = true;
-                    }
+                        held.iter().map(String::as_str).min()
+                    } else {
+                        None
+                    };
                     delivered += 1;
                     // **The high-water is the newest reply TS this call
                     // dispatched**, never an edit stamp and never a message
@@ -3873,7 +3887,11 @@ async fn sweep_pass(
                     // against a reply's `ts`; writing an edit stamp above
                     // that made the store read as "everything through the
                     // edit was delivered" and filtered out a reply below it.
-                    let newest = dispatched.iter().map(String::as_str).max();
+                    let newest = dispatched
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|ts| held_floor.is_none_or(|floor| *ts < floor))
+                        .max();
                     if let Some(newest) = newest {
                         host.set_thread_delivery(
                             workspace,
@@ -6679,9 +6697,13 @@ mod tests {
         /// Fails the thread-generation read, so the batch path's error arm
         /// can be pinned.
         fail_thread_generation: std::sync::atomic::AtomicBool,
-        /// Answers `Held` from the next deliveries, so the walk's
-        /// claimed-elsewhere hold can be pinned.
+        /// Reports the whole block held from the next deliveries, so the
+        /// walk's claimed-elsewhere hold can be pinned.
         delivery_held: std::sync::atomic::AtomicBool,
+        /// Reports `Held` for the messages at or above this ts while
+        /// dispatching the rest: the shape of a block another hand-off
+        /// partially holds.
+        held_from: std::sync::Mutex<Option<String>>,
     }
 
     fn conversation_for(id: &str) -> SlackConversation {
@@ -7216,17 +7238,40 @@ mod tests {
                 project: project.to_owned(),
                 team_role: team_role.map(str::to_owned),
             };
-            self.batches.lock().expect("lock").push(messages.to_vec());
-            for message in messages {
+            // What this attempt hands over: everything, unless a hold is
+            // armed. A hold covers the whole block or, with `held_from`, the
+            // messages at or above that ts; a held message is not recorded
+            // as delivered, because another hand-off owns it.
+            let (send, hold): (Vec<SlackMessage>, Vec<SlackMessage>) =
+                if self.delivery_held.load(std::sync::atomic::Ordering::SeqCst) {
+                    (Vec::new(), messages.to_vec())
+                } else if let Some(floor) = self.held_from.lock().expect("lock").as_ref().cloned() {
+                    let mut send = Vec::new();
+                    let mut hold = Vec::new();
+                    for message in messages {
+                        if message.ts.as_str() < floor.as_str() {
+                            send.push(message.clone());
+                        } else {
+                            hold.push(message.clone());
+                        }
+                    }
+                    (send, hold)
+                } else {
+                    (messages.to_vec(), Vec::new())
+                };
+            self.batches.lock().expect("lock").push(send.clone());
+            for message in &send {
                 self.delivered.lock().expect("lock").push(message.clone());
                 self.delivered_owners.lock().expect("lock").push(owner.clone());
             }
-            let dispatched: Vec<String> =
-                messages.iter().map(|message| message.ts.clone()).collect();
-            if self.delivery_held.load(std::sync::atomic::Ordering::SeqCst) {
-                SlackDelivery::Held { dispatched }
-            } else {
+            let dispatched: Vec<String> = send.iter().map(|message| message.ts.clone()).collect();
+            if hold.is_empty() {
                 SlackDelivery::Committed { dispatched }
+            } else {
+                SlackDelivery::Held {
+                    dispatched,
+                    held: hold.iter().map(|message| message.ts.clone()).collect(),
+                }
             }
         }
 
@@ -13565,6 +13610,78 @@ mod tests {
             host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
             Some("1700000250.0"),
             "once the claim is a committed delivery, the cursor advances",
+        );
+    }
+
+    /// **A reply another hand-off holds caps this owner's high-water below
+    /// it.** The block dispatches the replies below the claim and holds the
+    /// ones at or above it; recording a high-water above a held reply would
+    /// filter that reply out of every later walk if the holding hand-off
+    /// failed with its own retry gone.
+    #[tokio::test]
+    async fn a_held_reply_caps_the_owners_high_water_below_it() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        host.seed_replies(
+            "C1",
+            "1700000200.0",
+            vec![
+                reply("1700000250.0", "1700000200.0", "U8", "dispatched"),
+                reply("1700000260.0", "1700000200.0", "U8", "held elsewhere"),
+                reply("1700000270.0", "1700000200.0", "U8", "held elsewhere too"),
+            ],
+        );
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1700000200.0",
+            thread_owner("forge", Some("tester")),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "C1", "1700000200.0");
+        *host.held_from.lock().expect("lock") = Some("1700000260.0".to_owned());
+
+        sweep(&host, &host, "acme").await.expect("the partially held pass");
+
+        assert_eq!(
+            host.thread_delivery(
+                "acme",
+                "C1",
+                "1700000200.0",
+                &thread_owner("forge", Some("tester")),
+            )
+            .as_deref(),
+            Some("1700000250.0"),
+            "the high-water stops below the reply another hand-off holds",
+        );
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000050.0"),
+            "and the shared cursor holds over the claim",
+        );
+
+        // The holding hand-off failed and its retry is gone: the next walk
+        // is the only path left to the held replies.
+        *host.held_from.lock().expect("lock") = None;
+        sweep(&host, &host, "acme").await.expect("the released pass");
+
+        for ts in ["1700000260.0", "1700000270.0"] {
+            assert!(
+                host.delivered().iter().any(|message| message.ts == ts),
+                "the held reply {ts} is re-offered and delivered: {:?}",
+                host.delivered(),
+            );
+        }
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000270.0"),
+            "the cursor advances once the whole block is committed",
         );
     }
 

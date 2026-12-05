@@ -1047,11 +1047,11 @@ pub(crate) fn deliver_slack_block(
     team_role: Option<&str>,
     messages: Vec<SlackMessage>,
 ) -> SlackDelivery {
-    fn outcome(dispatched: Vec<String>, in_flight: bool) -> SlackDelivery {
-        if in_flight {
-            SlackDelivery::Held { dispatched }
-        } else {
+    fn outcome(dispatched: Vec<String>, held: Vec<String>) -> SlackDelivery {
+        if held.is_empty() {
             SlackDelivery::Committed { dispatched }
+        } else {
+            SlackDelivery::Held { dispatched, held }
         }
     }
     // A sweep re-runs a batch after a 429, a failed watermark write or a
@@ -1067,16 +1067,16 @@ pub(crate) fn deliver_slack_block(
     // hold the same message at the same moment; a check here and a record
     // after the dispatch would let both pass and both deliver. A failed
     // hand-off below releases its claim.
-    let (pending, in_flight) = workspace.slack.slack_delivery_claim(project, team_role, messages);
+    let (pending, held) = workspace.slack.slack_delivery_claim(project, team_role, messages);
     if pending.is_empty() {
         tracing::debug!(
             target: "forge_workspace::spawn",
             project = %project,
             conversation = %conversation,
-            in_flight,
+            held = held.len(),
             "every message in this slack batch was already delivered or in flight",
         );
-        return outcome(Vec::new(), in_flight);
+        return outcome(Vec::new(), held);
     }
     let dispatched: Vec<String> = pending.iter().map(|message| message.ts.clone()).collect();
     let prose = slack_bundle_to_prose(
@@ -1124,7 +1124,7 @@ pub(crate) fn deliver_slack_block(
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
             workspace.park_slack(&worker_key, pending);
         }
-        return outcome(dispatched, in_flight);
+        return outcome(dispatched, held);
     }
 
     let running_lead =
@@ -1155,7 +1155,7 @@ pub(crate) fn deliver_slack_block(
         // delivery does not paint a second block for the same batch.
         push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
         workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        return outcome(dispatched, in_flight);
+        return outcome(dispatched, held);
     }
 
     // Asleep: park it for the project's lead and spawn the project (only
@@ -1187,7 +1187,7 @@ pub(crate) fn deliver_slack_block(
             "slack fire SpawnProject dispatch failed",
         );
     }
-    outcome(dispatched, in_flight)
+    outcome(dispatched, held)
 }
 
 /// The team worker labelled `label` in `project`, if a LIVE entry
