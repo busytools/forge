@@ -1233,12 +1233,28 @@ interface RailFooter {
     claude: string | null;
     update: string | null;
     /**
-     * The engine the seat's last launch resolved, as the core names it
-     * (`default` or `forge`), or `null` while the seat holds no session
-     * record - which draws no stamp rather than guessing the default.
+     * The non-default engine the seat's last launch resolved, in the core's
+     * own word (`cli`, for the `claude` CLI), or `null` for the built-in
+     * `forge` engine and while the seat holds no session record - which
+     * draws no stamp rather than guessing.
      */
     engine: string | null;
   };
+}
+
+/**
+ * The engine's own name, for the rail's chip and the header's stamp: the
+ * core stores `cli` and `forge`, and the rail draws `CLI` and `Forge`. The
+ * server states only the non-default engine, so `Forge` reaches this only
+ * from an older server, which sent `forge` for the port.
+ *
+ * A word this build does not know is drawn as itself rather than dropped,
+ * the same way the session record's engine crosses.
+ */
+export function engineLabel(engine: string): string {
+  if (engine === 'cli') return 'CLI';
+  if (engine === 'forge') return 'Forge';
+  return engine;
 }
 
 /**
@@ -1295,8 +1311,9 @@ export function railFooter(
   serverProtocol: number | null = null,
   /** The page's clock, for a reset stated as a time rather than a duration. */
   now: number = Date.now(),
-  /** The seat's engine, off the session record's header: the value the last
-   *  launch resolved, or `null` while the seat holds no session record. */
+  /** The seat's non-default engine, off the session record's header: the
+   *  value the last launch resolved, or `null` for the built-in engine and
+   *  while the seat holds no session record. */
   engine: string | null = null,
 ): RailFooter {
   const versions = {

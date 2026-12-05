@@ -1638,8 +1638,14 @@ describe('what a row says', () => {
       homeFrom(unknown).agents[0]?.engine,
       'an engine this client is older than reached the row',
     ).toBe(null);
+    const cli = { ...FLEET, agents: [{ ...FLEET_AGENT, engine: 'cli' as const }] };
+    expect(homeFrom(cli).agents[0]?.engine).toBe('cli');
     const forge = { ...FLEET, agents: [{ ...FLEET_AGENT, engine: 'forge' as const }] };
     expect(homeFrom(forge).agents[0]?.engine).toBe('forge');
+    // The old spelling is not an engine this client knows any more, so an
+    // older server's CLI row draws no chip rather than a wrong one.
+    const old = { ...FLEET, agents: [{ ...FLEET_AGENT, engine: 'default' as never }] };
+    expect(homeFrom(old).agents[0]?.engine).toBe(null);
   });
 
   it('narrows a pending kind it does not know', () => {

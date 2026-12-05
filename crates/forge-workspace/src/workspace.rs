@@ -1972,7 +1972,106 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
     }
 }
 
+/// One boot line when the built-in engine's binary is nowhere on the
+/// server's `PATH` and some seat can still resolve it.
+///
+/// A seat resolves the built-in when its project's resolved engine is
+/// `forge`: neither the project's own `engine` key nor its org's names
+/// `cli`, and a key that says `forge` counts. An org's key covers every
+/// project that does not override it. A stored worker row recording
+/// `forge` for a project the config still declares resolves it too; a row
+/// for a project no longer in the config cannot launch and is not counted.
+/// Those seats' spawns all fail on such a machine, and the first spawn's
+/// error is a poor place to learn it. The check reuses the extensions
+/// page's PATH scan, so a non-executable file does not suppress the
+/// warning; the spawn's own error stays the authority on whether the
+/// binary runs.
+fn warn_if_built_in_engine_binary_is_absent(workspace: &Workspace) {
+    let path = std::env::var_os("PATH");
+    warn_engine_binary_absent(workspace, path.as_deref());
+}
+
+/// [`warn_if_built_in_engine_binary_is_absent`] with the PATH injected, so
+/// a test can present a directory with and without the binary.
+fn warn_engine_binary_absent(workspace: &Workspace, path: Option<&std::ffi::OsStr>) {
+    let binary = forge_agent::client::FORGE_ENGINE_BINARY;
+    let seats = workspace.seats_resolving_forge();
+    if seats.is_empty() {
+        return;
+    }
+    let path = path.map(|path| path.to_string_lossy());
+    if crate::env::lsp_path::lsp_binary_on_path(binary, path.as_deref()) {
+        return;
+    }
+    tracing::warn!(
+        target: "forge_workspace::workspace",
+        event_name = "engine_binary_absent",
+        binary = %binary,
+        path = %path.as_deref().unwrap_or_default(),
+        resolving = %seats.join(", "),
+        "the built-in engine's binary is not on the server's PATH; every spawn that resolves \
+         forge will fail until it is installed, a listed project is set to engine 'cli', or a \
+         listed worker is resumed with engine 'cli' or despawned",
+    );
+}
+
+/// The seats a config and its stored rows say can resolve the built-in
+/// `forge` engine, named for the boot warning. A project whose config
+/// resolves forge is named once, and each of its forge-recording worker
+/// rows is named by label as well: a row outranks the project's key, so
+/// setting the key to `cli` does not move that worker. An orphaned row's
+/// project is not counted, because no launch can resolve it before the row
+/// is cleared. A row read that fails is logged rather than dropped, and the
+/// project entries still stand.
+fn seats_resolving_forge_from(
+    config: &crate::config::LoadedConfig,
+    rows: anyhow::Result<Vec<crate::store::sessions::SessionRecord>>,
+) -> Vec<String> {
+    use forge_agent::client::Engine;
+    let mut seats: Vec<String> = Vec::new();
+    for project in config.projects.iter().filter(|project| project.engine.engine == Engine::Forge) {
+        seats.push(format!("{}/{}", project.org, project.name));
+    }
+    match rows {
+        Ok(rows) => {
+            for row in rows {
+                let configured = config
+                    .projects
+                    .iter()
+                    .any(|project| project.org == row.org && project.name == row.project);
+                if configured && row.engine == Some(Engine::Forge) {
+                    let seat =
+                        format!("{}/{}/{} (a stored worker row)", row.org, row.project, row.label);
+                    if !seats.contains(&seat) {
+                        seats.push(seat);
+                    }
+                }
+            }
+        }
+        Err(error) => tracing::warn!(
+            target: "forge_workspace::workspace",
+            event_name = "engine_seats_unreadable",
+            %error,
+            "reading stored worker rows for the engine check failed; the boot warning counts \
+             configured projects only",
+        ),
+    }
+    seats
+}
+
 impl Workspace {
+    /// The seats whose launch can resolve the built-in `forge` engine, from
+    /// the live config and store. The boot's PATH warning is owed only when
+    /// this is non-empty.
+    fn seats_resolving_forge(&self) -> Vec<String> {
+        let config = self.config_arc();
+        let rows = match self.db.lock().as_ref() {
+            Some(db) => crate::store::sessions::list_all(db),
+            None => Ok(Vec::new()),
+        };
+        seats_resolving_forge_from(&config, rows)
+    }
+
     /// Builds a Workspace, kicks off the background catalog scan and the
     /// claude version probe, and loads `<config_dir>/forge.toml`. Errors if
     /// `forge.toml` is missing or malformed (e.g. no `[[orgs]]` entries, no
@@ -1980,14 +2079,16 @@ impl Workspace {
     /// Agents are spawned on success. The session catalog starts empty
     /// and fills when the scan lands - see [`Workspace::start_catalog_scan`].
     pub fn new(config_dir: PathBuf) -> Result<Self, WorkspaceError> {
-        Self::new_impl(
+        let workspace = Self::new_impl(
             config_dir,
             None,
             true,
             Some(real_cli_version_prober()),
             Some(real_service_status_prober()),
             Some(real_pricing_fetcher()),
-        )
+        )?;
+        warn_if_built_in_engine_binary_is_absent(&workspace);
+        Ok(workspace)
     }
 
     /// Like [`Workspace::new`] but puts forge's whole app-support base -
@@ -2266,6 +2367,29 @@ impl Workspace {
             None => Vec::new(),
         };
 
+        // A row written before the built-in flip stores `"default"` for an
+        // explicitly stated CLI, and the enum's serde no longer reads that
+        // word. **First, before the sweep below**: the sweep's merge reads
+        // existing rows, so a stale word aborts it. Non-fatal, like the
+        // loads above.
+        if let Some(db) = &db {
+            match crate::store::sessions::migrate_engine_spelling(db) {
+                Ok(0) => {}
+                Ok(rewritten) => tracing::info!(
+                    target: "forge_workspace::sessions",
+                    event_name = "engine_spelling_migrated",
+                    rows = rewritten,
+                    "rewrote the old `default` engine spelling to `cli`",
+                ),
+                Err(error) => tracing::warn!(
+                    target: "forge_workspace::sessions",
+                    event_name = "engine_spelling_migration_failed",
+                    %error,
+                    "migrating the stored engine spelling failed; a row that says `default` \
+                     cannot be read this boot",
+                ),
+            }
+        }
         // The boot moves anything still in `dynamic_workers` onto
         // `sessions`, so a worker persisted before this build has a row
         // the re-spawn wave can read, and drops the retired table once
@@ -3175,12 +3299,24 @@ impl Workspace {
     /// workspace, or the first moments before the greeting). The settings
     /// MCP tools read this one document, so a key they report and the value
     /// the document carries cannot disagree.
+    #[cfg(test)]
     pub(crate) fn settings_snapshot(&self) -> Arc<forge_primitives::SettingsDocument> {
         if let Some(document) = self.settings.borrow().clone() {
             return document;
         }
+        self.settings_document_for(&self.config_arc())
+    }
+
+    /// The document for one config snapshot. A settings read resolves its
+    /// value and its presence from the SAME config: a published snapshot
+    /// read beside a fresh `config_arc()` can straddle a reload and mix two
+    /// generations in one answer.
+    pub(crate) fn settings_document_for(
+        &self,
+        config: &crate::config::LoadedConfig,
+    ) -> Arc<forge_primitives::SettingsDocument> {
         let version = self.settings_version.get().map(String::as_str).unwrap_or_default();
-        Arc::new(crate::settings::document(&self.config_arc(), version, &self.config_path()))
+        Arc::new(crate::settings::document(config, version, &self.config_path()))
     }
 
     /// Build the document from the live config and publish it when it
@@ -3832,14 +3968,14 @@ impl Workspace {
         // in rather than a guess.
         domain_arc.lock().configured_permission_mode =
             crate::domain_session::configured_permission_mode_from_settings(&settings);
-        // The engine the launch resolved, for the session page's header:
-        // `default` when no key chose one, because this spawn ran the CLI.
-        domain_arc.lock().configured_engine = Some(
-            settings
-                .engine
-                .as_ref()
-                .map_or(forge_agent::client::Engine::Default, |engine| engine.engine),
-        );
+        // The non-default engine the launch resolved, for the session
+        // page's header: the built-in `forge` engine draws nothing, so it
+        // is filtered here rather than off the launch the spawn error reads.
+        domain_arc.lock().configured_engine = settings
+            .engine
+            .as_ref()
+            .filter(|setting| setting.engine != forge_agent::client::Engine::Forge)
+            .map(|setting| setting.engine);
         // Carry the row's provenance the same way: the tag-write
         // rollback runs long after this spawn returned and needs to know
         // whether the row it would delete is this spawn's to take.
@@ -5117,8 +5253,8 @@ impl Workspace {
     /// project key moved in between does not move it. Every other seat -
     /// and every lead - resolves the config. A launch settings that arrived
     /// carrying an engine of its own is overwritten, so a spawn never runs a
-    /// binary no key and no spawn argument names; `default` clears the
-    /// field, which is what a launch settings that predates the key carries.
+    /// binary no key and no spawn argument names; a config that names
+    /// nothing overwrites it with the built-in `forge`.
     pub(crate) fn stamp_engine(
         &self,
         slot: &SessionSlot,
@@ -5161,12 +5297,19 @@ impl Workspace {
 
     /// One resolved engine onto a launch, shared by the cold spawn and the
     /// respawn stamps so both write the field the same way.
+    ///
+    /// **The resolved setting is carried whole, the built-in included.** A
+    /// machine with no `claude-headless` has to name what chose forge - a
+    /// project key, a worker's row, a spawn argument - and a launch that
+    /// dropped the choice could only answer "the built-in". The seat record
+    /// and the session header filter the built-in out where the display
+    /// derives from it; the binary the launch runs is the engine's either
+    /// way.
     fn stamp_engine_setting(
         engine: Option<&forge_agent::client::EngineSetting>,
         launch_settings: &mut SessionLaunchSettings,
     ) {
-        launch_settings.engine =
-            engine.filter(|engine| engine.engine != forge_agent::client::Engine::Default).cloned();
+        launch_settings.engine = engine.cloned();
     }
 
     /// Stamp a respawn's gateway registration for a child that runs
@@ -5200,12 +5343,11 @@ impl Workspace {
         // so the header redraws the engine from this field with no frame of
         // its own.
         if let Some(domain) = self.domain_session_for(slot) {
-            domain.lock().configured_engine = Some(
-                launch_settings
-                    .engine
-                    .as_ref()
-                    .map_or(forge_agent::client::Engine::Default, |engine| engine.engine),
-            );
+            domain.lock().configured_engine = launch_settings
+                .engine
+                .as_ref()
+                .filter(|setting| setting.engine != forge_agent::client::Engine::Forge)
+                .map(|setting| setting.engine);
         }
         let kind = if slot.is_lead() {
             crate::mcp::SessionKind::Lead
@@ -6135,11 +6277,12 @@ impl Workspace {
         self.domain_session_for(key).is_some_and(|d| d.lock().conn.is_some())
     }
 
-    /// The engine the seat's last launch resolved: `default` for the `claude`
-    /// CLI, `forge` for the certified port, and `None` while the seat holds no
-    /// launch record. **The seat's own launch, never the project's configured
-    /// engine**: a seat nothing has started has no engine to name, and a view
-    /// that guessed from the config would mark a row that is not running one.
+    /// The non-default engine the seat's last launch resolved: `cli` for the
+    /// `claude` CLI, and `None` for the built-in `forge` engine or while the
+    /// seat holds no launch record. **The seat's own launch, never the
+    /// project's configured engine**: a seat nothing has started has no
+    /// engine to name, and a view that guessed from the config would mark a
+    /// row that is not running one.
     pub fn configured_engine(&self, key: &SessionSlot) -> Option<forge_agent::client::Engine> {
         self.domain_session_for(key).and_then(|domain| domain.lock().configured_engine)
     }
@@ -12346,7 +12489,7 @@ mod account_stamp_tests {
             browser_profile: forge_primitives::browser::ProfileKey::of("Personal", "default")
                 .expect("a profile key"),
             slack_workspace: None,
-            engine: forge_agent::client::EngineSetting::cli(),
+            engine: forge_agent::client::EngineSetting::built_in(),
         }
     }
 
@@ -17644,6 +17787,454 @@ provider = "anthropic"
         assert_eq!(row.session_id, None, "its id is derived when the row is read");
     }
 
+    /// **The boot rewrites the old engine spelling before anything decodes
+    /// the table.** A row planted with the previous release's `"default"`
+    /// reads back as the CLI after a boot, which is what the re-spawn wave
+    /// and `stored_worker_row` decode; the retired table holds a row for
+    /// the SAME label, so the sweep below decodes that row - moving the
+    /// migration after it leaves the merge unlanded and the row unreadable.
+    #[tokio::test]
+    async fn booting_migrates_the_old_engine_spelling() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(&app_support).expect("app-support dir");
+        let db_path = store_path(&app_support, dir.path());
+        fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
+        let db = crate::store::Db::open(&db_path).expect("open db");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "cli-hand",
+            br#"{"session_id":"id-1","engine":"default"}"#,
+        )
+        .expect("plant the row the previous release wrote");
+        let config = crate::config::load_from_dir(dir.path()).expect("load config");
+        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            &config.projects[0].path.to_string_lossy(),
+        ));
+        crate::store::dynamic_workers::insert_for_test(
+            &db,
+            &crate::store::dynamic_workers::DynamicWorker {
+                project_key,
+                label: "cli-hand".to_owned(),
+                charter: "merged charter".to_owned(),
+                kick: None,
+                resume_kick: None,
+                interactive: false,
+            },
+        )
+        .expect("seed the retired table's row for the same label");
+        drop(db);
+
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("the seeded project")
+            .key;
+        let row = workspace
+            .stored_worker_row(&project_key, "cli-hand")
+            .expect("read the worker's row")
+            .expect("the row survived the boot");
+        assert_eq!(row.engine, Some(forge_agent::client::Engine::Cli));
+        assert_eq!(row.session_id.as_deref(), Some("id-1"), "the rest of the row is kept");
+        assert_eq!(
+            row.charter.as_deref(),
+            Some("merged charter"),
+            "the sweep merged the retired row's args onto the migrated one, which it could \
+             only read after the migration",
+        );
+    }
+
+    /// **The boot's PATH warning is owed only to a machine where some seat
+    /// can resolve forge.** A config whose org and projects all name `cli`
+    /// is never warned about; the same config with no engine key is.
+    #[test]
+    fn only_a_seat_that_can_resolve_forge_needs_the_binary() {
+        let cli_dir = tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(cli_dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+engine = "cli"
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        let cli = Workspace::new_for_test(cli_dir.path().to_owned()).expect("new");
+        assert!(
+            cli.seats_resolving_forge().is_empty(),
+            "a config that names cli everywhere never resolves forge",
+        );
+
+        let default_dir = tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(default_dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+        let default = Workspace::new_for_test(default_dir.path().to_owned()).expect("new");
+        assert_eq!(
+            default.seats_resolving_forge(),
+            vec!["Default/forge".to_owned()],
+            "an engine-less project resolves the built-in",
+        );
+    }
+
+    /// One logged event: its level and every field formatted.
+    #[derive(Clone, Default)]
+    struct EngineLog(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+    struct EngineLogFields<'a>(&'a mut String);
+
+    impl tracing::field::Visit for EngineLogFields<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            let _ = write!(self.0, " {}={value:?}", field.name());
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EngineLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = String::new();
+            event.record(&mut EngineLogFields(&mut fields));
+            self.0.lock().expect("capture").push((*event.metadata().level(), fields));
+        }
+    }
+
+    fn engine_warning_config(dir: &std::path::Path) {
+        fs::write(
+            forge_toml_path(dir),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+        )
+        .expect("write forge.toml");
+    }
+
+    fn engine_warning_config_with(dir: &std::path::Path, engine: &str) {
+        fs::write(
+            forge_toml_path(dir),
+            format!(
+                r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+engine = "{engine}"
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#
+            ),
+        )
+        .expect("write forge.toml");
+    }
+
+    fn engine_binary_warnings(
+        workspace: &Workspace,
+        path: &std::path::Path,
+    ) -> Vec<(tracing::Level, String)> {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let path = path.to_string_lossy().into_owned();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_engine_binary_absent(workspace, Some(std::ffi::OsStr::new(&path)));
+        });
+        let events = capture.0.lock().expect("capture").clone();
+        events
+            .into_iter()
+            .filter(|(_, fields)| fields.contains("event_name=\"engine_binary_absent\""))
+            .collect()
+    }
+
+    /// **The boot warning is emitted only where a spawn can fail, names the
+    /// PATH it scanned and the seats that resolve forge, and a
+    /// non-executable file does not suppress it.** The predicate alone is
+    /// not the property: deleting the guard, the scan or the exec-bit check
+    /// would leave a silent or crying-wolf machine.
+    #[test]
+    fn the_engine_binary_warning_names_the_scanned_path_and_the_seats() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        engine_warning_config(dir.path());
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        let bin = tempdir().expect("bin dir");
+
+        let warnings = engine_binary_warnings(&workspace, bin.path());
+        let (level, fields) =
+            warnings.first().unwrap_or_else(|| panic!("no engine_binary_absent event"));
+        assert_eq!(*level, tracing::Level::WARN, "the missing port reads at WARN: {fields}");
+        for needed in [
+            "binary=claude-headless",
+            "resolving=Default/forge",
+            &format!("path={}", bin.path().to_string_lossy()),
+        ] {
+            assert!(fields.contains(needed), "the line carries `{needed}`: {fields}");
+        }
+
+        // A file that is not executable is not a port the spawn can run.
+        let plain = bin.path().join("claude-headless");
+        fs::write(&plain, b"#!/bin/sh\n").expect("write the non-executable file");
+        assert!(
+            !engine_binary_warnings(&workspace, bin.path()).is_empty(),
+            "a non-executable file must not suppress the warning",
+        );
+
+        // An executable one is the port; nothing is owed.
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(
+            engine_binary_warnings(&workspace, bin.path()).is_empty(),
+            "an executable port on PATH is not warned about",
+        );
+    }
+
+    /// **The warning counts a stored worker row that recorded forge**, for a
+    /// project the config still declares, and does not count an orphaned
+    /// row whose project left the config: nothing can launch it, so a
+    /// warning about it would have no remedy.
+    #[test]
+    fn the_engine_warning_counts_a_configured_workers_recorded_forge() {
+        let dir = tempdir().expect("tempdir");
+        // The project resolves the CLI, so only a stored row can resolve
+        // forge - which is the arm under test.
+        engine_warning_config_with(dir.path(), "cli");
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        let store = tempdir().expect("store dir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&store.path().join("db.redb")).expect("db"),
+        );
+        let record =
+            |org: &str, project: &str, label: &str, engine| crate::store::sessions::SessionRecord {
+                org: org.to_owned(),
+                project: project.to_owned(),
+                label: label.to_owned(),
+                session_id: None,
+                charter: None,
+                kick: None,
+                resume_kick: None,
+                interactive: None,
+                seat_state: None,
+                is_git_repo: None,
+                mcp_families: None,
+                cwd: None,
+                engine: Some(engine),
+            };
+        {
+            use forge_agent::client::Engine;
+            let db = workspace.db.lock();
+            let db = db.as_ref().expect("the store is installed");
+            crate::store::sessions::put(
+                db,
+                &record("Default", "forge", "port-hand", Engine::Forge),
+            )
+            .expect("a configured worker's row");
+            crate::store::sessions::put(db, &record("Default", "forge", "cli-hand", Engine::Cli))
+                .expect("a row recording the CLI");
+            crate::store::sessions::put(db, &record("Gone", "gone", "orphan-hand", Engine::Forge))
+                .expect("a row for a project the config dropped");
+            let mut none_hand = record("Default", "forge", "none-hand", Engine::Cli);
+            none_hand.engine = None;
+            crate::store::sessions::put(db, &none_hand).expect("a row recording no engine");
+        }
+
+        let bin = tempdir().expect("bin dir");
+        let warnings = engine_binary_warnings(&workspace, bin.path());
+        let (_, fields) =
+            warnings.first().unwrap_or_else(|| panic!("no engine_binary_absent event"));
+        assert!(
+            fields.contains("Default/forge/port-hand (a stored worker row)"),
+            "the configured worker's recorded forge is named by its label: {fields}",
+        );
+        assert!(
+            !fields.contains("cli-hand"),
+            "a row recording the CLI does not resolve forge: {fields}",
+        );
+        assert!(
+            !fields.contains("none-hand"),
+            "a row recording no engine does not resolve forge: {fields}",
+        );
+        assert!(
+            !fields.contains("Gone/gone"),
+            "an orphaned row's project left the config and is not counted: {fields}",
+        );
+
+        // A project whose config resolves forge names its row too: the row
+        // outranks the project's key, so the project remedy does not move
+        // that worker.
+        let forge_dir = tempdir().expect("tempdir");
+        engine_warning_config(forge_dir.path());
+        let forge_workspace = Workspace::new_for_test(forge_dir.path().to_owned()).expect("new");
+        let forge_store = tempdir().expect("store dir");
+        forge_workspace.install_db_for_test(
+            crate::store::Db::open(&forge_store.path().join("db.redb")).expect("db"),
+        );
+        {
+            let db = forge_workspace.db.lock();
+            let db = db.as_ref().expect("the store is installed");
+            crate::store::sessions::put(
+                db,
+                &record("Default", "forge", "port-hand", forge_agent::client::Engine::Forge),
+            )
+            .expect("a forge-recording row under a forge project");
+        }
+        let warnings = engine_binary_warnings(&forge_workspace, bin.path());
+        let (_, fields) =
+            warnings.first().unwrap_or_else(|| panic!("no engine_binary_absent event"));
+        assert!(
+            fields
+                .contains("resolving=Default/forge, Default/forge/port-hand (a stored worker row)"),
+            "the overlap names both: {fields}",
+        );
+    }
+
+    /// **An all-cli config emits nothing**, even with the binary absent:
+    /// no seat resolves forge, so the line would carry no remedy.
+    #[test]
+    fn an_all_cli_config_emits_no_engine_warning() {
+        let dir = tempdir().expect("tempdir");
+        engine_warning_config_with(dir.path(), "cli");
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        let bin = tempdir().expect("bin dir");
+        assert!(
+            engine_binary_warnings(&workspace, bin.path()).is_empty(),
+            "a config that names cli everywhere has no seat a missing port can fail",
+        );
+    }
+
+    /// **The engine check survives a failed row read**: the project half
+    /// still stands, and the read failure is logged rather than dropped.
+    #[test]
+    fn an_unreadable_store_still_warns_for_a_forge_project() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempdir().expect("tempdir");
+        engine_warning_config(dir.path());
+        let config = crate::config::load_from_dir(dir.path()).expect("load config");
+
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let seats = tracing::subscriber::with_default(subscriber, || {
+            seats_resolving_forge_from(&config, Err(anyhow::anyhow!("the store is gone")))
+        });
+        assert_eq!(seats, vec!["Default/forge".to_owned()], "the project half still stands");
+        let events = capture.0.lock().expect("capture");
+        let (level, fields) = events
+            .iter()
+            .find(|(_, fields)| fields.contains("event_name=\"engine_seats_unreadable\""))
+            .unwrap_or_else(|| panic!("no engine_seats_unreadable event; saw {events:?}"));
+        assert_eq!(*level, tracing::Level::WARN, "the read failure is a WARN: {fields}");
+        assert!(fields.contains("the store is gone"), "the line carries the error: {fields}");
+        drop(events);
+
+        // No store at all is not a read failure: the project half stands
+        // and nothing is logged as unreadable.
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let seats = tracing::subscriber::with_default(subscriber, || {
+            seats_resolving_forge_from(&config, Ok(Vec::new()))
+        });
+        assert_eq!(seats, vec!["Default/forge".to_owned()]);
+        assert!(
+            !capture
+                .0
+                .lock()
+                .expect("capture")
+                .iter()
+                .any(|(_, fields)| fields.contains("engine_seats_unreadable")),
+            "an empty store is not a read failure",
+        );
+    }
+
+    /// **A workspace with no store at all still warns for its forge
+    /// project, and reads the missing store as empty rather than
+    /// unreadable.** The boot warning maps an unresolved app-support store
+    /// to no rows; turning that into a failed read would put a false
+    /// `engine_seats_unreadable` WARN beside a healthy config on a boot
+    /// with no store.
+    #[test]
+    fn a_workspace_with_no_store_still_warns_for_a_forge_project() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempdir().expect("tempdir");
+        engine_warning_config(dir.path());
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        assert!(workspace.db.lock().is_some(), "precondition: the test workspace opens a store");
+        *workspace.db.lock() = None;
+
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let bin = tempdir().expect("bin dir");
+        let path = bin.path().to_string_lossy().into_owned();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_engine_binary_absent(&workspace, Some(std::ffi::OsStr::new(&path)));
+        });
+
+        let events = capture.0.lock().expect("capture").clone();
+        let (level, fields) = events
+            .iter()
+            .find(|(_, fields)| fields.contains("event_name=\"engine_binary_absent\""))
+            .unwrap_or_else(|| panic!("no engine_binary_absent event; saw {events:?}"));
+        assert_eq!(*level, tracing::Level::WARN, "the missing port reads at WARN: {fields}");
+        assert!(fields.contains("resolving=Default/forge"), "the project seat is named: {fields}");
+        assert!(
+            !events.iter().any(|(_, fields)| fields.contains("engine_seats_unreadable")),
+            "an absent store is empty, not a failed read: {events:?}",
+        );
+    }
+
     /// The ordinary case the merge exists for: `sessions` already holds a
     /// row - every lead spawn writes one - while a worker's spawn args
     /// live only in the retired table, because the release before this one
@@ -22616,40 +23207,44 @@ mod worker_respawn_tests {
         use forge_agent::client::{Engine, EngineScope, EngineSetting};
 
         let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project_with_engine("engine-proj", "/tmp/engine-respawn", Engine::Forge);
+        ws.seed_test_project_with_engine("engine-proj", "/tmp/engine-respawn", Engine::Cli);
         let lead = SessionSlot::lead("TestOrg", "engine-proj");
         let domain = ws.register_domain_session(lead.clone(), None);
         let mut settings = SessionLaunchSettings::default();
         ws.stamp_respawn_overrides(&lead, "new-id", &mut settings);
         assert_eq!(
             settings.engine.as_ref().map(|engine| engine.engine),
-            Some(Engine::Forge),
-            "a /new on the seat runs the port its project names",
+            Some(Engine::Cli),
+            "a /new on the seat runs the CLI its project names",
         );
         assert_eq!(
             domain.lock().configured_engine,
-            Some(Engine::Forge),
+            Some(Engine::Cli),
             "and the seat's record moves with the stamp, so the header redraws it",
         );
 
         // A project with no engine key clears one a caller carried, so a
-        // reload back to `default` takes effect at the next spawn.
+        // reload back to the built-in takes effect at the next spawn.
         ws.seed_test_project("plain-proj", "/tmp/engine-plain");
         let plain = SessionSlot::lead("TestOrg", "plain-proj");
         let plain_domain = ws.register_domain_session(plain.clone(), None);
         let mut stale = SessionLaunchSettings {
             engine: Some(EngineSetting {
-                engine: Engine::Forge,
+                engine: Engine::Cli,
                 scope: EngineScope::Org { org: "Stale".to_owned() },
             }),
             ..SessionLaunchSettings::default()
         };
         ws.stamp_respawn_overrides(&plain, "new-id", &mut stale);
-        assert!(stale.engine.is_none(), "nothing names an engine, so the claude CLI runs");
+        assert_eq!(
+            stale.engine.as_ref().map(|engine| engine.engine),
+            Some(Engine::Forge),
+            "nothing names an engine, so the launch carries the built-in",
+        );
         assert_eq!(
             plain_domain.lock().configured_engine,
-            Some(Engine::Default),
-            "and a respawn back to the default clears the port from the record",
+            None,
+            "and a respawn back to the built-in clears the CLI stamp from the record",
         );
     }
 
@@ -22657,7 +23252,7 @@ mod worker_respawn_tests {
     /// re-spawn, whichever engine that was. `/new`, `/resume` and a handoff
     /// rebuild the launch from the worker's row, so a project key that
     /// moved after the spawn does not move the worker - and an explicit
-    /// `default` on the row is as binding as `forge`.
+    /// `cli` on the row is as binding as `forge`.
     #[test]
     fn a_respawn_keeps_a_workers_recorded_engine() {
         use forge_agent::client::{Engine, EngineScope, EngineSetting};
@@ -22665,8 +23260,8 @@ mod worker_respawn_tests {
         let cases = [
             // (the worker's row, the project's key, the launch block, the
             // seat's record)
-            (Engine::Forge, Engine::Default, Some(Engine::Forge), Engine::Forge),
-            (Engine::Default, Engine::Forge, None, Engine::Default),
+            (Engine::Forge, Engine::Cli, Some(Engine::Forge), None),
+            (Engine::Cli, Engine::Forge, Some(Engine::Cli), Some(Engine::Cli)),
         ];
         for (recorded, project_engine, launch_engine, configured) in cases {
             let (ws, _rx) = Workspace::testing_stub();
@@ -22707,8 +23302,8 @@ mod worker_respawn_tests {
             );
             assert_eq!(
                 domain.lock().configured_engine,
-                Some(configured),
-                "the seat's record keeps naming the worker's own engine",
+                configured,
+                "the seat's record keeps the worker's own engine when it is the non-default one",
             );
         }
     }

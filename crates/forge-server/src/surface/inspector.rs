@@ -56,10 +56,11 @@ pub struct SessionHeader {
     /// The model catalogue the session's connect resolved against, which a
     /// picker draws its rows from. Empty for a session nothing has started.
     pub available_models: Vec<AvailableModel>,
-    /// The engine the seat's launch settings resolved - `default` for the
-    /// CLI, `forge` for the certified port - or `None` while the seat holds
-    /// no launch record: nothing has launched on it yet, or a failed launch
-    /// left it without one (the seat's failure row says why).
+    /// The non-default engine the seat's launch settings resolved - `cli`,
+    /// for the `claude` CLI - or `None` for the built-in `forge` engine and
+    /// while the seat holds no launch record: nothing has launched on it
+    /// yet, or a failed launch left it without one (the seat's failure row
+    /// says why).
     ///
     /// **Carried from the core's own record of the launch**, not inferred
     /// from the argv: the value that picked the binary is the value the
