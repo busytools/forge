@@ -2339,6 +2339,21 @@ mod tests {
         assert!(worktree_dirty_reason(&wt).is_some());
     }
 
+    /// The charter says the dirty check does not count gitignored files:
+    /// an ignored artifact must not block the despawn. The hazard the
+    /// charter names is that the tree's removal takes the artifact, not
+    /// that the artifact holds the tree.
+    #[test]
+    fn a_gitignored_file_reports_not_dirty() {
+        let (_dir, wt) = init_repo_with_worktree();
+        fs::write(wt.join(".gitignore"), "artifacts/\n").expect("write gitignore");
+        run_git(&wt, &["add", ".gitignore"]);
+        run_git(&wt, &["commit", "-q", "-m", "ignore artifacts"]);
+        fs::create_dir_all(wt.join("artifacts")).expect("make artifacts dir");
+        fs::write(wt.join("artifacts/pilot.mp4"), "ignored").expect("write ignored file");
+        assert_eq!(worktree_dirty_reason(&wt), None);
+    }
+
     #[test]
     fn unpushed_commit_reports_dirty() {
         let (_dir, wt) = init_repo_with_worktree();

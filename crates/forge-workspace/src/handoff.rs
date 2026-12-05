@@ -3962,6 +3962,49 @@ fix the parser, then the client row.";
         );
     }
 
+    /// The 2026-12-05 sweep promoted the dispatch provenance rules: a
+    /// subagent inherits the lead's cwd and its shell cwd resets between
+    /// Bash calls, so every command must carry the repo itself; a report
+    /// without its repo and head is not a review, and an empty return is
+    /// UNRUN rather than clean.
+    #[test]
+    fn the_review_loop_skill_pins_each_dispatch_to_its_repo() {
+        for (clause, why) in [
+            (
+                "every dispatch names the absolute repo path, and every command carries it - \
+                 `git -C <repo>`, `gh -R <repo>`, absolute paths to Read and Grep",
+                "the durable repo pin",
+            ),
+            (
+                "a subagent inherits the lead's working directory and its shell cwd resets \
+                 between Bash calls, so an opening `cd <absolute repo path>` is a convenience \
+                 that pins only the first call",
+                "why a one-time cd is not enough",
+            ),
+            (
+                "A report counts only if it names the repo it read, the head SHA and the \
+                 commands it ran",
+                "the provenance line",
+            ),
+            (
+                "a return that reports no findings without naming the repo is UNRUN, not a \
+                 clean pass",
+                "an empty or blind return is not a clean pass",
+            ),
+            ("an empty return is UNRUN, never \"no findings\"", "the UNRUN wording"),
+            (
+                "UNRUN is an axis that did not review - it returned nothing, timed out or \
+                 errored - and is the state the rounds record as **not run**",
+                "UNRUN is defined in the skill's own vocabulary",
+            ),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the review-loop skill drops '{clause}' ({why})",
+            );
+        }
+    }
+
     /// A trailing colon ends a label or a namespace; the name before it is
     /// still the name.
     #[test]

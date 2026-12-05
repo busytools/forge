@@ -4448,4 +4448,46 @@ mod prod_facade_tests {
             "the owner moved to the lead's label",
         );
     }
+
+    /// A standing row's tick names the status it already holds. The commit
+    /// path must still land it, bumping the version and the last-touch
+    /// time, or an equal-values no-op guard would silence every standing
+    /// row while its seat runs.
+    #[test]
+    fn a_same_status_tick_moves_the_row_and_its_last_touch() {
+        let (ws, facade, lead, _worker) = fixture();
+        let mut standing = draft("standing sweep", None, None);
+        standing.kind = Some(forge_primitives::tasks::TaskKind::Standing);
+        standing.cadence = Some("1d".to_owned());
+        let row = facade.create_task(&lead, standing).expect("create");
+        facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch { status: Some(TaskStatus::InProgress), ..TaskPatch::default() },
+            )
+            .expect("enter in progress");
+        let before = ws.tasks_for_project("myproj")[0].clone();
+
+        let ticked = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch { status: Some(TaskStatus::InProgress), ..TaskPatch::default() },
+            )
+            .expect("a same-status tick lands");
+        assert_eq!(ticked.status, TaskStatus::InProgress, "the status is unchanged");
+        assert!(
+            ticked.version > before.version,
+            "the tick advances the version: {} -> {}",
+            before.version,
+            ticked.version,
+        );
+        assert!(
+            ticked.updated_at > before.updated_at,
+            "the tick advances the last touch: {:?} -> {:?}",
+            before.updated_at,
+            ticked.updated_at,
+        );
+    }
 }

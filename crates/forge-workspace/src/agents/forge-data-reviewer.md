@@ -24,6 +24,8 @@ If the engine or its version is missing, ask for it in one blocking question bef
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Phases
