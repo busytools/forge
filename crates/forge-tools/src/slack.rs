@@ -3470,7 +3470,19 @@ async fn sweep_pass(
                         in_scope.push(participant);
                     }
                 }
-                if dm_class {
+                // **The class the WALK will use, not the listing's alone.**
+                // The walk reads `listed_dm_class.or(stored)`, so a
+                // conversation the directory does not name but whose row
+                // stored `dm_class = true` is walked as a DM, and the
+                // DirectMessages subscribers are destinations of its
+                // threads. Deriving the class from the listing entry alone
+                // left them out of the covered set, so the shared mark could
+                // advance past a correction they never received.
+                let walk_dm_class = listed
+                    .contains(&conversation.id)
+                    .then_some(conversation.is_im || conversation.is_mpim)
+                    .or(thread.dm_class);
+                if walk_dm_class == Some(true) {
                     for subscription in subscriptions.iter().filter(|subscription| {
                         matches!(subscription.target, SlackSubscriptionTarget::DirectMessages)
                     }) {
@@ -10539,6 +10551,61 @@ mod tests {
                 .count(),
             1,
             "the batch and the walk do not both hand it to the subscription: {delivered:?}",
+        );
+    }
+
+    /// **The advance's in-scope set matches the walk's destination set.**
+    /// A conversation the directory does not name, whose row stored
+    /// `dm_class = Some(true)`, is walked as a DM: the DirectMessages
+    /// subscribers are destinations of its threads. Deriving the class from
+    /// the listing entry alone left them out of the advance's covered set,
+    /// so the batch moved the shared edit mark past a correction the DM
+    /// subscriber never received.
+    #[tokio::test]
+    async fn a_stored_dm_class_keeps_the_advance_behind_the_dm_subscriber() {
+        let named = sub_conversation_owned_by("acme", "forge", Some("chan"), "C1");
+        let dm = sub_dm("acme");
+        let dm_owner = thread_owner("forge", None);
+        let host = FakeHost::with_subscriptions(vec![named, dm]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 3, "250.0");
+        // Not in the directory: the entry the sweep appends carries no
+        // class, and the row's stored class is the only DM verdict.
+        host.seed_history_unlisted("C1", vec![parent.clone()]);
+        let mut corrected = reply("250.0", "100.0", "U8", "the answer, corrected");
+        corrected.edited = Some("990.0".to_owned());
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
+        );
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "250.0",
+            vec![thread_owner("forge", Some("chan"))],
+            Vec::new(),
+        );
+        host.threads.lock().expect("lock").get_mut("acme/C1/100.0").expect("the row").dm_class =
+            Some(true);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the conversation pass");
+
+        let delivered: Vec<(SlackMessage, SlackThreadOwner)> = host
+            .delivered()
+            .into_iter()
+            .zip(host.delivered_owners())
+            .filter(|(message, _)| message.ts == "250.0")
+            .collect();
+        assert!(
+            delivered.iter().any(|(message, owner)| {
+                message.edited.as_deref() == Some("990.0") && owner == &dm_owner
+            }),
+            "the DM subscriber the walk treats as a destination receives the correction: \
+             {delivered:?}",
         );
     }
 
