@@ -1776,6 +1776,37 @@ impl SessionTask {
     }
 
     fn execute_command(&mut self, cmd: Command) {
+        // **A judgment prompt whose handoff ended before it arrived is
+        // dropped.** The connect that ended the handoff had no queue entry to
+        // settle - the command was still in this channel - so its id is
+        // remembered; running it would hand the successor the procedure turn
+        // of a handoff that is over (#3225).
+        let abandoned_judgment = matches!(
+            &cmd,
+            Command::PromptUnder { uuid, .. }
+                if {
+                    let mut domain = self.domain.lock();
+                    let abandoned = domain.abandoned_judgment.as_deref() == Some(uuid.as_str());
+                    if abandoned {
+                        domain.abandoned_judgment = None;
+                    }
+                    abandoned
+                }
+        );
+        if abandoned_judgment {
+            if let Command::PromptUnder { uuid, text, source, .. } = &cmd {
+                let reason = "the handoff ended before its brief prompt ran";
+                let (state, origin) = forge_not_sent(reason, "the handoff's own prompt");
+                self.record_queue_ending(text, reason, *source);
+                self.emit(SessionUpdate::PromptLifecycle {
+                    key: self.key.clone(),
+                    uuid: uuid.clone(),
+                    state,
+                    source: origin,
+                });
+            }
+            return;
+        }
         // **The judgment prompt is the one the swap's gate lets through.**
         // Recognised by the id the handoff recorded for it, so nothing else
         // can pass on its word.
@@ -2938,7 +2969,11 @@ impl SessionTask {
             let prompt_text = prompt.text.clone();
             let prompt_source = prompt.source;
             let claim = prompt.slack_delivery.clone();
-            let uuid = forge_sdk::request_id::next_forged_prompt_id();
+            // **The id the hold carried, not a fresh one.** The hand-back
+            // records, routes and settles one prompt, so all three name the
+            // same id; a minted one left the queue entry and the ending the
+            // press sees keyed to different ids (#3225).
+            let uuid = prompt.uuid.clone();
             // **Recorded before it is routed.** A task that exits before it
             // takes this hand-back would drop it with the channel; in the
             // queue, teardown settles it (#3190).
@@ -3466,6 +3501,14 @@ impl Drop for SessionTask {
         // its exit arms (stream error and stream close), and that arm
         // drains review activity before terminating the task.
         //
+        // **Whether the seat is behind this task.** Captured before the
+        // signal is answered, so it can be compared with the slot's current
+        // one: a superseded task must not expire the bucket a live successor
+        // is about to drain, and the window is no guard for that once a first
+        // connect has closed it.
+        let seat_is_current = self.workspace.upgrade().is_some_and(|workspace| {
+            workspace.is_current_task(&self.key, self.teardown_done.as_ref())
+        });
         // The teardown signal fires here rather than at `run`'s tail so
         // every exit resolves it - a waiter (the despawn's worktree
         // removal) must not hang on a task that ended some other way.
@@ -3483,11 +3526,11 @@ impl Drop for SessionTask {
                 Some(closed) => (Some(closed.kind), closed.held),
                 None => (None, Vec::new()),
             };
-            // **The parked bucket is the seat's, not this task's.** When a
-            // later spawn already opened its own window, what it parked is
-            // that spawn's to drain - expiring it here would acknowledge
-            // peers and drop Slack/Gotify a live successor is about to read.
-            if !workspace.window_in_progress(&self.key) {
+            // **The parked bucket is the seat's, not this task's.** Only the
+            // task the seat currently runs behind may expire it: a
+            // predecessor dropping late would acknowledge peers and drop
+            // Slack/Gotify a live successor is about to drain.
+            if seat_is_current && !workspace.window_in_progress(&self.key) {
                 workspace.expire_parked_for_slot(
                     &self.key,
                     crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
@@ -3667,7 +3710,7 @@ impl ReplayedPrompts {
             // is already named by its uuid, and the read re-keys the rest
             // exactly this way.
             if !crate::conversation_turns::forge_minted(uuid.as_deref())
-                && let Some(text) = user_row_text(envelope)
+                && let Some(text) = crate::conversation_turns::user_row_text(envelope)
             {
                 *replayed.texts.entry(text).or_default() += 1;
             }
@@ -3694,22 +3737,6 @@ impl ReplayedPrompts {
             _ => false,
         }
     }
-}
-
-/// The words of a user row as a reader sees them, matching the read's own
-/// pairing rule: text and queued-prompt blocks joined.
-fn user_row_text(envelope: &forge_primitives::messages::UserEnvelope) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for block in &envelope.content {
-        match block {
-            forge_primitives::ContentBlock::Text { text, .. } => parts.push(text.clone()),
-            forge_primitives::ContentBlock::QueuedCommand { prompt, .. } => {
-                parts.push(crate::conversation_turns::queued_command_text(prompt));
-            }
-            _ => {}
-        }
-    }
-    if parts.is_empty() { None } else { Some(parts.join("\n")) }
 }
 
 /// A prompt that never ran, with its reason and the core's note.
@@ -4204,6 +4231,15 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
     } else {
         None
     };
+    // **A judgment prompt the queue cannot answer for.** It may still be in
+    // the task's command channel when the connect ends the handoff; the id
+    // is remembered here so the command, arriving after the reset, is dropped
+    // rather than run as an ordinary prompt on the successor.
+    let judging_at_connect = if matches!(event, AgentEvent::Connected { .. }) {
+        domain.handoff.judgment_uuid.clone()
+    } else {
+        None
+    };
     // **The CLI's own report of a repository mutation is the one signal the
     // file watch cannot produce**: a commit or a stage touches only `.git`,
     // which the watch filters out, so the tree is re-read on the frame rather
@@ -4435,6 +4471,11 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // ended the handoff it landed on; the caller settles the prompt with
         // the handoff's ending instead of handing it to the successor as an
         // ordinary Forge prompt.
+        if let Some(uuid) = judging_at_connect
+            && judgment_prompt.is_none()
+        {
+            domain.abandoned_judgment = Some(uuid);
+        }
         if let Some(prompt) = judgment_prompt.as_ref() {
             lost_prompts.retain(|lost| lost.uuid != prompt.uuid);
         }
@@ -6051,12 +6092,17 @@ mod tests {
             }
         }
         assert!(
-            settled.iter().any(|(_, state)| matches!(
-                state,
-                crate::protocol::PromptState::NotSent { reason }
-                    if reason == "the aborted handoff could not hand this prompt back"
-            )),
-            "and the press ends with the hand-back's reason: {settled:?}",
+            settled.iter().any(|(uuid, state)| uuid == "slack-1"
+                && matches!(
+                    state,
+                    crate::protocol::PromptState::NotSent { reason }
+                        if reason == "the aborted handoff could not hand this prompt back"
+                )),
+            "the press ends under the id the hold carried, with the hand-back's reason: {settled:?}",
+        );
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_some(),
+            "and the queue entry and the ending name one id, not two",
         );
     }
 
@@ -6124,6 +6170,147 @@ mod tests {
             workspace.slack.slack_delivery_claim("forge", Some("claim-release"), vec![message]);
         assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers the message");
         assert!(held.is_empty(), "and it is not left in flight");
+    }
+
+    /// **A judgment prompt still in the command channel when its handoff
+    /// ends is dropped.** The connect settles what the queue holds, but a
+    /// prompt the task had not taken yet has no queue entry - without the
+    /// remembered id it would run the procedure turn as an ordinary prompt
+    /// on the successor (#3225).
+    #[tokio::test]
+    async fn a_late_judgment_prompt_is_dropped_after_its_handoff_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "late-judgment");
+        let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        let handoff = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(handoff);
+        {
+            let mut domain = task.domain.lock();
+            domain.handoff.awaiting = true;
+            domain.handoff.judgment_uuid = Some("judgment-1".to_owned());
+            domain.handoff.swap_token = Some(handoff);
+        }
+        // The judgment prompt is still in the command channel: no queue
+        // entry exists for it. The successor connects, ending the handoff.
+        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+        while update_rx.try_recv().is_ok() {}
+
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "HANDOFF - old -> new".to_owned(),
+            attachments: Vec::new(),
+            uuid: "judgment-1".to_owned(),
+            source: PromptSource::Forge,
+            dispatch_id: None,
+        });
+
+        assert!(
+            agent_rx.try_recv().is_err(),
+            "the successor is never handed the ended handoff's prompt",
+        );
+        let mut settled = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                settled.push((uuid, state));
+            }
+        }
+        assert!(
+            settled.iter().any(|(uuid, state)| uuid == "judgment-1"
+                && matches!(
+                    state,
+                    crate::protocol::PromptState::NotSent { reason }
+                        if reason == "the handoff ended before its brief prompt ran"
+                )),
+            "and its press ends with the handoff: {settled:?}",
+        );
+    }
+
+    /// **A superseded task's drop leaves the seat's parked bucket.** The
+    /// successor's connect closed the seat's window, so the window no longer
+    /// shields the bucket; the task identity is the guard. The task the seat
+    /// actually runs behind still expires it (#3225).
+    #[tokio::test]
+    async fn a_superseded_tasks_drop_leaves_the_parked_bucket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "late-drop-bucket");
+        // The predecessor's own teardown signal, then the successor's.
+        let old = workspace.mint_session_teardown(&slot).expect("not shutting down");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.teardown_done = Some(old);
+        workspace.park_slack(&slot, vec![slack_message("100.000001", "parked while spawning")]);
+        let _successors = workspace.mint_session_teardown(&slot).expect("not shutting down");
+
+        drop(task);
+
+        assert_eq!(
+            workspace.take_parked_for_slot(&slot).slack.len(),
+            1,
+            "a superseded task's drop leaves what the successor is about to drain",
+        );
+
+        // The seat's own task still expires the bucket it leaves behind.
+        let current = workspace.mint_session_teardown(&slot).expect("not shutting down");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let mut task = task;
+        task.teardown_done = Some(current);
+        workspace.park_slack(&slot, vec![slack_message("100.000002", "parked on a dying seat")]);
+        drop(task);
+        assert!(
+            workspace.take_parked_for_slot(&slot).slack.is_empty(),
+            "the current task's drop ends what was parked for it",
+        );
+    }
+
+    /// **The parked bucket drains before the window's holds.** The connect
+    /// closes the window first, so what a successor is parked was accepted
+    /// earlier and routes first; the window's holds follow (#3225).
+    #[tokio::test]
+    async fn a_first_connect_drains_the_parked_bucket_before_the_windows_holds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "drain-order");
+        let attempt = workspace.begin_respawn(&slot, "resumed-id").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "held during the replacement".to_owned(),
+                PromptSource::You,
+                "held-1".to_owned(),
+                None,
+            )
+            .expect("the window holds it");
+        workspace.park_slack(&slot, vec![slack_message("100.000001", "parked while asleep")]);
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(attempt);
+
+        task.translate_event(connected_event("resumed-id", "/tmp/forge"));
+
+        let routed: Vec<String> = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::PromptUnder { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        let parked = routed
+            .iter()
+            .position(|text| text.contains("parked while asleep"))
+            .expect("the parked bucket drains");
+        let held = routed
+            .iter()
+            .position(|text| text.contains("held during the replacement"))
+            .expect("the window's hold follows");
+        assert!(parked < held, "the parked bucket routes first: {routed:?}");
     }
 
     /// **A task that dies before its first connect closes the window it

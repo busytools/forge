@@ -353,6 +353,10 @@ pub struct DomainSession {
     /// started prompt commits it, every pre-start ending releases it, and
     /// `take` makes it exactly once (#3225).
     slack_claims: HashMap<String, crate::handoff::SlackHeldDelivery>,
+    /// A handoff's judgment prompt that was still in the command channel when
+    /// its handoff ended: the id the task drops on sight rather than running
+    /// the procedure turn as an ordinary prompt on the successor (#3225).
+    pub abandoned_judgment: Option<String>,
     /// The prompts this occupant's forge has drawn in the conversation, in
     /// the order they started, newest last and bounded.
     ///
@@ -895,6 +899,7 @@ impl DomainSession {
             queue_ending: None,
             adopted_attempt: None,
             slack_claims: HashMap::new(),
+            abandoned_judgment: None,
             delivered_prompts: std::collections::VecDeque::new(),
             occupant_since_ms: now_ms(),
             lifecycle_frames: None,

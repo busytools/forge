@@ -9416,6 +9416,24 @@ impl Workspace {
         Some(tx.subscribe())
     }
 
+    /// Whether `senders`' teardown signal is the one the slot's map carries:
+    /// the task that minted it is the task the seat currently runs behind.
+    ///
+    /// **A superseded task's drop is not the seat's end.** A predecessor can
+    /// drop after a successor's spawn replaced the teardown entry - and after
+    /// the successor's connect closed the seat's window - so neither the slot
+    /// nor the window keeps it from expiring a parked bucket a live successor
+    /// is about to drain. A task with no signal of its own is not the seat's
+    /// current one.
+    pub(crate) fn is_current_task(
+        &self,
+        key: &SessionSlot,
+        teardown: Option<&tokio::sync::watch::Sender<bool>>,
+    ) -> bool {
+        let Some(mine) = teardown else { return false };
+        self.session_teardowns.lock().get(key).is_some_and(|current| current.same_channel(mine))
+    }
+
     /// Supersession-safe release: drop `session_key`'s pool entry,
     /// command sender, and domain handle ONLY when the pooled agent is
     /// still `handle` (by `Arc` identity). A SessionTask whose session
