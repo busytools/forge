@@ -1005,6 +1005,20 @@ def activity_changes(before, after):
     )
 
 
+def probe_marker(frames):
+    """The live probe's marker from what came back: "ok" only when a home
+    snapshot frame arrived, "no snapshot" when the exchange completed
+    without one, and "failed" when the exchange itself failed (frames is
+    None). A clean exit is not a snapshot: an older server answers an
+    unknown Subscribe with an Error frame and keeps the socket."""
+    if frames is None:
+        return "failed"
+    for frame in frames:
+        if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
+            return "ok"
+    return "no snapshot"
+
+
 def live_state(client):
     """What the scratch run must leave untouched: the live server still
     listening, the same boot, the live config's bytes unchanged, and the
@@ -1036,16 +1050,10 @@ def live_state(client):
                 2,
             )
         except HarnessError:
-            state["probe"] = "failed"
-            frames = []
-        else:
-            # A clean exit is not a snapshot: an older server answers an
-            # unknown Subscribe with an Error frame and keeps the socket, so
-            # the marker comes from the frames that arrived.
-            state["probe"] = "no snapshot"
-        for frame in frames:
+            frames = None
+        state["probe"] = probe_marker(frames)
+        for frame in frames or []:
             if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
-                state["probe"] = "ok"
                 data = frame.get("data") or {}
                 state["boot_id"] = data.get("boot_id")
                 state["fatal_error"] = data.get("fatal_error")
@@ -3982,6 +3990,18 @@ def loop_selftest():
     if "vault" not in activity_keys or "biometric" not in activity_keys:
         raise ValueError("the activity fingerprint dropped the vault or biometric key")
     checks.append("the activity fingerprint carries the vault and biometric keys")
+
+    # The live probe's marker comes from the frames, not the exit code: a
+    # clean exchange with no home snapshot is not a clean probe.
+    if probe_marker(None) != "failed":
+        raise ValueError("a failed live probe is not marked failed")
+    if probe_marker([{"kind": "error"}]) != "no snapshot":
+        raise ValueError("an exchange without a home snapshot is not marked 'no snapshot'")
+    if probe_marker([]) != "no snapshot":
+        raise ValueError("an empty live exchange is not marked 'no snapshot'")
+    if probe_marker([{"kind": "snapshot", "subject": "home"}]) != "ok":
+        raise ValueError("a home snapshot is not marked ok")
+    checks.append("the live probe marker comes from the frames")
 
     # The descendant sweep finds a child and a grandchild, each with a start
     # stamp the escalation can re-check before it signals.
