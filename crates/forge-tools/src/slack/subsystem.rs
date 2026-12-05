@@ -7316,6 +7316,29 @@ mod tests {
         assert!(host.post_in_flight("acme", "C789").is_none(), "the last one clears the mark");
     }
 
+    /// **A gone conversation's verdict is per workspace and per
+    /// conversation, and the directory naming it clears it.** The mark
+    /// decides only whether the sweep attempts the read: it is not a record
+    /// of the user's subscription, so another channel or another workspace
+    /// is untouched.
+    #[test]
+    fn a_gone_conversation_verdict_is_per_conversation_and_clears() {
+        let h = harness();
+        let host = SlackSubsystemHost::new(&h.slack);
+
+        assert!(!host.conversation_gone("acme", "C1"), "no verdict before a read fails");
+        host.set_conversation_gone("acme", "C1", true);
+        assert!(host.conversation_gone("acme", "C1"), "the failed conversation is marked");
+        assert!(!host.conversation_gone("acme", "C2"), "another conversation is untouched");
+        assert!(!host.conversation_gone("beta", "C1"), "and another workspace's C1");
+
+        host.set_conversation_gone("acme", "C1", false);
+        assert!(
+            !host.conversation_gone("acme", "C1"),
+            "the directory naming it clears the verdict",
+        );
+    }
+
     /// A mark past the request timeout is expired, not obeyed: a stalled
     /// call must not silence the conversation, and the expired row is
     /// dropped rather than re-checked forever.
