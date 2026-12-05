@@ -1964,11 +1964,17 @@ publish version:
     # assets built from this tree beside a release pointing at another.
     # `^{}` is the peeled commit of the annotated tag; it must equal the
     # local tag's own commit.
-    remote_tag=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote origin "refs/tags/v{{version}}^{}" | cut -f1)
+    if ! remote_tag=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote origin "refs/tags/v{{version}}^{}" | cut -f1); then
+        echo "[ERROR] the remote tag read failed; check the ssh agent holds the release identity" >&2
+        exit 1
+    fi
     if [ -z "$remote_tag" ]; then
         # A lightweight remote tag has no peeled `^{}` line; fall back to
         # the tag ref itself, which names the commit directly.
-        remote_tag=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote origin "refs/tags/v{{version}}" | cut -f1)
+        if ! remote_tag=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote origin "refs/tags/v{{version}}" | cut -f1); then
+            echo "[ERROR] the remote tag read failed; check the ssh agent holds the release identity" >&2
+            exit 1
+        fi
     fi
     local_tag=$(git rev-parse "v{{version}}^{commit}")
     if [ "$remote_tag" != "$local_tag" ]; then
