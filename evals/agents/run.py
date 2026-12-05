@@ -4160,6 +4160,8 @@ def loop_selftest():
         "GIT_SSH_COMMAND='ssh -F /dev/null",
         "StrictHostKeyChecking=yes",
         "http.lowSpeedTime=30 fetch",
+        "ls-remote --exit-code --tags origin",
+        "is already on origin",
     ):
         if needle not in guard_code:
             raise ValueError(
@@ -4318,6 +4320,8 @@ def loop_selftest():
         "BatchMode=yes",
         "git merge-base --is-ancestor",
         "not reachable from origin/main",
+        "remote_tag=$(GIT_TERMINAL_PROMPT=0",
+        "refs/tags/v{{version}}^{}",
     ):
         if needle not in justfile:
             raise ValueError(f"publish no longer carries {needle!r}")
@@ -4361,17 +4365,34 @@ def loop_selftest():
             "#!/bin/sh\n"
             "seen=\"\"\n"
             "seen_push=\"\"\n"
+            "seen_tags=\"\"\n"
+            "peeled=\"\"\n"
             "url=\"\"\n"
             "prev=\"\"\n"
             "for a in \"$@\"; do\n"
             "  if [ \"$prev\" = ls-remote ]; then url=\"$a\"; fi\n"
             "  if [ \"$a\" = ls-remote ]; then seen=1; fi\n"
             "  if [ \"$a\" = push ]; then seen_push=1; fi\n"
+            "  case \"$a\" in *--tags*) seen_tags=1 ;; esac\n"
+            "  case \"$a\" in *refs/tags/*) seen_tags=1 ;; esac\n"
+            "  case \"$a\" in *'^{}'*) peeled=1 ;; esac\n"
             "  prev=\"$a\"\n"
             "done\n"
             "if [ -n \"$seen_push\" ]; then\n"
             "  echo \"push $*\" >> \"$LSLOG\"\n"
             "  exit 0\n"
+            "fi\n"
+            "if [ -n \"$seen_tags\" ]; then\n"
+            "  echo \"tag-read $*\" >> \"$LSLOG\"\n"
+            "  if [ -n \"${LSRC:-}\" ]; then exit \"$LSRC\"; fi\n"
+            "  case \"${LSTAG:-absent}\" in\n"
+            "    absent) exit 2 ;;\n"
+            "    error) exit 128 ;;\n"
+            "    present) printf '%s\\trefs/tags/v\\n' \"$LSSHA\"; exit 0 ;;\n"
+            "    peeled) if [ -n \"$peeled\" ]; then printf '%s\\trefs/tags/v^{}\\n' \"$LSPEELED\"; else printf '%s\\trefs/tags/v\\n' \"$LSPEELED\"; fi; exit 0 ;;\n"
+            "    lightweight) if [ -n \"$peeled\" ]; then exit 0; else printf '%s\\trefs/tags/v\\n' \"$LSTAG_SHA\"; exit 0; fi ;;\n"
+            "    *) exit 2 ;;\n"
+            "  esac\n"
             "fi\n"
             "if [ -n \"$seen\" ]; then\n"
             "  echo \"$*\" >> \"$LSLOG\"\n"
@@ -4955,6 +4976,104 @@ def loop_selftest():
                 )
             if rc == "2" and "just release-push-guard 9.9.9" not in published.stderr:
                 raise ValueError("the missing-tag message no longer names the anchored push")
+        # The guards' remote tag read and publish's peeled compare, executed
+        # against the shim: absence passes, presence refuses as released, a
+        # transport failure is named as itself, and a lightweight tag falls
+        # back to its unpeeled ref.
+        guards_remote = next(
+            line.lstrip().removeprefix("@")
+            for line in guard_code.splitlines()
+            if "is already on origin" in line
+        ).replace("{{version}}", "9.9.9")
+        for lstag, expected_rc, needle in (
+            ("absent", 0, ""),
+            ("present", 1, "already on origin"),
+            ("error", 1, "the remote tag read failed"),
+        ):
+            guarded = subprocess.run(
+                ["bash", "-c", guards_remote],
+                cwd=str(scratch),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=dict(
+                    shim_env, LSTAG=lstag, LSLOG=str(scratch / f"guards-tag-{lstag}.log")
+                ),
+            )
+            if guarded.returncode != expected_rc or (needle and needle not in guarded.stderr):
+                raise ValueError(
+                    f"the guards' remote tag read mishandled {lstag}: "
+                    f"rc={guarded.returncode} stderr={guarded.stderr[-200:]!r}"
+                )
+        checks.append("release-guards classifies tag absence, presence and read failure")
+
+        publish_lines = publish.group(1).splitlines()
+        peeled_start = next(
+            i
+            for i, line in enumerate(publish_lines)
+            if "if ! remote_tag=$(GIT_TERMINAL_PROMPT=0" in line
+        )
+        peeled_end = next(
+            i
+            for i in range(peeled_start, len(publish_lines))
+            if "publish refuses" in publish_lines[i]
+        )
+        while publish_lines[peeled_end].strip() != "fi":
+            peeled_end += 1
+        peeled_script = (
+            "set -euo pipefail\n" + "\n".join(publish_lines[peeled_start : peeled_end + 1])
+        ).replace("{{version}}", "9.9.9")
+        tag_repo = scratch / "publish-tag-repo"
+        tag_repo.mkdir()
+        run_checked(["git", "init", "-q", "-b", "main", str(tag_repo)], env=shim_env)
+        run_checked(
+            [
+                "git", "-C", str(tag_repo), "-c", "user.email=s@e.invalid",
+                "-c", "user.name=s", "commit", "-qm", "x", "--allow-empty",
+            ],
+            env=shim_env,
+        )
+        run_checked(
+            [
+                "git", "-C", str(tag_repo), "-c", "tag.gpgSign=false",
+                "-c", "user.email=s@e.invalid", "-c", "user.name=s",
+                "tag", "-m", "v9.9.9", "v9.9.9",
+            ],
+            env=shim_env,
+        )
+        tag_head = subprocess.run(
+            ["git", "-C", str(tag_repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            env=shim_env,
+        ).stdout.strip()
+        for lstag, extra, expected_rc, needle in (
+            ("peeled", {"LSPEELED": tag_head}, 0, ""),
+            ("peeled", {"LSPEELED": "e" * 40}, 1, "publish refuses"),
+            ("lightweight", {"LSTAG_SHA": tag_head}, 0, ""),
+            ("error", {}, 1, "the remote tag read failed"),
+        ):
+            compared = subprocess.run(
+                ["bash", "-c", peeled_script],
+                cwd=tag_repo,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=dict(
+                    shim_env,
+                    LSTAG=lstag,
+                    LSLOG=str(scratch / f"peel-{lstag}.log"),
+                    **extra,
+                ),
+            )
+            if compared.returncode != expected_rc or (
+                needle and needle not in compared.stderr
+            ):
+                raise ValueError(
+                    f"publish's peeled compare mishandled {lstag}: "
+                    f"rc={compared.returncode} stderr={compared.stderr[-200:]!r}"
+                )
+        checks.append("publish's peeled compare accepts, refuses and falls back by tag shape")
         checks.append("the publish tag read separates a missing tag from a transport failure")
     checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
 
