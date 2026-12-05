@@ -892,7 +892,7 @@ def checkout_state():
     """The release checkout as one comparable value: its head and its
     porcelain status. The fixture sessions run with the machine's write
     reach, so `just release` must be able to see that the checkout it will
-    tag is the one the eval started from."""
+    tag is the one the agent-evals-level2 run started from."""
     return (
         git_out(ROOT, "rev-parse", "HEAD"),
         git_out(ROOT, "status", "--porcelain"),
@@ -1037,8 +1037,9 @@ def live_state(client):
         "boot_id": None,
         "fatal_error": None,
         "activity": None,
-        # "ok" when the home snapshot came back, "failed" when the server
-        # was listening but unreadable, "skipped" when it was not listening.
+        # "ok" when the home snapshot came back, "no snapshot" when the
+        # exchange completed without one, "failed" when the server was
+        # listening but unreadable, "skipped" when it was not listening.
         "probe": "skipped",
     }
     if state["live_listening"] and client:
@@ -2766,9 +2767,10 @@ def collect_artifacts(
                     artifacts["timeout"] = True
                     record("merged gate", "the case bound expired before the merged gate ran")
                 elif remaining < MERGED_GATE_FLOOR_SECS:
-                    # A gate given less than its floor is the run's ceiling,
-                    # not a hung fix: record it like the expired-bound case
-                    # instead of waiting out a gate that cannot finish.
+                    # A gate given less than its floor is the case bound's
+                    # failure, not a hung fix: it is recorded like the
+                    # expired-bound case rather than waiting out a gate that
+                    # cannot finish.
                     artifacts["timeout"] = True
                     record(
                         "merged gate",
@@ -5382,16 +5384,16 @@ def run_loop(args):
             except Exception:  # noqa: BLE001 - cleanup must not mask the verdict
                 pass
             ACTIVE_STACKS.pop(leftover, None)
-    # The release's preflight spends model calls with the machine's write
-    # reach and then tags this checkout: a tree the eval moved is not the
-    # tree that was gated.
+    # The agent-evals-level2 preflight spends model calls with the machine's
+    # write reach and then the release tags this checkout: a tree the run
+    # moved is not the tree that was gated.
     checkout_after = checkout_state()
     if checkout_after != checkout_before:
         raise SystemExit(
             "FAIL: the release checkout changed during the run: "
             f"HEAD {checkout_before[0][:12]} -> {checkout_after[0][:12]}, tree "
-            f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the eval "
-            "gated a checkout it did not leave behind"
+            f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the "
+            "agent-evals-level2 run gated a checkout it did not leave behind"
         )
     after = live_state(client)
     if not before.get("live_listening"):

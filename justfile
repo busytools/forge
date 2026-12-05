@@ -1514,22 +1514,26 @@ release-guards version:
     # credential on the canonical origin rather than redirecting the compare
     # to a repository it controls; a same-user process can still rewrite the
     # pinned HEAD line outright, so the guarantee here is to catch a
-    # checkout move that does not attack the pin, and the eval's own
-    # checkout guard (`checkout_state` in evals/agents/run.py, compared after
-    # the case loop) covers the move inside the run. The file is one HEAD
+    # checkout move that does not attack the pin. The pinned HEAD still
+    # refuses a move between the two stages, and the eval's own guard
+    # (`checkout_state` in evals/agents/run.py, compared after the case
+    # loop) covers the move inside its run window. The file is one HEAD
     # line followed by the origin URL(s), so a multi-URL checkout still
     # parses; only the first URL is consulted for the compare, and any
-    # further URL is recorded beside it.
+    # further URL is recorded beside it. Its lifetime is one release:
+    # release-post-eval removes it through its trap, a pin left by an
+    # aborted release is overwritten by the next release-guards, and a
+    # post-eval that finds none refuses to run.
     @(umask 077 && { git rev-parse HEAD; git config --get-all remote.origin.url; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
 
-# The eval fixtures run the model with the machine's write reach and then
-# the release tags this checkout: after the preflights, re-assert the
-# branch, the clean tree, the pinned HEAD and HEAD==origin/main that
-# `release-guards` checked before the multi-hour eval. The pin lives in the
-# git dir at 0600, the URL must be this project's canonical remote, and the
-# pinned-HEAD compare runs before any remote is consulted. It is the last
-# dependency, so a checkout the eval moved stops the release before the bump
-# rather than after the tag.
+# The agent-evals-level2 fixtures run the model with the machine's write
+# reach and then the release tags this checkout: after that preflight,
+# re-assert the branch, the clean tree, the pinned HEAD and HEAD==origin/main
+# that `release-guards` checked before the multi-hour eval. The pin lives in
+# the git dir at 0600, the URL must be one of this project's canonical
+# spellings, and the pinned-HEAD compare runs before any remote is
+# consulted. It is the last dependency, so a checkout the eval stage moved
+# stops the release before the bump rather than after the tag.
 release-post-eval:
     #!/usr/bin/env bash
     set -euo pipefail
