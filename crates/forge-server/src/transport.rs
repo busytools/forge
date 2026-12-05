@@ -389,11 +389,15 @@ pub mod wire;
 /// **v43 is the engine flip's.** The seat record's and the session header's
 /// `engine` carry `"cli"`/`"forge"` with `null` for the built-in engine,
 /// replacing `"default"`/`"forge"`; the field and its nullability are
-/// unchanged. A v42 client reading `"cli"` narrows it to no engine and
-/// draws no chip, and a v43 client reading a v42 `"default"` does the same,
-/// so the skew costs the chip rather than the connection - but the two
-/// halves now state different numbers, which is what makes a mixed install
-/// visible. `baselines/socket/43/` is the record a v43 server emitted.
+/// unchanged. The seat record narrows to no chip in either direction: a v42
+/// client reading `"cli"` maps it to no engine and draws none, and a v43
+/// client reading a v42 `"default"` does the same. The session header keeps
+/// the raw string on both sides: a v42 client parses it as text and its
+/// rail footer draws `engine cli`, and a v43 client reading `"default"`
+/// draws `engine default`. So the skew costs a chip and a footer word
+/// rather than the connection - but the two halves now state different
+/// numbers, which is what makes a mixed install visible.
+/// `baselines/socket/43/` is the record a v43 server emitted.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
