@@ -1824,6 +1824,18 @@ struct HistoryWalk {
     resume: Option<String>,
 }
 
+/// A paged read's failure: the error, and the pages the read had already
+/// spent when it hit it. **The spent pages are still calls** and are
+/// charged by the caller, and so is the failed request itself - a 429'd
+/// attempt is a call Slack counted - so a failure charges `pages + 1`.
+/// Dropping the pages let a page-2 5xx spend two or three calls the meter
+/// recorded as one, and the slice admitted several times its allowance on
+/// an error episode.
+struct FetchFailure {
+    error: SlackError,
+    pages: usize,
+}
+
 /// Every history message after each page boundary, following the cursor, up
 /// to `max_pages` calls this pass. One page is `SWEEP_LIMIT` messages, and a
 /// sweep that read only the first would advance the watermark past
@@ -1833,16 +1845,6 @@ struct HistoryWalk {
 /// times spends nine of the pass's slice, not one: charging per conversation
 /// is what let a backlog spend ~54 calls the meter recorded as 2 and answer
 /// 429. `start` resumes a read a previous pass's budget stopped.
-/// A paged read's failure: the error, and the pages the read had already
-/// spent when it hit it. **The spent pages are still calls** and are
-/// charged by the caller; dropping them let a page-2 5xx spend two or
-/// three calls the meter recorded as one, and the slice admitted several
-/// times its allowance on an error episode.
-struct FetchFailure {
-    error: SlackError,
-    pages: usize,
-}
-
 async fn fetch_history(
     api: &dyn SlackApi,
     workspace: &str,
@@ -11728,6 +11730,60 @@ mod tests {
             host.conversation_mark("conversations").as_deref(),
             Some("C2"),
             "with the spent pages charged, the slice is spent and C2 waits",
+        );
+    }
+
+    /// **The mid-read 429 charges the pages it spent plus the failed
+    /// request.** A 429'd attempt is a call Slack counted, so the budget
+    /// line says three - window, page, 429 - and the pass stops there.
+    #[tokio::test]
+    async fn a_mid_read_429_charges_the_pages_and_the_attempt() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "500.0");
+        // The window lands, the walk's first page lands, its second is 429.
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("600.0", "U9", "newest")],
+                vec![history_message("550.0", "U9", "behind it")],
+                vec![history_message("450.0", "U9", "oldest")],
+            ],
+        );
+        host.rate_limit_history_at(2);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(
+            outcome.rate_limited,
+            Some(Duration::from_secs(1)),
+            "the throttle reaches the pump",
+        );
+        assert_eq!(host.history_calls(), 3, "the 429 is the third call");
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass stops at the conversation it could not finish",
+        );
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let budget = log
+            .lines()
+            .find(|line| line.contains("slack_sweep_budget"))
+            .unwrap_or_else(|| panic!("the budget line is emitted: {log}"));
+        assert!(
+            budget.contains("conversations_history=3"),
+            "the pages and the 429 are charged: {budget}",
         );
     }
 
