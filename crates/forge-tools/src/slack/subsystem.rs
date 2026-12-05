@@ -5920,6 +5920,7 @@ mod tests {
             repeat_line.contains("conversation=\"C1\""),
             "the repeat names the conversation too: {repeat_line}",
         );
+        assert!(repeat_line.contains("parent=100.0"), "and the thread: {repeat_line}",);
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
@@ -6045,6 +6046,10 @@ mod tests {
             !host.thread_first_walk("acme", "C1", &parent),
             "the second failing read of the process",
         );
+        // The write-side stamp and the clear read the row through the same
+        // arm; both report through it rather than writing blind.
+        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+        host.clear_thread_first_walk("acme", "C1", &parent, generation);
 
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         let level_lines = |level: &str| {
@@ -6054,8 +6059,8 @@ mod tests {
                 })
                 .count()
         };
-        assert_eq!(level_lines("WARN"), 1, "one warn across three failing reads: {log}");
-        assert_eq!(level_lines("DEBUG"), 2, "the two repeats are reported at debug: {log}");
+        assert_eq!(level_lines("WARN"), 1, "one warn across the failing reads: {log}");
+        assert_eq!(level_lines("DEBUG"), 4, "every repeat is reported at debug: {log}");
         let warn_line = log
             .lines()
             .find(|line| {
