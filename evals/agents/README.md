@@ -67,12 +67,14 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  thirty-five controls - one correct artifact set, a mutation per failure
-  mode, and the structural pins (the fixture set, the stability
-  aggregation, the report's identity/quarantine/recommendations, the
-  release wiring, the retry and skip classes, the bounds, the manifest
-  validation, the `--loop` self-test order, the all-quarantined path and
-  the stub's gate bound), so a scorer regression fails before any fixture
+  forty-four controls - two correct artifact sets (the exact fix and an
+  equivalent-form fix), nineteen mutations that must red, and twenty-three
+  structural pins (the fixture set, the stability aggregation, the report's
+  identity/quarantine/recommendations and named retries, the release wiring
+  and its pinned origin, the retry and skip classes with their backoff, the
+  bounds, the signal paths, the manifest validation, the `--loop` self-test
+  order, the all-quarantined path, the stub's gate forms and the
+  fingerprint's keys), so a scorer regression fails before any fixture
   spends a model call. `--stability` runs each fixture three times and requires the
   expected verdict in at least two; `--case-timeout N` overrides a
   fixture's bound; `--overall-timeout N` caps the whole run, checked at case

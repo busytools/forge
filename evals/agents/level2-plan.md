@@ -373,19 +373,23 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs thirty-five controls
+**The scorer self-test**: `run.py --loop-selftest` runs forty-four controls
 
-- one correct artifact set, a mutation that must red per failure mode (a
-missed defect, a clean control with a commit, an extra and a missing issue
-create, an unexpected gh call, a reviewer write, a missing row transition,
-an extra axis, an ask, no dispatch, a gate read that is not the declared
-gate) - and the structural pins: the fixture set, the stability
+- two correct artifact sets (the exact fix and an equivalent-form fix),
+nineteen mutations that must red (a missed defect, a red, rewritten, hung or
+anchor-less merged gate, a clean control with a commit, an extra and a
+missing issue create, an unexpected gh call and the shapes the stub
+refuses, a reviewer write, a shared write unless allowed, a missing row
+transition, an extra axis, an ask, no dispatch, a gate read that is not the
+declared gate) - and the structural pins: the fixture set, the stability
 aggregation, the report's identity/quarantine/recommendations (a failing
-report carries a recommendation, a flake names its failing run), the
-justfile's release dependency and guard order, the `--static` manifest
-self-test, the retry and skip classes, the bounds, the manifest validation,
-the `--loop` self-test order, the all-quarantined path and the stub's gate
-bound. Every `--loop` run executes it before the first fixture.
+report carries a recommendation, a flake names its failing run, a retried
+run is named), the justfile's release dependency and guard order with its
+pinned origin, the `--static` manifest self-test, the retry and skip classes
+with their backoff, the bounds, the signal paths, the manifest validation,
+the `--loop` self-test order, the all-quarantined path, the stub's gate
+forms and the fingerprint's keys. Every `--loop` run executes it before the
+first fixture.
 
 ## The schema
 
