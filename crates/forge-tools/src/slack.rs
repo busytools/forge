@@ -2573,6 +2573,12 @@ async fn sweep_pass(
                 window
             }
             Err(SlackError::RateLimited { retry_after, .. }) => {
+                // **A throttled window read is still a spent call** (see
+                // FetchFailure): Slack counted the attempt, so the slice and
+                // the budget record carry it like the cursor walk's and the
+                // replies arms' failures do.
+                history_spent += 1;
+                calls.history += 1;
                 // The pass stops here; the conversations behind this one were
                 // not read, so the next pass resumes at this conversation
                 // rather than at the head of the listing.
@@ -11947,6 +11953,60 @@ mod tests {
         assert!(
             budget.contains("conversations_history=3"),
             "the pages and the 429 are charged: {budget}",
+        );
+    }
+
+    /// **The window read's own 429 is a charged call.** The pass stops at
+    /// the conversation - a 429 is a report, not an error - but the attempt
+    /// is a call Slack counted, so the slice and the budget record carry it
+    /// as the cursor walk's and the replies arms' failures already do.
+    /// Without the charge a throttled pass under-reports its history calls
+    /// and the record reads as a pass that spent nothing.
+    #[tokio::test]
+    async fn a_window_read_429_charges_its_attempt() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![history_message("200.0", "U9", "news")]);
+        host.set_watermark("acme", "C2", "050.0");
+        host.seed_history("C2", vec![history_message("200.0", "U9", "news")]);
+        // The pass's first history call is C1's window, and it 429s.
+        host.rate_limit_history_at(0);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(
+            outcome.rate_limited,
+            Some(Duration::from_secs(1)),
+            "the throttle reaches the pump",
+        );
+        assert_eq!(host.history_calls(), 1, "the throttled window is the only call");
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass stops at the conversation whose window 429'd",
+        );
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let budget = log
+            .lines()
+            .find(|line| line.contains("slack_sweep_budget"))
+            .unwrap_or_else(|| panic!("the budget line is emitted: {log}"));
+        assert!(
+            budget.contains("conversations_history=1"),
+            "the throttled attempt is charged: {budget}",
         );
     }
 
