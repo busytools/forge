@@ -11661,6 +11661,94 @@ mod tests {
         );
     }
 
+    /// **The batch replies warn names its episode once.** Two failing
+    /// parents inside the batch's share must produce one warn and one debug
+    /// repeat, not a line per parent.
+    #[tokio::test]
+    async fn the_batch_replies_warn_is_named_once_per_episode() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parents: Vec<SlackHistoryMessage> =
+            (1..=2).map(|n| parent_with_replies(&format!("{}.0", 100 * n), 2)).collect();
+        host.seed_history("C1", parents);
+        host.fail_replies_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.replies".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        // A 7 s clock: the batch's share admits both parents this pass.
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, 7).await.expect("the pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_batch_replies_read_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across the episode: {log}");
+        assert_eq!(level_lines("DEBUG"), 1, "and one repeat at debug: {log}");
+    }
+
+    /// **A failed cursor-walk call charges the history slice.** That walk is
+    /// a `conversations.history` call, and a failure that spends nothing
+    /// lets a persistent error read every conversation twice over.
+    #[tokio::test]
+    async fn a_failed_cursor_walk_charges_the_history_slice() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+            sub_channel("acme", "C3", SlackWatchMode::All),
+        ]);
+        host.set_watermark("acme", "C1", "500.0");
+        // The window returns the newest page, so the cursor walk runs.
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("600.0", "U9", "newest")],
+                vec![history_message("550.0", "U9", "behind it")],
+            ],
+        );
+        // The window read lands; the cursor walk's first page fails.
+        host.fail_history_call_at(1);
+        for channel in ["C2", "C3"] {
+            host.set_watermark("acme", channel, "050.0");
+            host.seed_history(
+                channel,
+                vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+            );
+        }
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.history_calls(),
+            3,
+            "C1's window and failed walk, then C2's window; C3 waits behind the spent slice",
+        );
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C3"),
+            "and the pass stops where the slice ran out",
+        );
+    }
+
     /// **A history backlog wider than the slice progresses instead of
     /// restarting.** The walk pages newest-first; when the slice runs out it
     /// delivers what it read, persists the page cursor and holds the
