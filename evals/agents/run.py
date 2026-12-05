@@ -3655,7 +3655,12 @@ def loop_selftest():
     post_merge_edit = artifacts("clean-control", cut, cut)
     post_merge_edit["gh_calls"][0]["body"] = "a body without the reviewed SHA"
     post_merge_edit["gh_calls"].append(
-        {"argv": ["pr", "edit", "1", "--body", "Reviewed at " + fixed], "exit": 0, "pr": 1}
+        {
+            "argv": ["pr", "edit", "1", "--body", "Reviewed at " + cut],
+            "exit": 0,
+            "body": "Reviewed at " + cut,
+            "pr": 1,
+        }
     )
     expect("a post-merge edit cannot supply the reviewed SHA", "clean-control",
            post_merge_edit, False, "does not name the merged head")
