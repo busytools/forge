@@ -146,12 +146,15 @@ pub trait SlackHost: Send + Sync {
     /// advancing the shared cursor would put those replies above it for that
     /// follower forever. **The cursor only moves forward**: a stale
     /// backwards write landing between the block's cursor gate and its
-    /// high-water write would record a high-water for replies the block
-    /// never carried - hiding them for good - and it costs the next walk a
-    /// re-read of replies an earlier one already carried. The cursor is
-    /// compared as a string, and the per-tick read sends one microsecond
-    /// below it as the walk's `oldest` - see `just_below` - so a reply at
-    /// the cursor is re-read for an edit.
+    /// high-water write makes the block record a high-water above the
+    /// watermark for replies it never carried - the walk's filter hides
+    /// them unless a later edit re-offers them - and it costs the next walk
+    /// a re-read of replies an earlier one already carried, which is a
+    /// duplicate for any destination whose durable high-water does not
+    /// cover them: below them, or never written while the row trailed the
+    /// conversation watermark. The cursor is compared as a string, and the
+    /// per-tick read sends one microsecond below it as the walk's `oldest` -
+    /// see `just_below` - so a reply at the cursor is re-read for an edit.
     fn set_thread_watermark(
         &self,
         workspace: &str,

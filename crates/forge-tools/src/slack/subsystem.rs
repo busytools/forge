@@ -2130,7 +2130,8 @@ impl Slack {
                 // between the gate's read and the block's write breaks the
                 // gate's premise - the block records a high-water above the
                 // watermark for replies it never carried, and the walk's
-                // filter hides them for good. It also costs the next walk a
+                // filter hides them unless a later edit re-offers them (an
+                // unedited reply is lost). It also costs the next walk a
                 // re-read of replies an earlier walk carried, and that
                 // re-read is a duplicate for any destination whose durable
                 // high-water does not cover them: below them, or never
