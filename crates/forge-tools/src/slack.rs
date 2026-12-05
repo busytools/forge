@@ -44,7 +44,8 @@ pub enum SlackDelivery {
     /// `dispatched` is what this call itself handed over; the caller must
     /// hold its shared cursor over the rest.
     Held {
-        /// The `ts` values this call itself dispatched, never the ones it
+        /// The `ts` values this call itself handed over, dispatched or
+        /// buffered for a destination that will read them, never the ones it
         /// only found claimed.
         dispatched: Vec<String>,
         /// The `ts` values another in-flight hand-off held. A caller that
@@ -4004,11 +4005,13 @@ async fn sweep_pass(
                     };
                     delivered += 1;
                     // **The high-water is the newest reply TS this call
-                    // dispatched**, never an edit stamp and never a message
-                    // another hand-off only claimed. The filter compares it
-                    // against a reply's `ts`; writing an edit stamp above
-                    // that made the store read as "everything through the
-                    // edit was delivered" and filtered out a reply below it.
+                    // handed over**, dispatched or buffered for a
+                    // destination that will read it, never an edit stamp and
+                    // never a message another hand-off only claimed. The
+                    // filter compares it against a reply's `ts`; writing an
+                    // edit stamp above that made the store read as
+                    // "everything through the edit was delivered" and
+                    // filtered out a reply below it.
                     let newest = dispatched
                         .iter()
                         .map(String::as_str)
