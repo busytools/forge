@@ -196,8 +196,9 @@ of its own.
   ("Agent ... finished") when the page came off disk, and the card the agents
   strip reads when it did not - the live frame carries only the report - so
   the row falls back to a bare "Agent finished" when neither knows; a long
-  ending that nothing proves is an agent's keeps a bounded preview of its own
-  words instead, and never claims an agent finished. The card's tokens and
+  ending that nothing proves is an agent's - no generated label, no dispatch
+  the page holds - keeps a bounded preview of its own words instead, and
+  never claims an agent finished. The card's tokens and
   duration ride after the status chip, the same figures the strip shows for
   that instance. **An ending draws folded when it carries a line break or
   runs past 400 characters**, and the report's tables stack like every prose
