@@ -740,8 +740,20 @@
      tail that must not take the row's line; the card's figures follow it. */
   details.leaf.ending > summary .chip { flex: none; max-width: 40%; white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis; }
-  details.leaf.ending > summary .sub2 { flex: none; color: var(--dim);
-    font-size: var(--fs-label); font-family: var(--mono); }
+  /* The figures are a fixed tail with a bound: nothing else capped them, and
+     at phone width an unbounded tail pushed the agent's name off the row. */
+  details.leaf.ending > summary .sub2 { flex: none; max-width: 50%; color: var(--dim);
+    font-size: var(--fs-label); font-family: var(--mono); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  /* **A phone's ending row wraps its figures to a second line.** The name,
+     the chip and the chevron keep the first; the lead takes a zero basis
+     because a wrapped line breaks on base sizes, and the figures are ordered
+     after the chevron so the second line is theirs alone. */
+  @media (max-width: 560px) {
+    details.leaf.ending > summary { flex-wrap: wrap; }
+    details.leaf.ending > summary .lead { flex: 1 1 0; }
+    details.leaf.ending > summary .sub2 { order: 1; flex: 1 1 100%; max-width: 100%; }
+  }
   /* A report's table is wider than a column: its own wrapper scrolls, and is
      the row's keyboard door. */
   details.leaf.ending > .body .prose .tbl { overflow-x: auto; }

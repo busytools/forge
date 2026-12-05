@@ -532,6 +532,37 @@ describe('the chat notice row', () => {
       const figures = topLevelBody(sheet, 'details.leaf.ending > summary .sub2');
       expect(figures, `${what}: the card figures keep their size`).toMatch(/flex:\s*none/);
       expect(figures, `${what}: in the quiet label tone`).toMatch(/color:\s*var\(--dim\)/);
+      expect(figures, `${what}: bounded, not a free tail`).toMatch(/max-width:\s*50%/);
+      expect(figures, `${what}: clipped to that bound`).toMatch(/overflow:\s*hidden/);
+      expect(figures, `${what}: and cut with an ellipsis`).toMatch(/text-overflow:\s*ellipsis/);
+
+      // **The phone wrap is a rule too, and it must survive in both sheets.**
+      // A dropped media block restores the elided name with every other
+      // assertion here green (#3206 round 2), so the breakpoint's own rules
+      // are read out of the at-rules rather than the wide cascade: the
+      // summary wraps, the lead takes a zero basis (a wrapped line breaks on
+      // base sizes) so the chip keeps its line, and the figures are ordered
+      // after the chevron onto a line of their own.
+      const inAtRule = rulesIn(sheet).filter((rule) => rule.nested);
+      const wrap = inAtRule.find(
+        (rule) =>
+          rule.selectors.includes('details.leaf.ending > summary') &&
+          /flex-wrap:\s*wrap/.test(rule.body),
+      );
+      expect(wrap, `${what}: the phone breakpoint wraps the ending row`).toBeDefined();
+      const phoneLead = inAtRule.find(
+        (rule) =>
+          rule.selectors.includes('details.leaf.ending > summary .lead') &&
+          /flex:\s*1 1 0(?:;|\s|$)/.test(rule.body),
+      );
+      expect(phoneLead, `${what}: with a zero-basis lead at that breakpoint`).toBeDefined();
+      const phoneFigures = inAtRule.find(
+        (rule) =>
+          rule.selectors.includes('details.leaf.ending > summary .sub2') &&
+          /order:\s*1(?:;|\s|$)/.test(rule.body) &&
+          /flex:\s*1 1 100%/.test(rule.body),
+      );
+      expect(phoneFigures, `${what}: and the figures on their own line`).toBeDefined();
 
       // **A clamp moved into an at-rule escapes the top-level read.** The
       // `.nrow` title scan is extended to the ending's, so an override hidden
