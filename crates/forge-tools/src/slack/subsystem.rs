@@ -5920,7 +5920,7 @@ mod tests {
             repeat_line.contains("conversation=\"C1\""),
             "the repeat names the conversation too: {repeat_line}",
         );
-        assert!(repeat_line.contains("parent=100.0"), "and the thread: {repeat_line}",);
+        assert!(repeat_line.contains("parent=100.0"), "and the thread: {repeat_line}");
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
