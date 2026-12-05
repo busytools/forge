@@ -1030,10 +1030,19 @@ fn followed_parent_of(message: &SlackHistoryMessage) -> Option<String> {
     message.thread_ts.clone().or_else(|| is_thread_parent(message).then(|| message.ts.clone()))
 }
 
+/// The edits one conversation block handed over, per parent and per
+/// destination: a correction's stamp is shared, but who has it is not. The
+/// batch reaches subscriptions only, while the thread walk also delivers to
+/// a row's participants and to a DM class's subscribers, so the shared edit
+/// watermark may only clear a correction every one of those holds or the
+/// walk's per-destination filter (which reads the shared mark) skips the
+/// rest forever.
+type HandedEdits = HashMap<String, Vec<(SlackThreadOwner, String)>>;
+
 /// Record one message a conversation block handed to a subscription: the
-/// per-pass dedupe set, the thread's edit stamp, and the thread row the
-/// delivery anchors. Kept out of the delivery loop so the per-thread
-/// delivery high-water bookkeeping beside it stays readable.
+/// per-pass dedupe set, the thread's edit stamp per destination, and the
+/// thread row the delivery anchors. Kept out of the delivery loop so the
+/// per-thread delivery high-water bookkeeping beside it stays readable.
 fn hand_over_message(
     host: &dyn SlackHost,
     workspace: &str,
@@ -1041,33 +1050,35 @@ fn hand_over_message(
     subscription: &SlackSubscription,
     message: &SlackHistoryMessage,
     handed: &mut HashSet<(String, String, Option<String>, String)>,
-    handed_edits: &mut HashMap<String, String>,
+    handed_edits: &mut HandedEdits,
 ) {
+    let owner = SlackThreadOwner {
+        project: subscription.project.clone(),
+        team_role: subscription.team_role.clone(),
+    };
     handed.insert((
         conversation.to_owned(),
-        subscription.project.clone(),
-        subscription.team_role.clone(),
+        owner.project.clone(),
+        owner.team_role.clone(),
         message.ts.clone(),
     ));
     let Some(parent_ts) = followed_parent_of(message) else { return };
     if message.ts != parent_ts
         && let Some(edited) = message.edited.as_deref()
     {
-        let stamp = handed_edits.entry(parent_ts.clone()).or_default();
-        if edited > stamp.as_str() {
-            edited.clone_into(stamp);
+        // **The stamp is per destination.** One shared max would say every
+        // destination had the newest correction whenever any one did.
+        let handed_to = handed_edits.entry(parent_ts.clone()).or_default();
+        match handed_to.iter_mut().find(|(seen, _)| seen == &owner) {
+            Some((_, stamp)) => {
+                if edited > stamp.as_str() {
+                    edited.clone_into(stamp);
+                }
+            }
+            None => handed_to.push((owner.clone(), edited.to_owned())),
         }
     }
-    host.follow_thread(
-        workspace,
-        conversation,
-        &parent_ts,
-        SlackThreadOwner {
-            project: subscription.project.clone(),
-            team_role: subscription.team_role.clone(),
-        },
-        &message.ts,
-    );
+    host.follow_thread(workspace, conversation, &parent_ts, owner, &message.ts);
 }
 
 /// Whether a message is a thread's parent, which is what decides whose
@@ -2574,10 +2585,10 @@ async fn sweep_pass(
             }
             Err(SlackError::RateLimited { retry_after, .. }) => {
                 // **A throttled window read is still a spent call** (see
-                // FetchFailure): Slack counted the attempt, so the slice and
-                // the budget record carry it like the cursor walk's and the
-                // replies arms' failures do.
-                history_spent += 1;
+                // FetchFailure): Slack counted the attempt, so the budget
+                // record carries it like the cursor walk's and the replies
+                // arms' failures do. The slice needs no charge here because
+                // the pass stops: nothing later consults it.
                 calls.history += 1;
                 // The pass stops here; the conversations behind this one were
                 // not read, so the next pass resumes at this conversation
@@ -3135,7 +3146,7 @@ async fn sweep_pass(
         let mut all_handed = true;
         // The thread watermark has to clear edits this batch hands over, or
         // the thread walk's next whole read offers the same correction again.
-        let mut handed_edits: HashMap<String, String> = HashMap::new();
+        let mut handed_edits: HandedEdits = HashMap::new();
         // The global `handed` set (declared before the pass) records which
         // (conversation, project, team_role, ts) pairs a block already
         // carried to a seat, so the thread walk does not hand the same
@@ -3367,7 +3378,65 @@ async fn sweep_pass(
         // wire's newest-first pages mean any advance jumps over everything
         // at and below the failure. Dedupe absorbs the re-delivery.
         if all_handed {
-            for (parent_ts, edited) in handed_edits {
+            for (parent_ts, handed_to) in handed_edits {
+                // **The shared mark may move only once every in-scope
+                // destination has the correction.** The batch reaches
+                // subscriptions; the thread walk also delivers to a row's
+                // participants and to a DM class's subscribers, and its
+                // per-destination filter reads this shared mark. Advancing
+                // on the batch's own destinations alone hid the correction
+                // from the rest until the delivery memory lapsed, and for a
+                // destination whose high-water already covered the reply,
+                // forever.
+                let Some(thread) = host
+                    .followed_threads(workspace, &conversation.id)
+                    .into_iter()
+                    .find(|thread| thread.parent_ts == parent_ts)
+                else {
+                    // The row the hand-off anchored is not readable: the
+                    // in-scope set cannot be proved covered, so the mark
+                    // holds and the walk re-offers the correction.
+                    continue;
+                };
+                let mut in_scope: Vec<SlackThreadOwner> = thread.owners;
+                for participant in thread.participants {
+                    if !in_scope.contains(&participant) {
+                        in_scope.push(participant);
+                    }
+                }
+                if dm_class {
+                    for subscription in subscriptions.iter().filter(|subscription| {
+                        matches!(subscription.target, SlackSubscriptionTarget::DirectMessages)
+                    }) {
+                        let owner = SlackThreadOwner {
+                            project: subscription.project.clone(),
+                            team_role: subscription.team_role.clone(),
+                        };
+                        if !in_scope.contains(&owner) {
+                            in_scope.push(owner);
+                        }
+                    }
+                }
+                // The safe advance is the OLDEST stamp every destination
+                // holds: one destination's newer stamp says nothing about
+                // another's, and a min keeps the gate honest across a batch
+                // that carried several corrections.
+                let mut oldest: Option<&str> = None;
+                let mut covered = true;
+                for destination in &in_scope {
+                    match handed_to.iter().find(|(owner, _)| owner == destination) {
+                        Some((_, stamp)) => {
+                            oldest = Some(
+                                oldest.map_or(stamp.as_str(), |held| held.min(stamp.as_str())),
+                            );
+                        }
+                        None => {
+                            covered = false;
+                            break;
+                        }
+                    }
+                }
+                let Some(edited) = oldest.filter(|_| covered) else { continue };
                 let generation = match host.thread_generation(
                     workspace,
                     &conversation.id,
@@ -3403,12 +3472,12 @@ async fn sweep_pass(
                     }
                 };
                 let current = host.thread_edit_watermark(workspace, &conversation.id, &parent_ts);
-                if current.as_deref().is_none_or(|mark| is_newer(&edited, Some(mark))) {
+                if current.as_deref().is_none_or(|mark| is_newer(edited, Some(mark))) {
                     host.set_thread_edit_watermark(
                         workspace,
                         &conversation.id,
                         &parent_ts,
-                        &edited,
+                        edited,
                         generation,
                     );
                 }
@@ -10325,6 +10394,69 @@ mod tests {
             1,
             "the correction arrives once, not once per path: {:?}",
             host.delivered()
+        );
+    }
+
+    /// **A correction the batch handed to one subscription still reaches a
+    /// participant no subscription covers.** The batch delivers to
+    /// subscriptions only; the thread walk is the path to a participant.
+    /// Advancing the shared edit watermark on the batch's delivery moved it
+    /// past the correction for the walk's per-destination filter, and the
+    /// participant never saw it. The shared mark may move only once every
+    /// in-scope destination has the correction.
+    #[tokio::test]
+    async fn a_correction_the_batch_reached_one_subscription_for_still_reaches_a_participant() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        let seat = thread_owner("forge", Some("tester"));
+        let participant = thread_owner("worker", None);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 3, "250.0");
+        host.seed_history("C1", vec![parent.clone()]);
+        let mut corrected = reply("250.0", "100.0", "U8", "the answer, corrected");
+        corrected.edited = Some("990.0".to_owned());
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
+        );
+        // The participant already holds a delivery high-water above the
+        // corrected reply, so only the edit stamp can re-offer it - and only
+        // if the batch did not move the shared mark past it.
+        host.seed_thread("acme", "C1", "100.0", "250.0", vec![seat.clone()], vec![
+            participant.clone(),
+        ]);
+        host.set_thread_delivery("acme", "C1", "100.0", &participant, "300.0", 0);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the conversation pass");
+
+        let delivered: Vec<(SlackMessage, SlackThreadOwner)> = host
+            .delivered()
+            .into_iter()
+            .zip(host.delivered_owners())
+            .filter(|(message, _)| message.ts == "250.0")
+            .collect();
+        assert!(
+            delivered.iter().any(|(message, owner)| {
+                message.edited.as_deref() == Some("990.0") && owner == &participant
+            }),
+            "the participant no batch block reached still receives the correction: {delivered:?}",
+        );
+        assert_eq!(
+            delivered
+                .iter()
+                .filter(|(message, owner)| {
+                    message.edited.as_deref() == Some("990.0") && owner == &seat
+                })
+                .count(),
+            1,
+            "the batch and the walk do not both hand it to the subscription: {delivered:?}",
         );
     }
 
