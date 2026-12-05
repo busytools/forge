@@ -3924,6 +3924,49 @@ provider = "anthropic"
         }
     }
 
+    /// **A partially held block reports what it dispatched.** The
+    /// post-dispatch returns carry the tri-state too; a claim another
+    /// hand-off holds must keep this call's block from counting as
+    /// committed, while the free messages still land.
+    #[test]
+    fn a_partially_held_block_answers_held_with_what_it_dispatched() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-half-held");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.enable_test_dispatch_intercept();
+
+        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
+        let free = slack_msg_at("100.000002", "U9", "free");
+        // Another hand-off already holds the first ts.
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![taken.clone()]);
+        assert_eq!(claimed.len(), 1, "the claim is taken");
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![taken.clone(), free.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert_eq!(
+                    dispatched,
+                    vec![free.ts.clone()],
+                    "only the free message is this call's"
+                );
+                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+            }
+            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
+        }
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == worker_key && text.contains("free")
+            )),
+            "the free message still reached the worker: {dispatched:?}",
+        );
+    }
+
     /// A live delivery to a connected team worker dispatches the prose AND
     /// echoes the block into that worker's chat. The CLI never echoes a
     /// stdin-injected prompt back, so without the echo the agent works the
