@@ -6129,22 +6129,37 @@ mod tests {
         let parent = recent_ts();
         slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
         let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
+        let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
 
-        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation + 1);
-        host.clear_thread_first_walk("acme", "C1", &parent, generation + 1);
+        // Seed the maps directly: the guarded writes refuse a stale
+        // generation themselves, so only entries planted behind them
+        // exercise the READ-side comparisons this test is about.
+        slack.slack_thread_full_reads.lock().insert(key.clone(), (generation + 1, Instant::now()));
+        slack.slack_thread_first_walks.lock().insert(key.clone(), generation + 1);
         assert!(
             host.thread_full_read_at("acme", "C1", &parent).is_none(),
-            "a stale generation's backoff is refused",
+            "a stamp bound to another generation is refused",
         );
         assert!(
-            host.thread_first_walk("acme", "C1", &parent),
-            "and a stale walk cannot clear the first-walk mark",
+            !host.thread_first_walk("acme", "C1", &parent),
+            "as is a first-walk mark bound to another generation",
+        );
+        host.clear_thread_first_walk("acme", "C1", &parent, generation);
+        assert_eq!(
+            slack.slack_thread_first_walks.lock().get(&key).copied(),
+            Some(generation + 1),
+            "and a stale walk cannot clear the other generation's mark",
         );
 
         host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+        slack.slack_thread_first_walks.lock().insert(key.clone(), generation);
+        assert!(
+            host.thread_full_read_at("acme", "C1", &parent).is_some(),
+            "the row's own stamp is honoured",
+        );
+        assert!(host.thread_first_walk("acme", "C1", &parent), "and its own mark");
         host.clear_thread_first_walk("acme", "C1", &parent, generation);
-        assert!(host.thread_full_read_at("acme", "C1", &parent).is_some(), "the row's own writes");
-        assert!(!host.thread_first_walk("acme", "C1", &parent), "clear the mark");
+        assert!(!host.thread_first_walk("acme", "C1", &parent), "clear removes the row's own mark");
     }
 
     /// **A stale clear compares the mark it is removing.** The row read can
