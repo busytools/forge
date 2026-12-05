@@ -3996,9 +3996,15 @@ def loop_selftest():
             calls.append(attempt)
             return {"passed": False, "failures": ["infrastructure: boom"], "infra": True}
 
-        run_one_case(entry("clean-control"), scratch / "retry", infra, False, log=no_log)
+        retry_log = []
+        run_one_case(
+            entry("clean-control"), scratch / "retry", infra, False, log=retry_log.append
+        )
         if calls != [1, 2]:
             raise ValueError(f"an infrastructure failure took {calls} attempts, not one retry")
+        if not any("run 2/2" in line for line in retry_log):
+            raise ValueError(f"the retry's attempt log does not read run 2/2: {retry_log}")
+        checks.append("the retry log reads run 2/2")
         calls.clear()
 
         # A rate-limit failure waits out the account window before the
