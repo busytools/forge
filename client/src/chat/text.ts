@@ -365,6 +365,17 @@ function isPunct(ch: string | undefined): boolean {
   return ch !== undefined && PUNCT.test(ch);
 }
 
+/**
+ * `max`, stepped back off a surrogate pair a cut through it would split.
+ *
+ * **Every preview cut goes through this**, the fallback's plain one included:
+ * a cap landing inside an astral character otherwise ends the slice on a lone
+ * high half, which draws as U+FFFD.
+ */
+function stepOffSurrogate(text: string, max: number): number {
+  return isHigh(text.charCodeAt(max - 1)) && isLow(text.charCodeAt(max)) ? max - 1 : max;
+}
+
 /** A paired mark: the opener at `open`, the closer at `close`, both `len` long. */
 interface MarkSpan {
   open: number;
@@ -558,7 +569,7 @@ export function previewText(text: string, max: number): string {
       (span) => span.code && span.open < max && max <= span.close + span.len,
     );
     if (bare.length <= max) return fromCode ? codeSpan(bare) : bare;
-    const plain = fromCode ? max : cutAt(bare, max);
+    const plain = fromCode ? stepOffSurrogate(bare, max) : cutAt(bare, max);
     const slice = bare.slice(0, plain).trimEnd();
     if (slice === '') return '\u{2026}';
     return `${fromCode ? codeSpan(slice) : slice}\u{2026}`;
@@ -577,8 +588,7 @@ export function previewText(text: string, max: number): string {
  * the cut splitting the span the previous move landed in.
  */
 function cutAt(text: string, max: number): number {
-  let cut = max;
-  if (isHigh(text.charCodeAt(cut - 1)) && isLow(text.charCodeAt(cut))) cut -= 1;
+  let cut = stepOffSurrogate(text, max);
   const spans = pairedSpans(text);
   let moved = true;
   while (moved) {

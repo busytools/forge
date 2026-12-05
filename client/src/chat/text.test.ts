@@ -284,6 +284,16 @@ describe('the text a command produced, as a page draws it', () => {
     expect(cut, 'the slice is code again').toMatch(/^`.*`…$/);
   });
 
+  it('never halves a surrogate in a code-span fallback either (#3206)', () => {
+    // The fallback wraps a code slice back into a code span, and its plain
+    // cut had no surrogate step: an astral character split at the cap drew a
+    // lone high half (U+FFFD). Both branches step off the pair now.
+    const quoted = '`' + '\u{1F600}'.repeat(10) + '`' + ' y'.repeat(20);
+    const cut = previewText(quoted, 5);
+    expect(cut, 'no lone high half').not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
+    expect(cut, 'and the emoji is whole').toContain('\u{1F600}');
+  });
+
   it('keeps crossing pairs nested, the way the renderer matches them (#3206)', () => {
     // `**a *b** c*` is fully matched by markdown-it - every star pairs, nested
     // - though pairing by character and length alone gave two spans that
