@@ -2965,8 +2965,8 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
      chip and the card's figures shared the row's one line and elided the
      agent's name to `Agent "…` - the one fact the row exists to state
      (#3206's design: which agent finished, its status, its figures). The
-     name and the chip keep the line, the figures fall below them inside the
-     44px target above, and the chevron lands at the second line's end. */
+     name, the chip and the chevron keep the first line; the figures take the
+     second, inside the 44px target above. */
   details.leaf.ending > summary { flex-wrap: wrap; }
   /* A wrapped line breaks on the items' base sizes, so the name's own
      max-content would push the chip off the line it belongs on: the lead
