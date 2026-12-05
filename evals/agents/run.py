@@ -2550,20 +2550,33 @@ def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
     else:
         timed_out = True
     # One final read of the board and the seat, so the closing state (the
-    # filed row, any ask) is the artifact, not a frame from mid-run.
-    try:
-        final = protocol_call(stack, client, ["subscribe board", f"subscribe session {slot}"], 4)
-        with frames_path.open("a") as handle:
-            for frame in final:
-                handle.write(json.dumps(frame) + "\n")
+    # filed row, any ask) is the artifact, not a frame from mid-run. It is
+    # retried once and then surfaced: a swallowed failure would score the
+    # stale mid-run frames as the closing evidence.
+    closing_error = None
+    final = None
+    for _attempt in range(2):
+        try:
+            final = protocol_call(
+                stack, client, ["subscribe board", f"subscribe session {slot}"], 4
+            )
+            break
+        except HarnessError as error:
+            closing_error = error
+    if final is None:
+        raise HarnessError(
+            f"the closing board and seat read failed (session {slot}, org "
+            f"{slot.split('/')[0]}): {closing_error}"
+        )
+    with frames_path.open("a") as handle:
         for frame in final:
-            if frame.get("kind") == "snapshot" and is_board_subject(frame.get("subject")):
-                for row in board_rows(frame.get("data")):
-                    rows_by_id[row_ids(row)] = row
-            elif frame.get("kind") == "snapshot" and is_session_subject(frame.get("subject")):
-                asks.extend(pending_ask_kinds(frame.get("data")))
-    except HarnessError:
-        pass
+            handle.write(json.dumps(frame) + "\n")
+    for frame in final:
+        if frame.get("kind") == "snapshot" and is_board_subject(frame.get("subject")):
+            for row in board_rows(frame.get("data")):
+                rows_by_id[row_ids(row)] = row
+        elif frame.get("kind") == "snapshot" and is_session_subject(frame.get("subject")):
+            asks.extend(pending_ask_kinds(frame.get("data")))
     if cut_id is None:
         # A case that never saw the cut row must not read as a slow one: the
         # row's absence is named with the epic it was expected under.
@@ -5715,6 +5728,16 @@ def loop_selftest():
         raise ValueError("a dependency wait was not classified as infrastructure")
     if is_infrastructure("the cut row entered waiting (user)", {}):
         raise ValueError("a user wait was classified as infrastructure")
+    # The runner's own evidence machinery failing is the runner's, never an
+    # agent change: a collection crash and a closing read that never
+    # arrived both classify as infrastructure.
+    for text in (
+        "evidence collection crashed: OSError",
+        "the closing board and seat read failed (session a/b/c, org a)",
+    ):
+        if not is_infrastructure(text, {}):
+            raise ValueError(f"a runner-machinery failure was not infrastructure: {text}")
+    checks.append("runner-machinery failures are infrastructure")
     checks.append("the retry, the skip class and the bounds are pinned")
 
     # The retry budget, the ceiling boundary and the flake feed are the
@@ -6293,6 +6316,11 @@ INFRA_MARKERS = (
     "the scratch forge",
     "carries no OpenRouter-TM account",
     "timed out after",
+    # The runner's own evidence machinery failing is the runner's fault,
+    # never an agent change: a collection crash and a closing read that
+    # never arrived both land here.
+    "evidence collection crashed",
+    "the closing board and seat read failed",
 )
 
 
