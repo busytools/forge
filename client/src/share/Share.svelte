@@ -121,8 +121,16 @@
   let attempted = $state(false);
   /** Whether the attempt continued a held upload or began a new one. */
   let resumed = $state<boolean | null>(null);
-  /** The offsets the server already held when the attempt began. */
-  let received = $state<number[]>([]);
+  /**
+   * The bytes each file has crossed this attempt, seeded by the begin's held
+   * offsets and moved by that file's own reports.
+   *
+   * **Per file, because the reports are** (`Progress.sent` counts within its
+   * file): a share's percentage is the sum over these, so a second file
+   * starts where the first finished instead of dropping to its own few bytes
+   * over the whole share (#3193 design review).
+   */
+  let sentFiles = $state<number[]>([]);
   let progress = $state<{ file: number; sent: number; total: number } | null>(null);
   /** The paths the server wrote; a failure after this point retries only the prompt. */
   let paths = $state<string[]>([]);
@@ -135,14 +143,8 @@
   /** How much of the share has crossed, as the bar draws it. */
   const percent = $derived.by(() => {
     if (total === 0) return 0;
-    // **The begin's own offsets are progress too**: the bar starts where the
-    // server already stands rather than appearing only at the first chunk,
-    // and a 0% reading is drawn as the bar's floor instead of no bar at all.
-    if (progress === null) {
-      return Math.min(100, Math.round((received.reduce((sum, at) => sum + at, 0) / total) * 100));
-    }
-    const before = received.slice(0, progress.file).reduce((sum, at) => sum + at, 0);
-    return Math.min(100, Math.round(((before + progress.sent) / total) * 100));
+    const crossed = sentFiles.reduce((sum, at) => sum + at, 0);
+    return Math.min(100, Math.round((crossed / total) * 100));
   });
 
   // The picked seat's record, for the take's own notice: a landing arrives as
@@ -300,15 +302,23 @@
     if (paths.length === 0 && shared.files.length > 0) {
       resumed = null;
       progress = null;
+      sentFiles = [];
       try {
         const answer = await upload(seat, shared.files, uploadId, (message) => {
           if (message.kind === 'begin') {
             uploadId = message.upload_id;
             attempted = message.attempted;
             resumed = message.resumed;
-            received = message.received;
+            // **The begin's own offsets are progress too**: the bar starts
+            // where the server already stands, and a 0% reading is the bar's
+            // floor rather than no bar at all.
+            sentFiles = message.received.slice();
             return;
           }
+          const next = sentFiles.slice();
+          while (next.length <= message.file) next.push(0);
+          next[message.file] = message.sent;
+          sentFiles = next;
           progress = { file: message.file, sent: message.sent, total: message.total };
         });
         paths = answer.paths;
@@ -476,16 +486,19 @@
         Uploading {shared.files[progress?.file ?? 0]?.name ?? 'the files'} - {percent}%
       </p>
       <!-- The bar's name is the line above it: a progressbar with no
-           accessible name is a serious axe failure. -->
+           accessible name is a serious axe failure. **The classes are the
+           sheet's own**: the global `.bar` is a padded flex row for the
+           footer's meters, and borrowing its name collapsed this bar's
+           content box to nothing (#3193 design review). -->
       <div
-        class="bar"
+        class="upload-bar"
         role="progressbar"
         aria-labelledby="share-uploading"
         aria-valuenow={percent}
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <div class="fill" style:width={`${percent}%`}></div>
+        <div class="upload-fill" style:width={`${percent}%`}></div>
       </div>
       {#if attempted}
         <p class="line dim">
@@ -582,6 +595,13 @@
     padding: 10px;
   }
 
+  /* **The field's focus is said by the box, as the composer's is by its own**
+     (#3193 design review, WCAG 2.4.7): the textarea drops its outline so the
+     ring is drawn once, on the surface that holds the caret. */
+  .box:focus-within {
+    border-color: var(--accent);
+  }
+
   .acts {
     display: flex;
     align-items: center;
@@ -590,7 +610,10 @@
     margin-top: 8px;
   }
 
-  .bar {
+  /* **The sheet's own names, and no padding**: the global `.bar` is a padded
+     flex row, and sharing its name collapsed this bar's box so its fill drew
+     nothing (#3193 design review). */
+  .upload-bar {
     height: 4px;
     margin-top: 8px;
     border-radius: 2px;
@@ -598,7 +621,7 @@
     overflow: hidden;
   }
 
-  .bar .fill {
+  .upload-bar .upload-fill {
     height: 100%;
     background: var(--accent);
     transition: width 120ms linear;

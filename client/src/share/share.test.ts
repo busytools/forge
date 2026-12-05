@@ -8,6 +8,9 @@ import { Stores } from '../stores';
 import { subjectKey, type Subject } from '../protocol';
 import type { SessionSlot } from '../wire/types';
 import Share from './Share.svelte';
+// The component's own styles, which jsdom never applies: the CSS rules the
+// layout-dependent findings need to pin are asserted against the source.
+import shareSource from './Share.svelte?raw';
 import { shareOf, worthOpening } from './pending';
 import {
   MAX_SHARE_BYTES,
@@ -410,6 +413,88 @@ describe('the share progress', () => {
     expect(seen[2]).toContain('100%');
   });
 
+  /**
+   * **The bar keeps its own classes** (#3193 design review): the global
+   * `.bar` is a padded flex row, and the sheet's bar borrowing that name
+   * collapsed its fill to nothing. jsdom performs no layout, so the pin is
+   * the namespaced structure that keeps the global rule off the element (the
+   * design axis measures the drawn rect).
+   */
+  it("draws the bar with the sheet's own classes, off the global .bar", () => {
+    let report: (progress: ShareProgress) => void = () => {};
+    const upload = vi.fn(
+      (
+        _seat: SessionSlot,
+        _files: unknown,
+        _id: number | null,
+        onProgress: (p: ShareProgress) => void,
+      ) => {
+        report = onProgress;
+        return new Promise<{ paths: string[] }>(() => {});
+      },
+    );
+    draw({ upload });
+    sendButton()?.click();
+    flushSync();
+    report({ kind: 'begin', upload_id: 1, attempted: false, resumed: false, received: [0] });
+    report({ kind: 'progress', file: 0, sent: 5, total: 10 });
+    flushSync();
+
+    const bar = document.querySelector('.upload-bar');
+    const fill = bar?.querySelector('.upload-fill');
+    expect(bar, 'the bar borrows the global class name').not.toBeNull();
+    expect(fill, "the fill is the sheet's own class too").not.toBeNull();
+    expect(document.querySelector('.bar'), 'the global .bar rule still reaches it').toBeNull();
+  });
+
+  /**
+   * **A multi-file share never drops at a file boundary** (#3193 design
+   * review): the report's `sent` counts within its file, so the percentage
+   * is the sum over all files and reaches 100.
+   */
+  it('never drops the percentage at a file boundary and reaches 100', () => {
+    let report: (progress: ShareProgress) => void = () => {};
+    const upload = vi.fn(
+      (
+        _seat: SessionSlot,
+        _files: unknown,
+        _id: number | null,
+        onProgress: (p: ShareProgress) => void,
+      ) => {
+        report = onProgress;
+        return new Promise<{ paths: string[] }>(() => {});
+      },
+    );
+    draw({
+      files: [
+        { path: '/cache/share/1/a.bin', name: 'a.bin', size: 100, mime: null },
+        { path: '/cache/share/1/b.bin', name: 'b.bin', size: 50, mime: null },
+      ],
+      upload,
+    });
+    sendButton()?.click();
+    flushSync();
+    report({ kind: 'begin', upload_id: 1, attempted: false, resumed: false, received: [0, 0] });
+
+    const seen: number[] = [];
+    for (const [file, sent] of [
+      [0, 60],
+      [0, 100],
+      [1, 10],
+      [1, 50],
+    ] as const) {
+      report({ kind: 'progress', file, sent, total: file === 0 ? 100 : 50 });
+      flushSync();
+      const line = lines().find((text) => text.includes('Uploading')) ?? '';
+      const percent = Number(/- (\d+)%/.exec(line)?.[1] ?? -1);
+      seen.push(percent);
+    }
+    expect(seen, `the percentage dropped across files: ${seen.join(', ')}`).toEqual(
+      [...seen].sort((a, b) => a - b),
+    );
+    expect(seen.at(-1), 'a finished share must read 100%').toBe(100);
+  });
+
   /// **A resumed upload starts where the server stands**, so the bar reads
   /// the begin's own offsets rather than a constant 0 until the first chunk.
   it('starts the bar at the offsets a resume already holds', () => {
@@ -503,6 +588,21 @@ describe('a words-only share', () => {
     });
     const failure = lines().find((line) => line.includes('the message did not send')) ?? '';
     expect(failure, 'a words-only failure claimed an upload').not.toContain('the files are');
+  });
+});
+
+describe('the share box focus', () => {
+  /**
+   * **The box says the focus** (#3193 design review, WCAG 2.4.7): the
+   * textarea drops its outline, so the surface holding the caret draws the
+   * accent ring - the composer's own rule. jsdom applies no component CSS,
+   * so the pin is the rule itself; the design axis checks the drawn ring.
+   */
+  it('declares the accent ring on the box that holds the caret', () => {
+    draw();
+    expect(shareSource, 'no focus-within rule is declared for the box').toMatch(
+      /\.box\s*:focus-within\s*\{[^}]*border-color:\s*var\(--accent\)/,
+    );
   });
 });
 
