@@ -17,7 +17,7 @@ card. The drawing it is held against is
 
 | Region | Shows | Read from |
 |---|---|---|
-| Rail | every declared project grouped by the strongest state among its rows, the current seat marked, a seat running a non-default engine marked with the engine's own word after its name, each project's and seat's asks on the user marked with a glyph and a count, sleepers folded - a fold hiding an ask opens itself, so the mark is visible without expanding it; a seat row's own line names what happened to it - a turn failure, a death with its reason, a refused spawn, or `restarting (N of M)` while forge brings the seat back - and the footer carries the account and what it is costing, then the build facts: the server and client versions with their socket numbers, the engine the seat's last launch resolved, and the CLI version | the home's snapshot, the board's snapshot for each row's task, `accounts`, and the seat's header |
+| Rail | every declared project grouped by the strongest state among its rows, the current seat marked, a seat running a non-default engine marked with the engine's own word after its name, each project's and seat's asks on the user marked with a glyph and a count, sleepers folded - a fold hiding an ask opens itself, so the mark is visible without expanding it; a seat row's own line names what happened to it - a turn failure, a death with its reason, a refused spawn, or `restarting (N of M)` while forge brings the seat back - and the footer carries the account and what it is costing, then the build facts: the server and client versions with their socket numbers, the non-default engine the seat's last launch resolved when it states one (the built-in engine draws no stamp), and the CLI version | the home's snapshot, the board's snapshot for each row's task, `accounts`, and the seat's header |
 | Header | the chip, the seat's own mark, org and name, and the facts: session id, model with its effort, mode, context fill, and the compaction count | `header`, `conversation.compaction_count` |
 | Conversation | the turns and everything inside them, in the column's own scroll viewport | `conversation` |
 | Queue | the prompts waiting, drawn against what is running | `queue`, `queue_ended` |
@@ -36,14 +36,15 @@ stays whole on its line - and on hover it slides left to show whatever
 the rail was too narrow for. Its branch and files reading a tree other
 than the project's is then expected rather than a fault.
 
-**A seat running the forge engine is marked on its rail row.** The tag
-after the name reads `forge`, the engine's own word, with a title naming the
-engine; it is drawn only when the seat's last launch resolved a non-default
-engine, so a default row - and a seat holding no launch record - looks exactly
-as it did before the mark existed. It is the same fact the footer's engine
-stamp states, read per row: a project's own row and each worker's row carry
-their own seat's launch, never the project's configured engine. The word
-carries the state, so the mark does not rest on colour alone.
+**A seat running the CLI carries an engine chip on its rail row.** The
+engine chip after the name reads `CLI`, the engine's own name, with a title
+naming the engine; it is drawn only when the seat's last launch resolved the
+non-default engine, so a row on the built-in forge engine - and a seat
+nothing has launched yet - looks exactly as it did before the mark existed.
+It is the same fact the footer's engine stamp states, read per row: a
+project's own row and each worker's row carry their own seat's launch, never
+the project's configured engine. The word carries the state, so the mark
+does not rest on colour alone.
 
 **The header reads the seat, not the app.** The name leads and the org
 qualifies it only where the fleet makes the name ambiguous (#1707); the
@@ -609,15 +610,15 @@ rows, each with its percent, the reset that lifts it, and `at limit` on the
 window spending the plan.
 
 **The engine stamp is the server's fact.** Beside the two build rows, the
-footer names the engine the seat's last launch resolved - `forge` for the
-certified `claude-headless` port, `default` for the `claude` CLI - drawn as
-the engine's own name. It is the seat's own value rather than the
-config's current word: a running session keeps the binary it started on, and
-the stamp moves when a `/new`, a `/resume` or a handoff starts the next
-occupant on a different engine. A launch that never put a session on the
-seat can leave no record behind, so no stamp is drawn; the seat's own
-failure row says why. While the seat holds no record the line is absent, so
-an unstarted seat cannot read as `default`.
+footer names the non-default engine the seat's last launch resolved - `cli`
+for the `claude` CLI, drawn as `CLI` - and draws no line for the built-in
+`forge` engine. It is the seat's own value rather than the config's current
+word: a running session keeps the binary it started on, and the stamp moves
+when a `/new`, a `/resume` or a handoff starts the next occupant on a
+different engine. A launch that never put a session on the seat can leave
+no record behind, so no stamp is drawn; the seat's own failure row says
+why. While the seat holds no record the line is absent too, so an unstarted
+seat cannot read as running the CLI.
 
 **The review row's panel is the review sets.** The filed rounds draw
 oldest first with the latest at the bottom - the conversation's own

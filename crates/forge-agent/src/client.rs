@@ -58,10 +58,10 @@ pub struct SessionLaunchSettings {
     /// the previous generation's Agent.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub env_overrides: HashMap<String, String>,
-    /// The engine this launch runs on, when a `forge.toml` key, a worker's
-    /// recorded engine or a spawn argument asked for one. Absent means
-    /// `default` - the `claude` CLI - so a launch settings that predates
-    /// the key spawns exactly as it always did.
+    /// The engine this launch runs on, with the scope that chose it - the
+    /// built-in's `Default` included. A stamped launch carries the
+    /// resolved setting whole; absent means an unstamped launch, which
+    /// runs the built-in through the engine type's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSetting>,
 }
@@ -84,48 +84,52 @@ impl SessionLaunchSettings {
 pub const FORGE_ENGINE_BINARY: &str = "claude-headless";
 
 /// The engine a session's subprocess runs on.
+///
+/// The certified `claude-headless` port is the built-in: a config that names
+/// no engine launches forge. The `claude` CLI is the non-default, named
+/// `cli`, and an org or project that wants it says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
-    /// The `claude` CLI on PATH - forge's own behavior.
+    /// The `claude` CLI on PATH - the non-default engine.
+    Cli,
+    /// The certified `claude-headless` port - the built-in engine.
     #[default]
-    Default,
-    /// The certified `claude-headless` port.
     Forge,
 }
 
 impl Engine {
     /// Every value the `engine` keys accept, quoted for load errors.
-    pub const ACCEPTED: &'static str = "\"default\", \"forge\"";
+    pub const ACCEPTED: &'static str = "\"cli\", \"forge\"";
 
     /// Every engine, so the accepted list quoted in load errors and this
     /// type cannot drift apart.
-    pub const ALL: &'static [Self] = &[Self::Default, Self::Forge];
+    pub const ALL: &'static [Self] = &[Self::Cli, Self::Forge];
 
     /// The stored spelling, which is also the spelling the `engine` keys
     /// accept.
     pub const fn as_stored(self) -> &'static str {
         match self {
-            Self::Default => "default",
+            Self::Cli => "cli",
             Self::Forge => "forge",
         }
     }
 
     /// Parse a stored value. A typo is a load error at the key, never a
-    /// quiet fallback to `claude`.
+    /// quiet fallback to the built-in engine.
     pub fn from_stored(value: &str) -> Option<Self> {
         match value {
-            "default" => Some(Self::Default),
+            "cli" => Some(Self::Cli),
             "forge" => Some(Self::Forge),
             _ => None,
         }
     }
 
     /// The binary this engine launches; `None` keeps the SDK's own
-    /// default, `claude`.
+    /// default, `claude`, which is what the CLI engine runs.
     pub fn binary(self) -> Option<&'static str> {
         match self {
-            Self::Default => None,
+            Self::Cli => None,
             Self::Forge => Some(FORGE_ENGINE_BINARY),
         }
     }
@@ -136,7 +140,7 @@ impl Engine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum EngineScope {
-    /// No key chose it: the `claude` CLI default.
+    /// No key chose it: the built-in `forge` engine.
     Default,
     /// The org's own `engine` key.
     Org { org: String },
@@ -178,10 +182,10 @@ pub struct EngineSetting {
 }
 
 impl EngineSetting {
-    /// The `claude` CLI: what an unset - or explicitly `default` -
-    /// config resolves to.
-    pub fn cli() -> Self {
-        Self { engine: Engine::Default, scope: EngineScope::Default }
+    /// The built-in engine - the certified `claude-headless` port - which
+    /// a config that names no engine resolves to.
+    pub fn built_in() -> Self {
+        Self { engine: Engine::default(), scope: EngineScope::Default }
     }
 
     /// The project's own key's value, when the project set one; `None`
@@ -197,24 +201,68 @@ impl EngineSetting {
     /// The failure sentence a missing `forge` binary owes the reader: the
     /// binary, what asked for it, and no fallback.
     pub fn missing_binary(&self) -> String {
-        // A spawn argument is undone on the spawn, not on a key: the
-        // sentence names the call that asked, with no key in parentheses,
-        // because none carried the choice.
-        if matches!(self.scope, EngineScope::SpawnArgument) {
-            return format!(
-                "engine '{}' needs the '{}' binary on PATH, and this machine has none; {} \
-                 asked for it. Install the certified port, or state engine 'default' on the \
-                 worker's next spawn or resume.",
+        self.owed(
+            &format!(
+                "engine '{}' needs the '{}' binary on PATH, and this machine has none;",
                 self.engine.as_stored(),
                 FORGE_ENGINE_BINARY,
+            ),
+            "Install the certified port",
+        )
+    }
+
+    /// The failure sentence a `forge` binary below the SDK's version floor
+    /// owes the reader: the version it reported, what asked for it, and a
+    /// version-specific remedy - a machine with an old port is not told to
+    /// install the port it has.
+    pub fn below_version_floor(&self, reported: &str, minimum: &str) -> String {
+        self.owed(
+            &format!(
+                "engine '{}' runs the '{}' binary, and the one on this machine reports \
+                 {reported}, below the required {minimum};",
+                self.engine.as_stored(),
+                FORGE_ENGINE_BINARY,
+            ),
+            &format!("Install a certified port at or above {minimum}"),
+        )
+    }
+
+    /// The failure sentence a `forge` binary whose `--version` probe failed
+    /// some other way owes the reader: the probe's own reason, what asked
+    /// for it and the remedy, rather than the SDK's generic wording.
+    pub fn probe_failed(&self, reason: &str) -> String {
+        self.owed(
+            &format!(
+                "engine '{}' runs the '{}' binary, and its version probe failed ({reason});",
+                self.engine.as_stored(),
+                FORGE_ENGINE_BINARY,
+            ),
+            "Install a certified port",
+        )
+    }
+
+    /// `problem`, then the scope's own remedy. A spawn argument is undone
+    /// on the spawn, not on a key, so that sentence names the call that
+    /// asked and carries no key in parentheses; the built-in engine is
+    /// nobody's key, so its remedy names the key to set; an org or project
+    /// key is named with its setting path.
+    fn owed(&self, problem: &str, install: &str) -> String {
+        if matches!(self.scope, EngineScope::SpawnArgument) {
+            return format!(
+                "{problem} {} asked for it. {install}, or state engine 'cli' \
+                 on the worker's next spawn or resume.",
                 self.scope.label(),
             );
         }
+        if matches!(self.scope, EngineScope::Default) {
+            return format!(
+                "{problem} it is the built-in engine, and no engine key chose it. {install}, \
+                 or set the `engine` key to 'cli'.",
+            );
+        }
         format!(
-            "engine '{}' needs the '{}' binary on PATH, and this machine has none; it was \
-             chosen by {} ({}). Install the certified port or set that key back to 'default'.",
-            self.engine.as_stored(),
-            FORGE_ENGINE_BINARY,
+            "{problem} it was chosen by {} ({}). {install} or set that key \
+             back to 'cli'.",
             self.scope.label(),
             self.scope.setting(),
         )
@@ -398,8 +446,9 @@ mod tests {
         assert_eq!(super::Engine::from_stored("claude"), None, "an unknown value is a load error");
     }
 
-    /// The engine rides the launch settings only when something asked for
-    /// one, and its scope survives the JSON the agent channel carries.
+    /// A stamped engine rides the launch settings with its scope, and its
+    /// scope survives the JSON the agent channel carries; an unstamped
+    /// launch keeps the field out of the wire.
     #[test]
     fn an_engine_rides_the_launch_settings_with_its_scope() {
         let settings = SessionLaunchSettings {
@@ -438,7 +487,7 @@ mod tests {
             scope: super::EngineScope::SpawnArgument,
         };
         let message = setting.missing_binary();
-        for needed in ["claude-headless", "agents__spawn", "engine 'default'"] {
+        for needed in ["claude-headless", "agents__spawn", "engine 'cli'"] {
             assert!(message.contains(needed), "the failure names {needed}: {message}");
         }
         assert!(
@@ -449,6 +498,31 @@ mod tests {
             !message.contains("set that key back"),
             "and it does not send a reader to a key that never carried the choice: {message}",
         );
+    }
+
+    /// The built-in engine's missing binary names no key, because no key
+    /// chose it: the remedy is installing the port or naming the CLI.
+    #[test]
+    fn the_built_in_engines_missing_binary_names_no_key() {
+        let message = super::EngineSetting::built_in().missing_binary();
+        for needed in
+            ["engine 'forge'", "claude-headless", "built-in", "set the `engine` key to 'cli'"]
+        {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
+        assert!(
+            !message.contains("chosen by") && !message.contains("orgs."),
+            "no key chose the built-in, so none is named: {message}",
+        );
+    }
+
+    /// **The built-in engine is forge**, pinned where the derive decides it:
+    /// a config that names no engine has to launch the port, so the derive's
+    /// default and the resolver's fallback cannot drift apart.
+    #[test]
+    fn the_default_engine_is_forge() {
+        assert_eq!(super::Engine::default(), super::Engine::Forge);
+        assert_eq!(super::EngineSetting::built_in().engine, super::Engine::Forge);
     }
 
     #[test]

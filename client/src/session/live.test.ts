@@ -505,14 +505,14 @@ describe('the session page over a socket', () => {
   it("draws the engine the record's header names", async () => {
     const withEngine = {
       ...sessionFixture,
-      header: { ...sessionFixture.header, engine: 'forge' },
+      header: { ...sessionFixture.header, engine: 'cli' },
     };
     await open(withEngine);
 
     expect(
       document.querySelector('.rfoot')?.textContent,
       'the rail never received the engine the record named',
-    ).toContain('engine forge');
+    ).toContain('engine CLI');
     expect(
       document.querySelector('.rfoot')?.textContent,
       'and draws nothing but the value the server named',
@@ -2726,7 +2726,7 @@ describe('the record a page holds over an update stream', () => {
       snapshotOf(
         LEAD,
         {
-          header: { engine: 'default' },
+          header: { engine: 'cli' },
           conversation: { turns: [], compaction_count: 0 },
         },
         { epoch: 'a-new-occupant' },
@@ -2876,19 +2876,19 @@ describe('the record a page holds over an update stream', () => {
   /**
    * **A respawn redraws the engine stamp.** The value is the record's, so the
    * whole-record re-read a seat replacement already asks for is what carries
-   * a `/new` from the port back to the CLI - there is no frame of the
-   * engine's own to hear.
+   * a `/new` from the CLI back to the built-in engine - there is no frame of
+   * the engine's own to hear.
    */
   it('redraws the engine when a respawn replaces the occupant', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(
       snapshotOf(LEAD, {
-        header: { engine: 'forge' },
+        header: { engine: 'cli' },
         conversation: { turns: [], compaction_count: 0 },
       }),
     );
-    expect(page.read().wire?.header.engine, 'the seat starts on the port').toBe('forge');
+    expect(page.read().wire?.header.engine, 'the seat starts on the CLI').toBe('cli');
     const asked = page.reads();
 
     // `/new` mints an id the store never held, and the answer carries the
@@ -2899,7 +2899,7 @@ describe('the record a page holds over an update stream', () => {
     page.land(
       snapshotOf(
         LEAD,
-        { header: { engine: 'default' }, conversation: { turns: [], compaction_count: 0 } },
+        { header: { engine: null }, conversation: { turns: [], compaction_count: 0 } },
         { epoch: 'a-new-occupant' },
       ),
     );
@@ -2907,7 +2907,7 @@ describe('the record a page holds over an update stream', () => {
     expect(
       page.read().wire?.header.engine,
       'the stamp follows the occupant the respawn started',
-    ).toBe('default');
+    ).toBe(null);
     page.stop();
   });
 

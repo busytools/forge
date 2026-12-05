@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use forge_agent::client::Engine;
 use forge_primitives::settings::SettingsTotals;
 use forge_primitives::{
     EditKind, EffectClass, SettingKind, SettingsArea, SettingsDocument, SettingsEdit, SettingsKey,
@@ -40,7 +41,7 @@ pub const AREAS: &[AreaSpec] = &[
     AreaSpec {
         id: "projects",
         name: "projects",
-        note: "orgs, their projects, and every org and project setting - an engine set to forge runs the certified claude-headless binary, which must be installed on this machine's PATH",
+        note: "orgs, their projects, and every org and project setting - the built-in `forge` engine runs the certified claude-headless binary, which must be installed on this machine's PATH",
     },
     AreaSpec {
         id: "sessions",
@@ -147,7 +148,7 @@ const PERMISSION_MODES: &[&str] =
     &["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
 /// The two engines a session can launch on. The loader parses the same
 /// set in `Engine::from_stored`, and a test holds the two together.
-const ENGINES: &[&str] = &["default", "forge"];
+const ENGINES: &[&str] = &["cli", "forge"];
 
 /// The outward connectors a project may name. `None` is not a value here:
 /// the key's absence is the self-contained default.
@@ -757,7 +758,9 @@ const PROJECT_KEYS: &[ConfigKey] = &[
                 .map(|project| {
                     // The project's own key, not the resolved engine: an
                     // unset row crosses as null, so the document does not
-                    // claim the org's value as the project's.
+                    // claim the org's value as the project's. The file's
+                    // presence decides "already unset"; the row keeps the
+                    // raw value for the answer surfaces only.
                     text_set(
                         project_path(project, "engine"),
                         project.engine.project_own().map(|engine| engine.as_stored().to_owned()),
@@ -1748,6 +1751,23 @@ pub(crate) fn owning_project<'a>(
         .max_by_key(|project| project.org.len() + project.name.len())
 }
 
+/// The engine a `settings__get` answer states at `path`, when the path is
+/// an engine key: the resolved engine for its scope, so an unset org or
+/// project answers the built-in `forge` instead of a null the reader would
+/// have to resolve from the precedence rules itself.
+///
+/// The document's own row keeps the raw value - `null` for a key the file
+/// does not set - for the answer surfaces only; the file's presence is what
+/// decides "already unset".
+pub(crate) fn resolved_engine_at(config: &LoadedConfig, path: &str) -> Option<Engine> {
+    if let Some(project) = owning_project(config, path) {
+        return (path == project_path(project, "engine")).then_some(project.engine.engine);
+    }
+    let org = owning_org(config, path)?;
+    (path == format!("orgs.{org}.engine"))
+        .then(|| config.org_engines.get(org).copied().unwrap_or_default())
+}
+
 /// The org a concrete path belongs to, when it is one of the org's own keys
 /// (`orgs.<org>.browser_profile`, the org's Slack binding) rather than a
 /// project's. A read from another org is refused by name like another
@@ -1807,11 +1827,181 @@ fn index_instances(config: &LoadedConfig, pattern: &str, org: &str, project: &st
     Vec::new()
 }
 
-/// Whether a row's value is one the reader would act on. The resolvers write
-/// "not set" for an unset optional that has no row of its own (a model's
-/// window), so that placeholder is not a setting either.
-fn index_value_set(value: &serde_json::Value) -> bool {
-    !value.is_null() && value.as_str() != Some("not set")
+/// Whether `forge.toml` itself names a document row.
+///
+/// The document's rows carry resolved values - a loader default, a value
+/// inherited from the org, the resolvers' `not set` placeholder - so
+/// presence cannot be read off them. This walks the file the config was
+/// loaded from: one parse per build, with the row's catalogue pattern
+/// naming its shape. `settings__index`'s state and `settings__get`'s `set`
+/// are the same answer, from this one predicate over one snapshot.
+pub(crate) struct FilePresence<'a> {
+    config: &'a LoadedConfig,
+    file: toml::Value,
+}
+
+impl<'a> FilePresence<'a> {
+    pub(crate) fn new(config: &'a LoadedConfig) -> Self {
+        let file = toml::from_str(&config.raw_toml)
+            .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()));
+        Self { config, file }
+    }
+
+    /// Whether the file names the row at `path`, a concrete instance of the
+    /// catalogue key `pattern`.
+    pub(crate) fn row_is_set(&self, pattern: &str, path: &str) -> bool {
+        self.locate(pattern, path).is_some()
+    }
+
+    /// The file's own value at a row, when it names the key. Read where a
+    /// catalogue key has no document row of its own - a global env key the
+    /// loader consumes, say - so a `set: true` answer can still carry the
+    /// value rather than a null.
+    pub(crate) fn row_value(&self, pattern: &str, path: &str) -> Option<serde_json::Value> {
+        self.locate(pattern, path).and_then(|value| serde_json::to_value(value).ok())
+    }
+
+    /// Whether the file names any key under a table whose document rows can
+    /// omit a file-named key: the loader drops the gateway keys from every
+    /// env layer, so a table holding only those names no row and the index
+    /// would read unset where `settings__get` answers set. The layers are
+    /// the loader's own list, so one added there reaches the match below
+    /// rather than reading unset.
+    pub(crate) fn any_under(&self, pattern: &str) -> bool {
+        use crate::config::{GATEWAY_KEY_ENV_LAYERS, GatewayEnvLayer};
+
+        fn has_keys(value: Option<&toml::Value>) -> bool {
+            value.and_then(toml::Value::as_table).is_some_and(|table| !table.is_empty())
+        }
+        let Some(layer) = GATEWAY_KEY_ENV_LAYERS
+            .iter()
+            .copied()
+            .find(|layer| pattern.strip_suffix(".*") == Some(layer_catalogue_pattern(*layer)))
+        else {
+            return false;
+        };
+        match layer {
+            GatewayEnvLayer::Global => has_keys(self.file.get("env")),
+            GatewayEnvLayer::Account => self
+                .file
+                .get("accounts")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|entries| entries.iter().any(|entry| has_keys(entry.get("env")))),
+        }
+    }
+
+    fn locate(&self, pattern: &str, path: &str) -> Option<&toml::Value> {
+        // The repeated tables are arrays of entries named by a field, and a
+        // name may contain dots, so the instance is found against the
+        // config's own names rather than by cutting the path.
+        if pattern.starts_with("orgs[].projects[].") {
+            let (project, tail) = self
+                .config
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    let prefix = format!("orgs.{}.projects.{}.", project.org, project.name);
+                    path.strip_prefix(&prefix).map(|tail| (project, tail))
+                })
+                .max_by_key(|(project, _)| project.org.len() + project.name.len())?;
+            let org = named_entry(self.array("orgs")?, "name", &project.org)?;
+            let project_entry =
+                named_entry(org.get("projects")?.as_array()?, "name", &project.name)?;
+            return walk_tail(project_entry, tail);
+        }
+        if pattern.starts_with("orgs[].") {
+            let org = self
+                .config
+                .projects
+                .iter()
+                .map(|project| project.org.as_str())
+                .filter(|org| path.starts_with(&format!("orgs.{org}.")))
+                .max_by_key(|org| org.len())?;
+            let rest = path.strip_prefix(&format!("orgs.{org}."))?;
+            return walk_tail(named_entry(self.array("orgs")?, "name", org)?, rest);
+        }
+        if pattern.starts_with("accounts[].") {
+            let (account, tail) = self
+                .config
+                .accounts
+                .iter()
+                .filter_map(|account| {
+                    let prefix = format!("accounts.{}.", account.display_name);
+                    path.strip_prefix(&prefix).map(|tail| (account, tail))
+                })
+                .max_by_key(|(account, _)| account.display_name.len())?;
+            let entry =
+                named_entry(self.array("accounts")?, "display_name", &account.display_name)?;
+            return walk_tail(entry, tail);
+        }
+        if pattern.starts_with("slack[].") {
+            let (workspace, tail) = self
+                .config
+                .slack
+                .iter()
+                .filter_map(|slack| {
+                    let prefix = format!("slack.{}.", slack.workspace);
+                    path.strip_prefix(&prefix).map(|tail| (slack, tail))
+                })
+                .max_by_key(|(slack, _)| slack.workspace.len())?;
+            let entry = named_entry(self.array("slack")?, "workspace", &workspace.workspace)?;
+            return walk_tail(entry, tail);
+        }
+        if pattern.starts_with("models.*.") {
+            let (name, tail) = self
+                .config
+                .models
+                .keys()
+                .filter_map(|name| {
+                    path.strip_prefix(&format!("models.{name}.")).map(|tail| (name, tail))
+                })
+                .max_by_key(|(name, _)| name.len())?;
+            return walk_tail(self.file.get("models")?.get(name.as_str())?, tail);
+        }
+        if pattern == "env.*" {
+            return self.file.get("env")?.get(path.strip_prefix("env.")?);
+        }
+        // A fixed-name key: the path is its own location in the file.
+        let mut node = &self.file;
+        for segment in path.split('.') {
+            node = node.get(segment)?;
+        }
+        Some(node)
+    }
+
+    fn array(&self, table: &str) -> Option<&Vec<toml::Value>> {
+        self.file.get(table)?.as_array()
+    }
+}
+
+fn named_entry<'a>(entries: &'a [toml::Value], field: &str, name: &str) -> Option<&'a toml::Value> {
+    entries.iter().find(|entry| entry.get(field).and_then(toml::Value::as_str) == Some(name))
+}
+
+/// The key's own dotted location inside one instance's table. Env variables
+/// and model slugs are map keys and are taken whole, because their names may
+/// contain dots.
+fn walk_tail<'a>(entry: &'a toml::Value, tail: &str) -> Option<&'a toml::Value> {
+    for table in ["env", "model_slugs", "model_aliases"] {
+        if let Some(rest) = tail.strip_prefix(&format!("{table}.")) {
+            return entry.get(table)?.get(rest);
+        }
+    }
+    let mut node = entry;
+    for segment in tail.split('.') {
+        node = node.get(segment)?;
+    }
+    Some(node)
+}
+
+/// The catalogue pattern an env layer's keys live under, without the `.*`
+/// the presence question carries.
+fn layer_catalogue_pattern(layer: crate::config::GatewayEnvLayer) -> &'static str {
+    use crate::config::GatewayEnvLayer;
+    match layer {
+        GatewayEnvLayer::Global => "env",
+        GatewayEnvLayer::Account => "accounts[].env",
+    }
 }
 
 /// Whether a row is one the caller's reach covers: its own project's rows
@@ -1840,10 +2030,12 @@ pub(crate) fn index_text(
     use std::fmt::Write as _;
 
     let rows: Vec<&SettingsKey> = document.areas.iter().flat_map(|area| &area.keys).collect();
+    let presence = FilePresence::new(config);
     let mut out = String::from(
         "forge's configuration, one line per catalogue key:\n\
          key  type  state  effect  [instances]\n\
-         `unset` means this config resolves no value for it; a key with a built-in shows set.\n",
+         `unset` means forge.toml does not name the key; settings__get answers its effective \
+         value, so a key with a built-in still reads one.\n",
     );
     let _ = writeln!(out, "your project: {org}/{project}");
     for area in AREAS {
@@ -1851,11 +2043,16 @@ pub(crate) fn index_text(
         out.push_str(area.id);
         out.push('\n');
         for key in all_keys().filter(|key| key.area == area.id) {
-            let set = rows.iter().any(|row| {
-                row.pattern == key.path
-                    && index_value_set(&row.value)
-                    && index_row_in_reach(row, key.path, org, project)
-            });
+            // The env layers can hold a file-named key the document has no
+            // row for (the loader drops the gateway keys), so those patterns
+            // also ask the file itself; every other pattern's rows are
+            // complete.
+            let set = presence.any_under(key.path)
+                || rows.iter().any(|row| {
+                    row.pattern == key.path
+                        && index_row_in_reach(row, key.path, org, project)
+                        && presence.row_is_set(key.path, &row.path)
+                });
             let instances = index_instances(config, key.path, org, project);
             let pattern = key.path;
             let _ = write!(
@@ -1961,7 +2158,7 @@ max_workers = 3
 env_file = "/tmp/forge-settings-test.env"
 document_roots = ["/tmp"]
 browser_profile = "projprofile"
-engine = "default"
+engine = "cli"
 
 [orgs.projects.env]
 PROJECT_FLAG = "1"
@@ -2543,7 +2740,7 @@ engine = "forge"
 [[orgs.projects]]
 name = "own"
 path = "/tmp/own"
-engine = "default"
+engine = "cli"
 
 [[orgs.projects]]
 name = "inherits"
@@ -2580,13 +2777,13 @@ models = ["m"]
         assert_eq!(org.edit.kind, forge_primitives::EditKind::Enum);
         assert_eq!(
             org.edit.allowed,
-            vec!["default".to_owned(), "forge".to_owned()],
+            vec!["cli".to_owned(), "forge".to_owned()],
             "the document's choices are the loader's accepted set",
         );
         assert_eq!(org.group, vec!["Org".to_owned()]);
 
         let own = find("orgs.Org.projects.own.engine");
-        assert_eq!(own.value, serde_json::json!("default"), "a project's own key is what it sets");
+        assert_eq!(own.value, serde_json::json!("cli"), "a project's own key is what it sets");
         let inherits = find("orgs.Org.projects.inherits.engine");
         assert_eq!(
             inherits.value,
@@ -2607,6 +2804,271 @@ models = ["m"]
         );
         assert_eq!(bare.edit.kind, forge_primitives::EditKind::Enum);
         assert_eq!(bare.edit.allowed, org.edit.allowed, "and offers the same accepted set");
+    }
+
+    /// **A `settings__get` answer states the engine a scope runs**, not just
+    /// the word the file holds: an unset org and an unset project answer the
+    /// built-in, an inheriting project answers its org's key, and a
+    /// project's own key answers itself. The document row above stays raw
+    /// because the unset guard reads it.
+    #[test]
+    fn a_get_answer_states_the_resolved_engine() {
+        use forge_agent::client::Engine;
+
+        let config = load(
+            r#"
+[[orgs]]
+name = "Org"
+accounts = ["A"]
+engine = "cli"
+
+[[orgs.projects]]
+name = "own"
+path = "/tmp/own"
+engine = "forge"
+
+[[orgs.projects]]
+name = "inherits"
+path = "/tmp/inherits"
+
+[[orgs]]
+name = "Bare"
+accounts = ["A"]
+
+[[orgs.projects]]
+name = "one"
+path = "/tmp/bare-one"
+
+[[accounts]]
+display_name = "A"
+provider = "anthropic"
+token = "t"
+models = ["m"]
+"#,
+        );
+        assert_eq!(resolved_engine_at(&config, "orgs.Org.engine"), Some(Engine::Cli));
+        assert_eq!(
+            resolved_engine_at(&config, "orgs.Org.projects.own.engine"),
+            Some(Engine::Forge),
+            "a project's own key answers itself",
+        );
+        assert_eq!(
+            resolved_engine_at(&config, "orgs.Org.projects.inherits.engine"),
+            Some(Engine::Cli),
+            "an inheriting project answers its org's key",
+        );
+        assert_eq!(
+            resolved_engine_at(&config, "orgs.Bare.engine"),
+            Some(Engine::Forge),
+            "an unset org answers the built-in",
+        );
+        assert_eq!(
+            resolved_engine_at(&config, "orgs.Bare.projects.one.engine"),
+            Some(Engine::Forge),
+            "an unset project answers the built-in",
+        );
+        assert_eq!(
+            resolved_engine_at(&config, "orgs.Bare.projects.one.model"),
+            None,
+            "only an engine key answers an engine",
+        );
+    }
+
+    /// **The index and `settings__get` agree on presence.** A project with
+    /// no model, a loader-defaulted key and an inherited engine read
+    /// `unset` in the index, and the same predicate answers `set: false`
+    /// for them; a key the file names reads `set`.
+    #[test]
+    fn the_index_state_is_the_files_own_presence() {
+        let config = load(
+            r#"
+[[orgs]]
+name = "Org"
+accounts = ["A"]
+
+[[orgs.projects]]
+name = "plain"
+path = "/tmp/plain"
+max_workers = 3
+
+[[accounts]]
+display_name = "A"
+provider = "anthropic"
+token = "t"
+models = ["m"]
+"#,
+        );
+        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let text = index_text(&config, &document, "Org", "plain");
+        let line = |key: &str| {
+            text.lines()
+                .find(|line| line.contains(key))
+                .unwrap_or_else(|| panic!("no line for {key}: {text}"))
+                .to_owned()
+        };
+        assert!(
+            line("orgs[].projects[].model").contains("  unset  "),
+            "{}",
+            line("orgs[].projects[].model")
+        );
+        assert!(line("server.port").contains("  unset  "), "a loader default is not a file key");
+        assert!(line("orgs[].projects[].max_workers").contains("  set  "), "a file key reads set");
+        assert!(
+            line("orgs[].engine").contains("  unset  "),
+            "the built-in engine is not a file key"
+        );
+
+        // The same predicate the get surface answers from.
+        let presence = FilePresence::new(&config);
+        assert!(!presence.row_is_set("orgs[].projects[].model", "orgs.Org.projects.plain.model"));
+        assert!(!presence.row_is_set("server.port", "server.port"));
+        assert!(!presence.row_is_set("orgs[].engine", "orgs.Org.engine"));
+        assert!(presence.row_is_set(
+            "orgs[].projects[].max_workers",
+            "orgs.Org.projects.plain.max_workers",
+        ));
+
+        // The header is shipped text a caller reads before acting: it
+        // states what `unset` means, which is the same predicate.
+        assert!(
+            text.contains(
+                "`unset` means forge.toml does not name the key; settings__get answers its \
+                 effective value, so a key with a built-in still reads one."
+            ),
+            "the index header states the split: {text}",
+        );
+    }
+
+    /// **Every repeated table's branch finds a key the file sets.** A branch
+    /// answering None would mark configured credentials unset in both the
+    /// index and the get answer, so one set key per table is pinned.
+    #[test]
+    fn presence_finds_a_set_key_in_every_repeated_table() {
+        let config = load(
+            r#"
+[env]
+GLOBAL_FLAG = "1"
+"MY.DOTTED.KEY" = "1"
+
+[[accounts]]
+display_name = "Primary"
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+token = "t"
+models = ["glm-5.3-flash"]
+model_slugs = { "glm-5.3-flash" = "z-ai/glm-5.3-flash" }
+model_aliases = { "glm-5.3-flash" = ["glm-flash"] }
+
+[accounts.env]
+PROVIDER_FLAG = "1"
+
+[[slack]]
+workspace = "Test Slack"
+token = "xoxb-test"
+
+[models."glm-5.3-flash"]
+auto_compact_window = 1024
+
+[[orgs]]
+name = "Org"
+accounts = ["Primary"]
+
+[orgs.slack]
+workspace = "Test Slack"
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/proj"
+model = "glm-5.3-flash"
+
+[orgs.projects.env]
+PROJECT_FLAG = "1"
+"#,
+        );
+        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let presence = FilePresence::new(&config);
+        for (pattern, path) in [
+            ("accounts[].token", "accounts.Primary.token"),
+            ("accounts[].env.*", "accounts.Primary.env.PROVIDER_FLAG"),
+            ("accounts[].model_slugs.*", "accounts.Primary.model_slugs.glm-5.3-flash"),
+            ("accounts[].model_aliases.*", "accounts.Primary.model_aliases.glm-5.3-flash"),
+            ("slack[].token", "slack.Test Slack.token"),
+            ("models.*.auto_compact_window", "models.glm-5.3-flash.auto_compact_window"),
+            ("env.*", "env.GLOBAL_FLAG"),
+            // A quoted env name may contain dots; the env.* lookup takes the
+            // rest whole rather than splitting it into a table walk.
+            ("env.*", "env.MY.DOTTED.KEY"),
+            ("orgs[].slack.workspace", "orgs.Org.slack.workspace"),
+            ("orgs[].projects[].env.*", "orgs.Org.projects.proj.env.PROJECT_FLAG"),
+        ] {
+            assert!(presence.row_is_set(pattern, path), "{path} must read set");
+        }
+        let text = index_text(&config, &document, "Org", "proj");
+        let line_for = |pattern: &str| {
+            text.lines()
+                .find(|line| line.trim_start().starts_with(&format!("{pattern}  ")))
+                .unwrap_or_else(|| panic!("no exact line for {pattern}: {text}"))
+        };
+        for key in [
+            "accounts[].token",
+            "accounts[].env.*",
+            "accounts[].model_slugs.*",
+            "accounts[].model_aliases.*",
+            "slack[].token",
+            "models.*.auto_compact_window",
+            "env.*",
+            "orgs[].slack.workspace",
+            "orgs[].projects[].env.*",
+        ] {
+            let line = line_for(key);
+            assert!(line.contains("  set  "), "{key} reads set in the index: {line}");
+        }
+    }
+
+    /// **The index agrees with get on a rowless file-named key.** The loader
+    /// drops the gateway keys from every env layer, so a table holding only
+    /// those names no document row; the index still reads set because the
+    /// file names one.
+    #[test]
+    fn the_index_reads_a_rowless_env_key_as_set() {
+        let config = load(
+            r#"
+[env]
+ANTHROPIC_API_KEY = "x"
+
+[[orgs]]
+name = "Org"
+accounts = ["A"]
+
+[[orgs.projects]]
+name = "proj"
+path = "/tmp/proj"
+
+[[accounts]]
+display_name = "A"
+provider = "anthropic"
+token = "t"
+models = ["m"]
+
+[accounts.env]
+ANTHROPIC_BASE_URL = "https://example.invalid/api"
+"#,
+        );
+        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let text = index_text(&config, &document, "Org", "proj");
+        let line_for = |pattern: &str| {
+            text.lines()
+                .find(|line| line.trim_start().starts_with(&format!("{pattern}  ")))
+                .unwrap_or_else(|| panic!("no exact line for {pattern}: {text}"))
+        };
+        for pattern in ["env.*", "accounts[].env.*"] {
+            assert!(
+                line_for(pattern).contains("  set  "),
+                "{pattern} reads set: {}",
+                line_for(pattern)
+            );
+        }
+        assert!(FilePresence::new(&config).row_is_set("env.*", "env.ANTHROPIC_API_KEY"));
     }
 
     /// The document covers the thirteen areas and counts what it carries.

@@ -96,13 +96,14 @@ export interface SessionHeader {
   context: ContextUsage;
   available_models: unknown[];
   /**
-   * The engine the seat's launch settings resolved, as the core names it:
-   * `default` or `forge`, and `null` while the seat holds no session record
-   * (nothing launched yet, or a launch that failed and left no record).
+   * The non-default engine the seat's launch settings resolved, as the core
+   * names it: `cli` for the `claude` CLI, and `null` for the built-in
+   * `forge` engine or while the seat holds no session record (nothing
+   * launched yet, or a launch that failed and left no record).
    *
    * **The server's own word rather than a client's guess**, so a value this
    * build does not know is kept and drawn as itself instead of being read as
-   * the default.
+   * the built-in.
    */
   engine: string | null;
   turn_in_flight: boolean;

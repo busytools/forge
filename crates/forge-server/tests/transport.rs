@@ -5498,11 +5498,10 @@ fn thinking_spent(data: &serde_json::Value) -> i64 {
         .sum()
 }
 
-/// **The header names the engine the seat is running.** The rail's stamp is
-/// the server's fact, not a client's inference: the record carries the value
-/// the launch settings resolved - `forge` when the key asked for the port,
-/// `default` when the launch resolved the CLI - and nothing at all while
-/// the seat holds no launch record.
+/// **The header names the non-default engine the seat is running.** The
+/// rail's stamp is the server's fact, not a client's inference: the record
+/// carries `cli` when the key asked for the `claude` CLI, and nothing for
+/// the built-in `forge` engine or while the seat holds no launch record.
 ///
 /// **The stamp needs no frame of its own.** An engine can only move at a
 /// launch, and every launch emits `Spawning`, `Connected` or
@@ -5522,23 +5521,23 @@ async fn a_seats_header_names_the_engine_it_runs_on() {
         data["header"]["engine"].is_null()
     })
     .await;
-    assert!(unstarted, "a seat nothing has started names no engine rather than guessing a default");
+    assert!(unstarted, "a seat nothing has started names no engine rather than guessing one");
 
-    domain.lock().configured_engine = Some(forge_workspace::Engine::Forge);
-    let port = snapshot_until(&mut socket, Subject::Session(seat.clone()), |data| {
-        data["header"]["engine"] == "forge"
+    domain.lock().configured_engine = Some(forge_workspace::Engine::Cli);
+    let cli = snapshot_until(&mut socket, Subject::Session(seat.clone()), |data| {
+        data["header"]["engine"] == "cli"
     })
     .await;
-    assert!(port, "the record carries the engine the launch resolved");
+    assert!(cli, "the record carries the non-default engine the launch resolved");
 
-    domain.lock().configured_engine = Some(forge_workspace::Engine::Default);
-    let cli = snapshot_until(&mut socket, Subject::Session(seat.clone()), |data| {
-        data["header"]["engine"] == "default"
+    domain.lock().configured_engine = None;
+    let port = snapshot_until(&mut socket, Subject::Session(seat.clone()), |data| {
+        data["header"]["engine"].is_null()
     })
     .await;
     assert!(
-        cli,
-        "and a seat back on the CLI names the default, so a respawn cannot keep a stale port",
+        port,
+        "and a seat back on the built-in names no engine, so a respawn cannot keep a stale CLI stamp",
     );
 }
 

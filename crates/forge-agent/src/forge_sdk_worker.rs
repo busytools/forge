@@ -19,7 +19,7 @@ use forge_sdk::{
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
-use crate::client::AgentEvent;
+use crate::client::{AgentEvent, Engine};
 use crate::forge_sdk_bridge::{ForgeSdkBridge, PendingQuestions, PendingResponses};
 use crate::{
     commands as bridge_commands, session_lifecycle, user_interaction as bridge_user_interaction,
@@ -584,24 +584,50 @@ impl<'a> SessionId<'a> {
     }
 }
 
-/// The failure a spawn whose engine's binary is absent owes the reader.
+/// The failure a spawn whose engine's binary is absent - or older than the
+/// SDK's floor - owes the reader.
 ///
-/// The SDK reports `CliNotFound` naming the binary and stops there. A
-/// `forge` engine comes from a `forge.toml` key, a worker's recorded
-/// engine or a spawn argument, so the failure names what chose it - the
-/// key with its project or org, or the spawn argument - the machine is a
+/// The SDK reports `CliNotFound` naming the binary, and a below-floor
+/// version as `VersionTooOld`; both are the engine's to explain, because
+/// the engine chose the binary. The `forge` engine is the built-in, or
+/// comes from a `forge.toml` key, a worker's recorded engine or a spawn
+/// argument, so the failure names what chose it - the built-in, the key
+/// with its project or org, or the spawn argument - the machine is a
 /// per-machine difference the setting cannot show - and it never falls
-/// back to `claude`. Any other failure passes through untouched.
+/// back to the CLI. A `claude` binary's own failures pass through
+/// untouched, because the SDK's error already names it.
 fn engine_spawn_error(
     error: forge_sdk::Error,
     launch_settings: &crate::client::SessionLaunchSettings,
 ) -> anyhow::Error {
-    let forge_sdk::Error::CliNotFound { binary } = &error else {
-        return error.into();
-    };
-    match launch_settings.engine.as_ref() {
-        Some(engine) if engine.engine.binary() == Some(binary.as_str()) => {
-            anyhow::anyhow!(engine.missing_binary())
+    let setting =
+        launch_settings.engine.clone().unwrap_or_else(crate::client::EngineSetting::built_in);
+    match &error {
+        forge_sdk::Error::CliNotFound { binary } => {
+            if setting.engine.binary() == Some(binary.as_str()) {
+                anyhow::anyhow!(setting.missing_binary())
+            } else {
+                error.into()
+            }
+        }
+        // Only the engine's own binary is rewritten: `cli` runs `claude`,
+        // whose own version failure already names itself.
+        forge_sdk::Error::VersionTooOld { reported, minimum } => {
+            if setting.engine == Engine::Forge {
+                anyhow::anyhow!(setting.below_version_floor(reported, minimum))
+            } else {
+                error.into()
+            }
+        }
+        // Every other probe failure carries the binary it probed, so the
+        // engine's own binary gets the engine's sentence rather than the
+        // SDK's generic one.
+        forge_sdk::Error::VersionProbe { binary, reason } => {
+            if setting.engine.binary() == Some(binary.as_str()) {
+                anyhow::anyhow!(setting.probe_failed(reason))
+            } else {
+                error.into()
+            }
         }
         _ => error.into(),
     }
@@ -987,7 +1013,7 @@ async fn reader_loop(
                     "forge_sdk reader: events stream errored",
                 );
                 let _ = event_tx.send(AgentEvent::ConnectionFailed {
-                    message: format!("the claude subprocess stream errored: {err}"),
+                    message: format!("the engine subprocess stream errored: {err}"),
                     kind: crate::client::SpawnFailureKind::Unclassified,
                 });
                 return;
@@ -1010,7 +1036,7 @@ async fn reader_loop(
         "forge_sdk reader: events stream closed",
     );
     let _ = event_tx.send(AgentEvent::ConnectionFailed {
-        message: "the claude subprocess closed its output stream".to_owned(),
+        message: "the engine subprocess closed its output stream".to_owned(),
         kind: crate::client::SpawnFailureKind::Unclassified,
     });
 }
@@ -1750,13 +1776,15 @@ fn build_options_with_callback(
     }
 
     // The engine the launch resolved: a spawn argument, a worker's recorded
-    // engine, or the `forge.toml` key (org or project). `default` leaves the
-    // SDK's own `claude`; `forge` runs the certified `claude-headless` port
-    // by name, so a machine without it fails the spawn (named in
-    // `engine_spawn_error`) rather than falling back.
-    if let Some(engine) = &launch_settings.engine
-        && let Some(binary) = engine.engine.binary()
-    {
+    // engine, or the `forge.toml` key (org or project). A stamped launch
+    // carries it whole, the built-in `forge` included, which runs the
+    // certified `claude-headless` port by name; `cli` leaves the SDK's own
+    // `claude`. An unstamped launch has no setting, so the engine type's
+    // default - forge - runs. A machine with no port fails the spawn
+    // (named in `engine_spawn_error`) rather than falling back.
+    let engine =
+        launch_settings.engine.as_ref().map_or(Engine::default(), |setting| setting.engine);
+    if let Some(binary) = engine.binary() {
         b = b.binary(binary);
     }
 
@@ -1804,6 +1832,11 @@ fn build_options_with_callback(
         applied_model = applied_model.as_deref().unwrap_or("(none)"),
         applied_effort = applied_effort.as_deref().unwrap_or("(none)"),
         effort_source,
+        // The engine and the binary it names: a spawn that fails because
+        // the binary is missing or too old has to be identifiable from the
+        // line that says this launch was built.
+        engine = engine.as_stored(),
+        engine_binary = engine.binary().unwrap_or("claude"),
         cwd_present = !cwd.is_empty(),
         resume_present = id.resumed().is_some(),
         create_present = matches!(id, SessionId::Create(_)),
@@ -5840,9 +5873,9 @@ mod tests_reader_terminal {
         set_test_sdk_binary(None);
     }
 
-    /// The engine chooses the subprocess binary: `forge` runs the certified
-    /// port by name, and an absent - or explicitly `default` - engine
-    /// leaves the SDK on the `claude` CLI.
+    /// The engine chooses the subprocess binary: the built-in - an absent
+    /// engine - runs the certified port by name, and an explicitly `cli`
+    /// engine leaves the SDK on the `claude` CLI.
     ///
     /// The case holds the mock-binary guard because that slot overrides the
     /// binary process-wide and these cases are the ones that move it.
@@ -5881,11 +5914,21 @@ mod tests_reader_terminal {
             "the forge engine spawns the certified port, by name",
         );
 
-        assert_eq!(build(None).binary, "claude", "an unset engine keeps the claude CLI");
         assert_eq!(
-            build(Some(EngineSetting::cli())).binary,
+            build(None).binary,
+            "claude-headless",
+            "an unset engine is the built-in forge engine",
+        );
+        assert_eq!(
+            build(Some(EngineSetting::built_in())).binary,
+            "claude-headless",
+            "the built-in names the same binary as an unset one",
+        );
+        assert_eq!(
+            build(Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument }))
+                .binary,
             "claude",
-            "an explicit default is the same binary as an unset one",
+            "the explicit CLI is the only engine left on claude",
         );
 
         // **The test override outranks the engine**, so a suite never
@@ -5947,7 +5990,20 @@ mod tests_reader_terminal {
             "another binary's absence is not this error's to rewrite: {other}",
         );
 
+        // **An unstamped launch is rewritten too**: it still runs the
+        // engine type's default, which is the port, and the reader is told
+        // there is no key to undo.
         let unset = SessionLaunchSettings::default();
+        let built_in = super::engine_spawn_error(
+            forge_sdk::Error::CliNotFound { binary: crate::client::FORGE_ENGINE_BINARY.to_owned() },
+            &unset,
+        )
+        .to_string();
+        for needed in ["claude-headless", "built-in", "set the `engine` key to 'cli'"] {
+            assert!(built_in.contains(needed), "the built-in failure names {needed}: {built_in}");
+        }
+        // A `claude` absence is the SDK's to report, whatever the launch
+        // carries: only the engine's own binary is rewritten.
         let plain = super::engine_spawn_error(
             forge_sdk::Error::CliNotFound { binary: "claude".to_owned() },
             &unset,
@@ -5975,6 +6031,101 @@ mod tests_reader_terminal {
         assert!(
             !org_message.contains("projects"),
             "and it names no project, because none chose it: {org_message}",
+        );
+    }
+
+    /// A version-floor failure rewrites like a missing binary: the port's
+    /// name, what chose it and the remedy - and only for the engine's own
+    /// binary, because `cli` runs `claude`, whose own version failure
+    /// already names itself.
+    #[test]
+    fn a_stale_forge_binary_names_the_binary_and_the_setting() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let launch = SessionLaunchSettings {
+            engine: Some(EngineSetting {
+                engine: Engine::Forge,
+                scope: EngineScope::Project {
+                    org: "Busytools".to_owned(),
+                    project: "forge".to_owned(),
+                },
+            }),
+            ..SessionLaunchSettings::default()
+        };
+        let message = super::engine_spawn_error(
+            forge_sdk::Error::VersionTooOld {
+                reported: "1.9.0 (old-port)".to_owned(),
+                minimum: "2.0.0".to_owned(),
+            },
+            &launch,
+        )
+        .to_string();
+        for needed in [
+            "claude-headless",
+            "1.9.0 (old-port)",
+            "at or above 2.0.0",
+            "orgs.Busytools.projects.forge.engine",
+        ] {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
+
+        let cli = SessionLaunchSettings {
+            engine: Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument }),
+            ..SessionLaunchSettings::default()
+        };
+        let plain = super::engine_spawn_error(
+            forge_sdk::Error::VersionTooOld {
+                reported: "1.0.0".to_owned(),
+                minimum: "2.0.0".to_owned(),
+            },
+            &cli,
+        );
+        assert!(
+            plain.downcast_ref::<forge_sdk::Error>().is_some(),
+            "a CLI version failure is the SDK's to state: {plain}",
+        );
+    }
+
+    /// A probe that failed some other way is rewritten for the engine's own
+    /// binary - the binary, the probe's reason and the scope that chose it.
+    /// The CLI's own probe failure passes through, because `claude`'s
+    /// wording already names it.
+    #[test]
+    fn a_failed_forge_probe_names_the_binary_and_the_setting() {
+        use crate::client::{Engine, EngineScope, EngineSetting, SessionLaunchSettings};
+
+        let launch = SessionLaunchSettings {
+            engine: Some(EngineSetting {
+                engine: Engine::Forge,
+                scope: EngineScope::SpawnArgument,
+            }),
+            ..SessionLaunchSettings::default()
+        };
+        let message = super::engine_spawn_error(
+            forge_sdk::Error::VersionProbe {
+                binary: crate::client::FORGE_ENGINE_BINARY.to_owned(),
+                reason: "exited with Some(1): permission denied".to_owned(),
+            },
+            &launch,
+        )
+        .to_string();
+        for needed in
+            ["claude-headless", "version probe failed", "permission denied", "agents__spawn"]
+        {
+            assert!(message.contains(needed), "the failure names {needed}: {message}");
+        }
+
+        let cli = SessionLaunchSettings {
+            engine: Some(EngineSetting { engine: Engine::Cli, scope: EngineScope::SpawnArgument }),
+            ..SessionLaunchSettings::default()
+        };
+        let plain = super::engine_spawn_error(
+            forge_sdk::Error::VersionProbe { binary: "claude".to_owned(), reason: "x".to_owned() },
+            &cli,
+        );
+        assert!(
+            plain.downcast_ref::<forge_sdk::Error>().is_some(),
+            "the CLI's probe failure is the SDK's to state: {plain}",
         );
     }
 

@@ -11,7 +11,7 @@ use forge_primitives::settings::{
     SettingsEditOp, SettingsWriteAsk, SettingsWriteChange, SettingsWriteEnding,
 };
 use forge_primitives::{EffectClass, SettingsEditRequest};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::SessionSlot;
@@ -74,6 +74,12 @@ pub(crate) struct SettingsValue {
     pub key: String,
     pub pattern: String,
     pub effect: EffectClass,
+    /// Whether the file sets this key. Kept beside `value` because a few
+    /// keys answer their effective value: an unset `engine` answers the
+    /// built-in while `set` stays false. The file's presence is also what
+    /// `settings__unset` reads to refuse "already unset"; the document row
+    /// is the answer surface, not the guard's.
+    pub set: bool,
     pub value: Value,
 }
 
@@ -178,7 +184,8 @@ impl ProdSettingsFacade {
         ws.adopt_config_change()
             .map_err(|error| SettingsError::Wanted(crate::workspace::on_disk_unloadable(&error)))?;
         let config = ws.config_arc();
-        let document = ws.settings_snapshot();
+        let document = ws.settings_document_for(&config);
+        let presence = crate::settings::FilePresence::new(&config);
 
         let mut edits = Vec::with_capacity(items.len());
         let mut changes = Vec::with_capacity(items.len());
@@ -194,7 +201,12 @@ impl ProdSettingsFacade {
                         item.key
                     )));
                 }
-                if target.current.is_null() {
+                // **The file's presence, not the document row.** A
+                // resolved-but-unset key (a loader default, an inherited
+                // org value) carries a value here while the file names
+                // nothing, so the row's nullness would mint a no-op card
+                // claiming a clear.
+                if !presence.row_is_set(&target.pattern, &target.path) {
                     return Err(SettingsError::Wanted(format!(
                         "`{}` is already unset; nothing was written",
                         item.key
@@ -217,12 +229,17 @@ impl ProdSettingsFacade {
                 op: SettingsEditOp::Set,
                 value: (!unset).then(|| item.value.clone()),
             });
-            changes.push(SettingsWriteChange {
-                key: item.key.clone(),
-                current: target.current.clone(),
-                proposed,
-                unset,
-            });
+            // A rowless key the file names - a gateway key the loader drops
+            // from the env layers - has no document value, so the card and
+            // the no-change gate take the file's own value. Without it an
+            // unset would compare null against null and refuse a clear it
+            // was asked to make.
+            let current = if target.current.is_null() {
+                presence.row_value(&target.pattern, &target.path).unwrap_or(Value::Null)
+            } else {
+                target.current.clone()
+            };
+            changes.push(SettingsWriteChange { key: item.key.clone(), current, proposed, unset });
             if !effects.contains(&target.class) {
                 effects.push(target.class);
             }
@@ -305,8 +322,9 @@ impl ProdSettingsFacade {
 impl SettingsFacade for ProdSettingsFacade {
     async fn index(&self, caller: &SessionSlot) -> Result<String, SettingsError> {
         let ws = self.workspace()?;
-        let document = ws.settings_snapshot();
-        Ok(crate::settings::index_text(&ws.config_arc(), &document, caller.org(), caller.project()))
+        let config = ws.config_arc();
+        let document = ws.settings_document_for(&config);
+        Ok(crate::settings::index_text(&config, &document, caller.org(), caller.project()))
     }
 
     async fn get(&self, caller: &SessionSlot, key: &str) -> Result<SettingsValue, SettingsError> {
@@ -330,14 +348,34 @@ impl SettingsFacade for ProdSettingsFacade {
                 caller_org: caller.org().to_owned(),
             });
         }
-        let document = ws.settings_snapshot();
+        let document = ws.settings_document_for(&config);
         let target = crate::settings::resolve_target(&config, &document, key)
             .ok_or_else(|| SettingsError::UnknownKey(key.to_owned()))?;
+        // An engine key answers the engine its scope actually runs: the
+        // built-in is what an unset org or project runs, and a null would
+        // leave the reader to resolve it from the precedence rules. `set`
+        // is the file's own presence from the same config snapshot, so a
+        // resolved answer never reads as a key the file sets - and the
+        // index's state is the same predicate.
+        let presence = crate::settings::FilePresence::new(&config);
+        let set = presence.row_is_set(&target.pattern, &target.path);
+        let value = if let Some(engine) = crate::settings::resolved_engine_at(&config, &target.path)
+        {
+            json!(engine.as_stored())
+        } else if target.current.is_null() {
+            // A key the file names but the document carries no row for
+            // (a global env key the loader consumes): `set` is true, so
+            // the answer owes the file's own value rather than a null.
+            presence.row_value(&target.pattern, &target.path).unwrap_or(Value::Null)
+        } else {
+            target.current.clone()
+        };
         Ok(SettingsValue {
             key: target.path,
             pattern: target.pattern,
             effect: target.class,
-            value: target.current,
+            set,
+            value,
         })
     }
 
@@ -365,6 +403,9 @@ impl SettingsFacade for ProdSettingsFacade {
 pub(crate) struct MockSettingsFacade {
     pub index_text: parking_lot::Mutex<String>,
     pub values: parking_lot::Mutex<std::collections::HashMap<String, Value>>,
+    /// Keys whose file state is unset while `values` holds their effective
+    /// answer, so a test can exercise the `set` split.
+    pub unset_keys: parking_lot::Mutex<std::collections::HashSet<String>>,
     pub missing: parking_lot::Mutex<Option<SettingsError>>,
     pub set_calls: parking_lot::Mutex<Vec<(SessionSlot, Vec<SettingsSetItem>)>>,
     pub unset_calls: parking_lot::Mutex<Vec<(SessionSlot, String)>>,
@@ -403,6 +444,7 @@ impl SettingsFacade for MockSettingsFacade {
             key: key.to_owned(),
             pattern: key.to_owned(),
             effect: EffectClass::Live,
+            set: !self.unset_keys.lock().contains(key) && value != Value::Null,
             value,
         })
     }
@@ -546,6 +588,147 @@ provider = "anthropic"
         assert!(message.contains("Default/web"), "the owner is named: {message}");
         assert!(message.contains("agents__send_message"), "the request path is named: {message}");
         assert!(message.contains("reader"), "the fallback is named: {message}");
+    }
+
+    /// **An engine key answers the engine its scope runs, and says whether
+    /// the file sets it.** The fixture sets no engine, so both the org and
+    /// its project answer the built-in `forge` with `set: false`; a key the
+    /// file sets answers `set: true`.
+    #[tokio::test]
+    async fn an_engine_key_answers_the_resolved_engine() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let org = facade.get(&caller(), "orgs.Default.engine").await.expect("the org engine reads");
+        assert_eq!(org.pattern, "orgs[].engine");
+        assert_eq!(org.value, json!("forge"), "an unset org answers the built-in");
+        assert!(!org.set, "and the answer says the file sets no engine");
+
+        let project = facade
+            .get(&caller(), "orgs.Default.projects.forge.engine")
+            .await
+            .expect("the project engine reads");
+        assert_eq!(project.pattern, "orgs[].projects[].engine");
+        assert_eq!(project.value, json!("forge"), "an unset project answers the built-in");
+        assert!(!project.set, "and the answer says the file sets no engine");
+
+        let set = facade
+            .get(&caller(), "orgs.Default.projects.forge.max_workers")
+            .await
+            .expect("a set key reads");
+        assert!(set.set, "a key the file sets says so");
+    }
+
+    /// **`set` is the file's own presence.** A project with no model, a
+    /// loader-defaulted key and an inherited engine all answer `set: false`
+    /// with their effective value, which is the state `settings__index`
+    /// prints for them; a key the file names reads true.
+    #[tokio::test]
+    async fn a_get_answer_reads_presence_from_the_file() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let model = facade
+            .get(&caller(), "orgs.Default.projects.forge.model")
+            .await
+            .expect("the model key reads");
+        assert_eq!(model.value, json!("not set"), "the resolvers' placeholder is the answer");
+        assert!(!model.set, "and the file names no model");
+
+        let port = facade.get(&caller(), "server.port").await.expect("the port reads");
+        assert_eq!(
+            port.value,
+            json!(forge_primitives::server::DEFAULT_SERVER_PORT),
+            "the loader default is the effective value",
+        );
+        assert!(!port.set, "and the file names no port");
+
+        let workers = facade
+            .get(&caller(), "orgs.Default.projects.forge.max_workers")
+            .await
+            .expect("max_workers reads");
+        assert!(workers.set, "a key the file names reads set");
+    }
+
+    /// **A file-named key with no document row still answers its value.**
+    /// The loader drops gateway keys from the env layers, so the document
+    /// has no row for one; `set` is true, and the answer carries the file's
+    /// own value rather than a null.
+    #[tokio::test]
+    async fn a_file_named_key_with_no_document_row_answers_the_files_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge/");
+        fs::write(
+            config_dir.join("forge.toml"),
+            format!("{CONFIG}\n[env]\nANTHROPIC_API_KEY = \"file-value\"\n"),
+        )
+        .expect("write forge.toml");
+        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let facade = facade(&ws);
+
+        let value =
+            facade.get(&caller(), "env.ANTHROPIC_API_KEY").await.expect("the env key reads");
+        assert!(value.set, "the file names it");
+        assert_eq!(value.value, json!("file-value"), "and the answer carries its value");
+    }
+
+    /// **A rowless file-named key can be cleared.** The unset gate takes the
+    /// file's own value as current, so the clear parks and lands instead of
+    /// refusing "already holds that value" against the document's null.
+    #[tokio::test]
+    async fn a_rowless_file_named_key_can_be_unset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge/");
+        fs::write(
+            config_dir.join("forge.toml"),
+            format!("{CONFIG}\n[env]\nANTHROPIC_API_KEY = \"file-value\"\n"),
+        )
+        .expect("write forge.toml");
+        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "env.ANTHROPIC_API_KEY").await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the clear lands");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+
+        ws.reload_config().expect("the written file loads");
+        let after =
+            facade.get(&caller(), "env.ANTHROPIC_API_KEY").await.expect("the env key still reads");
+        assert!(!after.set, "the file no longer names it");
+    }
+
+    /// **Unset reads the file's presence, not the resolved row.** A key the
+    /// document resolves (a loader default, an inherited value) but the
+    /// file does not name refuses "already unset"; a file-named key still
+    /// parks and clears.
+    #[tokio::test]
+    async fn unset_refuses_a_resolved_key_the_file_does_not_name() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let error = facade
+            .unset(&caller(), "orgs.Default.projects.web.max_workers")
+            .await
+            .expect_err("a resolved default the file never named is already unset");
+        assert!(error.message().contains("already unset"), "{}", error.message());
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "orgs.Default.projects.forge.max_workers").await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the clear lands");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+        ws.reload_config().expect("the written file loads");
+        assert_eq!(ws.config_arc().projects[0].max_workers, None, "the key is cleared");
     }
 
     /// A set parks as a pending ask, the file is unchanged until the reader

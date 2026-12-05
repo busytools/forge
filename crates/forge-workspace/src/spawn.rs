@@ -1725,8 +1725,8 @@ pub(crate) fn handle_spawn_worker(
     // recorded, so the worker comes back on the binary it was spawned
     // with even after the project's key moved. A fresh spawn stating
     // nothing resolves nothing, and the project's key answers exactly as
-    // it always has. `default` is a value here, not an absence: a worker
-    // told to run the CLI must stay on it.
+    // it always has. `cli` is a value here, not an absence: a worker told
+    // to run the CLI must stay on it.
     let resolved_engine = match engine {
         Some(stated) => Some(stated),
         None if resume_like => {
@@ -10551,7 +10551,7 @@ provider = "anthropic"
 [[orgs]]
 name = "TestOrg"
 accounts = ["acct-a"]
-engine = "forge"
+engine = "cli"
 
 [[orgs.projects]]
 name = "proj"
@@ -10583,15 +10583,15 @@ provider = "anthropic"
         assert_eq!(
             launch_settings.get("engine"),
             Some(&serde_json::json!({
-                "engine": "forge",
+                "engine": "cli",
                 "scope": { "kind": "org", "org": "TestOrg" },
             })),
             "the org's engine reaches the child with the key that chose it",
         );
 
-        // The seat records the engine its launch resolved, which is what the
-        // session page's header reads: the child's argv is not a fact a
-        // view can reach.
+        // The seat records the non-default engine its launch resolved,
+        // which is what the session page's header reads: the child's argv
+        // is not a fact a view can reach.
         let recorded = ws
             .domain_session_for(&crate::SessionSlot::lead("TestOrg", "proj"))
             .expect("the cold spawn registered the seat")
@@ -10599,16 +10599,17 @@ provider = "anthropic"
             .configured_engine;
         assert_eq!(
             recorded,
-            Some(forge_agent::client::Engine::Forge),
+            Some(forge_agent::client::Engine::Cli),
             "the seat records the engine its launch resolved",
         );
     }
 
-    /// A project whose org sets no engine either launches on the `claude`
-    /// CLI: the launch settings carry no engine at all, which is what an
-    /// older launch settings did too.
+    /// A project whose org sets no engine either launches on the built-in
+    /// `forge` engine: the launch carries it with a `default` scope, so a
+    /// missing `claude-headless` can say nothing chose it, and the seat
+    /// records nothing to draw.
     #[tokio::test]
-    async fn a_cold_spawn_with_no_engine_carries_none() {
+    async fn a_cold_spawn_with_no_engine_carries_the_built_in() {
         let dir = tempfile::tempdir().expect("tempdir");
         let forge_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge dir");
         std::fs::write(
@@ -10647,21 +10648,24 @@ provider = "anthropic"
         };
         assert_eq!(
             launch_settings.get("engine"),
-            None,
-            "nothing asked for an engine, so nothing is launched on one",
+            Some(&serde_json::json!({
+                "engine": "forge",
+                "scope": { "kind": "default" },
+            })),
+            "the launch carries the built-in with the fact that no key chose it, so a \
+             missing binary can say so",
         );
 
-        // The header still names one: the value the launch resolved is
-        // `default`, not silence, once a session has spawned on the seat.
+        // The header names nothing: the record filters the built-in out,
+        // and this seat runs the built-in `forge` engine.
         let recorded = ws
             .domain_session_for(&crate::SessionSlot::lead("TestOrg", "proj"))
             .expect("the cold spawn registered the seat")
             .lock()
             .configured_engine;
         assert_eq!(
-            recorded,
-            Some(forge_agent::client::Engine::Default),
-            "a spawn that resolved the default records it, so the header says default",
+            recorded, None,
+            "a spawn that resolved the built-in records no engine, so the header adds no stamp",
         );
     }
 
@@ -10757,32 +10761,56 @@ provider = "anthropic"
 
     /// The spawn's own `engine` argument outranks the project's key, and
     /// it is written on the worker's row - which is what makes a later
-    /// resume, heal or restart land back on the same binary.
+    /// resume, heal or restart land back on the same binary. Both
+    /// directions are pinned: a stated `cli` reaches the child, and a
+    /// stated `forge` beats a project set to the CLI - its own block
+    /// reaches the child and the project's `cli` block does not.
     #[tokio::test]
     async fn a_spawn_argument_outranks_the_projects_engine() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), None);
+        write_worker_engine_config(dir.path(), Some("cli"));
 
         let (launch, recorded, row) =
-            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Forge)).await;
+            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
 
+        assert_eq!(
+            launch,
+            Some(serde_json::json!({
+                "engine": "cli",
+                "scope": { "kind": "spawn_argument" },
+            })),
+            "a stated engine reaches the child although the project names another",
+        );
+        assert_eq!(
+            recorded,
+            Some(forge_agent::client::Engine::Cli),
+            "and the seat records the engine it launched on",
+        );
+        assert_eq!(
+            row,
+            Some(forge_agent::client::Engine::Cli),
+            "the worker's row carries the choice, so a resume can resolve it",
+        );
+
+        // The other direction: the project's `cli` block must be the one
+        // that does not reach the child.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_worker_engine_config(dir.path(), Some("cli"));
+        let (launch, recorded, row) =
+            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Forge)).await;
         assert_eq!(
             launch,
             Some(serde_json::json!({
                 "engine": "forge",
                 "scope": { "kind": "spawn_argument" },
             })),
-            "a stated engine reaches the child although the project names none",
+            "the stated forge engine outranks the project's cli block",
         );
-        assert_eq!(
-            recorded,
-            Some(forge_agent::client::Engine::Forge),
-            "and the seat records the engine it launched on",
-        );
+        assert_eq!(recorded, None, "and the built-in is not stamped on the seat");
         assert_eq!(
             row,
             Some(forge_agent::client::Engine::Forge),
-            "the worker's row carries the choice, so a resume can resolve it",
+            "the worker's row still carries the stated choice",
         );
     }
 
@@ -10792,50 +10820,75 @@ provider = "anthropic"
     #[tokio::test]
     async fn a_spawn_with_no_argument_takes_the_projects_engine() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("forge"));
+        write_worker_engine_config(dir.path(), Some("cli"));
 
         let (launch, recorded, row) = worker_engine_spawn(dir.path(), None).await;
 
         assert_eq!(
             launch,
             Some(serde_json::json!({
-                "engine": "forge",
+                "engine": "cli",
                 "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
             })),
             "the project's key reaches a worker whose spawn stated nothing",
         );
-        assert_eq!(recorded, Some(forge_agent::client::Engine::Forge));
+        assert_eq!(recorded, Some(forge_agent::client::Engine::Cli));
+        assert_eq!(row, None, "nothing was stated, so the row records nothing");
+
+        // The built-in carries its chooser too: a project key set to
+        // `forge` must reach the child with the project's scope, so a
+        // missing `claude-headless` names that key rather than saying no
+        // key chose it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_worker_engine_config(dir.path(), Some("forge"));
+        let (launch, recorded, row) = worker_engine_spawn(dir.path(), None).await;
+        assert_eq!(
+            launch,
+            Some(serde_json::json!({
+                "engine": "forge",
+                "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
+            })),
+            "the project's forge key reaches the child with the key that chose it",
+        );
+        assert_eq!(recorded, None, "and the built-in draws no engine stamp on the seat");
         assert_eq!(row, None, "nothing was stated, so the row records nothing");
     }
 
-    /// `engine = "default"` is a value, not an omission: a worker told to
-    /// run the `claude` CLI launches on it even though its project names
-    /// the port.
+    /// `engine = "cli"` is a value, not an omission: a worker told to run
+    /// the `claude` CLI launches on it even though its project names the
+    /// built-in port.
     #[tokio::test]
-    async fn an_explicit_default_beats_a_project_set_to_forge() {
+    async fn an_explicit_cli_beats_a_project_set_to_forge() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_worker_engine_config(dir.path(), Some("forge"));
 
         let (launch, recorded, row) =
-            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Default)).await;
+            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
 
-        assert_eq!(launch, None, "the `claude` CLI carries no engine block");
+        assert_eq!(
+            launch,
+            Some(serde_json::json!({
+                "engine": "cli",
+                "scope": { "kind": "spawn_argument" },
+            })),
+            "the stated CLI is the non-default, so its block reaches the child",
+        );
         assert_eq!(
             recorded,
-            Some(forge_agent::client::Engine::Default),
-            "the seat records the CLI, not the project's port",
+            Some(forge_agent::client::Engine::Cli),
+            "the seat records the CLI, not the project's built-in port",
         );
         assert_eq!(
             row,
-            Some(forge_agent::client::Engine::Default),
-            "and the explicit default is stored, so a project that moves to `forge` cannot \
+            Some(forge_agent::client::Engine::Cli),
+            "and the explicit CLI is stored, so a project that moves to `forge` cannot \
              pull the worker along",
         );
     }
 
     /// A resume resolves the engine the worker's row records, not the key
     /// the project names now: a worker spawned with `forge` whose project
-    /// moved to `default` comes back on `claude-headless`.
+    /// moved to `cli` comes back on `claude-headless`.
     #[tokio::test]
     async fn a_resume_keeps_the_workers_recorded_engine_after_the_key_moves() {
         use forge_agent::client::Engine;
@@ -10864,7 +10917,7 @@ provider = "anthropic"
         .expect("seed the worker's row");
 
         // The project's key moves after the spawn.
-        write_worker_engine_config(dir.path(), Some("default"));
+        write_worker_engine_config(dir.path(), Some("cli"));
         ws.reload_config().expect("the edited config loads");
 
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
@@ -10901,14 +10954,16 @@ provider = "anthropic"
                 "engine": "forge",
                 "scope": { "kind": "spawn_argument" },
             })),
-            "the row's engine outranks the project's new key; the worker keeps its port",
+            "the row's forge engine outranks the project's new cli key, so no cli block \
+             reaches the child",
         );
         assert_eq!(
             ws.domain_session_for(&SessionSlot::worker("TestOrg", "proj", "port-hand"))
                 .expect("the resume registered the seat")
                 .lock()
                 .configured_engine,
-            Some(Engine::Forge),
+            None,
+            "and the seat records no engine, because it came back on the built-in",
         );
         // The row is re-written from the engine this resume RESOLVED, not
         // from the argument it did not state: writing the raw argument
@@ -10922,8 +10977,8 @@ provider = "anthropic"
     }
 
     /// A resume that states an engine revises the worker's record: the
-    /// stated value wins over the row's, and `default` clears the engine
-    /// block even though the project and the row both name the port.
+    /// stated value wins over the row's, and `cli` states the CLI even
+    /// though the project and the row both name the built-in port.
     #[tokio::test]
     async fn a_resume_that_states_an_engine_revises_the_row() {
         use forge_agent::client::Engine;
@@ -10964,7 +11019,7 @@ provider = "anthropic"
             interactive: false,
             mcp_families: None,
             cwd: None,
-            engine: Some(Engine::Default),
+            engine: Some(Engine::Cli),
             from_boot_respawn: false,
             return_to: Some(tx),
         })
@@ -10978,8 +11033,11 @@ provider = "anthropic"
         };
         assert_eq!(
             launch_settings.get("engine"),
-            None,
-            "a stated default clears the engine block the project and row would have set",
+            Some(&serde_json::json!({
+                "engine": "cli",
+                "scope": { "kind": "spawn_argument" },
+            })),
+            "a stated cli sets the engine block the project and row would not have set",
         );
         let row = ws
             .stored_worker_row(&key, "port-hand")
@@ -10987,7 +11045,7 @@ provider = "anthropic"
             .expect("the worker's row is there");
         assert_eq!(
             row.engine,
-            Some(Engine::Default),
+            Some(Engine::Cli),
             "the stated engine replaces the one the row held",
         );
     }

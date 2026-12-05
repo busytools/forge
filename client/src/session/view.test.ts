@@ -24,6 +24,7 @@ import {
   accountChip,
   chipState,
   compactionFigure,
+  engineLabel,
   paletteRows,
   copyReason,
   fleetCount,
@@ -2778,5 +2779,18 @@ describe('the review sets the strip draws', () => {
     expect(sets?.[0]?.threads[0]?.turns, 'with the reason on its one turn').toEqual([
       { author: '', text: 'the read timed out' },
     ]);
+  });
+});
+
+/**
+ * The rail's engine words are labels of the stored values, not the values
+ * themselves: `cli` draws `CLI`. A word this build does not know is drawn as
+ * itself rather than dropped, the way the record's engine crosses.
+ */
+describe('the engine label', () => {
+  it('names the stored engines and leaves an unknown word as itself', () => {
+    expect(engineLabel('cli')).toBe('CLI');
+    expect(engineLabel('forge')).toBe('Forge');
+    expect(engineLabel('some-future-engine')).toBe('some-future-engine');
   });
 });
