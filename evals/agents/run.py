@@ -4000,6 +4000,33 @@ def loop_selftest():
         if calls != [1, 2]:
             raise ValueError(f"an infrastructure failure took {calls} attempts, not one retry")
         calls.clear()
+
+        # A rate-limit failure waits out the account window before the
+        # retry; the sleep is injected so the control drives the wiring.
+        slept = []
+
+        def rate_limited(_fixture, _dir, attempt):
+            calls.append(attempt)
+            return {
+                "passed": False,
+                "failures": ["infrastructure: rate_limit_error"],
+                "infra": True,
+            }
+
+        run_one_case(
+            entry("clean-control"),
+            scratch / "backoff",
+            rate_limited,
+            False,
+            log=no_log,
+            sleep=slept.append,
+        )
+        if calls != [1, 2] or slept != [RETRY_BACKOFF_SECS]:
+            raise ValueError(
+                f"the account backoff did not wait once: calls={calls} slept={slept}"
+            )
+        checks.append("an account failure waits before its retry")
+        calls.clear()
         run_one_case(entry("clean-control"), scratch / "stability", counting, True, log=no_log)
         if calls != [1, 2, 3]:
             raise ValueError(f"--stability took {calls} attempts, not three")
@@ -4755,7 +4782,7 @@ def aggregate_runs(runs, stability):
     return artifacts, flake, passed
 
 
-def run_one_case(entry, case_dir, run_one, stability, log=print):
+def run_one_case(entry, case_dir, run_one, stability, log=print, sleep=time.sleep):
     """One fixture's attempts and the record they carry: the attempt budget,
     the single infrastructure retry outside --stability, the written
     result.json and the aggregated verdict."""
@@ -4772,7 +4799,7 @@ def run_one_case(entry, case_dir, run_one, stability, log=print):
             wait = account_backoff(result)
             if wait:
                 log(f"account-class failure; waiting {wait}s before the retry")
-                time.sleep(wait)
+                sleep(wait)
             log(f"infrastructure failure; retrying {entry['name']} once on a fresh stack")
             continue
         break
