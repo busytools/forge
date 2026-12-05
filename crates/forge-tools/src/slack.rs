@@ -13215,12 +13215,12 @@ mod tests {
         );
     }
 
-    /// **A participating thread in an unnamed conversation holds its page
-    /// cursor only while the class is still unknown and inside the listing's
-    /// TTL.** Within the TTL the partial read's pages are not handed over
-    /// (a DM subscriber may still be owed them), so the page cursor clears.
+    /// **A participating thread in an unnamed conversation clears its page
+    /// cursor while the class is unknown.** The pages read are handed to the
+    /// participating owner, but a DM subscriber may still be owed them, so
+    /// inside the listing's TTL the page position is not persisted.
     #[tokio::test]
-    async fn a_participating_unlisted_thread_over_the_slice_holds_its_page_cursor() {
+    async fn a_participating_unlisted_thread_over_the_slice_clears_its_page_cursor() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
         host.seed_history_unlisted("D9", vec![]);
         let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
@@ -13395,6 +13395,8 @@ mod tests {
             thread_owner("forge", None),
             "1700000050.0",
         );
+        // Participating, so the delivering arm the line moved to runs too.
+        host.mark_thread_participating("acme", "D9", "1700000200.0");
 
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt()
@@ -13410,6 +13412,11 @@ mod tests {
         let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
         let lines = log.lines().filter(|line| line.contains("slack_thread_unclassified")).count();
         assert_eq!(lines, 1, "the wait is named once per thread: {log}");
+        assert!(log.contains("DEBUG"), "the line is emitted at debug: {log}");
+        assert!(
+            log.contains("forge_tools::slack::budget"),
+            "on the target the default filter carries: {log}",
+        );
         assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
         assert!(log.contains("conversation=D9"), "the line names the conversation: {log}");
         assert!(log.contains("parent=1700000200.0"), "and the thread: {log}");
