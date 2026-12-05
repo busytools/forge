@@ -12045,6 +12045,89 @@ mod lead_charter_tests {
         );
     }
 
+    /// The 2026-12-05 memory sweep promoted four learned rules into the
+    /// charter: a spawned worker is explained in the same turn, a direct
+    /// ask's session cost and the proceed-on-recommendation route, and the
+    /// two despawn hazards (a reaped cwd, gitignored deliverables). Pinned
+    /// here as fourteen clauses so a reword drops none of them silently.
+    #[test]
+    fn lead_charter_carries_the_promoted_sweep_rules() {
+        for (clause, why) in [
+            (
+                "**Say what you are spawning in the same turn** - its label, its one-line job \
+                 and what it will hand back",
+                "a spawned worker is explained in the same turn",
+            ),
+            (
+                "when the drive's nudge sends you to dispatch a ready row, say what is being \
+                 dispatched before it runs",
+                "the drive's nudge is announced before it runs",
+            ),
+            (
+                "**A direct ask parks the whole session**: crons, peer messages and worker \
+                 reports wait behind it",
+                "a blocking ask's session cost is stated",
+            ),
+            (
+                "When a recommendation exists and other work can proceed, put the ask on the \
+                 board, proceed on the recommendation, and report both",
+                "the proceed-on-recommendation route is stated",
+            ),
+            (
+                "**The despawn reaps more than git sees.**",
+                "the gitignored-artifact hazard has its handle",
+            ),
+            (
+                "read its `.gitignore` and copy the artifact directories out to a durable path",
+                "the artifact copy before a despawn",
+            ),
+            (
+                "counts uncommitted and untracked changes and unpushed commits, but not \
+                 gitignored files",
+                "the dirty check's real count",
+            ),
+            (
+                "or at the local HEAD when the repo resolves no origin default",
+                "the no-origin fallback is named",
+            ),
+            (
+                "so the branch name proves nothing about its lineage: before the worker runs a \
+                 pass, compare HEAD against the head the cut's board row records (its ledger \
+                 head), or the worker's last reported head, or `origin/worktree-<label>` when \
+                 it was pushed",
+                "the respawn's real check names the artifact HEAD is compared against",
+            ),
+            (
+                "Keep your own cwd outside every worker's tree",
+                "the preventive cwd rule has its handle",
+            ),
+            (
+                "Run lead sessions from the main checkout and read another tree by absolute \
+                 path",
+                "the main-checkout rule is pinned",
+            ),
+            (
+                "check the first Bash call's exit; on that error, switch to `terminal__run` with \
+                 an absolute cwd, ask the user to restart the lead session",
+                "the reaped-cwd recovery is pinned",
+            ),
+            (
+                "do not dispatch subagents that need Bash until the fresh session is up",
+                "the dispatch hold after a reaped cwd",
+            ),
+            (
+                "so raise one only when the answer changes what this turn does and nothing else \
+                 can run",
+                "the blocking condition is pinned",
+            ),
+        ] {
+            assert!(
+                DEFAULT_LEAD_CHARTER.contains(clause),
+                "the lead charter drops '{clause}' ({why})",
+            );
+        }
+    }
+
     /// The attention rule is the lead's posture toward the user, and both
     /// halves read as the opposite of themselves when softened: the shapes
     /// become "ask when unsure", and the spec half becomes a check-in.

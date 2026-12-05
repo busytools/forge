@@ -332,7 +332,12 @@ impl Tool for Create {
          `kind` is `finite` (the default) for work with a finish line, or `standing` for work \
          that never finishes - the watcher, a growth loop, a weekly sweep - which carries a \
          `cadence` (a duration like the estimate) instead of an estimate and is checked when \
-         that cadence comes due rather than chased for overrun. \
+         that cadence comes due rather than chased for overrun. A standing row is ticked \
+         inside every pass: a `tasks__update` naming the same status refreshes its alive \
+         signal, and the cadence check counts from that last touch, so ticking postpones the \
+         cadence ask while the seat is live. A row whose work runs continuously should be \
+         ticked inside each pass (inside the 4h stale window); a scheduled row that runs \
+         weekly will read stale between passes by design. \
          `status` defaults to pending. A row whose deliverable IS the user's own read or \
          decision - a report the user asked to read, a verdict the user asked to give - is \
          minted `verify: \"user\"` explicitly: it ends parked on the user, and the board's \
@@ -1379,7 +1384,11 @@ impl Tool for Wait {
          person's answer puts the ask on a board row rather than in prose, because prose is not \
          a surface. **Urgency picks the channel**: an ask needed now goes to the person \
          directly, and an ask that is not immediate is raised here - a row waiting on the \
-         person is blocked on them, not annotated. Route a decision to the person when they asked for a hold, when something \
+         person is blocked on them, not annotated. A direct ask parks the whole session: \
+         crons, peer messages and worker reports queue behind it, so use a direct ask only \
+         when the answer changes what this turn does and nothing else can run; when a \
+         recommendation exists and other work can proceed, raise the decision here, proceed on \
+         the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
          is still genuinely ambiguous after the decision model, peer opinions and the team's \
          own review, or when the person should look at the work when they come back. Raise a \
          clarification for a fact only they have, an exception for a disposition on a fault, \
@@ -2696,12 +2705,47 @@ mod tests {
             "A user wait is the at-convenience channel",
             "puts the ask on a board row rather than in prose",
             "prose is not a surface",
+            "A direct ask parks the whole session",
+            "crons, peer messages and worker reports queue behind it",
+            "use a direct ask only when the answer changes what this turn does and nothing else \
+             can run",
+            "when a recommendation exists and other work can proceed, raise the decision here, \
+             proceed on the recommendation, and report both",
         ] {
             assert!(
                 wait.description().contains(clause),
                 "tasks__wait does not state the channel ({clause}): {}",
                 wait.description(),
             );
+        }
+    }
+
+    /// A standing row has no deliverable to change state on, so its
+    /// cadence pass is what keeps it from reading as abandoned - and the
+    /// tick has to be stated at the verb that creates the row.
+    #[test]
+    fn the_create_description_tells_a_standing_row_to_tick_inside_each_pass() {
+        let create = Create { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let desc = create.description();
+        for (clause, why) in [
+            ("A standing row is ticked inside every pass", "the rule's handle"),
+            (
+                "a `tasks__update` naming the same status refreshes its alive signal, and the \
+                 cadence check counts from that last touch, so ticking postpones the cadence \
+                 ask while the seat is live",
+                "the tick's mechanism and its effect on the cadence ask",
+            ),
+            (
+                "A row whose work runs continuously should be ticked inside each pass (inside \
+                 the 4h stale window)",
+                "the continuous row's tick window",
+            ),
+            (
+                "a scheduled row that runs weekly will read stale between passes by design",
+                "the weekly row's stale reading is stated, not treated as a fault",
+            ),
+        ] {
+            assert!(desc.contains(clause), "tasks__create drops '{clause}' ({why}): {desc}");
         }
     }
 

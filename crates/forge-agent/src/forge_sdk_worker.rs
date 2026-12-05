@@ -96,6 +96,13 @@ the user wants recurring or deferred \
 work - a morning summary, a reminder, a follow-up check later - rather \
 than assuming you can only act in the current turn.\n\
 \n\
+A worker does not create a project cron - one that should still fire if \
+the worker were despawned tomorrow. A worker's own cron is invisible to \
+the lead, and for a worktree-isolated worker it fires into a worktree \
+that will be removed. Hand the lead the schedule, description and \
+prompt and let the lead create it, unless the cron's whole purpose is \
+to wake you yourself - that one only your own session can run.\n\
+\n\
 After a forge tool rename, read the stored cron prompts for old tool \
 names: a prompt is not used until it fires, so a stale one keeps \
 instructing a call that no longer exists and nothing fails at rest.";
@@ -3788,6 +3795,39 @@ mod tests {
             ("After a forge tool rename", "the trigger"),
             ("read the stored cron prompts for old tool names", "the audit"),
             ("a prompt is not used until it fires", "why the prompt is stale"),
+        ] {
+            assert!(block.contains(clause), "the cron block drops '{clause}' ({why})");
+        }
+    }
+
+    /// A worker's cron is scoped to its own session, invisible to the
+    /// lead and pointed at a worktree the despawn removes - so the
+    /// always-on block has to send a worker's project cron to the lead,
+    /// while keeping the self-wake carve-out that only the worker's own
+    /// session can run.
+    #[test]
+    fn cron_block_sends_a_workers_project_cron_to_the_lead() {
+        let block = FORGE_CRON_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "A worker does not create a project cron - one that should still fire if the \
+                 worker were despawned tomorrow",
+                "the rule's handle and its decision test",
+            ),
+            (
+                "A worker's own cron is invisible to the lead, and for a worktree-isolated \
+                 worker it fires into a worktree that will be removed",
+                "why the worker cannot own it",
+            ),
+            (
+                "Hand the lead the schedule, description and prompt and let the lead create it",
+                "the hand-off",
+            ),
+            (
+                "unless the cron's whole purpose is to wake you yourself - that one only your \
+                 own session can run",
+                "the self-wake carve-out",
+            ),
         ] {
             assert!(block.contains(clause), "the cron block drops '{clause}' ({why})");
         }

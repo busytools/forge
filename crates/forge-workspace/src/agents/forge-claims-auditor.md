@@ -23,6 +23,8 @@ If the text or the evidence source is missing, stop and return one blocking ques
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Claims
