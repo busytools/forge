@@ -11777,6 +11777,59 @@ mod tests {
         assert_eq!(level_lines("DEBUG"), 1, "and one repeat at debug: {log}");
     }
 
+    /// **A boot-time marker read must not consume the Slack failure's warn.**
+    /// The store marks and the API arms are different failures; a shared
+    /// kind demoted the episode's only WARN to debug for the process
+    /// lifetime.
+    #[tokio::test]
+    async fn a_failed_marker_read_does_not_demote_the_slack_warn() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        host.follow_thread(
+            "acme",
+            "C1",
+            "100.0",
+            thread_owner("forge", Some("tester")),
+            "1700000000.000000",
+        );
+        // Every sweep mark read fails first, then the walk's replies read
+        // fails: two different failures that must each keep their own line.
+        host.fail_sweep_marks();
+        host.fail_replies_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.replies".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let warns = log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("slack_thread_walk_failed"))
+            .count();
+        assert_eq!(warns, 1, "the Slack failure's warn is not consumed by the marker read: {log}",);
+    }
+
     /// **A failed cursor-walk call charges the history slice.** That walk is
     /// a `conversations.history` call, and a failure that spends nothing
     /// lets a persistent error read every conversation twice over.
