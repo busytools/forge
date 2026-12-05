@@ -527,8 +527,10 @@ describe('the share take', () => {
 
   /**
    * **An arm left on a seat that has gone must not adopt another seat's
-   * words** (#3221 review, V3): the guard asks whether the arm stands for
-   * THIS seat, not whether any arm does.
+   * words** (#3221 review, V3): `place` refuses a carried notice under any
+   * standing arm, so the other seat's re-hand reaches nothing even though
+   * its stored generation would match the reload path. The shared layer is
+   * what holds here, not a page guard.
    */
   it("refuses another seat's carried landing while an arm stands on the old seat", async () => {
     const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };

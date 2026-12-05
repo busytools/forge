@@ -245,11 +245,13 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
-    // **Whether this sheet is the one that began the take ON THIS SEAT**,
-    // read before placing: the placement spends the arm, and an arm begun on
-    // a seat whose session has since gone must not adopt another seat's
-    // carried landing (#3221 review).
-    const armedHere = landing.holdsArm(seatId);
+    // **Whether this sheet is the one that began the take**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this sheet has no claim on. An arm on ANOTHER seat needs
+    // no separate term here: `place` refuses a carried notice under any
+    // standing arm (its in-flight rule), so the words never reach this guard
+    // (#3221 review).
+    const armedHere = landing.armed;
     const words = landing.place(seatId, composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     // **A carried notice is the record re-handing words to a box this sheet
