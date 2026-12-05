@@ -14,6 +14,12 @@ import { clearObservers, installResizeObserver, resized } from './testing/viewpo
  * observer's callback is what the test fires. A predicate that is right while
  * the effect that adds the attribute is missing or never runs would leave
  * every wide table unreachable by keyboard, which no render-level test sees.
+ *
+ * **Every resize is fired WITH a height.** The shim delivers a height only to
+ * observers whose node is connected and was actually observed, so a mount
+ * that drops `observer.observe(node)` leaves the callback unfired and the
+ * assertions below red; a bare `resized()` would fire it anyway and keep the
+ * test green over a dead observation.
  */
 installResizeObserver();
 
@@ -51,12 +57,12 @@ describe("a report table's door", () => {
     expect(door.getAttribute('tabindex'), 'no layout, no stop').toBeNull();
 
     widths(door, 1531, 731);
-    resized();
+    resized(600);
     flushSync();
     expect(door.getAttribute('tabindex'), 'an overflowing table is reachable').toBe('0');
 
     widths(door, 731, 731);
-    resized();
+    resized(600);
     flushSync();
     expect(door.getAttribute('tabindex'), 'a fitting table is not a dead stop').toBeNull();
   });
