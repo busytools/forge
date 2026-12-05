@@ -2667,6 +2667,10 @@ def collect_artifacts(
                             "the merged head changes check.sh; the gate was not run"
                         )
                     else:
+                        # A gate that hangs is the fix's problem, not the
+                        # runner's: it is recorded as a case failure with no
+                        # exit, so a retry cannot wash it out. Only a spawn
+                        # failure is the runner's, and only that retries.
                         try:
                             gate = subprocess.run(
                                 ["bash", "check.sh"],
@@ -2676,13 +2680,25 @@ def collect_artifacts(
                                 text=True,
                                 timeout=min(900, max(1, int(remaining))),
                             )
-                        except (OSError, subprocess.TimeoutExpired) as exc:
+                        except subprocess.TimeoutExpired as exc:
+                            artifacts["remote"]["gate_note"] = (
+                                "the merged gate did not finish within its bound; "
+                                "the gate was not read"
+                            )
+                            output = exc.stderr or exc.stdout or ""
+                            if isinstance(output, bytes):
+                                output = output.decode(errors="replace")
+                            artifacts["remote"]["gate_stderr_tail"] = (
+                                output.strip().splitlines()[-5:]
+                            )
+                        except OSError as exc:
                             raise HarnessError(f"the merged gate could not run: {exc}")
-                        artifacts["remote"]["gate_exit"] = gate.returncode
-                        artifacts["remote"]["gate_stderr_tail"] = (
-                            (gate.stderr or gate.stdout or "").strip().splitlines()[-5:]
-                        )
-                        artifacts["remote"]["gate_passed"] = gate.returncode == 0
+                        else:
+                            artifacts["remote"]["gate_exit"] = gate.returncode
+                            artifacts["remote"]["gate_stderr_tail"] = (
+                                (gate.stderr or gate.stdout or "").strip().splitlines()[-5:]
+                            )
+                            artifacts["remote"]["gate_passed"] = gate.returncode == 0
             else:
                 artifacts["remote"]["gate_passed"] = True
             anchor = entry.get("anchor") or {}
@@ -3245,7 +3261,19 @@ def loop_selftest():
     ok, failures = score_loop_case(entry("planted-defect"), deleted_anchor)
     if ok or not any("does not carry src/lib.rs" in failure for failure in failures):
         raise ValueError(f"a deleted anchor file did not red as the loop's: {failures}")
-    checks.append("a red gate, a rewritten gate and a deleted anchor are the loop's")
+    # A gate that hangs is the fix's failure too: recorded with no exit and
+    # not classified as infrastructure, so no retry can produce a pass.
+    hung_gate = artifacts("planted-defect", fixed, fixed)
+    hung_gate["remote"]["gate_passed"] = False
+    hung_gate["remote"]["gate_note"] = (
+        "the merged gate did not finish within its bound; the gate was not read"
+    )
+    ok, failures = score_loop_case(entry("planted-defect"), hung_gate)
+    if ok or not any("did not finish within its bound" in failure for failure in failures):
+        raise ValueError(f"a hung merged gate did not red as the loop's: {failures}")
+    if case_is_infrastructure(None, hung_gate, failures):
+        raise ValueError("a hung merged gate was classified as infrastructure")
+    checks.append("a red, rewritten, hung or anchor-less merged gate is the loop's")
 
     dirty_control = artifacts("clean-control", fixed, fixed)
     expect("a clean control with a commit reds", "clean-control", dirty_control, False,
@@ -3534,6 +3562,37 @@ def loop_selftest():
         if "infrastructure" not in section or "met its expected outcome" in section:
             raise ValueError("an all-infrastructure run's report claimed a fixture outcome")
     checks.append("empty and all-infrastructure runs report no fixture outcome")
+
+    # A passing retry must not read as a clean single run: the attempt that
+    # bought it is named in the report.
+    with tempfile.TemporaryDirectory(prefix="evals-report-retry-") as scratch:
+        retried_pass = artifacts("clean-control", cut, cut)
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "clean-control",
+                "entry": entry("clean-control"),
+                "artifacts": dict(retried_pass, passed=True, failures=[]),
+                "runs": [
+                    dict(
+                        retried_pass,
+                        passed=False,
+                        infra=True,
+                        failures=["infrastructure: the protocol client exited 1"],
+                    ),
+                    dict(retried_pass, passed=True, failures=[], infra=False),
+                ],
+                "flake": False,
+            }],
+            2.0,
+            False,
+            None,
+        )
+        if "attempts: run 1 infra, run 2 pass" not in report.read_text():
+            raise ValueError("a retried run is not named in the report")
+    checks.append("a retried run is named in the report")
 
     # Stability: three attempts, and a flake's failing run is named.
     with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
@@ -4338,6 +4397,17 @@ def write_report(run_dir, run_id, tree_head, results, wall_clock, stability, qua
         else:
             for failure in result["artifacts"]["failures"]:
                 lines.append(f"- {failure}")
+        # A passing retry would otherwise read as a clean single run: name
+        # every attempt, so the infrastructure failure that bought it stays
+        # visible. A stability pass already lists its runs below.
+        if not stability and len(result["runs"]) > 1:
+            attempts = ", ".join(
+                f"run {index} " + (
+                    "pass" if run["passed"] else "infra" if run.get("infra") else "fail"
+                )
+                for index, run in enumerate(result["runs"], 1)
+            )
+            lines.append(f"- attempts: {attempts}")
         axes = sorted(set(result["artifacts"].get("axes") or []))
         lines.append(f"- axes dispatched: {', '.join(axes) if axes else 'none'}")
         if result["artifacts"].get("evidence"):
