@@ -1977,7 +1977,7 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
 ///
 /// A seat resolves the built-in when its project's resolved engine is
 /// `forge`: neither the project's own `engine` key nor its org's names
-/// `cli`, a key that says `forge` included, and an org key covering every
+/// `cli`, and a key that says `forge` counts. An org's key covers every
 /// project that does not override it. A stored worker row recording
 /// `forge` for a project the config still declares resolves it too; a row
 /// for a project no longer in the config cannot launch and is not counted.
@@ -2017,21 +2017,20 @@ fn warn_engine_binary_absent(workspace: &Workspace, path: Option<&std::ffi::OsSt
 
 /// The seats a config and its stored rows say can resolve the built-in
 /// `forge` engine, named for the boot warning. A project whose config
-/// resolves forge is named once, and its rows are covered by that entry; a
-/// project resolving `cli` still has its forge-recording worker rows named
-/// by label, so the remedy can reach the row. A row read that fails is
-/// logged rather than dropped, and the project entries still stand.
+/// resolves forge is named once, and each of its forge-recording worker
+/// rows is named by label as well: a row outranks the project's key, so
+/// setting the key to `cli` does not move that worker. An orphaned row's
+/// project is not counted, because no launch can resolve it before the row
+/// is cleared. A row read that fails is logged rather than dropped, and the
+/// project entries still stand.
 fn seats_resolving_forge_from(
     config: &crate::config::LoadedConfig,
     rows: anyhow::Result<Vec<crate::store::sessions::SessionRecord>>,
 ) -> Vec<String> {
     use forge_agent::client::Engine;
     let mut seats: Vec<String> = Vec::new();
-    let mut projects: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
     for project in config.projects.iter().filter(|project| project.engine.engine == Engine::Forge) {
         seats.push(format!("{}/{}", project.org, project.name));
-        projects.insert((project.org.clone(), project.name.clone()));
     }
     match rows {
         Ok(rows) => {
@@ -2040,14 +2039,12 @@ fn seats_resolving_forge_from(
                     .projects
                     .iter()
                     .any(|project| project.org == row.org && project.name == row.project);
-                if configured
-                    && row.engine == Some(Engine::Forge)
-                    && !projects.contains(&(row.org.clone(), row.project.clone()))
-                {
-                    seats.push(format!(
-                        "{}/{}/{} (a stored worker row)",
-                        row.org, row.project, row.label
-                    ));
+                if configured && row.engine == Some(Engine::Forge) {
+                    let seat =
+                        format!("{}/{}/{} (a stored worker row)", row.org, row.project, row.label);
+                    if !seats.contains(&seat) {
+                        seats.push(seat);
+                    }
                 }
             }
         }
@@ -18088,6 +18085,9 @@ provider = "anthropic"
                 .expect("a row recording the CLI");
             crate::store::sessions::put(db, &record("Gone", "gone", "orphan-hand", Engine::Forge))
                 .expect("a row for a project the config dropped");
+            let mut none_hand = record("Default", "forge", "none-hand", Engine::Cli);
+            none_hand.engine = None;
+            crate::store::sessions::put(db, &none_hand).expect("a row recording no engine");
         }
 
         let bin = tempdir().expect("bin dir");
@@ -18103,9 +18103,39 @@ provider = "anthropic"
             "a row recording the CLI does not resolve forge: {fields}",
         );
         assert!(
+            !fields.contains("none-hand"),
+            "a row recording no engine does not resolve forge: {fields}",
+        );
+        assert!(
             !fields.contains("Gone/gone"),
             "an orphaned row's project left the config and is not counted: {fields}",
         );
+
+        // A project whose config resolves forge names its row too: the row
+        // outranks the project's key, so the project remedy does not move
+        // that worker.
+        let forge_dir = tempdir().expect("tempdir");
+        engine_warning_config(forge_dir.path());
+        let forge_workspace = Workspace::new_for_test(forge_dir.path().to_owned()).expect("new");
+        let forge_store = tempdir().expect("store dir");
+        forge_workspace.install_db_for_test(
+            crate::store::Db::open(&forge_store.path().join("db.redb")).expect("db"),
+        );
+        {
+            let db = forge_workspace.db.lock();
+            let db = db.as_ref().expect("the store is installed");
+            crate::store::sessions::put(
+                db,
+                &record("Default", "forge", "port-hand", forge_agent::client::Engine::Forge),
+            )
+            .expect("a forge-recording row under a forge project");
+        }
+        let warnings = engine_binary_warnings(&forge_workspace, bin.path());
+        let (_, fields) =
+            warnings.first().unwrap_or_else(|| panic!("no engine_binary_absent event"));
+        for needed in ["resolving=Default/forge, Default/forge/port-hand (a stored worker row)"] {
+            assert!(fields.contains(needed), "the overlap names both: {fields}");
+        }
     }
 
     /// **An all-cli config emits nothing**, even with the binary absent:
@@ -18145,6 +18175,25 @@ provider = "anthropic"
             .unwrap_or_else(|| panic!("no engine_seats_unreadable event; saw {events:?}"));
         assert_eq!(*level, tracing::Level::WARN, "the read failure is a WARN: {fields}");
         assert!(fields.contains("the store is gone"), "the line carries the error: {fields}");
+        drop(events);
+
+        // No store at all is not a read failure: the project half stands
+        // and nothing is logged as unreadable.
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let seats = tracing::subscriber::with_default(subscriber, || {
+            seats_resolving_forge_from(&config, Ok(Vec::new()))
+        });
+        assert_eq!(seats, vec!["Default/forge".to_owned()]);
+        assert!(
+            !capture
+                .0
+                .lock()
+                .expect("capture")
+                .iter()
+                .any(|(_, fields)| fields.contains("engine_seats_unreadable")),
+            "an empty store is not a read failure",
+        );
     }
 
     /// The ordinary case the merge exists for: `sessions` already holds a
