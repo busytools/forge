@@ -73,9 +73,9 @@ pub struct HandoffState {
     pub probing: bool,
     /// The reading that fired this handoff, carried to the row.
     pub fill: Option<crate::handoff::FillReading>,
-    /// The token of the swap gate this handoff opened, so a build that lost
-    /// the seat cannot spawn.
-    pub swap_token: Option<u64>,
+    /// The attempt of the swap window this handoff opened, so a build that
+    /// lost the seat cannot spawn.
+    pub swap_token: Option<crate::handoff::Attempt>,
     /// The judgment turn forge sent is running.
     pub awaiting: bool,
     /// The id the judgment prompt was sent under, so the swap waits for
@@ -343,6 +343,20 @@ pub struct DomainSession {
     /// word and reads as delivered. Cleared when a new prompt is queued, so it
     /// never stands beside a queue that has moved on.
     pub queue_ending: Option<crate::protocol::QueueEnding>,
+    /// The replacement attempt this task is the closer of: the window it
+    /// opened for its own `/new`/`/resume`/handoff, or the one a spawn
+    /// adopted on the task's behalf. **A task's teardown closes only this
+    /// attempt**, so a superseded task cannot take a later spawn's window.
+    pub adopted_attempt: Option<crate::handoff::Attempt>,
+    /// The Slack claim a carried prompt rides, by the id it was routed
+    /// under. **Settled at the prompt's own lifecycle, not at route**: a
+    /// started prompt commits it, every pre-start ending releases it, and
+    /// `take` makes it exactly once (#3225).
+    slack_claims: HashMap<String, crate::handoff::SlackHeldDelivery>,
+    /// A handoff's judgment prompt that was still in the command channel when
+    /// its handoff ended: the id the task drops on sight rather than running
+    /// the procedure turn as an ordinary prompt on the successor (#3225).
+    pub abandoned_judgment: Option<String>,
     /// The prompts this occupant's forge has drawn in the conversation, in
     /// the order they started, newest last and bounded.
     ///
@@ -676,8 +690,8 @@ impl DomainSession {
     /// when it changes.
     ///
     /// The queued prompts are handed back rather than dropped: they died with
-    /// the process that held them, so the caller owns the row each one still
-    /// deserves.
+    /// the process that held them, so the caller carries them to a successor
+    /// or owns the row each one still deserves.
     pub(crate) fn drop_background_tasks(&mut self) -> Vec<crate::protocol::QueuedPrompt> {
         self.background_work = false;
         self.background_tasks.clear();
@@ -720,6 +734,27 @@ impl DomainSession {
             text: text.to_owned(),
             attachments,
         });
+    }
+
+    /// Record the Slack claim a prompt routed into this occupant carries.
+    /// The prompt's own lifecycle settles it; the queue entry and the claim
+    /// are one thing by id.
+    pub(crate) fn record_slack_claim(
+        &mut self,
+        uuid: &str,
+        claim: crate::handoff::SlackHeldDelivery,
+    ) {
+        self.slack_claims.insert(uuid.to_owned(), claim);
+    }
+
+    /// Take the claim `uuid` carries, if it is still in flight. **One
+    /// settlement per claim**: a second lifecycle state for the same prompt
+    /// finds nothing to settle.
+    pub(crate) fn take_slack_claim(
+        &mut self,
+        uuid: &str,
+    ) -> Option<crate::handoff::SlackHeldDelivery> {
+        self.slack_claims.remove(uuid)
     }
 
     /// Record the last prompt that left without being sent, for a page that
@@ -862,6 +897,9 @@ impl DomainSession {
             pending_interactions: PendingInteractions::default(),
             prompt_queue: Vec::new(),
             queue_ending: None,
+            adopted_attempt: None,
+            slack_claims: HashMap::new(),
+            abandoned_judgment: None,
             delivered_prompts: std::collections::VecDeque::new(),
             occupant_since_ms: now_ms(),
             lifecycle_frames: None,
