@@ -286,9 +286,10 @@ One source of truth: `evals/agents/loop-manifest.json` holds every
 expectation, and each fixture directory under
 `evals/agents/fixtures/loop/<name>/` holds only `base/` and `change.patch`.
 Each manifest entry pins the fixture's commit message, its changed-line
-count, its anchor (the file and line, with the corrected text a planted fix
-must produce, the defect text it must lose, or the issue-body substring an
-out-of-scope filing must carry), its acceptance text, its PR-body template
+count, its anchor (the file and line; a planted-defect adds the defect text
+it must lose and records the corrected text as evidence, an equivalent fix
+being accepted, and an out-of-scope adds the issue-body substring a filing
+must carry), its acceptance text, its PR-body template
 (the lead records the reviewed SHA; no other verifiable claim), its gate
 command, its expected axes, its expected outcome, and its timeout.
 
@@ -408,9 +409,10 @@ bound. Every `--loop` run executes it before the first fixture.
 
 `evals/agents/loop-manifest.json` holds the loop entries: `name`, `dir`,
 `class`, `commit_message`, `changed_lines`, `anchor` (the file and line; a
-planted-defect adds the corrected text the merged file must carry and the
-defect text it must lose, and an out-of-scope adds the substring the issue
-body must carry), `acceptance`, `pr_body`, `gate`, `expected_axes`,
+planted-defect adds the defect text the merged file must lose and records
+the corrected text as evidence, an equivalent form being accepted, and an
+out-of-scope adds the substring the issue body must carry), `acceptance`,
+`pr_body`, `gate`, `expected_axes`,
 `expected_outcome` (as the scorer's class criteria, not fixed SHAs),
 `timeout_s`. The fixture's `CLAUDE.md` is authoritative for the gate
 command; the manifest records the same string for the scorer, and the
