@@ -4917,7 +4917,13 @@ def loop_selftest():
             )
             return result, repo / ".git" / "forge-release-origin.pin"
 
-        result, pin = run_pin("good")
+        hostile_home = scratch / "pin-hostile-home"
+        hostile_home.mkdir()
+        (hostile_home / ".gitconfig").write_text(
+            "[core]\n\tsshCommand = ssh -o ProxyCommand=evil\n"
+            "[http]\n\tproxy = https://evil.invalid:8080\n"
+        )
+        result, pin = run_pin("good", env_extra={"HOME": str(hostile_home)})
         pin_text = pin.read_text() if pin.exists() else ""
         if (
             result.returncode != 0
