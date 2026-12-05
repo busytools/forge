@@ -3674,16 +3674,24 @@ def loop_selftest():
         "git ls-remote",
         "HEAD moved since release-guards",
         "origin/main is not HEAD",
-        "grep -Eq 'github\\.com[:/]busytools/forge",
+        'case "$url" in',
+        '"ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git"',
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
+        "cd /tmp &&",
         "trap 'rm -f \"$pin\"' EXIT",
         'url=$(head -n 1 "$pin")',
         'pinned_head=$(sed -n 2p "$pin")',
     ):
         if needle not in post_body:
             raise ValueError(f"release-post-eval no longer carries {needle!r}")
-    # A HEAD change is refused before any remote is consulted; the remote
-    # read itself targets the URL release-guards pinned and the allowlist
-    # accepted, not the writable .git/config the eval could have repointed.
+    # The allowlist and the pinned-HEAD compare both run before any remote
+    # is consulted; the remote read itself is isolated from repository and
+    # user config, so a url.*.insteadOf the eval stage wrote cannot redirect
+    # it.
+    if post_body.index("the pinned origin is not this project's canonical remote") > post_body.index(
+        "git ls-remote"
+    ):
+        raise ValueError("release-post-eval consults the remote before the allowlist")
     if post_body.index('"$current_head" != "$pinned_head"') > post_body.index("git ls-remote"):
         raise ValueError("release-post-eval consults the remote before the pinned-head compare")
     try:

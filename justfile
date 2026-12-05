@@ -1506,14 +1506,17 @@ release-guards version:
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
-    # Pin the origin URL(s) this checkout carried and its HEAD before the
-    # eval touches anything: the post-eval compare reads both from here, not
-    # from the writable .git/config or a repointed remote. The file lives in
-    # the git dir at 0600, and the post-eval stage refuses a URL that is not
-    # this project's canonical remote, so a pin the eval rewrote cannot
-    # redirect the compare to a repository it controls. **Residual:** a
-    # process running as this user can still rewrite the pin; that is why
-    # the run's own checkout guard and the pinned HEAD matter too.
+    # Pin this checkout's origin URL(s) and HEAD before the eval stage
+    # (agent-evals-level2) touches anything: the post-eval compare reads both
+    # from here, not from the writable .git/config or a repointed remote.
+    # The file is 0600 inside the git dir. **What the URL layer buys, and
+    # what it does not:** it forces a same-user attacker to hold a real push
+    # credential on the canonical origin rather than redirecting the compare
+    # to a repository it controls; a same-user process can still rewrite the
+    # pinned HEAD line outright, so the guarantee here is to catch a
+    # checkout move that does not attack the pin, and the eval's own
+    # checkout guard (`checkout_state` in evals/agents/run.py, compared after
+    # the case loop) covers the move inside the run.
     @(umask 077 && { git config --get-all remote.origin.url; git rev-parse HEAD; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
 
 # The eval fixtures run the model with the machine's write reach and then
@@ -1535,10 +1538,16 @@ release-post-eval:
     fi
     url=$(head -n 1 "$pin")
     pinned_head=$(sed -n 2p "$pin")
-    if ! printf '%s' "$url" | grep -Eq 'github\.com[:/]busytools/forge(\.git)?$'; then
-        echo "[ERROR] the pinned origin is not this project's canonical remote: $url" >&2
-        exit 1
-    fi
+    # The allowlist is the exact canonical spellings, not a suffix match: an
+    # evil host path or a file:// or ext:: URL must not pass. This runs
+    # before any remote is consulted.
+    case "$url" in
+        "https://github.com/busytools/forge" | "https://github.com/busytools/forge.git" | "git@github.com:busytools/forge" | "git@github.com:busytools/forge.git" | "ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git") ;;
+        *)
+            echo "[ERROR] the pinned origin is not this project's canonical remote: $url" >&2
+            exit 1
+            ;;
+    esac
     if [ -n "$(git status --porcelain)" ]; then
         echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
         exit 1
@@ -1554,8 +1563,11 @@ release-post-eval:
     fi
     # The remote read comes after the pinned-head compare: a HEAD change is
     # refused before any remote is consulted, and the URL is the one
-    # release-guards pinned and the allowlist above accepted.
-    remote_main=$(git ls-remote "$url" refs/heads/main | cut -f1)
+    # release-guards pinned and the allowlist above accepted. It runs from
+    # outside any repository with the user and system git configs disabled,
+    # so a url.*.insteadOf or include.path the eval stage wrote cannot
+    # redirect it.
+    remote_main=$(cd /tmp && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git ls-remote "$url" refs/heads/main | cut -f1)
     if [ "$current_head" != "$remote_main" ]; then
         echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
         exit 1
