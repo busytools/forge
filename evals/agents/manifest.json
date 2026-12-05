@@ -1,8 +1,9 @@
 {
-  "version": 1,
-  "note": "The versioned case set for the shipped agent portfolio. Every case is a smoke case in this revision: it proves the agent loads, dispatches and returns its contract. Level 2 cases (known defect, clean control, out of scope) join the same manifest as they are harvested.",
+  "version": 2,
+  "note": "The versioned case set for the shipped agent portfolio. Every case carries a unique id; the smoke cases prove the agent loads, dispatches and returns its contract, and harvested level-2 cases (known-defect, clean-control, out-of-scope) join the same manifest as they are harvested.",
   "cases": [
     {
+      "id": "forge-requirements-writer-smoke",
       "agent": "forge-requirements-writer",
       "kind": "smoke",
       "read_only": true,
@@ -10,6 +11,7 @@
       "sections": ["Problem", "Users and outcome", "Acceptance criteria", "Non-goals", "Blocking open questions", "Risks"]
     },
     {
+      "id": "forge-system-designer-smoke",
       "agent": "forge-system-designer",
       "kind": "smoke",
       "read_only": true,
@@ -17,6 +19,7 @@
       "sections": ["Context and scope", "Goals and non-goals", "Components", "Data ownership and flow", "Sync versus async", "Failure and degradation", "Rollout and rollback", "Alternatives", "Security, privacy and observability", "ADR line", "Verdict"]
     },
     {
+      "id": "forge-source-researcher-smoke",
       "agent": "forge-source-researcher",
       "kind": "smoke",
       "read_only": true,
@@ -24,6 +27,7 @@
       "sections": ["Answer", "Claims", "Conflicts", "Not found"]
     },
     {
+      "id": "forge-claims-auditor-smoke",
       "agent": "forge-claims-auditor",
       "kind": "smoke",
       "read_only": true,
@@ -31,6 +35,7 @@
       "sections": ["Claims", "Summary"]
     },
     {
+      "id": "forge-comprehension-reviewer-smoke",
       "agent": "forge-comprehension-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -38,6 +43,7 @@
       "sections": ["The artifact in my words", "Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-readiness-reviewer-smoke",
       "agent": "forge-readiness-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -45,6 +51,7 @@
       "sections": ["Steps", "Open decisions", "Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-rust-soundness-reviewer-smoke",
       "agent": "forge-rust-soundness-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -52,6 +59,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-rust-concurrency-reviewer-smoke",
       "agent": "forge-rust-concurrency-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -59,6 +67,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-rust-api-reviewer-smoke",
       "agent": "forge-rust-api-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -66,6 +75,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-review-judge-smoke",
       "agent": "forge-review-judge",
       "kind": "smoke",
       "read_only": true,
@@ -73,6 +83,7 @@
       "sections": ["Findings", "Rulings on input findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-code-reviewer-smoke",
       "agent": "forge-code-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -80,6 +91,7 @@
       "sections": ["Findings", "Affected callers", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-test-reviewer-smoke",
       "agent": "forge-test-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -87,6 +99,7 @@
       "sections": ["Criteria", "Matrix", "Untested invariants", "Deliberately not tested", "Verdict"]
     },
     {
+      "id": "forge-security-reviewer-smoke",
       "agent": "forge-security-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -94,6 +107,7 @@
       "sections": ["Findings", "Coverage", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-data-reviewer-smoke",
       "agent": "forge-data-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -101,6 +115,7 @@
       "sections": ["Phases", "Backfill", "Rollback", "Constraints and indexes", "Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-sre-reviewer-smoke",
       "agent": "forge-sre-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -108,6 +123,7 @@
       "sections": ["Items", "Findings", "Accepted risks", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-design-reviewer-smoke",
       "agent": "forge-design-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -115,6 +131,7 @@
       "sections": ["Render evidence", "Findings", "States checked", "Accessibility", "Verdict"]
     },
     {
+      "id": "forge-go-errors-reviewer-smoke",
       "agent": "forge-go-errors-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -122,6 +139,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-go-concurrency-reviewer-smoke",
       "agent": "forge-go-concurrency-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -129,6 +147,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-go-api-reviewer-smoke",
       "agent": "forge-go-api-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -136,6 +155,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-ts-logic-reviewer-smoke",
       "agent": "forge-ts-logic-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -143,6 +163,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-ts-ui-reviewer-smoke",
       "agent": "forge-ts-ui-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -150,6 +171,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-shell-reviewer-smoke",
       "agent": "forge-shell-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -157,6 +179,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-ci-reviewer-smoke",
       "agent": "forge-ci-reviewer",
       "kind": "smoke",
       "read_only": true,
@@ -164,6 +187,7 @@
       "sections": ["Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-release-auditor-smoke",
       "agent": "forge-release-auditor",
       "kind": "smoke",
       "read_only": true,
@@ -171,6 +195,7 @@
       "sections": ["Gates", "Findings", "What I checked", "Verdict"]
     },
     {
+      "id": "forge-incident-diagnoser-smoke",
       "agent": "forge-incident-diagnoser",
       "kind": "smoke",
       "read_only": true,
@@ -178,6 +203,7 @@
       "sections": ["Timeline", "Hypotheses", "Immediate mitigations", "Unknowns"]
     },
     {
+      "id": "forge-frontend-builder-smoke",
       "agent": "forge-frontend-builder",
       "kind": "smoke",
       "read_only": false,

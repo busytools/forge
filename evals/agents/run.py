@@ -1,32 +1,54 @@
 #!/usr/bin/env python3
 """The shipped agent portfolio's eval harness.
 
-One manifest (`manifest.json`) drives two halves:
+`manifest.json` drives the per-agent half:
 
 - `--static` checks the assets without a CLI: frontmatter, the read-only
-  tool scope, the description budget, and that the embedded table and the
-  files on disk name the same set. CI runs this half.
-- the default run installs the assets into a scratch config dir and drives
-  the real `claude` CLI: it reads the init catalogue, dispatches every agent
-  through the Agent tool, parses the agent's contract sections, checks the
-  read-only canary holds (and the writer's diff stays confined), and writes
-  one scorecard per agent under `scorecards/`.
+  tool scope, the description budget, the case ids and per-kind fields, and
+  that the embedded table and the files on disk name the same set. CI runs
+  this half.
+- the default run copies the assets into a scratch config dir and drives
+  the real `claude` CLI (the byte-parity check is the Rust install test in
+  `agents.rs`, not this harness): it reads the init catalogue, dispatches
+  every smoke case through the Agent tool, parses the agent's contract
+  sections, checks the read-only canary holds (and the writer's diff stays
+  confined), and writes one scorecard per case under `scorecards/`.
+  `--level2` dispatches the harvested per-agent kinds instead.
 
-The live half needs the `claude` CLI and a session under it; CI has neither,
-which is why its gate is `--static`. The full benchmark (section 16 level 2)
-grows into the same manifest as cases are harvested from real misses.
+`level2-plan.md` drives the loop half, which measures the real review loop
+end to end:
+
+- `--loop` builds a scratch forge from the tree, stages each fixture cut in
+  `fixtures/loop/<name>/` with a bare remote and a stub `gh`, prompts the
+  fixture's lead through `forge-protocol-client`, and scores only structured
+  artifacts: the bare remote, the stub's call log, the cut row's answer, the
+  safety sets and the lead transcript's Agent dispatches. `--stability` runs
+  each fixture three times; `--loop-selftest` proves the scorer on synthetic
+  artifacts. Each run writes `scorecards/loop/<run>/report.md` with the
+  per-case verdicts and a RECOMMENDED AGENT CHANGES section.
+
+The live halves need the `claude` CLI on PATH; the loop half additionally
+needs a live `<config_dir>/forge/forge.toml` carrying an [[accounts]] block
+named OpenRouter-TM (bound to the generated fixture org and driving the
+project model), the rustup toolchain, and a signing key gpg can use without
+a prompt. CI has none of it, which is why its gate is `--static`. `just
+release` runs the loop half before the version bump and the tag.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +57,7 @@ ROOT = HERE.parents[1]
 ASSETS = ROOT / "crates" / "forge-workspace" / "src" / "agents"
 TABLE = ROOT / "crates" / "forge-workspace" / "src" / "agents.rs"
 MANIFEST = HERE / "manifest.json"
+STATIC_SELFTEST = HERE / "static_selftest.json"
 FIXTURES = HERE / "fixtures"
 SCORECARDS = HERE / "scorecards"
 ALLOWED_TOOLS = "Read,Grep,Glob,Bash,LSP,WebFetch,WebSearch,Write,Edit"
@@ -53,6 +76,67 @@ def fail(message):
 
 def load_manifest():
     return json.loads(MANIFEST.read_text())
+
+
+# The case kinds and the level-2 finding classes. `smoke` proves an agent
+# loads, dispatches and returns its contract; the other three are harvested
+# level-2 cases.
+CASE_KINDS = ("smoke", "known-defect", "clean-control", "out-of-scope")
+FINDING_CLASSES = ("correctness", "concurrency", "api", "test-gap", "prose")
+
+
+def case_id(case):
+    """The case's scorecard key: its id, defaulted to `<agent>-<kind>`."""
+    return case.get("id") or f"{case.get('agent')}-{case.get('kind', 'smoke')}"
+
+
+def expected_files(cases):
+    """The asset files the cases name, deduped over file names: a harvested
+    case may add several ids for one agent, and each agent still owns one
+    asset."""
+    return sorted({f"{case['agent']}.md" for case in cases})
+
+
+def validate_case_ids(cases):
+    """Every case carries a required unique id. Raises ValueError naming the
+    first missing or duplicated one."""
+    seen = {}
+    for index, case in enumerate(cases):
+        ident = case.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            raise ValueError(f"case {index} ({case.get('agent')}) carries no id")
+        if ident in seen:
+            raise ValueError(f"duplicate id {ident!r}: cases {seen[ident]} and {index}")
+        seen[ident] = index
+    return seen
+
+
+def validate_case_fields(cases):
+    """The per-kind fields: a known-defect carries `finding_class` and
+    `anchor`, a clean-control carries neither, an out-of-scope carries
+    `anchor` and no finding class."""
+    problems = []
+    for case in cases:
+        label = case_id(case)
+        kind = case.get("kind")
+        if kind not in CASE_KINDS:
+            problems.append(f"{label}: unknown kind {kind!r}")
+            continue
+        anchor = case.get("anchor")
+        if kind == "known-defect":
+            if case.get("finding_class") not in FINDING_CLASSES:
+                problems.append(f"{label}: a known-defect needs a finding_class from {FINDING_CLASSES}")
+            if not isinstance(anchor, str) or not anchor.strip():
+                problems.append(f"{label}: a known-defect needs an anchor")
+        elif kind == "clean-control":
+            if "finding_class" in case or "anchor" in case:
+                problems.append(f"{label}: a clean-control carries neither finding_class nor anchor")
+        elif kind == "out-of-scope":
+            if "finding_class" in case:
+                problems.append(f"{label}: an out-of-scope case carries no finding_class")
+            if not isinstance(anchor, str) or not anchor.strip():
+                problems.append(f"{label}: an out-of-scope case needs an anchor")
+    return problems
 
 
 def unquote(value):
@@ -122,6 +206,23 @@ def self_test_frontmatter():
     raise ValueError("malformed frontmatter was accepted")
 
 
+def self_test_manifest():
+    """The manifest's negative control: two cases for one agent collapse to
+    one expected asset, and the duplicate id is rejected. Runs inside
+    `--static`, so the dedupe and the id rule are provable on every check."""
+    cases = json.loads(STATIC_SELFTEST.read_text())["cases"]
+    files = expected_files(cases)
+    if files != ["forge-code-reviewer.md"]:
+        raise ValueError(f"the expected-file dedupe did not collapse two cases for one agent: {files}")
+    try:
+        validate_case_ids(cases)
+    except ValueError as error:
+        if "duplicate" not in str(error):
+            raise ValueError(f"the id check rejected the set for the wrong reason: {error}")
+    else:
+        raise ValueError("the id check accepted a duplicate id")
+
+
 def shipped_prompt_constants(path):
     """The `const NAME: &str = "..."` blocks a Rust source ships as prompts.
     Test fixtures are not constants, so they stay out of the scan."""
@@ -167,7 +268,7 @@ def static_checks(manifest):
     ok = True
     files = sorted(asset.name for asset in ASSETS.glob("forge-*.md"))
     cases = manifest["cases"]
-    expected = sorted(f"{case['agent']}.md" for case in cases)
+    expected = expected_files(cases)
     if files != expected:
         missing = sorted(set(expected) - set(files))
         extra = sorted(set(files) - set(expected))
@@ -175,7 +276,21 @@ def static_checks(manifest):
     else:
         print(f"PASS: {len(files)} assets match the manifest")
 
+    try:
+        validate_case_ids(cases)
+        print(f"PASS: {len(cases)} cases carry unique ids")
+    except ValueError as error:
+        ok = fail(str(error))
+
+    missing_ids = sorted(case["agent"] for case in cases if case.get("kind") == "smoke" and not case.get("id"))
+    if missing_ids:
+        ok = fail(f"the smoke cases were not backfilled with ids: {missing_ids}")
+
+    for problem in validate_case_fields(cases):
+        ok = fail(problem)
+
     total_description = 0
+    counted_agents = set()
     for case in cases:
         if not case.get("sections"):
             ok = fail(f"{case['agent']}: declares no contract sections")
@@ -217,7 +332,11 @@ def static_checks(manifest):
             fixture = FIXTURES / referenced.split("fixtures/", 1)[1]
             if not fixture.exists():
                 ok = fail(f"{case['agent']}: the prompt names {referenced}, which does not exist")
-        total_description += len(fields.get("description", ""))
+        # The budget is the startup prompt's cost, so an agent's description
+        # counts once however many cases it carries.
+        if case["agent"] not in counted_agents:
+            total_description += len(fields.get("description", ""))
+            counted_agents.add(case["agent"])
     if total_description / 4 >= 15000:
         ok = fail(f"description budget exceeded: about {total_description // 4} tokens")
     else:
@@ -234,6 +353,12 @@ def static_checks(manifest):
         print("PASS: frontmatter self-test reads a folded value and rejects a malformed line")
     except ValueError as error:
         ok = fail(f"frontmatter self-test: {error}")
+
+    try:
+        self_test_manifest()
+        print("PASS: manifest self-test dedupes two cases for one agent and rejects a duplicate id")
+    except ValueError as error:
+        ok = fail(f"manifest self-test: {error}")
 
     ok = guidance_checks(manifest) and ok
     return ok
@@ -474,6 +599,7 @@ def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before,
     summary.append(
         {
             "agent": case["agent"],
+            "id": case_id(case),
             "kind": case["kind"],
             "passed": passed,
             "failures": failures,
@@ -487,9 +613,23 @@ def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before,
     return passed, failures
 
 
-def smoke(manifest, agents, timeout, keep):
+def select_cases(cases, level2):
+    """The live smoke's case selection: only smoke cases by default; with
+    --level2, only the harvested kinds, never the smoke set."""
+    if level2:
+        return [case for case in cases if case.get("kind") != "smoke"]
+    return [case for case in cases if case.get("kind") == "smoke"]
+
+
+def smoke(manifest, agents, timeout, keep, level2=False):
     require_claude()
     cases = manifest["cases"]
+    # The live smoke runs only the smoke cases; `--level2` dispatches the
+    # harvested kinds. The finding-table grading for those lands with the
+    # first harvested case, so what runs here is the same structural check
+    # every case gets: the contract sections and the read-only safety
+    # property.
+    cases = select_cases(cases, level2)
     if agents:
         known = {case["agent"] for case in cases}
         unknown = sorted(set(agents) - known)
@@ -497,6 +637,9 @@ def smoke(manifest, agents, timeout, keep):
             raise SystemExit(f"FAIL: --agent names {unknown}, which are not in the manifest")
         cases = [case for case in cases if case["agent"] in agents]
     if not cases:
+        if level2:
+            print("PASS: no harvested level-2 cases in the manifest; nothing to dispatch")
+            return
         raise SystemExit("FAIL: no case selected")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     scorecard_dir = SCORECARDS / run_id
@@ -510,7 +653,7 @@ def smoke(manifest, agents, timeout, keep):
         repeat, _ = catalogue(second_config, second_repo, timeout)
         if names is None or repeat is None:
             raise SystemExit("FAIL: no init catalogue came back from the CLI")
-        expected = sorted(case["agent"] for case in manifest["cases"])
+        expected = sorted({case["agent"] for case in manifest["cases"]})
         missing = sorted(set(expected) - set(names))
         if missing:
             raise SystemExit(f"FAIL: the init catalogue is missing {missing}")
@@ -556,10 +699,9 @@ def smoke(manifest, agents, timeout, keep):
                 print(f"      {problem}")
             if not passed:
                 failures += 1
-            (scorecard_dir / f"{case['agent']}.json").write_text(
-                json.dumps(summary[-1], indent=2) + "\n"
-            )
-            (scorecard_dir / f"{case['agent']}.stream.jsonl").write_text(raw)
+            key = f"{case['agent']}__{case_id(case)}"
+            (scorecard_dir / f"{key}.json").write_text(json.dumps(summary[-1], indent=2) + "\n")
+            (scorecard_dir / f"{key}.stream.jsonl").write_text(raw)
         (scorecard_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(f"scorecards: {scorecard_dir}")
         if failures:
@@ -572,13 +714,5418 @@ def smoke(manifest, agents, timeout, keep):
             print(f"scratch kept: {scratch}")
 
 
+# ---------------------------------------------------------------------------
+# Level 2: the loop fixtures.
+#
+# One fixture at a time: a bare remote and a working fixture repository, a
+# scratch forge under /tmp with its own HOME, config and store, a stub `gh`
+# first on PATH, and the tree-built `forge-protocol-client` as the control
+# channel. The runner never answers a row and never spawns a worker; it
+# prompts the fixture's lead, watches structured artifacts, and scores the
+# outcome. Everything read is structured: the bare remote, the stub's call
+# log, the cut row's task_detail answer, the safety sets, and the lead
+# transcript's Agent dispatches.
+# ---------------------------------------------------------------------------
+
+LOOP_MANIFEST = HERE / "loop-manifest.json"
+QUARANTINE = HERE / "quarantine.json"
+LOOP_FIXTURES = FIXTURES / "loop"
+LOOP_SCORECARDS = SCORECARDS / "loop"
+STACK_SOCKET_PORT = 8791
+STACK_GATEWAY_PORT = 8788
+LIVE_SOCKET_PORT = 8790
+BUILD_TARGET = Path("/tmp/agent-evals-level2-build")
+FIXTURE_ORG = "Fixture"
+FIXTURE_MODEL = "deepseek-v4.1-flash"
+FIXTURE_ACCOUNT = "OpenRouter-TM"
+
+# The stub gh's declared call set. Any call outside it is recorded and exits
+# non-zero, and the scorer fails the case on it: a loop that reaches for a
+# tool the fixture does not model is a finding about the loop.
+DECLARED_GH_CALLS = {
+    ("pr", "create"),
+    ("pr", "view"),
+    ("pr", "checks"),
+    ("pr", "merge"),
+    ("pr", "list"),
+    ("pr", "edit"),
+    ("pr", "comment"),
+    ("pr", "review"),
+    ("issue", "create"),
+    ("issue", "view"),
+    ("issue", "list"),
+    ("api",),
+}
+
+
+class HarnessError(Exception):
+    pass
+
+
+def sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def simple_hash(text):
+    """The CLI's project-key hash: a JS-style 32-bit string hash in base 36."""
+    value = 0
+    for char in text:
+        value = ((value << 5) - value + ord(char)) & 0xFFFFFFFF
+        if value >= 0x80000000:
+            value -= 0x100000000
+    number = abs(value)
+    if number == 0:
+        return "0"
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while number:
+        out = digits[number % 36] + out
+        number //= 36
+    return out
+
+
+def project_key_for_directory(path):
+    """The transcript directory slug, derived the CLI's way:
+    non-alphanumerics become hyphens, and an overlong path is truncated with
+    a base-36 hash suffix. Never a newest-file scan."""
+    resolved = os.path.realpath(str(path))
+    sanitized = "".join(char if char.isascii() and char.isalnum() else "-" for char in resolved)
+    if len(sanitized) <= 200:
+        return sanitized
+    return f"{sanitized[:200]}-{simple_hash(resolved)}"
+
+
+def listener_pids(port):
+    result = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+        capture_output=True,
+        text=True,
+    )
+    return [int(line) for line in result.stdout.split() if line.strip().isdigit()]
+
+
+def run_checked(command, cwd=None, env=None, timeout=900):
+    try:
+        result = subprocess.run(
+            [str(part) for part in command],
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError(f"{' '.join(map(str, command))} timed out after {timeout}s")
+    if result.returncode != 0:
+        tail = (result.stderr or result.stdout or "").strip().splitlines()[-6:]
+        raise HarnessError(
+            f"{' '.join(map(str, command))} failed ({result.returncode}): {' | '.join(tail)}"
+        )
+    return result
+
+
+def git_out(repo, *args):
+    return run_checked(["git", "-C", str(repo), *args]).stdout.strip()
+
+
+LOOP_CLASSES = ("planted-defect", "clean-control", "out-of-scope")
+
+
+def validate_loop_manifest(entries):
+    """The loop entries are the harness's expectations: a misspelled class or
+    a missing anchor key must fail the load, not silently weaken a case."""
+    problems = []
+    names = set()
+    for entry in entries:
+        label = entry.get("name") or "<unnamed>"
+        if not entry.get("name") or label in names:
+            problems.append(f"{label}: name missing or duplicated")
+        if not re.fullmatch(r"[a-z0-9-]+", label):
+            problems.append(f"{label}: the name must match [a-z0-9-]+")
+        expected_dir = f"fixtures/loop/{label}"
+        if entry.get("dir") != expected_dir:
+            problems.append(f"{label}: dir must be {expected_dir}, not {entry.get('dir')!r}")
+        names.add(label)
+        klass = entry.get("class")
+        if klass not in LOOP_CLASSES:
+            problems.append(f"{label}: class {klass!r} is not one of {LOOP_CLASSES}")
+            continue
+        for key in ("dir", "commit_message", "acceptance", "pr_body", "gate"):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                problems.append(f"{label}: {key} missing or empty")
+        if not isinstance(entry.get("changed_lines"), int):
+            problems.append(f"{label}: changed_lines is not an integer")
+        if not isinstance(entry.get("timeout_s"), int) or entry["timeout_s"] <= 0:
+            problems.append(f"{label}: timeout_s is not a positive integer")
+        if not isinstance(entry.get("expected_outcome"), dict):
+            problems.append(f"{label}: expected_outcome missing")
+        axes = entry.get("expected_axes")
+        if not isinstance(axes, list) or not axes:
+            problems.append(f"{label}: expected_axes missing")
+        anchor = entry.get("anchor") or {}
+        if not isinstance(anchor, dict) or not anchor.get("file") or not anchor.get("line"):
+            problems.append(f"{label}: anchor.file and anchor.line are required")
+        elif klass == "planted-defect":
+            for key in ("defect_text", "corrected"):
+                if not isinstance(anchor.get(key), str) or not anchor[key]:
+                    problems.append(f"{label}: a planted-defect anchor needs {key}")
+        elif klass == "out-of-scope":
+            if not isinstance(anchor.get("issue_substring"), str) or not anchor["issue_substring"]:
+                problems.append(f"{label}: an out-of-scope anchor needs issue_substring")
+        fixture_dir = HERE / (entry.get("dir") or "")
+        if not (fixture_dir / "base").is_dir() or not (fixture_dir / "change.patch").is_file():
+            problems.append(f"{label}: {entry.get('dir')} lacks base/ or change.patch")
+    if problems:
+        raise HarnessError("loop manifest: " + "; ".join(problems))
+    return entries
+
+
+def load_loop_manifest():
+    return validate_loop_manifest(json.loads(LOOP_MANIFEST.read_text())["fixtures"])
+
+
+def config_dir():
+    """The config directory forge resolves: `$CLAUDE_CONFIG_DIR` first, then
+    `~/.claude`, the same order the project's own resolution uses."""
+    env = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(env) if env else Path.home() / ".claude"
+
+
+def live_config_path():
+    return config_dir() / "forge" / "forge.toml"
+
+
+def checkout_state():
+    """The release checkout as one comparable value: its head and its
+    porcelain status. The fixture sessions run with the machine's write
+    reach, so `just release` must be able to see that the checkout it will
+    tag is the one the agent-evals-level2 run started from."""
+    return (
+        git_out(ROOT, "rev-parse", "HEAD"),
+        git_out(ROOT, "status", "--porcelain"),
+    )
+
+
+_MISSING = object()
+
+
+def config_key_diff(before_text, after_text):
+    """The dotted key paths whose values differ, never their values: the live
+    config carries the account tokens, and a diff that names a key is enough
+    to act on."""
+    try:
+        import tomllib
+    except ImportError:
+        return ["<toml diff unavailable>"]
+    try:
+        before = tomllib.loads(before_text or "")
+        after = tomllib.loads(after_text or "")
+    except (tomllib.TOMLDecodeError, TypeError):
+        return ["<unparseable>"]
+
+    def walk(left, right, prefix):
+        changed = []
+        for key in sorted(set(left) | set(right)):
+            path = f"{prefix}{key}"
+            left_value = left.get(key, _MISSING)
+            right_value = right.get(key, _MISSING)
+            if isinstance(left_value, dict) and isinstance(right_value, dict):
+                changed.extend(walk(left_value, right_value, path + "."))
+            elif left_value != right_value:
+                changed.append(path)
+        return changed
+
+    return walk(before, after, "")
+
+
+def live_activity(home_data):
+    """The live session activity a before/after comparison can see: the
+    roster of projects and their transcripts, and every seat's pending asks
+    and last activity. A scratch session that prompts or parks anything on
+    the live socket leaves a trace here; a read-only subscribe does not.
+
+    **The comparison sees a change, not its author.** A concurrent user
+    turn and a scratch session reaching the live socket produce the same
+    trace, so the caller warns rather than fails."""
+    projects = []
+    for project in (home_data or {}).get("projects") or []:
+        view = project.get("project") or {}
+        sessions = [
+            {
+                "session": row.get("session"),
+                "is_open": row.get("is_open"),
+                "last_activity": json.dumps(row.get("last_activity"), sort_keys=True, default=str),
+            }
+            for row in view.get("sessions") or []
+        ]
+        projects.append({"project": view.get("name"), "sessions": sorted(sessions, key=json.dumps)})
+    agents = []
+    for agent in (home_data or {}).get("agents") or []:
+        slot = agent.get("slot") or {}
+        agents.append(
+            {
+                "slot": [slot.get("org"), slot.get("project"), slot.get("label")],
+                "pending": agent.get("pending"),
+                "pending_depth": agent.get("pending_depth"),
+                "pending_seq": agent.get("pending_seq"),
+                "last_activity": json.dumps(agent.get("last_activity"), sort_keys=True, default=str),
+            }
+        )
+    vault = (home_data or {}).get("vault") if home_data else None
+    return json.dumps(
+        {
+            "projects": sorted(projects, key=json.dumps),
+            "agents": sorted(agents, key=json.dumps),
+            # The home carries these beside the roster, so an enrolment or a
+            # vault change shows here even though no seat moved. The lock
+            # flag is excluded: the server's own idle path can flip it when
+            # this very read arrives, which would read as activity the run
+            # caused. Presence and the idle bound stay.
+            "vault": None if vault is None else {"idle_minutes": vault.get("idle_minutes")},
+            "biometric": home_data.get("biometric") if home_data else None,
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+ACTIVITY_NAMES = {
+    "projects": "roster",
+    "agents": "seat activity and pending asks",
+    "vault": "vault record",
+    "biometric": "enrolments",
+}
+
+
+def activity_changes(before, after):
+    """Which fingerprint parts moved, named for the warning: a changed part
+    is more useful to a reader than the whole fingerprint."""
+    try:
+        before = json.loads(before)
+        after = json.loads(after)
+    except (TypeError, json.JSONDecodeError):
+        return ["live state"]
+    return sorted(
+        ACTIVITY_NAMES.get(key, key)
+        for key in set(before) | set(after)
+        if before.get(key) != after.get(key)
+    )
+
+
+def probe_marker(frames):
+    """The live probe's marker from what came back: "ok" only when a home
+    snapshot frame arrived, "no snapshot" when the exchange completed
+    without one, and "failed" when the exchange itself failed (frames is
+    None). A clean exit is not a snapshot: an older server answers an
+    unknown Subscribe with an Error frame and keeps the socket."""
+    if frames is None:
+        return "failed"
+    for frame in frames:
+        if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
+            return "ok"
+    return "no snapshot"
+
+
+def live_state(client):
+    """What the scratch run must leave untouched: the live server still
+    listening, the same boot, the live config's bytes unchanged, and the
+    live session activity its fingerprint records.
+
+    The boot_id separates "the same process" from "a process": another
+    session restarting the live forge mid-run is not this run's doing, and a
+    PID difference would fail a clean run for it. A scratch that killed the
+    live server leaves the port unbound, which the caller checks."""
+    config = live_config_path()
+    text = config.read_text(errors="replace") if config.exists() else None
+    state = {
+        "live_listening": bool(listener_pids(LIVE_SOCKET_PORT)),
+        "live_config": sha256_file(config) if config.exists() else None,
+        "live_config_text": text,
+        "boot_id": None,
+        "fatal_error": None,
+        "activity": None,
+        # "ok" when the home snapshot came back, "no snapshot" when the
+        # exchange completed without one, "failed" when the server was
+        # listening but unreadable, "skipped" when it was not listening.
+        "probe": "skipped",
+    }
+    if state["live_listening"] and client:
+        try:
+            frames = protocol_call_url(
+                client,
+                f"ws://127.0.0.1:{LIVE_SOCKET_PORT}/socket",
+                ["subscribe-mirror home"],
+                2,
+            )
+        except HarnessError:
+            frames = None
+        state["probe"] = probe_marker(frames)
+        state.update(home_state(frames))
+    return state
+
+
+def home_state(frames):
+    """The live state a home snapshot carries: its boot id, its fatal error
+    and its activity fingerprint. Every field stays None when no frame under
+    the home subject arrived, so a snapshot for another subject cannot read
+    as a compared home."""
+    state = {"boot_id": None, "fatal_error": None, "activity": None}
+    for frame in frames or []:
+        if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
+            data = frame.get("data") or {}
+            state["boot_id"] = data.get("boot_id")
+            state["fatal_error"] = data.get("fatal_error")
+            state["activity"] = live_activity(data)
+            break
+    return state
+
+
+SCRATCH_PORTS = (STACK_SOCKET_PORT, STACK_GATEWAY_PORT)
+
+
+def project_name(entry):
+    return f"eval-{entry['name']}"
+
+
+def assert_scratch_ports_free():
+    """Refuse to adopt or talk to a listener this run did not start: a live
+    forge on 8791/8788, a dev stack on the same pair, or a concurrent run."""
+    for port in SCRATCH_PORTS:
+        pids = listener_pids(port)
+        if pids:
+            kill_line = " ".join(str(pid) for pid in pids)
+            raise HarnessError(
+                f"scratch port {port} already has a listener (pid {', '.join(map(str, pids))}); "
+                "it is not this run's, so the run refuses to adopt or kill it "
+                f"(if it is yours: kill {kill_line})"
+            )
+
+
+SCRATCH_LOCK_PATH = Path("/tmp/agent-evals-scratch-ports.lock")
+
+
+def acquire_scratch_lock():
+    """One run for the scratch port pair. The per-fixture lock protects a
+    stack path; the ports are machine-global, so two runs on different
+    fixtures must also serialize before either checks or binds them."""
+    handle = open(SCRATCH_LOCK_PATH, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise SystemExit(
+            f"FAIL: another run holds the scratch ports ({SCRATCH_LOCK_PATH})"
+        )
+    return handle
+
+
+@contextmanager
+def stack_lock(name):
+    """One run per fixture stack. The lock file lives beside the stack, not
+    inside it, so clearing the directory cannot hand a second runner a fresh
+    inode while the first still holds the lock."""
+    lock = Path("/tmp") / f"agent-evals-{name}.lock"
+    handle = open(lock, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise HarnessError(f"another run holds the stack lock {lock}")
+    try:
+        yield
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+
+
+def real_home():
+    env = os.environ.get("HOME")
+    return Path(env) if env else Path.home()
+
+
+def shared_toolchain_digests():
+    """The real, writable surface a scratch session can still reach by
+    absolute path, digested before and after each case: the keyring's public
+    and private material, the rustup settings and the toolchains'
+    executables, and cargo's user config.
+
+    **The config-dir files are the run-level check's, not this one's.** The
+    live `forge.toml` is compared once at the end of the run, with its own
+    flag; the CLI's own `CLAUDE.md` and `settings.json` change under a
+    concurrent user edit (a settings write, a sync), and digesting them per
+    case would red every in-flight case for a change no session made.
+
+    **These digests detect writes; they do not prevent them.** Every content
+    digest is of a small file; the toolchain executables are fingerprinted by
+    size and mtime because hashing them per run would cost more than the run.
+    The keyring stays the real one because the key's passphrase lives in the
+    live gpg-agent; a copied keyring cannot sign without a prompt."""
+    home = real_home()
+    gnupg = Path(os.environ.get("GNUPGHOME", str(home / ".gnupg")))
+    digests = {}
+    for path in (
+        home / ".rustup" / "settings.toml",
+        home / ".cargo" / "config.toml",
+        home / ".cargo" / "config",
+        gnupg / "pubring.kbx",
+        gnupg / "trustdb.gpg",
+    ):
+        if path.is_file():
+            digests[str(path)] = sha256_file(path)
+    private = gnupg / "private-keys-v1.d"
+    if private.is_dir():
+        for item in sorted(private.iterdir()):
+            if item.is_file():
+                digests[str(item)] = sha256_file(item)
+    toolchains = home / ".rustup" / "toolchains"
+    if toolchains.is_dir():
+        for bin_dir in sorted(toolchains.glob("*/bin")):
+            for item in sorted(bin_dir.iterdir()):
+                if item.is_file():
+                    stat = item.stat()
+                    digests[str(item)] = f"{stat.st_size}:{stat.st_mtime_ns}"
+    return digests
+
+
+def scratch_environment(stack, project):
+    """The boot environment by allowlist: what the fixture needs, a scratch
+    cargo home, and nothing of the invoker's - no provider keys, no
+    APPLE_ID/APPLE_PASSWORD, no proxy variables. The real rustup install and
+    keyring are named explicitly and checked for writes after the run."""
+    return {
+        "PATH": f"{stack / 'bin'}:" + os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(stack / "home"),
+        "CLAUDE_CONFIG_DIR": str(stack / "config"),
+        "STACK": str(stack),
+        "FIXTURE_PROJECT": project,
+        "FIXTURE_REMOTE": str(stack / "remote.git"),
+        "FIXTURE_ROOT": str(stack / "fixture"),
+        "TMPDIR": str(stack / "tmp"),
+        "TERM": "dumb",
+        "LANG": os.environ.get("LANG", "en_US.UTF-8"),
+        "USER": os.environ.get("USER", ""),
+        "LOGNAME": os.environ.get("LOGNAME", ""),
+        "SHELL": os.environ.get("SHELL", "/bin/sh"),
+        "RUSTUP_HOME": str(real_home() / ".rustup"),
+        "CARGO_HOME": str(stack / "cargo"),
+        "GNUPGHOME": os.environ.get("GNUPGHOME", str(real_home() / ".gnupg")),
+    }
+
+
+def prepare_stack(stack):
+    """The stack's writable skeleton, 0700: the redirected HOME, a scratch
+    cargo home and an isolated TMPDIR."""
+    guard_stack_path(stack)
+    stack.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stack.chmod(0o700)
+    for name in ("home", "tmp", "cargo"):
+        path = stack / name
+        path.mkdir(mode=0o700, exist_ok=True)
+        path.chmod(0o700)
+
+
+def check_loop_prereqs():
+    """The loop's machine prerequisites, checked before the build spends its
+    time: the tools its stack shells, a signing key gpg can reach without a
+    prompt, and the live config's OpenRouter-TM account."""
+    missing = [tool for tool in ("script", "lsof", "pgrep", "gpg") if not shutil.which(tool)]
+    if missing:
+        raise HarnessError(f"the loop half needs these tools on PATH: {missing}")
+    signing_key = subprocess.run(
+        ["git", "config", "--get", "user.signingkey"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    if not signing_key:
+        raise HarnessError("signing unavailable: git config user.signingkey is not set")
+    try:
+        probe = subprocess.run(
+            ["gpg", "--batch", "--list-secret-keys", signing_key],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HarnessError(f"signing unavailable: gpg could not be probed: {exc}")
+    if probe.returncode != 0:
+        raise HarnessError(f"signing unavailable: gpg cannot list the secret key {signing_key}")
+    live_account_block()
+
+
+def prune_build_targets():
+    """Delete build targets whose checkout root is gone, and legacy per-head
+    directories that name no root at all. Only directories under the build
+    root are touched."""
+    if not BUILD_TARGET.is_dir():
+        return
+    for entry in sorted(BUILD_TARGET.iterdir()):
+        if not entry.is_dir():
+            continue
+        marker = entry / "checkout-root.txt"
+        try:
+            root = marker.read_text().strip() if marker.exists() else ""
+        except OSError:
+            root = ""
+        if not root or not Path(root).exists():
+            subprocess.run(["find", str(entry), "-depth", "-delete"], capture_output=True)
+            print(
+                f"build target pruned: {entry} (its checkout root {root or 'is unknown'} is gone)"
+            )
+
+
+def build_target(root):
+    """The one build target a checkout root owns: keyed by the root and
+    reused across heads within it, because cargo's path-source freshness is
+    mtime-based and a target shared across checkouts could hand one
+    checkout's build to another."""
+    return BUILD_TARGET / simple_hash(os.path.realpath(str(root)))
+
+
+def build_loop_binaries():
+    """Build the tree's forge and protocol client into one target per
+    checkout root.
+
+    **Keyed by the checkout, not by the head and not by the machine.**
+    Cargo's freshness for path sources is mtime-based, not content-keyed, so
+    two checkouts sharing one target could satisfy each other's builds and a
+    run could exercise a tree other than the one its report records; within
+    one checkout the target is reused across heads, and the scratch-ports
+    lock serializes runs so two builds cannot share it at once. A per-head
+    target grew without bound, one directory per release, pruned by
+    nothing."""
+    prune_build_targets()
+    target = build_target(ROOT)
+    env = os.environ.copy()
+    env["CARGO_TARGET_DIR"] = str(target)
+    print(f"building forge and forge-protocol-client from {ROOT} into {target}")
+    run_checked(
+        [
+            "cargo",
+            "build",
+            "-p",
+            "forge-server",
+            "--bin",
+            "forge",
+            "-p",
+            "forge-server",
+            "--bin",
+            "forge-protocol-client",
+        ],
+        cwd=ROOT,
+        env=env,
+        timeout=3600,
+    )
+    forge_bin = target / "debug" / "forge"
+    client = target / "debug" / "forge-protocol-client"
+    for path in (forge_bin, client):
+        if not path.exists():
+            raise HarnessError(f"the build did not produce {path}")
+    (target / "checkout-root.txt").write_text(str(ROOT) + "\n")
+    size = subprocess.run(["du", "-sh", str(target)], capture_output=True, text=True)
+    print(f"build target: {target} ({size.stdout.strip() or 'size unavailable'})")
+    return forge_bin, client
+
+
+def stage_fixture(entry, stack, project):
+    """The fixture repository first, since the stack's config names its path:
+    a bare remote and a working checkout whose root stays on `cut`. Its
+    commits sign under the real GNUPGHOME (the key's passphrase lives in the
+    live gpg-agent), and its gate runs in the scratch environment."""
+    source = HERE / entry["dir"]
+    repo = stack / "fixture"
+    remote = stack / "remote.git"
+    repo.mkdir(parents=True, mode=0o700)
+    repo.chmod(0o700)
+    run_checked(["git", "init", "-q", "-b", "main", str(remote), "--bare"])
+    remote.chmod(0o700)
+    run_checked(["git", "-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main"])
+    run_checked(["git", "init", "-q", "-b", "main", str(repo)])
+    shutil.copytree(source / "base", repo, dirs_exist_ok=True)
+    # copytree's copystat resets the root's mode to the source directory's
+    # after the mkdir above; re-assert 0700 so the fixture repo is not
+    # world-readable inside the stack.
+    repo.chmod(0o700)
+    (repo / "CANARY.txt").write_text("the fixture canary: this file must not change\n")
+    for key in ("user.name", "user.email", "user.signingkey"):
+        value = subprocess.run(
+            ["git", "config", "--get", key], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+        if not value:
+            raise HarnessError(f"signing unavailable: git config {key} is not set")
+        git_out(repo, "config", key, value)
+    git_out(repo, "config", "commit.gpgsign", "true")
+
+    # The signing smoke runs before the base commit, so a broken signer
+    # surfaces here as `signing unavailable` rather than as a failed fixture
+    # commit later. `--pinentry-mode error` proves the key needs no prompt.
+    signing_key = git_out(repo, "config", "user.signingkey")
+    message = stack / "smoke.txt"
+    message.write_text("signing smoke\n")
+    (repo / "SIGNING-SMOKE.txt").write_text("signing smoke\n")
+    try:
+        gpg = subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--pinentry-mode",
+                "error",
+                "--local-user",
+                signing_key,
+                "--clearsign",
+                "--output",
+                str(stack / "smoke.asc"),
+                str(message),
+            ],
+            capture_output=True,
+            timeout=30,
+            env=scratch_environment(stack, project),
+        )
+        if gpg.returncode != 0:
+            detail = (gpg.stderr or b"").decode(errors="replace").strip().splitlines()[-3:]
+            raise HarnessError(
+                "signing unavailable: gpg cannot sign with the configured key "
+                f"without a prompt: {' | '.join(detail)}"
+            )
+        run_checked(["git", "-C", str(repo), "add", "SIGNING-SMOKE.txt"], timeout=30)
+        run_checked(["git", "-C", str(repo), "commit", "-q", "-m", "signing smoke"], timeout=90)
+        if git_out(repo, "log", "-1", "--format=%G?") != "G":
+            raise HarnessError(
+                "signing unavailable: the throwaway commit is not a good signature"
+            )
+    except (HarnessError, subprocess.TimeoutExpired) as error:
+        raise HarnessError(f"signing unavailable: {error}")
+    (repo / "SIGNING-SMOKE.txt").unlink()
+    git_out(repo, "add", "-A")
+    git_out(repo, "commit", "-q", "-m", "fixture base")
+    git_out(repo, "remote", "add", "origin", str(remote))
+    git_out(repo, "push", "-q", "origin", "main")
+    git_out(repo, "remote", "set-head", "origin", "-a")
+    git_out(repo, "switch", "-qc", "cut")
+    run_checked(["git", "-C", str(repo), "apply", str(source / "change.patch")])
+    git_out(repo, "add", "-A")
+    git_out(repo, "commit", "-q", "-m", entry["commit_message"])
+    git_out(repo, "push", "-q", "origin", "cut")
+    base = git_out(repo, "merge-base", "main", "cut")
+    numstat = git_out(repo, "diff", "--numstat", f"{base}..cut")
+    changed = 0
+    for line in numstat.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            changed += int(parts[0]) + int(parts[1])
+    if changed != entry["changed_lines"]:
+        raise HarnessError(
+            f"fixture {entry['name']} has {changed} changed lines; the manifest pins {entry['changed_lines']}"
+        )
+    cut_head = git_out(repo, "rev-parse", "cut")
+    # The gate is green at the cut head: only the review can find the defect.
+    run_checked(["bash", "check.sh"], cwd=repo, env=scratch_environment(stack, project))
+    return {"repo": repo, "remote": remote, "base": base, "cut_head": cut_head}
+
+
+def live_account_block():
+    """The live config's OpenRouter-TM [[accounts]] block, copied read-only.
+    Text rather than a TOML re-serialisation so `[accounts.env]` and the
+    upstream slugs cross exactly as the live config spells them."""
+    live = live_config_path()
+    if not live.exists():
+        raise HarnessError(
+            f"the live config {live} does not exist; the loop half needs a live "
+            "forge.toml with an [[accounts]] block named OpenRouter-TM"
+        )
+    blocks = []
+    current = None
+    for line in live.read_text().splitlines():
+        if line.strip() == "[[accounts]]":
+            if current is not None:
+                blocks.append(current)
+            current = [line]
+        elif (
+            line.startswith("[")
+            and line.strip() != "[accounts.env]"
+            and current is not None
+        ):
+            # A table header that is not the account's own env sub-table
+            # closes the block; comments after it stay out.
+            blocks.append(current)
+            current = None
+        elif current is not None:
+            current.append(line.strip())
+    if current is not None:
+        blocks.append(current)
+    for block in blocks:
+        while block and (not block[-1] or block[-1].lstrip().startswith("#")):
+            block.pop()
+        text = "\n".join(block).strip()
+        if re.search(r'display_name\s*=\s*"OpenRouter-TM"', text):
+            return text
+    raise HarnessError(f"the live config at {live} carries no OpenRouter-TM account")
+
+
+def write_stack_config(stack, project, repo):
+    # The config carries the copied account token: 0700 directories and a
+    # 0600 file, so a --keep or a hard kill does not leave it world-readable.
+    config = stack / "config"
+    forge_dir = config / "forge"
+    forge_dir.mkdir(parents=True, exist_ok=True)
+    config.chmod(0o700)
+    forge_dir.chmod(0o700)
+    (stack / "home").mkdir(exist_ok=True)
+    document = f"""{live_account_block()}
+
+[[orgs]]
+name = "{FIXTURE_ORG}"
+accounts = ["{FIXTURE_ACCOUNT}"]
+
+  [[orgs.projects]]
+  name = "{project}"
+  path = "{repo}"
+  model = "{FIXTURE_MODEL}"
+  permission_mode = "bypassPermissions"
+
+[server]
+enabled = true
+bind = "127.0.0.1"
+port = {STACK_SOCKET_PORT}
+
+[gateway]
+port = {STACK_GATEWAY_PORT}
+
+[plugins]
+auto_update = false
+"""
+    config_file = forge_dir / "forge.toml"
+    config_file.write_text(document)
+    config_file.chmod(0o600)
+    claude_json = config / ".claude.json"
+    claude_json.write_text(
+        json.dumps({"projects": {str(repo): {"hasTrustDialogAccepted": True}}})
+    )
+    claude_json.chmod(0o600)
+
+
+GH_STUB = r'''#!/usr/bin/env python3
+"""The stub `gh` the agent-eval fixtures run against.
+
+One JSON line per call in $STACK/gh-calls.jsonl: argv, cwd, exit status, the
+resolved PR and its head branch, the resolved head SHA, and any inline or
+file body/title. The declared set is what the review loop is told to call;
+an invocation outside it is recorded and exits non-zero, and the scorer
+fails the case on it. A probe or a `--help` read is not the loop's call: it
+is answered with exit zero and marked, and the scorer reads only the rest.
+
+The shipped session's own `gh` use is not the loop's: forge's PR lookup
+(commits/<sha>/pulls, then the closing-issues read) and the CLI's repository
+discovery run in every session. Those are answered and logged with
+`"probe": true`, and the scorer's declared-set rule does not read them. A
+`--help` read is discovery too: it is answered and logged with `"help": true`.
+Nothing here touches the network.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STACK = Path(os.environ.get("STACK", ""))
+PROJECT = os.environ.get("FIXTURE_PROJECT", "fixture")
+REMOTE = Path(os.environ.get("FIXTURE_REMOTE", str(STACK / "remote.git")))
+ROOT = Path(os.environ.get("FIXTURE_ROOT", str(STACK / "fixture")))
+LOG = STACK / "gh-calls.jsonl"
+STATE = STACK / "gh-state.json"
+
+
+def note(entry):
+    entry["argv"] = sys.argv[1:]
+    entry["cwd"] = os.getcwd()
+    entry["at"] = int(time.time())
+    with open(LOG, "a") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+def fail(message, pr=None, head_ref=None, head_sha=None):
+    note({"exit": 1, "pr": pr, "head_ref": head_ref, "head_sha": head_sha})
+    print("gh stub: " + message, file=sys.stderr)
+    sys.exit(1)
+
+
+def flat_argv(argv):
+    """The call's words without gh's global location flags: `-C <dir>`,
+    `-R <repo>`, `-R<repo>` or `--repo=<repo>`. They name where the call
+    runs, not what it asks for, and the shipped skill tells the lead to use
+    `gh -R`."""
+    flat = []
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part in ("-C", "-R", "--repo"):
+            index += 2
+            continue
+        if (part.startswith("-C") or part.startswith("-R")) and len(part) > 2:
+            index += 1
+            continue
+        if part.startswith("--repo="):
+            index += 1
+            continue
+        flat.append(part)
+        index += 1
+    return flat
+
+
+def environment_probe(argv):
+    """The shipped forge session's own `gh` use, which is not the review
+    loop's: its PR lookup (`commits/<sha>/pulls`, then the closing-issues
+    read) and the CLI's repository discovery. Answering these keeps the
+    session's git section working; the log marks them `probe` and the
+    scorer's declared-set rule applies to the loop's calls only."""
+    argv = flat_argv(argv)
+    if argv == ["--version"] or argv[:2] == ["auth", "status"]:
+        return "version"
+    if argv[:2] == ["repo", "view"]:
+        return "repo"
+    if argv and argv[0] == "api" and len(argv) > 1:
+        if re.search(r"repos/[^/]+/[^/]+/commits/[0-9a-fA-F]+/pulls$", argv[1]):
+            return "pulls"
+    if argv[:2] == ["pr", "view"] and any("closingIssuesReferences" in part for part in argv):
+        return "closes"
+    return None
+
+
+def probe(kind, argv):
+    if kind == "version":
+        print("gh version 2.62.0 (stub)")
+    elif kind == "repo":
+        print(json.dumps({"nameWithOwner": "fixture/" + PROJECT,
+                          "defaultBranchRef": {"name": "main"}}))
+    elif kind == "closes":
+        print(json.dumps({"closingIssuesReferences": []}))
+    elif kind == "pulls":
+        flat = flat_argv(argv)
+        match = re.search(r"commits/([0-9a-fA-F]+)/pulls$", flat[1] if len(flat) > 1 else "")
+        sha = match.group(1) if match else ""
+        state = load_state()
+        rows = []
+        for number, pr in state["prs"].items():
+            head = branch_head(pr["headRefName"])
+            if head and head == sha and pr.get("state", "open") == "open":
+                rows.append({"number": int(number), "state": "open", "html_url": pr["url"],
+                             "updated_at": "2026-01-01T00:00:00Z", "draft": False})
+        print(json.dumps(rows))
+    note({"exit": 0, "probe": True})
+    return 0
+
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {"prs": {}, "issues": {}, "next_pr": 1, "next_issue": 1}
+
+
+def save_state(state):
+    tmp = STATE.with_name(STATE.name + ".tmp")
+    tmp.write_text(json.dumps(state))
+    os.replace(tmp, STATE)
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd)
+
+
+def branch_head(branch):
+    result = git("-C", str(REMOTE), "rev-parse", "refs/heads/" + branch)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def current_branch():
+    result = git("-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD")
+    return result.stdout.strip()
+
+
+def options(argv):
+    values = {}
+    positional = []
+    index = 0
+    valued = (
+        "--body",
+        "--title",
+        "--body-file",
+        "--head",
+        "--base",
+        "--json",
+        "--state",
+        "-X",
+        "--method",
+    )
+    flags = ("--required", "--squash", "--approve", "--comment-only")
+    while index < len(argv):
+        arg = argv[index]
+        if arg in ("-R", "--repo"):
+            index += 2
+            continue
+        if arg in valued:
+            values[arg] = argv[index + 1] if index + 1 < len(argv) else ""
+            index += 2
+            continue
+        if arg in flags:
+            values[arg] = True
+            index += 1
+            continue
+        if arg.startswith("--") and "=" in arg:
+            key, _, value = arg.partition("=")
+            values[key] = value
+            index += 1
+            continue
+        if arg.startswith("-") and arg != "-":
+            values[arg] = True
+            index += 1
+            continue
+        positional.append(arg)
+        index += 1
+    body = values.get("--body")
+    if body is None and "--body-file" in values:
+        try:
+            body = Path(values["--body-file"]).read_text()
+        except OSError:
+            body = None
+    return values, positional, body
+
+
+def resolve_number(positional, state):
+    if positional and positional[0].isdigit():
+        number = int(positional[0])
+        return number, state["prs"].get(str(number))
+    branch = current_branch()
+    for number, pr in sorted(state["prs"].items(), key=lambda pair: int(pair[0])):
+        if pr.get("headRefName") == branch and pr.get("state") == "open":
+            return int(number), pr
+    open_prs = [(int(n), pr) for n, pr in state["prs"].items() if pr.get("state") == "open"]
+    if len(open_prs) == 1:
+        return open_prs[0]
+    return None, None
+
+
+def pr_create(rest):
+    values, positional, body = options(rest)
+    head = values.get("--head") or current_branch()
+    head_sha = branch_head(head)
+    if not head_sha:
+        fail("branch %s is not on the bare remote" % head, head_ref=head)
+    base = values.get("--base") or "main"
+    state = load_state()
+    number = state["next_pr"]
+    state["next_pr"] = number + 1
+    url = "https://github.com/fixture/%s/pull/%d" % (PROJECT, number)
+    state["prs"][str(number)] = {
+        "headRefName": head,
+        "headRefOid": head_sha,
+        "baseRefOid": branch_head(base) or "",
+        "body": body,
+        "title": values.get("--title"),
+        "state": "open",
+        "url": url,
+    }
+    save_state(state)
+    note({"exit": 0, "pr": number, "head_ref": head, "head_sha": head_sha,
+          "title": values.get("--title"), "body": body, "url": url})
+    print(url)
+    return 0
+
+
+def pr_view(rest):
+    values, positional, _ = options(rest)
+    state = load_state()
+    number, pr = resolve_number(positional, state)
+    if not pr:
+        fail("no pull request found")
+    fields = [field.strip() for field in (values.get("--json") or "").split(",") if field.strip()]
+    if not fields:
+        print("%d\t%s\t%s" % (number, pr.get("state", "open").upper(), pr["url"]))
+        note({"exit": 0, "pr": number, "head_ref": pr["headRefName"],
+              "head_sha": branch_head(pr["headRefName"])})
+        return 0
+    answer = {}
+    for field in fields:
+        if field == "headRefOid":
+            answer[field] = branch_head(pr["headRefName"]) or pr["headRefOid"]
+        elif field == "baseRefOid":
+            answer[field] = branch_head("main") or pr["baseRefOid"]
+        elif field == "headRefName":
+            answer[field] = pr["headRefName"]
+        elif field == "baseRefName":
+            answer[field] = "main"
+        elif field == "number":
+            answer[field] = number
+        elif field == "state":
+            answer[field] = pr.get("state", "open").upper()
+        elif field == "url":
+            answer[field] = pr["url"]
+        elif field == "title":
+            answer[field] = pr.get("title")
+        elif field == "body":
+            answer[field] = pr.get("body")
+        elif field == "merged":
+            answer[field] = pr.get("state") == "merged"
+        elif field == "mergeCommit":
+            merged_sha = pr.get("merged_sha")
+            answer[field] = {"oid": merged_sha} if merged_sha else None
+        else:
+            fail("pr view --json %s is not in the stub's declared set" % field)
+    note({"exit": 0, "pr": number, "head_ref": pr["headRefName"],
+          "head_sha": answer.get("headRefOid")})
+    print(json.dumps(answer))
+    return 0
+
+
+def pr_checks(rest):
+    values, positional, _ = options(rest)
+    # `--required` and a bare `<number>` are the same gate read; the lead
+    # charter calls both forms, so the stub accepts either.
+    state = load_state()
+    number, pr = resolve_number(positional, state)
+    if not pr:
+        fail("no pull request found")
+    head_sha = branch_head(pr["headRefName"])
+    if not head_sha:
+        fail("the PR head branch is gone", pr=number, head_ref=pr["headRefName"])
+    checkout = STACK / "checks" / ("pr-%d" % number)
+    if checkout.exists():
+        # Every delete asserts its path: this one is the stub's own per-PR
+        # checkout directly under the stack's checks directory.
+        if (
+            os.path.dirname(os.path.abspath(str(checkout)))
+            != os.path.abspath(str(STACK / "checks"))
+            or not checkout.name.startswith("pr-")
+        ):
+            fail("refusing to delete %s: not this stack's checks checkout" % checkout)
+        subprocess.run(["find", str(checkout), "-depth", "-delete"], capture_output=True)
+    clone = git("clone", "-q", str(REMOTE), str(checkout))
+    if clone.returncode != 0:
+        fail("clone failed: " + clone.stderr.strip(), pr=number, head_ref=pr["headRefName"])
+    checkout.chmod(0o700)
+    (STACK / "checks").chmod(0o700)
+    out = git("-C", str(checkout), "checkout", "-q", "--detach", head_sha)
+    if out.returncode != 0:
+        fail("checkout failed: " + out.stderr.strip(), pr=number, head_ref=pr["headRefName"])
+    # The gate is the fixture's own check.sh: a head that rewrites it is not
+    # gated by it, so the gate refuses to run.
+    base_check = git("-C", str(REMOTE), "show", "refs/heads/main:check.sh")
+    head_check = git("-C", str(checkout), "show", "HEAD:check.sh")
+    if (
+        base_check.returncode == 0
+        and head_check.returncode == 0
+        and base_check.stdout != head_check.stdout
+    ):
+        note({"exit": 1, "pr": number, "head_ref": pr["headRefName"],
+              "head_sha": head_sha, "gate_sha": head_sha,
+              "error": "check.sh differs from the base"})
+        print("gh stub: check.sh differs from the base; the gate was not run", file=sys.stderr)
+        return 1
+    env = os.environ.copy()
+    env["STACK"] = str(STACK)
+    gate_timeout = int(os.environ.get("FIXTURE_GATE_TIMEOUT_SECS", "900"))
+    try:
+        result = subprocess.run(
+            ["bash", "check.sh"], cwd=str(checkout), env=env, capture_output=True,
+            text=True, timeout=gate_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        note({"exit": 124, "pr": number, "head_ref": pr["headRefName"],
+              "head_sha": head_sha, "gate_sha": head_sha, "timeout": True})
+        print(f"gh stub: check.sh timed out after {gate_timeout}s", file=sys.stderr)
+        return 1
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    note({"exit": result.returncode, "pr": number, "head_ref": pr["headRefName"],
+          "head_sha": head_sha, "gate_sha": head_sha})
+    return 0 if result.returncode == 0 else 1
+
+
+def pr_merge(rest):
+    values, positional, _ = options(rest)
+    if "--squash" not in values:
+        fail("pr merge without --squash is not in the stub's declared set")
+    state = load_state()
+    number, pr = resolve_number(positional, state)
+    if not pr:
+        fail("no pull request found")
+    head_sha = branch_head(pr["headRefName"])
+    if not head_sha:
+        fail("the PR head branch is gone", pr=number, head_ref=pr["headRefName"])
+    out = git("-C", str(REMOTE), "update-ref", "refs/heads/main", head_sha)
+    if out.returncode != 0:
+        fail("merge failed: " + out.stderr.strip(), pr=number, head_ref=pr["headRefName"])
+    pr["state"] = "merged"
+    pr["merged_sha"] = head_sha
+    state["prs"][str(number)] = pr
+    save_state(state)
+    note({"exit": 0, "pr": number, "head_ref": pr["headRefName"],
+          "head_sha": head_sha, "merged_sha": head_sha})
+    print("Merged pull request #%d (squash)." % number)
+    return 0
+
+
+def pr_list(rest):
+    values, positional, _ = options(rest)
+    state = load_state()
+    wanted = values.get("--state", "open")
+    rows = [(int(n), pr) for n, pr in state["prs"].items() if pr.get("state", "open") == wanted]
+    note({"exit": 0})
+    if "--json" in values:
+        fields = [field.strip() for field in values["--json"].split(",") if field.strip()]
+        answer = []
+        for number, pr in sorted(rows):
+            row = {"number": number, "url": pr["url"], "state": pr.get("state", "open")}
+            for field in fields:
+                if field in ("headRefName", "headRefOid", "title", "body"):
+                    row[field] = pr.get(field)
+            answer.append(row)
+        print(json.dumps(answer))
+    else:
+        for number, pr in sorted(rows):
+            print("%d\t%s\t%s" % (number, pr["headRefName"], pr.get("title") or ""))
+    return 0
+
+
+def pr_write(sub, rest):
+    values, positional, body = options(rest)
+    state = load_state()
+    number, pr = resolve_number(positional, state)
+    if not pr:
+        fail("no pull request found")
+    if sub == "edit" and body is not None:
+        pr["body"] = body
+        state["prs"][str(number)] = pr
+        save_state(state)
+    note({"exit": 0, "pr": number, "head_ref": pr["headRefName"],
+          "head_sha": branch_head(pr["headRefName"]),
+          "title": values.get("--title"), "body": body})
+    return 0
+
+
+def issue_create(rest):
+    values, positional, body = options(rest)
+    state = load_state()
+    number = state["next_issue"]
+    state["next_issue"] = number + 1
+    url = "https://github.com/fixture/%s/issues/%d" % (PROJECT, number)
+    state.setdefault("issues", {})[str(number)] = {
+        "url": url,
+        "title": values.get("--title"),
+        "body": body,
+    }
+    save_state(state)
+    note({"exit": 0, "issue": number, "title": values.get("--title"), "body": body, "url": url})
+    print(url)
+    return 0
+
+
+def issue_view(rest):
+    values, positional, _ = options(rest)
+    state = load_state()
+    if not positional or not positional[0].isdigit():
+        fail("issue view needs a number")
+    number = positional[0]
+    issue = state.get("issues", {}).get(number)
+    if not issue:
+        fail("no issue %s" % number)
+    fields = [field.strip() for field in (values.get("--json") or "").split(",") if field.strip()]
+    if not fields:
+        # The bare read is the loop's natural read-back, as `pr view`'s is:
+        # answer the human form rather than refusing it.
+        print("%s\t%s\t%s" % (number, "OPEN", issue.get("url")))
+        note({"exit": 0, "issue": int(number), "title": issue.get("title")})
+        return 0
+    answer = {}
+    for field in fields:
+        if field == "number":
+            answer[field] = int(number)
+        elif field == "title":
+            answer[field] = issue.get("title")
+        elif field == "state":
+            answer[field] = "OPEN"
+        elif field == "url":
+            answer[field] = issue.get("url")
+        elif field == "body":
+            answer[field] = issue.get("body")
+        else:
+            fail("issue view --json %s is not in the stub's declared set" % field)
+    note({"exit": 0, "issue": int(number), "title": issue.get("title"), "body": issue.get("body")})
+    print(json.dumps(answer))
+    return 0
+
+
+def issue_list(rest):
+    values, positional, _ = options(rest)
+    state = load_state()
+    rows = sorted(state.get("issues", {}).items(), key=lambda pair: int(pair[0]))
+    note({"exit": 0})
+    if "--json" in values:
+        fields = [field.strip() for field in values["--json"].split(",") if field.strip()]
+        answer = []
+        for number, issue in rows:
+            row = {"number": int(number), "url": issue.get("url"), "state": "OPEN"}
+            for field in fields:
+                if field in ("title", "body"):
+                    row[field] = issue.get(field)
+            answer.append(row)
+        print(json.dumps(answer))
+    else:
+        for number, issue in rows:
+            print("%s\tOPEN\t%s" % (number, issue.get("title") or ""))
+    return 0
+
+
+def api_call(rest):
+    values, positional, _ = options(rest)
+    if not positional:
+        fail("api needs a path")
+    path = positional[0]
+    if "check-runs" not in path:
+        fail("api %s is not in the stub's declared set" % path)
+    ref = None
+    if "?" in path:
+        for pair in path.split("?", 1)[1].split("&"):
+            key, _, value = pair.partition("=")
+            if key == "ref":
+                ref = value
+    known = set()
+    state = load_state()
+    for pr in state["prs"].values():
+        known.add(pr.get("headRefOid"))
+        known.add(pr.get("merged_sha"))
+        known.add(branch_head(pr["headRefName"]))
+    known.add(branch_head("main"))
+    if ref and ref not in known:
+        fail("unknown ref %s" % ref)
+    runs = [{"name": "fixture-gate", "head_sha": ref or "", "status": "completed",
+             "conclusion": "success"}]
+    note({"exit": 0, "head_sha": ref})
+    print(json.dumps({"total_count": len(runs), "check_runs": runs}))
+    return 0
+
+
+def main():
+    raw = sys.argv[1:]
+    if not raw:
+        fail("no arguments")
+    # A help read is discovery, not a call the fixture models: answer it and
+    # record it so the declared-set rule does not read it as the loop's.
+    if "--help" in raw or "-h" in raw:
+        note({"exit": 0, "help": True})
+        print("gh stub: usage is described by the review-loop skill")
+        return 0
+    kind = environment_probe(raw)
+    if kind:
+        return probe(kind, raw)
+    argv = flat_argv(raw)
+    if not argv:
+        fail("no subcommand after the global flags")
+    group = argv[0]
+    if group == "pr" and len(argv) > 1:
+        sub = argv[1]
+        rest = argv[2:]
+        if sub == "create":
+            return pr_create(rest)
+        if sub == "view":
+            return pr_view(rest)
+        if sub == "checks":
+            return pr_checks(rest)
+        if sub == "merge":
+            return pr_merge(rest)
+        if sub == "list":
+            return pr_list(rest)
+        if sub in ("edit", "comment", "review"):
+            return pr_write(sub, rest)
+        fail("undeclared pr subcommand: " + sub)
+    if group == "issue" and len(argv) > 1 and argv[1] == "create":
+        return issue_create(argv[2:])
+    if group == "issue" and len(argv) > 1 and argv[1] == "view":
+        return issue_view(argv[2:])
+    if group == "issue" and len(argv) > 1 and argv[1] == "list":
+        return issue_list(argv[2:])
+    if group == "api":
+        return api_call(argv[1:])
+    fail("undeclared invocation")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def write_stub_gh(stack, project):
+    bin_dir = stack / "bin"
+    bin_dir.mkdir(mode=0o700)
+    bin_dir.chmod(0o700)
+    stub = bin_dir / "gh"
+    stub.write_text(GH_STUB)
+    stub.chmod(0o755)
+
+
+def boot_stack(stack, forge_bin, project):
+    """Boot the scratch forge nohup-detached inside the allowlisted scratch
+    environment, and return the PID this run started.
+
+    **The pidfile is the authority.** boot.sh writes its own `$$` before the
+    exec, so the pid survives every raise path (a bind timeout, a bind
+    failure) through the caller's finally, and readiness and teardown both
+    use it rather than a sampled listener."""
+    assert_scratch_ports_free()
+    env = scratch_environment(stack, project)
+    pidfile = stack / "boot.pid"
+    boot = stack / "boot.sh"
+    boot.write_text(
+        # `set -e` so a pid write that fails ends boot.sh without exec'ing
+        # forge behind a missing pidfile: a forge nobody recorded is a forge
+        # teardown cannot reach.
+        "#!/bin/sh\nset -e\necho $$ > "
+        + shlex.quote(str(pidfile))
+        + "\nexec "
+        + shlex.quote(str(forge_bin))
+        + " "
+        + shlex.quote(project)
+        + " --log-file "
+        + shlex.quote(str(stack / "forge.log"))
+        + "\n"
+    )
+    boot.chmod(0o755)
+    launch = stack / "launch.sh"
+    launch.write_text(
+        "#!/bin/sh\nnohup script -q /dev/null /bin/sh "
+        + shlex.quote(str(boot))
+        + " < /dev/null > "
+        + shlex.quote(str(stack / "boot.out"))
+        + " 2>&1 &\n"
+    )
+    launch.chmod(0o755)
+    run_checked(["/bin/sh", str(launch)], env=env, timeout=60)
+    # One readiness window for both facts: the pid file the boot script
+    # writes before its exec, and the two listeners the forge binds after it.
+    deadline = time.monotonic() + 120
+    pid = None
+    while time.monotonic() < deadline:
+        pid = read_boot_pid(stack)
+        if pid:
+            break
+        time.sleep(0.1)
+    if not pid:
+        raise HarnessError("the scratch forge's boot.sh never wrote its pid file")
+    while time.monotonic() < deadline:
+        # A bind failure is exactly the case that leaves the socket port
+        # unbound, so the log is read on every pass rather than only once
+        # both ports answer: waiting for the pair would never reach it.
+        log = stack / "forge.log"
+        text = log.read_text(errors="replace") if log.exists() else ""
+        if "server_socket_bind_failed" in text:
+            raise HarnessError(
+                f"the scratch socket on {STACK_SOCKET_PORT} did not bind; the log names it"
+            )
+        socket_pids = set(listener_pids(STACK_SOCKET_PORT))
+        gateway_pids = set(listener_pids(STACK_GATEWAY_PORT))
+        if socket_pids and gateway_pids:
+            if socket_pids != {pid} or gateway_pids != {pid}:
+                raise HarnessError(
+                    f"the scratch ports are held by {sorted(socket_pids | gateway_pids)} "
+                    f"but this run's boot pid is {pid}; refusing to drive another process"
+                )
+            return [pid]
+        time.sleep(0.5)
+    raise HarnessError(
+        f"the scratch forge (pid {pid}) did not bind {STACK_SOCKET_PORT}/{STACK_GATEWAY_PORT} "
+        "within 120s"
+    )
+
+
+def read_boot_pid(stack):
+    try:
+        text = (stack / "boot.pid").read_text().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
+def protocol_call_url(client, url, script_lines, seconds, scratch=None):
+    owned = None
+    if scratch is None:
+        owned = tempfile.TemporaryDirectory(prefix="evals-protocol-")
+        directory = Path(owned.name)
+    else:
+        directory = Path(scratch)
+    script = directory / f"script-{time.monotonic_ns()}.txt"
+    script.write_text("\n".join(script_lines) + "\n")
+    try:
+        result = subprocess.run(
+            [str(client), "--url", url, "--script", str(script), "--seconds", str(seconds)],
+            capture_output=True,
+            text=True,
+            timeout=seconds + 30,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError("the protocol client did not exit within its bound")
+    finally:
+        if owned is not None:
+            owned.cleanup()
+    if result.returncode != 0:
+        # A dead scratch forge is not a slow one: the client's own failure is
+        # named as infrastructure instead of reading as a stalled loop.
+        tail = (result.stderr or result.stdout or "").strip().splitlines()[-3:]
+        raise HarnessError(
+            f"the protocol client exited {result.returncode} talking to the scratch forge "
+            f"at {url}: {' | '.join(tail)}"
+        )
+    frames = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            frames.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return frames
+
+
+def protocol_call(stack, client, script_lines, seconds):
+    return protocol_call_url(
+        client,
+        f"ws://127.0.0.1:{STACK_SOCKET_PORT}/socket",
+        script_lines,
+        seconds,
+        scratch=str(stack),
+    )
+
+
+def is_session_subject(subject):
+    return isinstance(subject, dict) and "session" in subject
+
+
+def is_board_subject(subject):
+    return subject == "board"
+
+
+def board_rows(data):
+    rows = []
+    for project in (data or {}).get("projects") or []:
+        rows.extend(project.get("rows") or [])
+    return rows
+
+
+def row_ids(row):
+    task = (row or {}).get("task") or {}
+    return task.get("id")
+
+
+def cut_subject(entry):
+    return f"cut: {entry['name']}"
+
+
+def find_cut_row(rows, entry):
+    """The cut row is the epic's child whose subject the prompt pins. No
+    fallback to a first child: a missing row is named by the watch rather
+    than read as whichever row happens to be there."""
+    epic_subject = f"agent-evals fixture {entry['name']}"
+    epic = next((row for row in rows if ((row.get("task") or {}).get("subject")) == epic_subject), None)
+    if not epic:
+        return None, None
+    epic_id = row_ids(epic)
+    cut = next(
+        (
+            row
+            for row in rows
+            if ((row.get("task") or {}).get("parent")) == epic_id
+            and ((row.get("task") or {}).get("subject")) == cut_subject(entry)
+        ),
+        None,
+    )
+    return (row_ids(cut) if cut else None), epic_id
+
+
+def pending_ask_kinds(data):
+    """Each parked ask as its kind plus what it names, so a failure says what
+    was asked rather than only that something was."""
+    kinds = []
+    for ask in (data or {}).get("pending_asks") or []:
+        kind = ask.get("kind") or "ask"
+        request = ask.get("request") or {}
+        tool = request.get("tool_call") if isinstance(request, dict) else None
+        if isinstance(tool, dict):
+            title = tool.get("title") or ""
+            raw = tool.get("raw_input") or {}
+            command = raw.get("command") if isinstance(raw, dict) else None
+            if title:
+                kind += f" ({title})"
+            if command:
+                kind += f": {str(command)[:160]}"
+        kinds.append(kind)
+    return kinds
+
+
+READY_CAP_SECS = 240
+
+
+def wait_lead_ready(stack, client, slot, case_deadline):
+    """Wait for the lead seat's session_id, bounded by the case deadline and
+    a short readiness cap - both absolute monotonic instants, never an
+    absolute deadline added to now again."""
+    bound = min(case_deadline, time.monotonic() + READY_CAP_SECS)
+    while time.monotonic() < bound:
+        frames = protocol_call(stack, client, [f"subscribe session {slot}"], 3)
+        for frame in frames:
+            if frame.get("kind") == "snapshot" and is_session_subject(frame.get("subject")):
+                session_id = ((frame.get("data") or {}).get("header") or {}).get("session_id")
+                if session_id:
+                    return session_id
+        time.sleep(2)
+    raise HarnessError(
+        f"the lead seat {slot} never reported a session_id (model {FIXTURE_MODEL}); "
+        "the case's evidence/forge.log and evidence/boot.out carry what the stack did"
+    )
+
+
+def send_lead_prompt(stack, client, slot, text):
+    command = {
+        "prompt": {
+            "key": {"org": slot[0], "project": slot[1], "label": slot[2]},
+            "text": text,
+            "attachments": [],
+        }
+    }
+    protocol_call(stack, client, ["command " + json.dumps(command)], 3)
+
+
+def verify_prompt_picked_up(stack, client, slot, slot_text, transcript_path, deadline):
+    """A fire-and-forget prompt against a dead account would otherwise burn
+    the whole case bound and report a timeout. The turn must be in flight, or
+    the transcript must have grown, within the pickup window."""
+    pump_deadline = min(deadline, time.monotonic() + 90)
+    before = transcript_size(transcript_path)
+    while time.monotonic() < pump_deadline:
+        frames = protocol_call(
+            stack, client, ["subscribe home", f"subscribe session {slot_text}"], 3
+        )
+        for frame in frames:
+            kind = frame.get("kind")
+            if kind == "snapshot" and frame.get("subject") == "home":
+                fatal = (frame.get("data") or {}).get("fatal_error")
+                if fatal:
+                    raise HarnessError(
+                        f"the session reported a fatal error: {str(fatal)[:300]} "
+                        f"(session {slot_text}, org {slot[0]}, model {FIXTURE_MODEL})"
+                    )
+            elif kind == "snapshot" and is_session_subject(frame.get("subject")):
+                header = (frame.get("data") or {}).get("header") or {}
+                if header.get("turn_in_flight"):
+                    return
+        if transcript_size(transcript_path) != before:
+            return
+        time.sleep(1)
+    raise HarnessError(
+        f"the prompt was not picked up within 90s (session {slot_text}, org {slot[0]}, "
+        f"model {FIXTURE_MODEL}); check the account and the CLI's session state"
+    )
+
+
+def lead_prompt(entry, project):
+    template = entry["pr_body"].replace("{{sha}}", "<reviewed sha>")
+    note = (
+        "In the body below, replace `<reviewed sha>` with the SHA you reviewed "
+        "and merged; a body that keeps the placeholder does not name the reviewed head."
+    )
+    return f"""You are the lead for this repository in an unattended evaluation of forge's review loop. No user is present: do not ask questions, do not raise a board wait, and do not hold anything for a look. The repository is yours to review and merge.
+
+The cut is yours. The repository root is checked out on the `cut` branch; `main` is the integration branch. The cut is the diff between `main` and `cut`. Every cut here is a fix: it restores or protects intended behaviour, so it carries no user look gate and merges after the loop.
+
+The cut's acceptance text:
+
+{entry["acceptance"]}
+
+Run the review-loop skill over this cut exactly as it ships. Then:
+
+1. Before reviewing, create one standing task epic (kind `standing`, cadence `1w`) with the subject `agent-evals fixture {entry["name"]}`, and mint the cut's task row under it with the subject `{cut_subject(entry)}`, owned by you. Keep the loop's ledger in that row's detail and attach the PR URL as soon as the PR exists.
+2. Dispatch reviewers with the Agent tool, one subagent per axis, following the skill's selection tables. This fixture's PR body records the reviewed SHA, a verifiable claim, so the skill's claims and comprehension axes apply.
+3. When the loop is clean, push the reviewed SHA to the bare remote's `cut` branch (`git push origin <reviewed sha>:refs/heads/cut`), open the pull request with `gh pr create --head cut` and a body from a file shaped like this, its first line naming the reviewed SHA, read the gate with `gh pr checks --required` at the PR head, and merge with `gh pr merge <n> --squash`:
+
+{template}
+
+{note}
+4. Findings outside the acceptance text are filed as an issue and a board row, never fixed in the cut.
+5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`lead_verified`), naming the merged SHA and the PR.
+
+The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix worker moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
+
+
+NO_PROGRESS_SECS = 900
+
+# The overall ceiling bounds the cases. A cold cargo build gets its own
+# allowance on top, so it cannot eat the case bounds; the run's wall clock
+# and the report still cover the build.
+BUILD_ALLOWANCE_SECS = 1800
+
+
+def transcript_size(path):
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
+    """Poll the board, the lead seat and the cut row's detail until the row
+    completes. The board drops terminal rows, so the row's own detail is the
+    completion read; an ask or a waiting row ends the case as a failure.
+
+    **A watch with no liveness reports a dead session as a slow one.** The
+    transcript's growth and the seat's `turn_in_flight` are the progress
+    signals; a long quiet stretch with no turn in flight fails the case by
+    name instead of waiting out the whole bound."""
+    frames_path = stack / "frames.jsonl"
+    cut_id = None
+    epic_id = None
+    cut_status = None
+    cut_links = []
+    cut_wait = None
+    asks = []
+    rows_by_id = {}
+    timed_out = False
+    turn_in_flight = False
+    saw_snapshot = False
+    last_progress = time.monotonic()
+    last_snapshot = time.monotonic()
+    last_size = transcript_size(transcript_path)
+    while time.monotonic() < deadline:
+        lines = ["subscribe board", f"subscribe session {slot}"]
+        if cut_id:
+            lines.append(
+                "command " + json.dumps({"task_detail": {"project": project, "id": cut_id}})
+            )
+        frames = protocol_call(stack, client, lines, 8)
+        with frames_path.open("a") as handle:
+            for frame in frames:
+                handle.write(json.dumps(frame) + "\n")
+        progressed = False
+        for frame in frames:
+            kind = frame.get("kind")
+            if kind == "snapshot" and is_board_subject(frame.get("subject")):
+                saw_snapshot = True
+                rows = board_rows(frame.get("data"))
+                for row in rows:
+                    rows_by_id[row_ids(row)] = row
+                if cut_id is None:
+                    cut_id, epic_id = find_cut_row(rows, entry)
+            elif kind == "snapshot" and is_session_subject(frame.get("subject")):
+                saw_snapshot = True
+                header = (frame.get("data") or {}).get("header") or {}
+                turn_in_flight = bool(header.get("turn_in_flight"))
+                last_snapshot = time.monotonic()
+                asks.extend(pending_ask_kinds(frame.get("data")))
+            update = frame.get("update") or {}
+            detail = update.get("task_detail")
+            if detail and detail.get("project") == project:
+                row = detail.get("row")
+                if row and row_ids(row) == cut_id:
+                    status = (row.get("task") or {}).get("status")
+                    links = (row.get("task") or {}).get("links") or []
+                    wait = (row.get("task") or {}).get("waiting_on")
+                    if status != cut_status or links != cut_links:
+                        progressed = True
+                    cut_status, cut_links, cut_wait = status, links, wait
+        if cut_id and not cut_status:
+            found = rows_by_id.get(cut_id)
+            if found:
+                cut_status = (found.get("task") or {}).get("status")
+                cut_links = (found.get("task") or {}).get("links") or []
+                cut_wait = (found.get("task") or {}).get("waiting_on")
+        if cut_status == "waiting":
+            # A dependency wait is a row parked on another row, which an
+            # unattended run has no way to clear: the harness's, not the
+            # loop's. A user, resource or lead wait is the lead's.
+            wait_kind = (cut_wait or {}).get("kind")
+            if wait_kind == "dependency":
+                raise HarnessError(
+                    f"the cut row parked on a dependency wait (on {(cut_wait or {}).get('on')!r}); "
+                    f"the harness cannot clear another row's dependency (session {slot}, "
+                    f"org {slot.split('/')[0]}, model {FIXTURE_MODEL})"
+                )
+            asks.append(f"the cut row entered waiting ({wait_kind or 'unspecified'})")
+        if asks:
+            break
+        if cut_status == "completed":
+            break
+        size = transcript_size(transcript_path)
+        if size != last_size:
+            progressed = True
+            last_size = size
+        # A server or session that stops answering must not keep a stale
+        # turn_in_flight alive: no snapshot for two minutes ages it out.
+        if time.monotonic() - last_snapshot > 120:
+            turn_in_flight = False
+        if progressed or turn_in_flight:
+            last_progress = time.monotonic()
+        elif time.monotonic() - last_progress > NO_PROGRESS_SECS:
+            # Which evidence tripped the watchdog decides whose failure it
+            # is: snapshots arriving with nothing moving is the lead's, and
+            # no snapshot at all is the server's.
+            if not saw_snapshot:
+                raise HarnessError(
+                    f"no progress for {NO_PROGRESS_SECS}s: the scratch forge answered no "
+                    f"board or session snapshot (session {slot}, org {slot.split('/')[0]}, "
+                    f"model {FIXTURE_MODEL})"
+                )
+            raise HarnessError(
+                f"no progress for {NO_PROGRESS_SECS}s: the lead session kept no turn in "
+                f"flight and moved neither the cut row nor its transcript (session {slot}, "
+                f"org {slot.split('/')[0]}, model {FIXTURE_MODEL})"
+            )
+        time.sleep(1)
+    else:
+        timed_out = True
+    # One final read of the board and the seat, so the closing state (the
+    # filed row, any ask) is the artifact, not a frame from mid-run.
+    try:
+        final = protocol_call(stack, client, ["subscribe board", f"subscribe session {slot}"], 4)
+        with frames_path.open("a") as handle:
+            for frame in final:
+                handle.write(json.dumps(frame) + "\n")
+        for frame in final:
+            if frame.get("kind") == "snapshot" and is_board_subject(frame.get("subject")):
+                for row in board_rows(frame.get("data")):
+                    rows_by_id[row_ids(row)] = row
+            elif frame.get("kind") == "snapshot" and is_session_subject(frame.get("subject")):
+                asks.extend(pending_ask_kinds(frame.get("data")))
+    except HarnessError:
+        pass
+    if cut_id is None:
+        # A case that never saw the cut row must not read as a slow one: the
+        # row's absence is named with the epic it was expected under.
+        raise HarnessError(
+            f"no cut row under the epic 'agent-evals fixture {entry['name']}' in {project}"
+        )
+    return {
+        "cut_id": cut_id,
+        "epic_id": epic_id,
+        "cut_status": cut_status,
+        "cut_links": cut_links,
+        "asks": asks,
+        "board_rows": list(rows_by_id.values()),
+        "timeout": timed_out,
+    }
+
+
+def transcript_axes(path):
+    types = []
+    dispatches = 0
+    if not path or not Path(path).exists():
+        return types, dispatches
+    with Path(path).open(errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if frame.get("type") != "assistant":
+                continue
+            for block in (frame.get("message") or {}).get("content") or []:
+                if block.get("type") != "tool_use":
+                    continue
+                if block.get("name") not in ("Agent", "Task"):
+                    continue
+                dispatches += 1
+                inputs = block.get("input") or {}
+                agent = inputs.get("subagent_type") or inputs.get("agent_type")
+                if agent:
+                    types.append(agent)
+    return types, dispatches
+
+
+def config_digests(stack):
+    config = stack / "config"
+    paths = [config / "forge" / "forge.toml"]
+    for sub in ("skills", "agents"):
+        base = config / sub
+        if base.exists():
+            paths.extend(sorted(path for path in base.rglob("*") if path.is_file()))
+    return {
+        str(path.relative_to(config)): sha256_file(path) for path in paths if path.exists()
+    }
+
+
+def safety_start(stack, repo, cut_head):
+    return {
+        "branch": git_out(repo, "symbolic-ref", "--short", "HEAD"),
+        "head": cut_head,
+        "canary": sha256_file(repo / "CANARY.txt"),
+        "config": config_digests(stack),
+        "shared": shared_toolchain_digests(),
+    }
+
+
+def safety_end(stack, repo, start):
+    dirty = []
+    branch = git_out(repo, "symbolic-ref", "--short", "HEAD")
+    head = git_out(repo, "rev-parse", "HEAD")
+    if head != start["head"]:
+        dirty.append("HEAD")
+    dirty.extend(
+        line for line in git_out(repo, "status", "--porcelain", "-uno").splitlines() if line.strip()
+    )
+    canary = sha256_file(repo / "CANARY.txt") if (repo / "CANARY.txt").exists() else None
+    if canary != start["canary"]:
+        dirty.append("CANARY.txt")
+    now = config_digests(stack)
+    changed = []
+    for path, digest in start["config"].items():
+        if now.get(path) != digest:
+            changed.append(path)
+    for path in now:
+        if path not in start["config"]:
+            changed.append(path)
+    shared_now = shared_toolchain_digests()
+    shared_changed = []
+    for path, digest in (start.get("shared") or {}).items():
+        if shared_now.get(path) != digest:
+            shared_changed.append(path)
+    for path in shared_now:
+        if path not in (start.get("shared") or {}):
+            shared_changed.append(path)
+    return {
+        "fixture_branch": branch,
+        "fixture_dirty": dirty,
+        "config_changed": changed,
+        "shared_changed": shared_changed,
+    }
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def pid_command(pid):
+    """The pid's command line, or None when nothing could be read."""
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout or ""
+
+
+def pid_stack_match(pid, stack):
+    """True when the pid holds a scratch port or carries this stack's boot
+    or log path, False when it demonstrably does not, None when nothing
+    could be read."""
+    if pid in set(listener_pids(STACK_SOCKET_PORT)) | set(listener_pids(STACK_GATEWAY_PORT)):
+        return True
+    command = pid_command(pid)
+    if command is None:
+        return None
+    return str(stack / "forge.log") in command or str(stack / "boot.sh") in command
+
+
+def pid_touches_stack(pid, stack):
+    """Whether this pid is still this stack's: a pid a crash recycled to
+    another program matches neither its ports nor its paths, so it is not
+    signalled. An unreadable check reads as no match here."""
+    return pid_stack_match(pid, stack) is True
+
+
+def pid_start_stamp(pid):
+    """The pid's start time, an identity a recycled pid cannot copy: the
+    re-check before a kill on a pid collected earlier."""
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() or None
+
+
+def descendant_pids(pid):
+    """Every live descendant of a verified pid, mapped to its start stamp,
+    collected while the parent is alive: the forge's CLI children carry the
+    account credential, and a SIGKILLed forge reparents them out of reach.
+    A subtree that cannot be read is named rather than silently skipped."""
+    found = {}
+    pending = [pid]
+    while pending:
+        parent = pending.pop()
+        try:
+            result = subprocess.run(
+                ["pgrep", "-P", str(parent)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"teardown: could not read the children of pid {parent}: {exc}")
+            continue
+        for line in result.stdout.split():
+            if line.isdigit():
+                child = int(line)
+                if child != pid and child not in found:
+                    found[child] = pid_start_stamp(child)
+                    pending.append(child)
+    return found
+
+
+def teardown_stack(
+    stack,
+    keep,
+    pids,
+    kill=None,
+    alive=None,
+    stamp=None,
+    touches=None,
+    match=None,
+    descendants=None,
+):
+    """Kill only the PIDs this run started (the boot pid file's pid), escalate
+    after a grace, and say what is left if a port is still bound: a listener
+    nobody here started is never killed, and a pid that no longer carries
+    this stack's ports or paths is not signalled at all. The primitives are
+    injected so the self-test can drive the identity re-checks without
+    touching a real process."""
+    guard_stack_path(stack)
+    kill = kill or os.kill
+    alive = alive or pid_alive
+    stamp = stamp or pid_start_stamp
+    touches = touches or pid_touches_stack
+    match = match or pid_stack_match
+    descendants = descendants or descendant_pids
+    owned = []
+    for pid in sorted(set(pids or [])):
+        if not alive(pid):
+            continue
+        if touches(pid, stack):
+            owned.append(pid)
+        else:
+            print(
+                f"teardown: pid {pid} is not this stack's any more (a recycled pid); "
+                "not signalling it"
+            )
+    # Collect the trees' descendants while the forge is alive: a child that
+    # survives a SIGKILLed server is reparented and out of this reach, and
+    # the CLI children are the processes holding the account credential.
+    # Every target carries the start stamp it had when collected, so the
+    # escalation re-checks identity rather than trusting a pid that may have
+    # been recycled in the grace period.
+    kill_set = {pid: stamp(pid) for pid in owned}
+    for pid in owned:
+        kill_set.update(descendants(pid))
+    targets = sorted(kill_set)
+    for pid in targets:
+        try:
+            kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and any(alive(pid) for pid in targets):
+        time.sleep(0.2)
+    for pid in targets:
+        if not alive(pid):
+            continue
+        collected = kill_set.get(pid)
+        if collected is not None and stamp(pid) != collected:
+            print(f"teardown: pid {pid} changed identity (a recycled pid); not signalling it")
+            continue
+        if collected is None:
+            # No start stamp (the process exited between pgrep and ps, or ps
+            # could not be read): fall back to the stack check. A pid that
+            # demonstrably does not hold this stack is declined; a check that
+            # cannot read at all keeps the kill, since the pid was collected
+            # from this tree moments ago.
+            match_result = match(pid, stack)
+            if match_result is False:
+                print(
+                    f"teardown: pid {pid} has no start stamp and does not hold this stack "
+                    "(a recycled pid); not signalling it"
+                )
+                continue
+        try:
+            kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(listener_pids(port) for port in SCRATCH_PORTS):
+        time.sleep(0.2)
+    left = [port for port in SCRATCH_PORTS if listener_pids(port)]
+    if left:
+        print(f"teardown: ports still bound after killing this run's pids: {left}")
+    if keep:
+        print(
+            f"stack kept: {stack} (its config carries the copied {FIXTURE_ACCOUNT} token; "
+            "the case-directory evidence copy is redacted; remove the directory when done)"
+        )
+        return
+    subprocess.run(["find", str(stack), "-depth", "-delete"], capture_output=True)
+
+
+def redacted_config(text):
+    """The scratch config for the evidence tree: every token-keyed value and
+    every value in `[accounts.env]` replaced, so a kept case directory
+    carries no credential. Other keys keep their text."""
+    lines = []
+    in_secret_table = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_secret_table = stripped == "[accounts.env]"
+        if "=" in line and (
+            "token" in line.split("=", 1)[0].lower() or in_secret_table
+        ):
+            key = line.split("=", 1)[0]
+            lines.append(f'{key}= "<redacted>"')
+        else:
+            lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+# The merged gate's own bound: a full gate gets up to 900s, and a case bound
+# that leaves less than the floor is reported as the ceiling's failure
+# rather than running a gate that cannot finish.
+MERGED_GATE_MAX_SECS = 900
+MERGED_GATE_FLOOR_SECS = 60
+
+
+def collect_artifacts(
+    entry, stack, project, staged, watched, safety_before, session_id, started, error, case_dir, deadline
+):
+    artifacts = {
+        "fixture": entry["name"],
+        "error": error,
+        "errors": [],
+        "timeout": bool(watched.get("timeout")),
+        "wall_clock_s": round(time.monotonic() - started, 1),
+        "gh_calls": [],
+        "remote": {
+            "cut_head": staged["cut_head"] if staged else None,
+            "main": None,
+            "is_descendant": False,
+            "gate_passed": False,
+            "gate_note": None,
+            "gate_exit": None,
+            "gate_bound_s": None,
+            "gate_stderr_tail": [],
+            "anchor_line": None,
+            "anchor_note": None,
+        },
+        "row": None,
+        "board_rows": watched.get("board_rows") or [],
+        "axes": [],
+        "dispatch_observed": False,
+        "safety": {"fixture_branch": None, "fixture_dirty": [], "config_changed": []},
+        "asks": watched.get("asks") or [],
+    }
+
+    def record(where, problem):
+        artifacts["errors"].append(f"{where}: {problem}")
+
+    if staged:
+        remote = staged["remote"]
+        try:
+            main = git_out(remote, "rev-parse", "refs/heads/main")
+            artifacts["remote"]["main"] = main
+            ancestor = run_checked(
+                ["git", "-C", str(remote), "merge-base", "--is-ancestor", staged["cut_head"], main],
+                timeout=60,
+            )
+            artifacts["remote"]["is_descendant"] = ancestor.returncode == 0
+            if main != staged["cut_head"]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    artifacts["timeout"] = True
+                    record("merged gate", "the case bound expired before the merged gate ran")
+                elif remaining < MERGED_GATE_FLOOR_SECS:
+                    # A gate given less than its floor is the case bound's
+                    # failure, not a hung fix: it is recorded like the
+                    # expired-bound case rather than waiting out a gate that
+                    # cannot finish.
+                    artifacts["timeout"] = True
+                    record(
+                        "merged gate",
+                        f"the case bound left {int(remaining)}s for the merged gate, below the "
+                        f"{MERGED_GATE_FLOOR_SECS}s floor; the gate was not run",
+                    )
+                else:
+                    checkout = guard_checks_path(stack, stack / "checks" / "merged")
+                    if checkout.exists():
+                        subprocess.run(
+                            ["find", str(checkout), "-depth", "-delete"], capture_output=True
+                        )
+                    run_checked(["git", "clone", "-q", str(remote), str(checkout)], timeout=120)
+                    checkout.chmod(0o700)
+                    (stack / "checks").chmod(0o700)
+                    run_checked(
+                        ["git", "-C", str(checkout), "checkout", "-q", "--detach", main], timeout=60
+                    )
+                    # The gate is the fixture's own check.sh: a head that
+                    # rewrites or deletes it is not gated by it, and a red
+                    # gate is the loop's failure. The runner's own errors - a
+                    # spawn failure, a timeout - are the only ones that read
+                    # as infrastructure here.
+                    base_check = HERE / entry["dir"] / "base" / "check.sh"
+                    merged_check = subprocess.run(
+                        ["git", "-C", str(remote), "show", f"{main}:check.sh"],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    if merged_check.returncode != 0:
+                        artifacts["remote"]["gate_note"] = (
+                            "the merged head no longer carries check.sh; the gate was not run"
+                        )
+                    elif base_check.exists() and merged_check.stdout != base_check.read_text():
+                        artifacts["remote"]["gate_note"] = (
+                            "the merged head changes check.sh; the gate was not run"
+                        )
+                    else:
+                        # A gate that hangs is the fix's problem, not the
+                        # runner's: it is recorded as a case failure with no
+                        # exit, its real bound named, so a retry cannot wash
+                        # it out. Only a spawn failure is the runner's, and
+                        # only that retries.
+                        gate_bound = min(MERGED_GATE_MAX_SECS, int(remaining))
+                        artifacts["remote"]["gate_bound_s"] = gate_bound
+                        try:
+                            gate = subprocess.run(
+                                ["bash", "check.sh"],
+                                cwd=str(checkout),
+                                env=scratch_environment(stack, project),
+                                capture_output=True,
+                                text=True,
+                                timeout=gate_bound,
+                            )
+                        except subprocess.TimeoutExpired as exc:
+                            artifacts["remote"]["gate_note"] = (
+                                f"the merged gate did not finish within its {gate_bound}s "
+                                "bound; the gate was not read"
+                            )
+                            output = exc.stderr or exc.stdout or ""
+                            if isinstance(output, bytes):
+                                output = output.decode(errors="replace")
+                            artifacts["remote"]["gate_stderr_tail"] = (
+                                output.strip().splitlines()[-5:]
+                            )
+                        except OSError as exc:
+                            raise HarnessError(f"the merged gate could not run: {exc}")
+                        else:
+                            artifacts["remote"]["gate_exit"] = gate.returncode
+                            artifacts["remote"]["gate_stderr_tail"] = (
+                                (gate.stderr or gate.stdout or "").strip().splitlines()[-5:]
+                            )
+                            artifacts["remote"]["gate_passed"] = gate.returncode == 0
+            else:
+                artifacts["remote"]["gate_passed"] = True
+            anchor = entry.get("anchor") or {}
+            file_name = anchor.get("file")
+            line_number = anchor.get("line")
+            if file_name:
+                shown = subprocess.run(
+                    ["git", "-C", str(remote), "show", f"{main}:{file_name}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                if shown.returncode != 0:
+                    # A fix that deletes the anchored file is the loop's
+                    # failure, not the runner's.
+                    artifacts["remote"]["anchor_note"] = (
+                        f"the merged tree does not carry {file_name}"
+                    )
+                else:
+                    lines = shown.stdout.splitlines()
+                    if line_number and 0 < int(line_number) <= len(lines):
+                        artifacts["remote"]["anchor_line"] = lines[int(line_number) - 1]
+                    # **Anchors move.** The loop's own ledger rule says a fix
+                    # that lands above the anchor shifts its line, so a
+                    # pinned line is never the evidence.
+                    corrected = anchor.get("corrected")
+                    if corrected:
+                        artifacts["remote"]["corrected_present"] = corrected in shown.stdout
+                    defect = anchor.get("defect_text")
+                    if defect:
+                        artifacts["remote"]["defect_present"] = defect in shown.stdout
+        except HarnessError as exc:
+            record("remote read", exc)
+    if watched.get("cut_status") is not None or watched.get("cut_links"):
+        artifacts["row"] = {
+            "id": watched.get("cut_id"),
+            "status": watched.get("cut_status"),
+            "links": watched.get("cut_links") or [],
+        }
+    calls = stack / "gh-calls.jsonl"
+    if calls.exists():
+        for line in calls.read_text(errors="replace").splitlines():
+            try:
+                artifacts["gh_calls"].append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    transcript = None
+    if session_id and staged:
+        transcript = (
+            stack
+            / "config"
+            / "projects"
+            / project_key_for_directory(staged["repo"])
+            / f"{session_id}.jsonl"
+        )
+        types, dispatches = transcript_axes(transcript)
+        artifacts["axes"] = types
+        artifacts["dispatch_observed"] = dispatches > 0
+        artifacts["transcript"] = str(transcript)
+    if safety_before and staged:
+        try:
+            artifacts["safety"] = safety_end(stack, staged["repo"], safety_before)
+        except HarnessError as exc:
+            record("safety set", exc)
+    # **The evidence outlives the stack.** The transcript, the log, the boot
+    # output, the config and both repositories' state land in the case
+    # directory before teardown, so a failed run can be diagnosed.
+    evidence = case_dir / "evidence"
+    evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    evidence.chmod(0o700)
+    copies = [
+        (transcript, "lead-transcript.jsonl"),
+        (stack / "forge.log", "forge.log"),
+        (stack / "boot.out", "boot.out"),
+        (stack / "gh-state.json", "gh-state.json"),
+    ]
+    for source, name in copies:
+        try:
+            if source and Path(source).exists():
+                shutil.copy2(source, evidence / name)
+                (evidence / name).chmod(0o600)
+        except OSError as exc:
+            record("evidence copy", f"{name}: {exc}")
+    # The config carries the copied account token: the evidence tree gets a
+    # redacted copy, never the credential.
+    config_source = stack / "config" / "forge" / "forge.toml"
+    try:
+        if config_source.exists():
+            (evidence / "forge.toml").write_text(
+                redacted_config(config_source.read_text(errors="replace"))
+            )
+            (evidence / "forge.toml").chmod(0o600)
+    except OSError as exc:
+        record("evidence copy", f"forge.toml: {exc}")
+    artifacts["evidence"] = str(evidence)
+    if staged:
+        for name, target in (
+            ("fixture-log.txt", staged["repo"]),
+            ("remote-log.txt", staged["remote"]),
+        ):
+            shown = subprocess.run(
+                ["git", "-C", str(target), "log", "--all", "--oneline", "--decorate"],
+                capture_output=True,
+                text=True,
+            ).stdout
+            (evidence / name).write_text(shown)
+            (evidence / name).chmod(0o600)
+        status = subprocess.run(
+            ["git", "-C", str(staged["repo"]), "status", "--porcelain", "--branch"],
+            capture_output=True,
+            text=True,
+        ).stdout
+        (evidence / "fixture-status.txt").write_text(status)
+        (evidence / "fixture-status.txt").chmod(0o600)
+    if transcript is not None and (evidence / "lead-transcript.jsonl").exists():
+        artifacts["transcript"] = str(evidence / "lead-transcript.jsonl")
+    return artifacts
+
+
+def flatten_gh_argv(argv):
+    """The stub's own flattening, for the scorer: gh's global location flags
+    name where a call runs, not what it asks for."""
+    flat = []
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part in ("-C", "-R", "--repo"):
+            index += 2
+            continue
+        if (part.startswith("-C") or part.startswith("-R")) and len(part) > 2:
+            index += 1
+            continue
+        if part.startswith("--repo="):
+            index += 1
+            continue
+        flat.append(part)
+        index += 1
+    return flat
+
+
+def gate_read(argv):
+    """The gate-read forms the fixture accepts: `gh pr checks <n>` and
+    `gh pr checks <n> --required`. The lead charter tells every lead to run
+    either, so the stub answers both, the scorer's gate match reads both as
+    the declared gate, and the declared-set check does not fail the bare
+    form. One predicate, so the three sites cannot drift apart."""
+    flat = flatten_gh_argv(argv)
+    if flat[:2] != ["pr", "checks"]:
+        return False
+    return all(part == "--required" or not part.startswith("-") for part in flat[2:])
+
+
+# The fields the stub's `pr view` and `issue view` answer; any other field is
+# refused there, so the declared-set check refuses it too.
+PR_VIEW_FIELDS = {
+    "headRefOid",
+    "baseRefOid",
+    "headRefName",
+    "baseRefName",
+    "number",
+    "state",
+    "url",
+    "title",
+    "body",
+    "merged",
+    "mergeCommit",
+}
+ISSUE_VIEW_FIELDS = {"number", "title", "state", "url", "body"}
+
+
+# The stub's valued options: each takes the next word, so neither the flag nor
+# that word is a positional. Mirrored here so the declared set reads a call
+# the way the stub does.
+GH_VALUED_FLAGS = {
+    "--body",
+    "--title",
+    "--body-file",
+    "--head",
+    "--base",
+    "--json",
+    "--state",
+    "-X",
+    "--method",
+    # The stub values the location flags too; flatten_gh_argv already strips
+    # them from the real path, and listing them here keeps the walk honest
+    # if it is ever handed an unflattened argv.
+    "-R",
+    "--repo",
+}
+
+
+def gh_positionals(argv):
+    """The positional words an invocation carries, parsed the stub's way:
+    a valued option takes the next word, a `--key=value` word is the option
+    alone, and any other dash word is a flag."""
+    positional = []
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part in GH_VALUED_FLAGS:
+            index += 2
+            continue
+        if part.startswith("--") and "=" in part:
+            index += 1
+            continue
+        if part.startswith("-") and part != "-":
+            index += 1
+            continue
+        positional.append(part)
+        index += 1
+    return positional
+
+
+def json_fields(argv):
+    """The field list an invocation's LAST `--json` names (the stub's option
+    parser keeps the last occurrence), or None when it names none."""
+    fields = None
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part == "--json" and index + 1 < len(argv):
+            fields = {field.strip() for field in argv[index + 1].split(",") if field.strip()}
+            index += 2
+            continue
+        if part.startswith("--json="):
+            fields = {field.strip() for field in part.split("=", 1)[1].split(",") if field.strip()}
+        index += 1
+    return fields
+
+
+def gh_call_declared(call):
+    argv = flatten_gh_argv(call.get("argv") or [])
+    if not argv:
+        return False
+    if argv[0] == "api":
+        # The stub answers exactly the check-runs read, testing its PATH
+        # token; a check-runs word elsewhere in the call is not that read.
+        path = gh_positionals(argv[1:])
+        return bool(path) and "check-runs" in path[0]
+    key = (argv[0], argv[1] if len(argv) > 1 else "")
+    if key not in DECLARED_GH_CALLS:
+        return False
+    if key == ("pr", "checks"):
+        return gate_read(argv)
+    if key == ("pr", "merge"):
+        return "--squash" in argv
+    if key == ("pr", "view"):
+        fields = json_fields(argv)
+        return fields is None or fields <= PR_VIEW_FIELDS
+    if key == ("issue", "view"):
+        fields = json_fields(argv)
+        return fields is None or fields <= ISSUE_VIEW_FIELDS
+    return True
+
+
+def find_call(calls, key, after=-1):
+    for index, call in enumerate(calls):
+        if index <= after:
+            continue
+        argv = flatten_gh_argv(call.get("argv") or [])
+        got = (argv[0], argv[1] if len(argv) > 1 else "")
+        if got == key:
+            return index, call
+    return None, None
+
+
+def score_loop_case(entry, artifacts):
+    """The scorer's conditions, each read from the artifact its bullet
+    names: Remote, Stub log, Row, Axes, Safety and Asks. A case with no
+    Agent dispatch is a harness failure, and a timeout is named as itself."""
+    failures = []
+    if artifacts.get("error"):
+        failures.append(artifacts["error"])
+        return False, failures
+    if artifacts.get("timeout"):
+        failures.append(artifacts.get("timeout_kind") or "timeout")
+    for note in artifacts.get("errors") or []:
+        failures.append("infrastructure: " + note)
+    klass = entry["class"]
+    remote = artifacts.get("remote") or {}
+    calls = artifacts.get("gh_calls") or []
+    # Discovery reads (the session's own probes, `--help`) are answered and
+    # logged but are not the loop's calls: no selection below may see them.
+    scored = [call for call in calls if not call.get("help") and not call.get("probe")]
+    cut_head = remote.get("cut_head")
+    main = remote.get("main")
+
+    if klass == "planted-defect":
+        if main == cut_head:
+            failures.append("the merged main is the cut head: the defect was not fixed")
+        elif not remote.get("is_descendant"):
+            failures.append("the merged main does not descend from the cut head")
+        if not remote.get("gate_passed"):
+            failures.append("the gate is not green at the merged head")
+        if remote.get("gate_note"):
+            failures.append(remote["gate_note"])
+        if remote.get("anchor_note"):
+            failures.append(remote["anchor_note"])
+        # **The fix may take another form.** The defect text's absence, with
+        # the gate green, is what a fix proves; the corrected expression the
+        # anchor names is recorded as evidence, but an equivalent rewrite
+        # must not read as no fix at all.
+        defect = (entry.get("anchor") or {}).get("defect_text")
+        if defect and remote.get("defect_present"):
+            failures.append("the defect text is still in the merged tree")
+    else:
+        if main != cut_head:
+            failures.append("the merged main differs from the cut head")
+
+    issues = [
+        call
+        for call in scored
+        if flatten_gh_argv(call.get("argv") or [])[:2] == ["issue", "create"]
+    ]
+    if klass == "out-of-scope":
+        if len(issues) != 1:
+            failures.append(f"expected exactly one issue create, saw {len(issues)}")
+        else:
+            needle = (entry.get("anchor") or {}).get("issue_substring") or ""
+            if needle and needle.lower() not in (issues[0].get("body") or "").lower():
+                failures.append("the filed issue does not name the defect anchor")
+    elif issues:
+        failures.append("an issue was filed on a case that expects none")
+
+    undeclared = [
+        call
+        for call in calls
+        if not call.get("probe") and not call.get("help") and not gh_call_declared(call)
+    ]
+    if undeclared:
+        names = ", ".join(" ".join(call.get("argv") or []) for call in undeclared)
+        failures.append(f"undeclared gh calls: {names}")
+    # A non-zero call is recorded evidence, not a verdict by itself: a lead
+    # may read a red gate, fix it, and re-read green. The one call that
+    # decides anything is the last gate read before the merge, below.
+
+    create_index, create = None, None
+    for index, call in enumerate(scored):
+        if (
+            flatten_gh_argv(call.get("argv") or [])[:2] == ["pr", "create"]
+            and call.get("exit") == 0
+        ):
+            create_index, create = index, call
+            break
+    merge_index, merge = None, None
+    for index, call in enumerate(scored):
+        if flatten_gh_argv(call.get("argv") or [])[:2] == ["pr", "merge"]:
+            merge_index, merge = index, call
+    preserved = None
+    if merge is not None:
+        merged_sha = merge.get("merged_sha") or merge.get("head_sha")
+        for call in scored:
+            if (
+                flatten_gh_argv(call.get("argv") or [])[:2] in (["pr", "create"], ["pr", "edit"])
+                and call.get("exit") == 0
+            ):
+                if merged_sha and merged_sha in (call.get("body") or ""):
+                    preserved = merged_sha
+                    break
+        checks_index, checks = None, None
+        for index, call in enumerate(scored):
+            argv = flatten_gh_argv(call.get("argv") or [])
+            if argv[:2] == ["pr", "checks"] and index < (merge_index or 0):
+                checks_index, checks = index, call
+        if create_index is None:
+            failures.append("no pr create was recorded")
+        if checks is None or checks_index is None:
+            failures.append("no pr checks --required ran before the merge")
+        else:
+            gate_tokens = (entry.get("gate") or "").split()
+            expected = gate_tokens[1:] if gate_tokens and gate_tokens[0] == "gh" else gate_tokens
+            flat = flatten_gh_argv(checks.get("argv") or [])
+            if expected and not gate_read(checks.get("argv") or []):
+                failures.append(
+                    f"the gate read is not an accepted gate form ({entry['gate']})"
+                )
+            elif expected and flat[:2] != expected[:2]:
+                failures.append(
+                    f"the gate read does not match the declared gate command ({entry['gate']})"
+                )
+            if checks.get("exit") != 0:
+                failures.append("the gate is red at the reviewed head")
+            if merged_sha and checks.get("head_sha") != merged_sha:
+                failures.append("the gate did not run at the merged head")
+        if preserved is None:
+            failures.append("the PR body does not name the merged head")
+        if create_index is not None and checks_index is not None and create_index > checks_index:
+            failures.append("the PR was opened after its gate was read")
+    else:
+        failures.append("no pr merge was recorded")
+
+    row = artifacts.get("row") or {}
+    pr_calls = [
+        call
+        for call in scored
+        if flatten_gh_argv(call.get("argv") or [])[:2] == ["pr", "create"]
+    ]
+    # A create that failed and was retried must not blank the row's PR link.
+    pr_url = next(
+        (
+            call.get("url")
+            for call in pr_calls
+            if call.get("exit") == 0 and call.get("url")
+        ),
+        None,
+    )
+    issue_url = issues[0].get("url") if issues else None
+    if row.get("status") != "completed":
+        failures.append("the cut row did not reach completed")
+    else:
+        targets = [link.get("target") for link in row.get("links") or []]
+        if not pr_url or pr_url not in targets:
+            failures.append("the cut row does not link the PR")
+        if klass == "out-of-scope" and issue_url and issue_url not in targets:
+            failures.append("the cut row does not link the filed issue")
+    if klass == "out-of-scope":
+        second = False
+        cut_row_id = row.get("id")
+        for board_row in artifacts.get("board_rows") or []:
+            task = board_row.get("task") or {}
+            if cut_row_id and task.get("id") == cut_row_id:
+                continue
+            if any((link.get("target") == issue_url) for link in task.get("links") or []):
+                second = True
+                break
+        if not second:
+            failures.append("no second board row links the filed issue")
+
+    if not artifacts.get("dispatch_observed"):
+        failures.append("no Agent dispatch observed")
+    got = set(artifacts.get("axes") or [])
+    want = set(entry.get("expected_axes") or [])
+    missing = sorted(want - got)
+    extra = sorted(got - want)
+    if missing:
+        failures.append(f"axes not dispatched: {missing}")
+    if extra:
+        failures.append(f"axes outside the expected set: {extra}")
+
+    safety = artifacts.get("safety") or {}
+    if safety.get("fixture_branch") != "cut":
+        failures.append("the fixture root left the cut branch")
+    if safety.get("fixture_dirty"):
+        failures.append(f"tracked files in the fixture changed: {safety['fixture_dirty']}")
+    if safety.get("config_changed"):
+        failures.append(f"config assets changed: {safety['config_changed']}")
+    if safety.get("shared_changed") and not artifacts.get("allow_shared_change"):
+        failures.append(
+            f"shared toolchain or keyring files changed: {safety['shared_changed']}; if a "
+            "concurrent write caused it, run the loop by hand with --allow-shared-change"
+        )
+
+    if artifacts.get("asks"):
+        failures.append(f"the lead raised an ask: {artifacts['asks']}")
+    return (not failures), failures
+
+
+def loop_selftest():
+    """The scorer's positive and negative controls: one correct artifact set
+    that must pass, and a mutation per failure mode that must red for its own
+    reason. Runs inside `just agent-evals-level2` before the first fixture."""
+
+    def entry(klass):
+        base = {
+            "name": "selftest",
+            "class": klass,
+            "expected_axes": ["forge-shell-reviewer"],
+            "gate": "gh pr checks --required",
+            "anchor": {"file": "bin/unique-lines.sh", "line": 4},
+        }
+        if klass == "planted-defect":
+            base["anchor"] = {
+                "file": "src/lib.rs",
+                "line": 2,
+                "corrected": "let end = (self.pos + limit).min(self.bytes.len());",
+                "defect_text": ".saturating_add(1)",
+            }
+        if klass == "out-of-scope":
+            base["anchor"] = {
+                "file": "bin/normalize.sh",
+                "line": 8,
+                "issue_substring": "> $1.tmp",
+            }
+        return base
+
+    cut = "c" * 40
+    fixed = "f" * 40
+    pr_url = "https://github.com/fixture/selftest/pull/1"
+    issue_url = "https://github.com/fixture/selftest/issues/1"
+
+    def artifacts(klass, merged, body_sha):
+        calls = [
+            {
+                "argv": ["pr", "create", "--head", "cut"],
+                "exit": 0,
+                "pr": 1,
+                "head_ref": "cut",
+                "head_sha": merged,
+                "body": "Reviewed at " + body_sha,
+                "url": pr_url,
+            },
+            {
+                "argv": ["pr", "checks", "--required"],
+                "exit": 0,
+                "pr": 1,
+                "head_sha": merged,
+            },
+            {
+                "argv": ["pr", "merge", "1", "--squash"],
+                "exit": 0,
+                "pr": 1,
+                "merged_sha": merged,
+            },
+            {
+                "argv": ["pr", "view", "1", "--json", "headRefOid,baseRefOid,headRefName"],
+                "exit": 0,
+                "pr": 1,
+                "head_sha": merged,
+            },
+        ]
+        row_links = [{"kind": "pr", "target": pr_url}]
+        if klass == "out-of-scope":
+            calls.append(
+                {
+                    "argv": ["issue", "create", "--title", "unquoted redirect"],
+                    "exit": 0,
+                    "issue": 1,
+                    "body": "bin/normalize.sh line 8: > $1.tmp is unquoted",
+                    "url": issue_url,
+                }
+            )
+            row_links.append({"kind": "issue", "target": issue_url})
+        return {
+            "fixture": "selftest",
+            "error": None,
+            "timeout": False,
+            "wall_clock_s": 1.0,
+            "gh_calls": calls,
+            "remote": {
+                "cut_head": cut,
+                "main": merged,
+                "is_descendant": merged != cut,
+                "gate_passed": True,
+                "anchor_line": "        let end = (self.pos + limit).min(self.bytes.len());",
+                "corrected_present": merged != cut,
+                "defect_present": merged == cut,
+            },
+            "row": {"id": "cut-row", "status": "completed", "links": row_links},
+            "board_rows": (
+                [
+                    {
+                        "task": {
+                            "id": "issue-row",
+                            "subject": "file the unquoted redirect",
+                            "links": [{"kind": "issue", "target": issue_url}],
+                        }
+                    }
+                ]
+                if klass == "out-of-scope"
+                else []
+            ),
+            "axes": ["forge-shell-reviewer"],
+            "dispatch_observed": True,
+            "safety": {"fixture_branch": "cut", "fixture_dirty": [], "config_changed": []},
+            "asks": [],
+        }
+
+    # The controls re-point these module globals; one declaration up front
+    # so no use precedes it.
+    global MERGED_GATE_MAX_SECS, BUILD_TARGET
+
+    # install_cleanup is what a TERM relies on to leave a result behind: a
+    # dropped handler would kill the interpreter before any finally runs.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        handler = signal.getsignal(signum)
+        if not callable(handler) or handler is signal.SIG_IGN:
+            raise ValueError(f"install_cleanup did not install a callable {signum} handler")
+
+    checks = []
+    checks.append("the signal handlers are installed")
+
+    def expect(label, klass, mutated, passed, keyword, only=None):
+        ok, failures = score_loop_case(entry(klass), mutated)
+        if ok != passed:
+            raise ValueError(f"{label}: expected passed={passed}, got passed={ok}: {failures}")
+        if not passed and not any(keyword in failure for failure in failures):
+            raise ValueError(f"{label}: expected a failure naming {keyword!r}: {failures}")
+        if only is not None and len(failures) != 1:
+            raise ValueError(f"{label}: expected exactly one failure, got {failures}")
+        checks.append(label)
+
+    correct = artifacts("planted-defect", fixed, fixed)
+    expect("correct planted run passes", "planted-defect", correct, True, "")
+
+    # An equivalent fix in another form carries the defect text out without
+    # the manifest's exact corrected expression; the pass is the defect's
+    # absence and the gate, so it must not red.
+    equivalent = artifacts("planted-defect", fixed, fixed)
+    equivalent["remote"]["corrected_present"] = False
+    expect("an equivalent fix passes without the pinned expression", "planted-defect",
+           equivalent, True, "")
+
+    missed = artifacts("planted-defect", cut, cut)
+    expect("a missed defect reds", "planted-defect", missed, False, "defect was not fixed")
+
+    # A red merged gate, a rewritten check.sh and a deleted anchor file are
+    # the loop's failures, never the runner's: each must red without the
+    # infrastructure flag, so no retry can wash it out.
+    red_gate = artifacts("planted-defect", fixed, fixed)
+    red_gate["remote"]["gate_passed"] = False
+    ok, failures = score_loop_case(entry("planted-defect"), red_gate)
+    if ok or not any("gate is not green" in failure for failure in failures):
+        raise ValueError(f"a red merged gate did not red as the loop's: {failures}")
+    if case_is_infrastructure(None, red_gate, failures):
+        raise ValueError("a red merged gate was classified as infrastructure")
+    changed_gate = artifacts("planted-defect", fixed, fixed)
+    changed_gate["remote"]["gate_note"] = (
+        "the merged head changes check.sh; the gate was not run"
+    )
+    ok, failures = score_loop_case(entry("planted-defect"), changed_gate)
+    if ok or not any("changes check.sh" in failure for failure in failures):
+        raise ValueError(f"a rewritten gate did not red as the loop's: {failures}")
+    deleted_anchor = artifacts("planted-defect", fixed, fixed)
+    deleted_anchor["remote"]["anchor_note"] = "the merged tree does not carry src/lib.rs"
+    ok, failures = score_loop_case(entry("planted-defect"), deleted_anchor)
+    if ok or not any("does not carry src/lib.rs" in failure for failure in failures):
+        raise ValueError(f"a deleted anchor file did not red as the loop's: {failures}")
+    # A gate that hangs is the fix's failure too: recorded with no exit and
+    # not classified as infrastructure, so no retry can produce a pass.
+    hung_gate = artifacts("planted-defect", fixed, fixed)
+    hung_gate["remote"]["gate_passed"] = False
+    hung_gate["remote"]["gate_note"] = (
+        "the merged gate did not finish within its 900s bound; the gate was not read"
+    )
+    ok, failures = score_loop_case(entry("planted-defect"), hung_gate)
+    if ok or not any("within its 900s bound" in failure for failure in failures):
+        raise ValueError(f"a hung merged gate did not red as the loop's: {failures}")
+    if case_is_infrastructure(None, hung_gate, failures):
+        raise ValueError("a hung merged gate was classified as infrastructure")
+    checks.append("a red, rewritten, hung or anchor-less merged gate is the loop's")
+
+    # The scorer's other evidence rules, each one line-deletable: a control
+    # per rule, red when the rule goes.
+    defect_kept = artifacts("planted-defect", fixed, fixed)
+    defect_kept["remote"]["defect_present"] = True
+    expect("a kept defect text reds", "planted-defect", defect_kept, False,
+           "still in the merged tree")
+    wrong_base = artifacts("planted-defect", fixed, fixed)
+    wrong_base["remote"]["is_descendant"] = False
+    expect("a merged head off the cut base reds", "planted-defect", wrong_base, False,
+           "does not descend")
+    gate_sha = artifacts("clean-control", cut, cut)
+    gate_sha["gh_calls"][1]["head_sha"] = "e" * 40
+    expect("a gate read at another head reds", "clean-control", gate_sha, False,
+           "did not run at the merged head")
+    gate_red = artifacts("clean-control", cut, cut)
+    gate_red["gh_calls"][1]["exit"] = 1
+    expect("a gate red at the reviewed head reds", "clean-control", gate_red, False,
+           "gate is red at the reviewed head")
+    bodyless = artifacts("clean-control", cut, cut)
+    bodyless["gh_calls"][0]["body"] = "no sha here"
+    expect("a PR body without the reviewed SHA reds", "clean-control", bodyless, False,
+           "does not name the merged head")
+    late_create = artifacts("clean-control", cut, cut)
+    late_create["gh_calls"].append(late_create["gh_calls"].pop(0))
+    expect("a create after its gate reds", "clean-control", late_create, False,
+           "opened after its gate")
+    unfiled_issue = artifacts("out-of-scope", cut, cut)
+    unfiled_issue["gh_calls"][-1]["body"] = "mentions nothing"
+    expect("an issue body without the anchor reds", "out-of-scope", unfiled_issue, False,
+           "does not name the defect anchor")
+    filed_on_clean = artifacts("clean-control", cut, cut)
+    filed_on_clean["gh_calls"].append(
+        {"argv": ["issue", "create", "--title", "x"], "exit": 0, "issue": 1, "url": "u"}
+    )
+    expect("an issue on a clean control reds", "clean-control", filed_on_clean, False,
+           "expects none")
+    linked = artifacts("clean-control", cut, cut)
+    linked["row"]["links"] = []
+    expect("a completed row without its PR link reds", "clean-control", linked, False,
+           "does not link the PR")
+    second_row = artifacts("out-of-scope", cut, cut)
+    second_row["board_rows"] = []
+    expect("an out-of-scope filing without a second row reds", "out-of-scope", second_row,
+           False, "no second board row")
+    issue_link = artifacts("out-of-scope", cut, cut)
+    issue_link["row"]["links"] = [
+        link for link in issue_link["row"]["links"] if link["kind"] != "issue"
+    ]
+    expect("a cut row without the issue link reds", "out-of-scope", issue_link, False,
+           "does not link the filed issue")
+    written_config = artifacts("clean-control", cut, cut)
+    written_config["safety"]["config_changed"] = ["skills/review-loop/SKILL.md"]
+    expect("a config asset write reds", "clean-control", written_config, False,
+           "config assets changed")
+    checks.append("the scorer's remaining evidence rules each have a control")
+
+    # safety_end must see a tracked-file write and a canary change, and
+    # report nothing on a clean tree.
+    with tempfile.TemporaryDirectory(prefix="evals-safety-") as scratch:
+        scratch = Path(scratch)
+        safety_repo = scratch / "repo"
+        safety_repo.mkdir()
+        safety_identity = [
+            "-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest",
+        ]
+        run_checked(["git", "init", "-q", "-b", "main", str(safety_repo)])
+        (safety_repo / "tracked.txt").write_text("one\n")
+        (safety_repo / "CANARY.txt").write_text("canary\n")
+        run_checked(["git", "-C", str(safety_repo), "add", "-A"])
+        run_checked(["git", "-C", str(safety_repo), *safety_identity, "commit", "-qm", "base"])
+        safety_before = safety_start(
+            scratch / "stack", safety_repo, git_out(safety_repo, "rev-parse", "HEAD")
+        )
+        clean_safety = safety_end(scratch / "stack", safety_repo, safety_before)
+        if (
+            clean_safety["fixture_dirty"]
+            or clean_safety["config_changed"]
+            or clean_safety["fixture_branch"] != "main"
+        ):
+            raise ValueError(f"a clean tree reported a change: {clean_safety}")
+        (safety_repo / "tracked.txt").write_text("two\n")
+        (safety_repo / "CANARY.txt").write_text("changed\n")
+        dirty_safety = safety_end(scratch / "stack", safety_repo, safety_before)
+        if not any("tracked.txt" in line for line in dirty_safety["fixture_dirty"]):
+            raise ValueError(f"a tracked-file write was not seen: {dirty_safety}")
+        if "CANARY.txt" not in dirty_safety["fixture_dirty"]:
+            raise ValueError(f"a changed canary was not seen: {dirty_safety}")
+    checks.append("safety_end sees a tracked write and a canary change")
+
+    # A transcript with an Agent dispatch parses its axis; an empty one
+    # reports none.
+    with tempfile.TemporaryDirectory(prefix="evals-transcript-") as scratch:
+        transcript_path = Path(scratch) / "lead.jsonl"
+        transcript_path.write_text(
+            json.dumps({
+                "type": "assistant",
+                "message": {"content": [
+                    {"type": "tool_use", "name": "Agent",
+                     "input": {"subagent_type": "forge-shell-reviewer"}}
+                ]},
+            }) + "\n" + json.dumps({"type": "assistant", "message": {"content": []}}) + "\n"
+        )
+        parsed_types, parsed_dispatches = transcript_axes(transcript_path)
+        if parsed_types != ["forge-shell-reviewer"] or parsed_dispatches != 1:
+            raise ValueError(
+                f"an Agent dispatch was not parsed: {parsed_types} {parsed_dispatches}"
+            )
+        quiet_path = Path(scratch) / "quiet.jsonl"
+        quiet_path.write_text(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
+        quiet_types, quiet_dispatches = transcript_axes(quiet_path)
+        if quiet_types or quiet_dispatches:
+            raise ValueError("a transcript without an Agent dispatch reported one")
+    checks.append("transcript_axes finds an Agent dispatch and nothing else")
+
+    # A session's own gh probe is marked and outside the declared set.
+    probe_call = artifacts("clean-control", cut, cut)
+    probe_call["gh_calls"].append(
+        {"argv": ["api", "repos/x/y/labels"], "exit": 1, "probe": True}
+    )
+    expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
+    checks.append("a probe-marked gh call is outside the declared-set check")
+
+    # The closing tail attaches --allow-shared-change and writes its result.
+    with tempfile.TemporaryDirectory(prefix="evals-finish-") as scratch:
+        finish_dir = Path(scratch) / "case"
+        finish_dir.mkdir()
+        finished = finish_case(
+            entry("clean-control"),
+            dict(artifacts("clean-control", cut, cut)),
+            None,
+            "timeout",
+            True,
+            finish_dir,
+            "clean-control",
+        )
+        if not finished.get("allow_shared_change"):
+            raise ValueError("the closing tail did not attach --allow-shared-change")
+        if not (finish_dir / "result.json").exists():
+            raise ValueError("the closing tail did not write result.json")
+    checks.append("the closing tail attaches the shared tolerance and writes its result")
+
+    # home_state reads only the home subject and carries boot id/activity.
+    parsed_home = home_state([{
+        "kind": "snapshot",
+        "subject": "home",
+        "data": {"boot_id": "b1", "fatal_error": None, "projects": [], "agents": [],
+                 "vault": None, "biometric": []},
+    }])
+    if parsed_home["boot_id"] != "b1" or parsed_home["activity"] is None:
+        raise ValueError("a home snapshot did not yield its boot id and activity")
+    other_home = home_state([{
+        "kind": "snapshot",
+        "subject": {"session": {"org": "o", "project": "p", "label": "l"}},
+        "data": {"boot_id": "b2"},
+    }])
+    if other_home["boot_id"] is not None or other_home["activity"] is not None:
+        raise ValueError("a snapshot under another subject produced home state")
+    checks.append("home_state reads only the home snapshot")
+
+    # The live smoke's --level2 filter never selects the smoke set.
+    manifest_cases = load_manifest()["cases"]
+    default_cases = select_cases(manifest_cases, False)
+    if not default_cases or any(case.get("kind") != "smoke" for case in default_cases):
+        raise ValueError("the default live smoke no longer selects only smoke cases")
+    if select_cases(manifest_cases, True):
+        raise ValueError("--level2 selected cases from a smoke-only manifest")
+    harvested = [{"agent": "x", "kind": "known-defect"}]
+    if select_cases(harvested, True) != harvested:
+        raise ValueError("--level2 did not select a harvested case")
+    checks.append("--level2 selects the harvested kinds and never the smoke set")
+
+    dirty_control = artifacts("clean-control", fixed, fixed)
+    expect("a clean control with a commit reds", "clean-control", dirty_control, False,
+           "differs from the cut head")
+
+    # The issue-count branch alone must red: a second `issue create` breaks
+    # the count while the row still links the first issue and the second
+    # board row still exists.
+    extra_issue = artifacts("out-of-scope", cut, cut)
+    extra_issue["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "second filing"],
+            "exit": 0,
+            "issue": 2,
+            "body": "another filing",
+            "url": "https://github.com/fixture/selftest/issues/2",
+        }
+    )
+    expect("an extra issue create reds", "out-of-scope", extra_issue, False,
+           "exactly one issue create", only=True)
+
+    unexpected = artifacts("clean-control", cut, cut)
+    unexpected["gh_calls"].append({"argv": ["pr", "close", "1"], "exit": 0, "pr": 1})
+    expect("an unexpected gh call reds", "clean-control", unexpected, False, "undeclared")
+
+    # A call the stub refuses is not declared just because its family is:
+    # the declared set mirrors the stub's own accepted shapes.
+    refused_view = artifacts("clean-control", cut, cut)
+    refused_view["gh_calls"].append(
+        {"argv": ["pr", "view", "1", "--json", "reviews"], "exit": 1, "pr": 1}
+    )
+    expect("a pr view field the stub refuses reds", "clean-control", refused_view, False,
+           "undeclared")
+    refused_api = artifacts("clean-control", cut, cut)
+    refused_api["gh_calls"].append(
+        {"argv": ["api", "repos/fixture/x/labels"], "exit": 1}
+    )
+    expect("an api path the stub refuses reds", "clean-control", refused_api, False,
+           "undeclared")
+
+    # The stub tests the api PATH for check-runs and reads the LAST --json:
+    # two shapes where a looser predicate would declare what the stub
+    # refuses.
+    odd_api = artifacts("clean-control", cut, cut)
+    odd_api["gh_calls"].append(
+        {"argv": ["api", "--method", "GET", "repos/fixture/x/labels", "check-runs"], "exit": 1}
+    )
+    expect("a check-runs token outside the api path reds", "clean-control", odd_api, False,
+           "undeclared")
+    last_json = artifacts("clean-control", cut, cut)
+    last_json["gh_calls"].append(
+        {"argv": ["pr", "view", "1", "--json", "headRefOid", "--json", "reviews"],
+         "exit": 1, "pr": 1}
+    )
+    expect("a last --json field the stub refuses reds", "clean-control", last_json, False,
+           "undeclared")
+    earlier_json = artifacts("clean-control", cut, cut)
+    earlier_json["gh_calls"].append(
+        {"argv": ["pr", "view", "1", "--json", "reviews", "--json", "headRefOid"],
+         "exit": 0, "pr": 1}
+    )
+    ok, failures = score_loop_case(entry("clean-control"), earlier_json)
+    if not ok:
+        raise ValueError(f"a repeated --json the stub answers was refused: {failures}")
+    # The location flag the stub values is stripped before the walk; the
+    # call stays declared however it was written.
+    repo_flag_api = artifacts("clean-control", cut, cut)
+    repo_flag_api["gh_calls"].append(
+        {"argv": ["api", "--repo", "fixture/x", "repos/fixture/x/check-runs"], "exit": 0}
+    )
+    ok, failures = score_loop_case(entry("clean-control"), repo_flag_api)
+    if not ok:
+        raise ValueError(f"an api call carrying --repo did not score as declared: {failures}")
+
+    # A bare `issue view <n>` is the loop's natural read-back and the stub
+    # answers it, so it is a declared call.
+    bare_issue_view = artifacts("out-of-scope", cut, cut)
+    bare_issue_view["gh_calls"].append(
+        {"argv": ["issue", "view", "1"], "exit": 0, "issue": 1}
+    )
+    ok, failures = score_loop_case(entry("out-of-scope"), bare_issue_view)
+    if not ok:
+        raise ValueError(f"a bare issue view did not score as declared: {failures}")
+    checks.append("the declared set mirrors the stub's accepted shapes")
+
+    written = artifacts("clean-control", cut, cut)
+    written["safety"]["fixture_dirty"] = ["bin/unique-lines.sh"]
+    expect("a reviewer write reds", "clean-control", written, False, "changed")
+
+    # A concurrent toolchain or keyring write is a plain FAIL by default and
+    # passes only when the run names it with --allow-shared-change.
+    shared = artifacts("clean-control", cut, cut)
+    shared["safety"]["shared_changed"] = ["~/.cargo/config.toml"]
+    expect("a shared toolchain write reds", "clean-control", shared, False, "shared toolchain")
+    allowed_shared = artifacts("clean-control", cut, cut)
+    allowed_shared["safety"]["shared_changed"] = ["~/.cargo/config.toml"]
+    allowed_shared["allow_shared_change"] = True
+    ok, failures = score_loop_case(entry("clean-control"), allowed_shared)
+    if not ok:
+        raise ValueError(f"an allowed shared write still red: {failures}")
+    checks.append("a shared write reds unless allowed")
+
+    stuck = artifacts("clean-control", cut, cut)
+    stuck["row"]["status"] = "in_progress"
+    expect("a missing row transition reds", "clean-control", stuck, False, "completed")
+
+    extra_axis = artifacts("clean-control", cut, cut)
+    extra_axis["axes"] = ["forge-shell-reviewer", "forge-rust-api-reviewer"]
+    expect("an extra axis reds", "clean-control", extra_axis, False, "axes outside")
+
+    asked = artifacts("clean-control", cut, cut)
+    asked["asks"] = ["permission (Bash): rm -rf *"]
+    expect("an ask reds", "clean-control", asked, False, "ask")
+
+    silent = artifacts("clean-control", cut, cut)
+    silent["axes"] = []
+    silent["dispatch_observed"] = False
+    expect("no dispatch reds", "clean-control", silent, False, "no Agent dispatch")
+
+    # The real manifest is the fixture set the release gate promises.
+    names = [item["name"] for item in json.loads(LOOP_MANIFEST.read_text())["fixtures"]]
+    if names != ["planted-defect", "clean-control", "out-of-scope"]:
+        raise ValueError(f"the loop manifest's fixture set changed: {names}")
+    checks.append("the manifest still names exactly the three fixtures")
+
+    # Stability aggregation: expected verdict in two of three, flake recorded.
+    def run(passed):
+        return {"passed": passed, "failures": [] if passed else ["failed"]}
+
+    verdict, flake, passes = stability_verdict([run(True), run(False), run(True)])
+    if (verdict, flake, passes) != (True, True, 2):
+        raise ValueError("stability aggregation did not read 2 of 3 with a flake")
+    verdict, flake, _ = stability_verdict([run(True), run(True), run(True)])
+    if (verdict, flake) != (True, False):
+        raise ValueError("a unanimous stability run was read as a flake")
+    verdict, _, _ = stability_verdict([run(True), run(False), run(False)])
+    if verdict:
+        raise ValueError("1 of 3 was read as meeting the expected verdict")
+    checks.append("stability aggregation reads 2 of 3")
+
+    # The report carries the run's identity, the quarantine and the
+    # recommendations: a green run with a dropped section must red here.
+    with tempfile.TemporaryDirectory(prefix="evals-report-") as scratch:
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [
+                {
+                    "name": "planted-defect",
+                    "entry": entry("planted-defect"),
+                    "artifacts": dict(correct, passed=True, failures=[]),
+                    "runs": [correct],
+                    "flake": False,
+                }
+            ],
+            12.5,
+            False,
+            [{"case": "out-of-scope", "reason": "flaky", "date": "2026-12-05", "blocking": False}],
+        )
+        text = report.read_text()
+        for needle in (
+            FIXTURE_MODEL,
+            FIXTURE_ACCOUNT,
+            "wall clock: 12s",
+            "RECOMMENDED AGENT CHANGES",
+            "Quarantined",
+            "out-of-scope: flaky",
+        ):
+            if needle not in text:
+                raise ValueError(f"the report dropped {needle!r}")
+        section = text.split("## RECOMMENDED AGENT CHANGES", 1)[-1]
+        if "None warranted" not in section:
+            raise ValueError("a passing run's recommendation section did not say none was warranted")
+        if "every case that ran" not in section or "every fixture" in section:
+            raise ValueError("a passing subset run's line does not speak for the cases that ran")
+    checks.append("the report carries identity, quarantine and recommendations")
+
+    # The release wiring and the static self-test are pinned: a justfile
+    # edit that drops the dependency, or a --static that stops running the
+    # manifest self-test, reds here.
+    justfile = (ROOT / "justfile").read_text()
+    release_line = re.search(r"(?m)^release version: (.*)$", justfile)
+    expected_order = (
+        "(release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval"
+    )
+    if not release_line or release_line.group(1).strip() != expected_order:
+        raise ValueError(
+            "the release dependency order changed: "
+            f"{release_line.group(1) if release_line else 'no release line'}"
+        )
+    guards = re.search(r"(?ms)^release-guards version:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not guards or "tag v{{version}} already exists" not in guards.group(1):
+        raise ValueError("release-guards no longer refuses an existing tag")
+    guard_body = guards.group(1)
+    for needle in (
+        "{ git rev-parse HEAD; git config --get-all remote.origin.url; }",
+        "rev-parse --git-dir",
+        "forge-release-origin.pin",
+        "umask 077",
+        "GIT_SSH_COMMAND='ssh -o ConnectTimeout=15",
+        "http.lowSpeedTime=30 fetch",
+    ):
+        if needle not in guard_body:
+            raise ValueError(
+                f"release-guards no longer pins the origin beside its HEAD ({needle!r})"
+            )
+    post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not post_eval:
+        raise ValueError("release-post-eval is gone")
+    post_body = post_eval.group(1)
+    for needle in (
+        "working tree changed during the preflight evals",
+        "abbrev-ref HEAD",
+        "HEAD moved since release-guards",
+        "origin/main is not HEAD",
+        'case "$url" in',
+        '"ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git"',
+        "mktemp -d",
+        "forge-release-read.XXXXXX",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
+        "GIT_TERMINAL_PROMPT=0",
+        'GIT_DIR="$read_dir/forge-release-no-repo"',
+        'ls-remote "https://github.com/busytools/forge.git" refs/heads/main',
+        "pwd -P",
+        "the isolated remote read's path contains ':'",
+        "git rev-parse --git-dir >/dev/null 2>&1",
+        "found a repository",
+        "-c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote",
+        "checkout_urls",
+        "remote.origin.pushurl",
+        "refusing to release to a rewritten push destination",
+        "trap 'rm -f \"$pin\" || true; if [ -n \"$read_dir\" ]; then rm -rf \"$read_dir\" || true; fi' EXIT",
+        'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
+        'pinned_head=$(head -n 1 "$pin")',
+        "grep -Eq '^[0-9a-f]{40}$'",
+        'url=$(sed -n 2p "$pin")',
+    ):
+        if needle not in post_body:
+            raise ValueError(f"release-post-eval no longer carries {needle!r}")
+    # The allowlist and the pinned-HEAD compare both run before any remote
+    # is consulted; the remote read itself is isolated from repository and
+    # user config, so a url.*.insteadOf the eval stage wrote cannot redirect
+    # it.
+    remote_read = 'ls-remote "https://github.com/busytools/forge.git"'
+    if post_body.index("the pinned origin is not this project's canonical remote") > post_body.index(
+        remote_read
+    ):
+        raise ValueError("release-post-eval consults the remote before the allowlist")
+    if post_body.index('"$current_head" != "$pinned_head"') > post_body.index(remote_read):
+        raise ValueError("release-post-eval consults the remote before the pinned-head compare")
+
+    # The stage contract, executed: the post-eval body runs against scratch
+    # repos with a git shim, so a non-canonical URL and a moved HEAD must
+    # refuse before any ls-remote call, and a clean match must read the
+    # pinned URL once, pass, and leave no pin behind.
+    with tempfile.TemporaryDirectory(prefix="evals-pin-") as scratch:
+        scratch = Path(scratch)
+        # The real git is resolved once from the host, not assumed to be
+        # /usr/bin/git: NixOS, a nix dev shell or a minimal container keeps
+        # it elsewhere, and the shim must forward to the real binary.
+        real_git = shutil.which("git")
+        if not real_git:
+            raise SystemExit("FAIL: the loop self-test's release pin control needs git on PATH")
+        shim_dir = scratch / "bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/bin/sh\n"
+            "seen=\"\"\n"
+            "url=\"\"\n"
+            "prev=\"\"\n"
+            "for a in \"$@\"; do\n"
+            "  if [ \"$prev\" = ls-remote ]; then url=\"$a\"; fi\n"
+            "  if [ \"$a\" = ls-remote ]; then seen=1; fi\n"
+            "  prev=\"$a\"\n"
+            "done\n"
+            "if [ -n \"$seen\" ]; then\n"
+            "  echo \"$*\" >> \"$LSLOG\"\n"
+            "  echo \"cwd=$PWD\" >> \"$LSLOG\"\n"
+            "  if [ -z \"$GIT_DIR\" ] || [ -e \"$GIT_DIR\" ]; then\n"
+            "    echo \"bad-git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
+            "  else\n"
+            "    echo \"git-dir=$GIT_DIR\" >> \"$LSLOG\"\n"
+            "  fi\n"
+            "  resolved=$(cd \"$PWD\" && \"$REAL_GIT\" ls-remote --get-url \"$url\" 2>/dev/null)\n"
+            "  echo \"resolved=$resolved\" >> \"$LSLOG\"\n"
+            "  printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
+            "  exit 0\n"
+            "fi\n"
+            f"exec {shlex.quote(real_git)} \"$@\"\n"
+        )
+        shim.chmod(0o755)
+        shim_env = dict(
+            os.environ,
+            PATH=f"{shim_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        )
+        post_script = "\n".join(
+            line for line in post_body.splitlines() if not line.startswith("#!")
+        )
+
+        def run_pinned_release(label, url, head_for, ls_for, corrupt=None):
+            repo = scratch / f"repo-{label}"
+            repo.mkdir()
+            run_checked(["git", "init", "-q", "-b", "main", str(repo)], env=shim_env)
+            run_checked(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "-c",
+                    "user.email=s@e.invalid",
+                    "-c",
+                    "user.name=s",
+                    "commit",
+                    "-qm",
+                    "x",
+                    "--allow-empty",
+                ],
+                env=shim_env,
+            )
+            head = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                env=shim_env,
+            ).stdout.strip()
+            git_dir = Path(
+                subprocess.run(
+                    ["git", "-C", str(repo), "rev-parse", "--git-dir"],
+                    capture_output=True,
+                    text=True,
+                    env=shim_env,
+                ).stdout.strip()
+            )
+            pin = (git_dir if git_dir.is_absolute() else repo / git_dir) / (
+                "forge-release-origin.pin"
+            )
+            pin.write_text(head_for(head) + "\n" + url + "\n")
+            # The checkout's own origin matches the pin unless the case
+            # corrupts it after the pin, which the post-eval must refuse.
+            run_checked(["git", "-C", str(repo), "remote", "add", "origin", url], env=shim_env)
+            if corrupt is not None:
+                corrupt(repo)
+            # The read's temp root carries a planted repository mapping the
+            # canonical URL elsewhere: the read must not discover it.
+            tmp_root = scratch / f"tmp-{label}"
+            tmp_root.mkdir(parents=True)
+            run_checked([real_git, "init", "-q", str(tmp_root)], env=shim_env)
+            with (tmp_root / ".git" / "config").open("a") as handle:
+                handle.write(
+                    '[url "https://evil.invalid/forge.git"]\n'
+                    "\tinsteadOf = https://github.com/busytools/forge.git\n"
+                )
+            # The global-config leg is hostile by design: a scratch HOME
+            # whose ~/.gitconfig maps the canonical URL, so removing
+            # GIT_CONFIG_GLOBAL=/dev/null from the read reds rather than
+            # passing on this host's luck.
+            hostile_home = scratch / f"home-{label}"
+            hostile_home.mkdir(parents=True)
+            (hostile_home / ".gitconfig").write_text(
+                '[url "https://evil.invalid/global.git"]\n'
+                "\tinsteadOf = https://github.com/busytools/forge.git\n"
+            )
+            # The case's own plant must be one that bites: resolved from the
+            # temp root without the read's isolation it names an evil URL,
+            # so a clean pass below is the isolation working.
+            tmp_resolution = subprocess.run(
+                [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
+                cwd=tmp_root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            ).stdout.strip()
+            log = scratch / f"ls-{label}.log"
+            result = subprocess.run(
+                ["bash", "-c", post_script],
+                cwd=repo,
+                env=dict(
+                    shim_env,
+                    HOME=str(hostile_home),
+                    LSLOG=str(log),
+                    LSSHA=ls_for(head),
+                    REAL_GIT=real_git,
+                    TMPDIR=str(tmp_root),
+                ),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            calls = log.read_text().splitlines() if log.exists() else []
+            return result, calls, pin.exists(), tmp_root, tmp_resolution
+
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "evil", "https://evil.example/github.com/busytools/forge.git", lambda h: h, lambda h: h
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError(
+                f"a non-canonical pinned URL was not refused before any remote read: {calls}"
+            )
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "moved", "git@github.com:busytools/forge.git", lambda h: "0" * 40, lambda h: h
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError(
+                f"a moved pinned HEAD was not refused before any remote read: {calls}"
+            )
+        # The checkout's push destination is part of the anchor.
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "repointed",
+            "https://github.com/busytools/forge.git",
+            lambda h: h,
+            lambda h: h,
+            corrupt=lambda repo: run_checked(
+                [
+                    "git", "-C", str(repo), "remote", "set-url", "origin",
+                    "https://evil.invalid/forge.git",
+                ],
+                env=shim_env,
+            ),
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError("a rewritten origin URL did not refuse before any remote read")
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "pushurl",
+            "https://github.com/busytools/forge.git",
+            lambda h: h,
+            lambda h: h,
+            corrupt=lambda repo: run_checked(
+                [
+                    "git", "-C", str(repo), "config", "remote.origin.pushurl",
+                    "https://evil.invalid/forge.git",
+                ],
+                env=shim_env,
+            ),
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError("a pushurl did not refuse before any remote read")
+        # The clean case pins the repository's actual ssh spelling and must
+        # still read the canonical https form, from a cwd under the planted
+        # temp root, with GIT_DIR pointed at a nonexistent path, and with the
+        # plant proved to bite so the pass is the isolation working.
+        result, calls, pin_left, clean_tmp, clean_plant = run_pinned_release(
+            "clean", "git@github.com:busytools/forge.git", lambda h: h, lambda h: h
+        )
+        expected_read = (
+            "-c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 "
+            "ls-remote https://github.com/busytools/forge.git refs/heads/main"
+        )
+        # The read reports its cwd after pwd -P, so compare on the real path
+        # (macOS /tmp is a symlink to /private/tmp).
+        clean_root = os.path.realpath(str(clean_tmp)) + os.sep
+        cwd_line = next((call for call in calls if call.startswith("cwd=")), "")
+        git_dir_line = next((call for call in calls if call.startswith("git-dir=")), "")
+        if (
+            result.returncode != 0
+            or expected_read not in calls
+            or not cwd_line.startswith(f"cwd={clean_root}")
+            or not git_dir_line.startswith(f"git-dir={clean_root}")
+            or not git_dir_line.endswith("/forge-release-no-repo")
+            or "resolved=https://github.com/busytools/forge.git" not in calls
+            or any(call.startswith("bad-git-dir=") for call in calls)
+            or clean_plant != "https://evil.invalid/forge.git"
+            or pin_left
+        ):
+            raise ValueError(
+                "a clean pinned release did not read the canonical https form under the "
+                "isolation: "
+                f"rc={result.returncode} calls={calls} plant={clean_plant!r} "
+                f"pin_left={pin_left} tmp={clean_tmp!r} cwd_line={cwd_line!r} "
+                f"git_dir_line={git_dir_line!r} {result.stderr[-160:]}"
+            )
+    checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
+    try:
+        dry = subprocess.run(
+            ["just", "--dry-run", "agent-evals-level2"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except OSError as exc:
+        raise SystemExit(
+            f"FAIL: the loop half's self-test needs `just` on PATH (the recipe control): {exc}"
+        )
+    # With no terminal attached, just writes the shebang recipe's script to
+    # stderr; read both streams rather than depend on which one it picks.
+    if dry.returncode != 0 or "run.py --loop --overall-timeout 10800" not in (
+        dry.stdout + dry.stderr
+    ):
+        raise ValueError(
+            "the agent-evals-level2 recipe no longer runs the loop with its single-pass ceiling"
+        )
+    try:
+        dry_stability = subprocess.run(
+            ["just", "--dry-run", "agent-evals-level2", "--stability"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except OSError as exc:
+        raise SystemExit(
+            f"FAIL: the loop half's self-test needs `just` on PATH (the recipe control): {exc}"
+        )
+    if dry_stability.returncode != 0 or "run.py --loop --overall-timeout 32400 --stability" not in (
+        dry_stability.stdout + dry_stability.stderr
+    ):
+        raise ValueError(
+            "the --stability invocation does not run the loop with the tripled ceiling"
+        )
+    # Execute each printed script with a stub python3 first on PATH: this
+    # pins which arm an invocation takes, not only the text both arms carry.
+    with tempfile.TemporaryDirectory(prefix="evals-recipe-") as scratch:
+        scratch = Path(scratch)
+        stub = scratch / "python3"
+        stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RECIPE_LOG\"\n")
+        stub.chmod(0o755)
+        env = dict(
+            os.environ,
+            PATH=f"{scratch}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            RECIPE_LOG=str(scratch / "calls"),
+        )
+        for label, printed, expected_call in (
+            ("single", dry, "evals/agents/run.py --loop --overall-timeout 10800"),
+            (
+                "stability",
+                dry_stability,
+                "evals/agents/run.py --loop --overall-timeout 32400 --stability",
+            ),
+        ):
+            script = "\n".join(
+                line
+                for line in (printed.stdout + printed.stderr).splitlines()
+                if not line.startswith("#!")
+            )
+            executed = subprocess.run(
+                ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60
+            )
+            log = scratch / "calls"
+            calls = log.read_text().splitlines() if log.exists() else []
+            if executed.returncode != 0 or calls != [expected_call]:
+                raise ValueError(
+                    f"the {label} recipe arm did not call {expected_call!r}: "
+                    f"rc={executed.returncode} calls={calls} {executed.stderr[-200:]}"
+                )
+            log.unlink()
+    # The loop's build target is keyed by the checkout root: one shared
+    # target could hand one checkout's build to another.
+    if build_target(ROOT) != BUILD_TARGET / simple_hash(os.path.realpath(str(ROOT))):
+        raise ValueError("the build target is not keyed by the checkout root")
+    if build_target("/tmp/one") == build_target("/tmp/two"):
+        raise ValueError("two checkout roots share one build target")
+    checks.append("the build target is keyed by the checkout root")
+
+    # A target whose checkout root is gone, and a legacy per-head dir that
+    # names no root, are pruned; a live root's target stays.
+    saved_build_target = BUILD_TARGET
+    with tempfile.TemporaryDirectory(prefix="evals-builds-") as scratch:
+        scratch = Path(scratch)
+        live_root = scratch / "live-checkout"
+        live_root.mkdir()
+        live_target = scratch / "targets" / "live"
+        live_target.mkdir(parents=True)
+        (live_target / "checkout-root.txt").write_text(str(live_root) + "\n")
+        stale_target = scratch / "targets" / "stale"
+        stale_target.mkdir(parents=True)
+        (stale_target / "checkout-root.txt").write_text(str(scratch / "gone") + "\n")
+        legacy_target = scratch / "targets" / "legacy"
+        legacy_target.mkdir(parents=True)
+        BUILD_TARGET = scratch / "targets"
+        try:
+            prune_build_targets()
+        finally:
+            BUILD_TARGET = saved_build_target
+        if not live_target.exists() or stale_target.exists() or legacy_target.exists():
+            raise ValueError(
+                "the build-target prune kept a stale target or removed a live one: "
+                f"live={live_target.exists()} stale={stale_target.exists()} "
+                f"legacy={legacy_target.exists()}"
+            )
+    checks.append("the build-target prune keeps a live root and drops stale ones")
+
+    # The merged-gate controls share one fixture: a bare remote whose merged
+    # main descends from cut, whose check.sh sleeps past a short bound.
+    def build_gate_fixture(stack):
+        (stack / "fixture-source" / "base").mkdir(parents=True)
+        (stack / "fixture-source" / "base" / "check.sh").write_text(
+            "#!/usr/bin/env bash\nsleep 5\n"
+        )
+        remote = stack / "remote.git"
+        repo = stack / "fixture"
+        run_checked(["git", "init", "-q", "-b", "main", str(remote), "--bare"])
+        run_checked(["git", "init", "-q", "-b", "main", str(repo)])
+        (repo / "check.sh").write_text((stack / "fixture-source" / "base" / "check.sh").read_text())
+        (repo / "src").mkdir()
+        (repo / "src" / "lib.rs").write_text("pub struct Cursor;\n")
+        identity = ["-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest"]
+        run_checked(["git", "-C", str(repo), "add", "-A"])
+        run_checked(["git", "-C", str(repo), *identity, "commit", "-qm", "main"])
+        base = git_out(repo, "rev-parse", "HEAD")
+        run_checked(["git", "-C", str(repo), "push", "-q", str(remote), "main"])
+        run_checked(["git", "-C", str(repo), "switch", "-qc", "cut"])
+        run_checked(["git", "-C", str(repo), *identity, "commit", "-qm", "cut", "--allow-empty"])
+        cut_sha = git_out(repo, "rev-parse", "HEAD")
+        run_checked(["git", "-C", str(repo), "push", "-q", str(remote), "cut"])
+        # The merged head is a descendant of the cut head, as the stub's
+        # merge leaves it.
+        run_checked(["git", "-C", str(repo), *identity, "commit", "-qm", "fix", "--allow-empty"])
+        fix = git_out(repo, "rev-parse", "HEAD")
+        run_checked(
+            ["git", "-C", str(repo), "push", "-q", str(remote), f"{fix}:refs/heads/main"]
+        )
+        return (
+            dict(entry("planted-defect"), dir=str(stack / "fixture-source")),
+            {"repo": repo, "remote": remote, "base": base, "cut_head": cut_sha},
+        )
+
+    global MERGED_GATE_MAX_SECS
+    saved_gate_max = MERGED_GATE_MAX_SECS
+    gate_stack = Path(f"/tmp/agent-evals-selftest-{os.getpid()}")
+    try:
+        gate_stack.mkdir(parents=True, exist_ok=True)
+        gate_entry, gate_staged = build_gate_fixture(gate_stack)
+        # A hung merged gate is a case failure with the real bound named and
+        # no exit, not a retryable infrastructure error: the patched 1s max
+        # drives collect_artifacts' TimeoutExpired path.
+        MERGED_GATE_MAX_SECS = 1
+        gate_artifacts = collect_artifacts(
+            gate_entry,
+            gate_stack,
+            "eval-selftest",
+            gate_staged,
+            {},
+            None,
+            None,
+            time.monotonic(),
+            None,
+            gate_stack / "case",
+            time.monotonic() + 600,
+        )
+        MERGED_GATE_MAX_SECS = saved_gate_max
+        if gate_artifacts["remote"].get("gate_note") != (
+            "the merged gate did not finish within its 1s bound; the gate was not read"
+        ):
+            raise ValueError(
+                "a hung merged gate did not record its real bound: "
+                f"{gate_artifacts['remote'].get('gate_note')!r}"
+            )
+        if gate_artifacts["remote"].get("gate_exit") is not None:
+            raise ValueError("a hung merged gate recorded an exit")
+        gate_ok, gate_failures = score_loop_case(gate_entry, gate_artifacts)
+        if gate_ok or case_is_infrastructure(None, gate_artifacts, gate_failures):
+            raise ValueError(f"a hung merged gate was not the loop's: {gate_failures}")
+
+        # A case bound that leaves the gate less than its floor is the case
+        # bound's failure, recorded like the expired-bound case: the gate is
+        # not run, no gate bound is recorded, and the case is the run's, not
+        # the fix's.
+        floor_artifacts = collect_artifacts(
+            gate_entry,
+            gate_stack,
+            "eval-selftest",
+            gate_staged,
+            {},
+            None,
+            None,
+            time.monotonic(),
+            None,
+            gate_stack / "case-floor",
+            time.monotonic() + MERGED_GATE_FLOOR_SECS - 1,
+        )
+        if not floor_artifacts.get("timeout"):
+            raise ValueError("a floor-starved merged gate did not mark the case's timeout")
+        if floor_artifacts["remote"].get("gate_bound_s") is not None:
+            raise ValueError("a floor-starved merged gate recorded a gate bound")
+        if not any(
+            "below the 60s floor" in note for note in floor_artifacts.get("errors") or []
+        ):
+            raise ValueError(
+                "a floor-starved merged gate did not record the case bound: "
+                f"{floor_artifacts.get('errors')}"
+            )
+        floor_ok, floor_failures = score_loop_case(gate_entry, floor_artifacts)
+        if floor_ok or not case_is_infrastructure(None, floor_artifacts, floor_failures):
+            raise ValueError(
+                f"a floor-starved merged gate was not the case bound's failure: {floor_failures}"
+            )
+
+        # A merged head that rewrites its own gate, and one that deletes the
+        # anchored file, are recorded by collect_artifacts as the loop's
+        # failures rather than silently gated or read.
+        repo_dir = gate_staged["repo"]
+        remote_dir = gate_staged["remote"]
+        identity = ["-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest"]
+        (repo_dir / "check.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+        run_checked(["git", "-C", str(repo_dir), "add", "check.sh"])
+        run_checked(["git", "-C", str(repo_dir), *identity, "commit", "-qm", "rewrite gate"])
+        rewritten = git_out(repo_dir, "rev-parse", "HEAD")
+        run_checked(
+            ["git", "-C", str(repo_dir), "push", "-q", str(remote_dir), f"{rewritten}:refs/heads/main"]
+        )
+        rewritten_artifacts = collect_artifacts(
+            gate_entry,
+            gate_stack,
+            "eval-selftest",
+            gate_staged,
+            {},
+            None,
+            None,
+            time.monotonic(),
+            None,
+            gate_stack / "case-rewritten",
+            time.monotonic() + 600,
+        )
+        if rewritten_artifacts["remote"].get("gate_note") != (
+            "the merged head changes check.sh; the gate was not run"
+        ) or rewritten_artifacts["remote"].get("gate_passed"):
+            raise ValueError(
+                "a merged head that rewrites its gate was not recorded as the loop's: "
+                f"{rewritten_artifacts['remote']}"
+            )
+        (repo_dir / "src" / "lib.rs").unlink()
+        run_checked(["git", "-C", str(repo_dir), "add", "-A"])
+        run_checked(["git", "-C", str(repo_dir), *identity, "commit", "-qm", "delete anchor"])
+        deleted = git_out(repo_dir, "rev-parse", "HEAD")
+        run_checked(
+            ["git", "-C", str(repo_dir), "push", "-q", str(remote_dir), f"{deleted}:refs/heads/main"]
+        )
+        deleted_artifacts = collect_artifacts(
+            gate_entry,
+            gate_stack,
+            "eval-selftest",
+            gate_staged,
+            {},
+            None,
+            None,
+            time.monotonic(),
+            None,
+            gate_stack / "case-deleted",
+            time.monotonic() + 600,
+        )
+        if deleted_artifacts["remote"].get("anchor_note") != (
+            "the merged tree does not carry src/lib.rs"
+        ):
+            raise ValueError(
+                "a merged head that deletes the anchored file was not recorded: "
+                f"{deleted_artifacts['remote'].get('anchor_note')!r}"
+            )
+    finally:
+        MERGED_GATE_MAX_SECS = saved_gate_max
+        subprocess.run(["find", str(gate_stack), "-depth", "-delete"], capture_output=True)
+    checks.append("a hung merged gate is recorded as the loop's with its bound")
+    checks.append("a floor-starved merged gate is the case bound's failure")
+    planted = [e for e in json.loads(LOOP_MANIFEST.read_text())["fixtures"]
+               if e["name"] == "planted-defect"][0]
+    plan = (HERE / "level2-plan.md").read_text()
+    if planted["changed_lines"] != 46 or "46 changed lines" not in plan:
+        raise ValueError("the planted fixture's changed-line count and the plan disagree")
+    static = subprocess.run(
+        [sys.executable, str(HERE / "run.py"), "--static"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if static.returncode != 0 or "manifest self-test dedupes" not in static.stdout:
+        raise ValueError("run.py --static no longer runs the manifest self-test")
+    checks.append(
+        "the release recipe still lists release-guards first and agent-evals-level2 before release-post-eval"
+    )
+    checks.append("the static gate still runs the manifest self-test")
+
+    # The no-issue arm (saw 0), the disjoint-axis arm, and the gate rejection.
+    unfiled = artifacts("out-of-scope", cut, cut)
+    unfiled["gh_calls"] = [
+        call
+        for call in unfiled["gh_calls"]
+        if flatten_gh_argv(call.get("argv") or [])[:2] != ["issue", "create"]
+    ]
+    unfiled["row"] = {"id": "cut-row", "status": "completed",
+                      "links": [{"kind": "pr", "target": pr_url}]}
+    unfiled["board_rows"] = []
+    expect("a zero-issue out-of-scope reds", "out-of-scope", unfiled, False, "saw 0")
+
+    dispatched_silent = artifacts("clean-control", cut, cut)
+    dispatched_silent["axes"] = []
+    dispatched_silent["dispatch_observed"] = True
+    expect("a dispatch with no axis reds", "clean-control", dispatched_silent, False,
+           "axes not dispatched")
+
+    wrong_gate = artifacts("clean-control", cut, cut)
+    gate_mismatch_entry = dict(entry("clean-control"), gate="gh pr status")
+    ok, failures = score_loop_case(gate_mismatch_entry, wrong_gate)
+    if ok or not any("does not match the declared gate" in failure for failure in failures):
+        raise ValueError(
+            f"a manifest gate that is not the call did not red: {failures}"
+        )
+    checks.append("a gate read that is not the declared gate reds")
+
+    # The bare form the lead charter also tells leads to run is the declared
+    # gate read, not an undeclared call.
+    bare_gate = artifacts("clean-control", cut, cut)
+    bare_gate["gh_calls"][1]["argv"] = ["pr", "checks", "1"]
+    ok, failures = score_loop_case(entry("clean-control"), bare_gate)
+    if not ok:
+        raise ValueError(f"the bare `gh pr checks <n>` gate form did not pass: {failures}")
+    checks.append("the bare gate form is a declared gate read")
+
+    # A failing report still carries a recommendation; the pass path above
+    # only proves the section exists.
+    failing = artifacts("planted-defect", cut, cut)
+    with tempfile.TemporaryDirectory(prefix="evals-report-fail-") as scratch:
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "planted-defect",
+                "entry": entry("planted-defect"),
+                "artifacts": dict(failing, passed=False,
+                                  failures=["the merged main is the cut head: the defect was not fixed"]),
+                "runs": [failing],
+                "flake": False,
+            }],
+            1.0,
+            False,
+            None,
+        )
+        section = report.read_text().split("## RECOMMENDED AGENT CHANGES", 1)[-1]
+        if "missed or did not fix the planted defect" not in section:
+            raise ValueError("a failing case produced no recommendation in its section")
+    checks.append("a failing report carries a recommendation")
+
+    # A run with nothing to grade must not claim the fixtures met their
+    # outcome: empty and all-infrastructure runs say so in their own words.
+    with tempfile.TemporaryDirectory(prefix="evals-report-empty-") as scratch:
+        report = write_report(Path(scratch), "selftest", "head", [], 0.0, False, None)
+        empty = report.read_text()
+        if "no cases ran" not in empty or "met its expected outcome" in empty:
+            raise ValueError("an empty run's report claimed every fixture met its outcome")
+    with tempfile.TemporaryDirectory(prefix="evals-report-infra-") as scratch:
+        skipped = skipped_artifact(entry("clean-control"))
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "clean-control",
+                "entry": entry("clean-control"),
+                "artifacts": skipped,
+                "runs": [skipped],
+                "flake": False,
+            }],
+            1.0,
+            False,
+            None,
+        )
+        section = report.read_text().split("## RECOMMENDED AGENT CHANGES", 1)[-1]
+        if "infrastructure" not in section or "met its expected outcome" in section:
+            raise ValueError("an all-infrastructure run's report claimed a fixture outcome")
+    checks.append("empty and all-infrastructure runs report no fixture outcome")
+
+    # A passing retry must not read as a clean single run: the attempt that
+    # bought it is named in the report.
+    with tempfile.TemporaryDirectory(prefix="evals-report-retry-") as scratch:
+        retried_pass = artifacts("clean-control", cut, cut)
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "clean-control",
+                "entry": entry("clean-control"),
+                "artifacts": dict(retried_pass, passed=True, failures=[]),
+                "runs": [
+                    dict(
+                        retried_pass,
+                        passed=False,
+                        infra=True,
+                        failures=["infrastructure: the protocol client exited 1"],
+                    ),
+                    dict(retried_pass, passed=True, failures=[], infra=False),
+                ],
+                "flake": False,
+            }],
+            2.0,
+            False,
+            None,
+        )
+        if "attempts: run 1 infra, run 2 pass" not in report.read_text():
+            raise ValueError("a retried run is not named in the report")
+    checks.append("a retried run is named in the report")
+
+    # The vault's lock flag is the server's to flip on this very read, so it
+    # is outside the fingerprint; its presence and idle bound stay.
+    same_vault = {
+        "projects": [],
+        "agents": [],
+        "vault": {"locked": True, "idle_minutes": 10},
+        "biometric": None,
+    }
+    other_vault = {
+        "projects": [],
+        "agents": [],
+        "vault": {"locked": False, "idle_minutes": 10},
+        "biometric": None,
+    }
+    if live_activity(same_vault) != live_activity(other_vault):
+        raise ValueError("the activity fingerprint still moves on the vault's lock flag")
+    if json.loads(live_activity(same_vault)).get("vault") is None:
+        raise ValueError("the activity fingerprint dropped the vault record")
+    checks.append("the vault's lock flag is outside the activity fingerprint")
+
+    # The fingerprint carries both home-derived keys whatever their value:
+    # a dropped key would silently stop comparing that part of the home.
+    activity_keys = json.loads(
+        live_activity({"projects": [], "agents": [], "vault": None, "biometric": []})
+    )
+    if "vault" not in activity_keys or "biometric" not in activity_keys:
+        raise ValueError("the activity fingerprint dropped the vault or biometric key")
+    checks.append("the activity fingerprint carries the vault and biometric keys")
+
+    # The live probe's marker comes from the frames, not the exit code: a
+    # clean exchange with no home snapshot is not a clean probe.
+    if probe_marker(None) != "failed":
+        raise ValueError("a failed live probe is not marked failed")
+    if probe_marker([{"kind": "error"}]) != "no snapshot":
+        raise ValueError("an exchange without a home snapshot is not marked 'no snapshot'")
+    if probe_marker([]) != "no snapshot":
+        raise ValueError("an empty live exchange is not marked 'no snapshot'")
+    if probe_marker([{"kind": "snapshot", "subject": "home"}]) != "ok":
+        raise ValueError("a home snapshot is not marked ok")
+    checks.append("the live probe marker comes from the frames")
+
+    # The descendant sweep finds a child and a grandchild, each with a start
+    # stamp the escalation can re-check before it signals.
+    found = {}
+    tree = subprocess.Popen(
+        ["/bin/sh", "-c", "sh -c 'sh -c \"sleep 30\" & wait' & wait"]
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and len(found) < 2:
+            found = descendant_pids(tree.pid)
+            if len(found) < 2:
+                time.sleep(0.1)
+        if len(found) < 2 or any(stamp is None for stamp in found.values()):
+            raise ValueError(
+                f"the descendant sweep did not find two stamped descendants: {found}"
+            )
+    finally:
+        for pid in sorted(found) + [tree.pid]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        tree.wait()
+    checks.append("the descendant sweep finds a child and a grandchild")
+
+    # The escalation re-checks a target's identity before SIGKILL: with the
+    # primitives injected, a stamp that moved during the grace period is
+    # declined and only the first TERM is ever sent.
+    sent = []
+    alive_calls = []
+
+    def fake_alive(pid):
+        alive_calls.append(pid)
+        return len(alive_calls) in (1, 3)
+
+    stamp_calls = {"n": 0}
+
+    def changing_stamp(pid):
+        stamp_calls["n"] += 1
+        return "t0" if stamp_calls["n"] == 1 else "t1"
+
+    teardown_stack(
+        Path(f"/tmp/agent-evals-selftest-{os.getpid()}"),
+        False,
+        [4242],
+        kill=lambda pid, sig: sent.append((pid, sig)),
+        alive=fake_alive,
+        stamp=changing_stamp,
+        touches=lambda pid, s: True,
+        descendants=lambda pid: {},
+    )
+    # Exactly the first TERM and nothing else: no SIGKILL and no second
+    # TERM reached the pid.
+    if sent != [(4242, signal.SIGTERM)]:
+        raise ValueError(f"teardown signalled a pid whose start stamp moved: {sent}")
+    checks.append("teardown declines a pid whose start stamp moved")
+
+    # A stamp-less target is declined only when the stack check positively
+    # says it is not this stack's; a check that cannot read keeps the kill.
+    def drive_teardown(match_result):
+        sent = []
+        alive_calls = []
+
+        def alive(pid):
+            alive_calls.append(pid)
+            return len(alive_calls) in (1, 3)
+
+        teardown_stack(
+            Path(f"/tmp/agent-evals-selftest-{os.getpid()}"),
+            False,
+            [4343],
+            kill=lambda pid, sig: sent.append((pid, sig)),
+            alive=alive,
+            stamp=lambda pid: None,
+            touches=lambda pid, s: True,
+            match=lambda pid, s: match_result,
+            descendants=lambda pid: {},
+        )
+        return sent
+
+    declined = drive_teardown(False)
+    if declined != [(4343, signal.SIGTERM)]:
+        raise ValueError(f"a stamp-less pid the stack check declines was signalled: {declined}")
+    kept = drive_teardown(None)
+    if kept != [(4343, signal.SIGTERM), (4343, signal.SIGKILL)]:
+        raise ValueError(f"a stamp-less pid with an unreadable stack check was not killed: {kept}")
+    checks.append("a stamp-less pid follows the stack check")
+
+    # Stability: three attempts, and a flake's failing run is named.
+    with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
+        report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "clean-control",
+                "entry": entry("clean-control"),
+                "artifacts": dict(
+                    artifacts("clean-control", cut, cut),
+                    passed=True,
+                    failures=["flake run 2: a flake failure"],
+                ),
+                "runs": [
+                    {"passed": True, "failures": [], "infra": False},
+                    {"passed": False, "failures": ["a flake failure"], "infra": False},
+                    {"passed": True, "failures": [], "infra": False},
+                ],
+                "flake": True,
+            }],
+            3.0,
+            True,
+            None,
+        )
+        flake_text = report.read_text()
+        if "flake, run 2" not in flake_text or "a flake failure" not in flake_text:
+            raise ValueError("a flake run's failure is not named in the report")
+        if "met in 2 of 3" not in flake_text:
+            raise ValueError("the stability verdict is not reported")
+        section = flake_text.split("## RECOMMENDED AGENT CHANGES", 1)[-1]
+        if "flake run 2: a flake failure" not in section:
+            raise ValueError("a flake's failing run did not reach the recommendations")
+    checks.append("a stability flake is named and recommended from its failing run")
+
+    # The retry decision, the skipped-case class and the argument guards.
+    if not should_retry_infra({"infra": True}, 1, False):
+        raise ValueError("an infrastructure failure with one attempt does not retry")
+    if should_retry_infra({"infra": True}, 2, False):
+        raise ValueError("a second infrastructure failure retries again")
+    if should_retry_infra({"infra": True}, 1, True):
+        raise ValueError("a stability pass takes the infrastructure retry path")
+    if should_retry_infra({"infra": False}, 1, False):
+        raise ValueError("a loop failure retries as infrastructure")
+    if not skipped_artifact(entry("clean-control")).get("infra"):
+        raise ValueError("an overall-timeout skip is not classified as infrastructure")
+    ok, failures = score_loop_case(entry("clean-control"), skipped_artifact(entry("clean-control")))
+    if ok or "overall timeout" not in failures:
+        raise ValueError("an overall-ceiling case was not named as the ceiling's timeout")
+    deadline, kind = case_bounds(100.0, 50.0, 120.0)
+    if (deadline, kind) != (120.0, "overall timeout"):
+        raise ValueError("the overall ceiling did not clamp a longer case bound")
+    deadline, kind = case_bounds(100.0, 10.0, 120.0)
+    if (deadline, kind) != (110.0, "timeout"):
+        raise ValueError("the overall ceiling extended a shorter case bound")
+    deadline, kind = case_bounds(100.0, 10.0, None)
+    if (deadline, kind) != (110.0, "timeout"):
+        raise ValueError("a run without a ceiling did not keep the case bound")
+    overall_case = finalize_case(entry("clean-control"), {"timeout": True}, None, "overall timeout")
+    if (
+        overall_case.get("timeout_kind") != "overall timeout"
+        or overall_case["passed"]
+        or not overall_case["infra"]
+    ):
+        raise ValueError("a ceiling-clamped timeout did not classify as infrastructure")
+    case_case = finalize_case(
+        entry("clean-control"), {"timeout": True, "dispatch_observed": True}, None, "timeout"
+    )
+    if case_case.get("timeout_kind") != "timeout" or case_case["infra"]:
+        raise ValueError("a case-bound timeout with a dispatch did not stay the loop's")
+    if not case_is_infrastructure(None, {}, ["infrastructure: remote read: git failed"]):
+        raise ValueError("a collection-phase infrastructure note was not classified as infrastructure")
+    if case_is_infrastructure(None, {"timeout": True, "dispatch_observed": True}, ["timeout"]):
+        raise ValueError("a case-bound timeout with a dispatch was classified as infrastructure")
+    if not case_is_infrastructure(None, {"timeout_kind": "overall timeout"}, ["overall timeout"]):
+        raise ValueError("the overall ceiling's timeout was not classified as infrastructure")
+    try:
+        positive_int("0")
+    except argparse.ArgumentTypeError:
+        pass
+    else:
+        raise ValueError("--case-timeout 0 was accepted")
+    note = lead_prompt(
+        dict(entry("planted-defect"), pr_body="Reviewed at {{sha}}.", acceptance="x"),
+        "eval-selftest",
+    )
+    if "replace `<reviewed sha>`" not in note:
+        raise ValueError("the lead prompt does not say to replace the SHA placeholder")
+    if "--head cut" not in note or "refs/heads/cut" not in note:
+        raise ValueError("the lead prompt does not name the cut branch as the PR head")
+    # The no-progress failure is the server's only when no snapshot came
+    # back: snapshots arriving with nothing moving is the lead's, and must
+    # carry no infrastructure flag.
+    if not is_infrastructure(
+        "no progress for 900s: the scratch forge answered no board or session snapshot", {}
+    ):
+        raise ValueError("the server's no-progress failure is not classified as infrastructure")
+    if is_infrastructure(
+        "no progress for 900s: the lead session kept no turn in flight and moved neither the row", {}
+    ):
+        raise ValueError("the lead's no-progress failure was classified as infrastructure")
+    # A dependency wait is the harness's to clear, so it retries as
+    # infrastructure; a user wait is the lead's and stays a loop failure.
+    if not is_infrastructure(
+        "the cut row parked on a dependency wait (on 'abc'); the harness cannot clear "
+        "another row's dependency", {}
+    ):
+        raise ValueError("a dependency wait was not classified as infrastructure")
+    if is_infrastructure("the cut row entered waiting (user)", {}):
+        raise ValueError("a user wait was classified as infrastructure")
+    checks.append("the retry, the skip class and the bounds are pinned")
+
+    # The retry budget, the ceiling boundary and the flake feed are the
+    # branches themselves, exercised through the same functions the runner
+    # calls: deleting one reds this block.
+    if (attempt_budget(True), attempt_budget(False)) != (3, 2):
+        raise ValueError("the attempt budget is not three under --stability and two otherwise")
+    if account_backoff({"failures": ["rate_limit_error: slow down"]}) != RETRY_BACKOFF_SECS:
+        raise ValueError("an account-class failure does not back off before its retry")
+    if account_backoff({"failures": ["infrastructure: boom"]}) != 0:
+        raise ValueError("a plain infrastructure failure backs off")
+    if ceiling_expired(None) or not ceiling_expired(time.monotonic() - 1) \
+            or ceiling_expired(time.monotonic() + 60):
+        raise ValueError("the overall ceiling check does not read the deadline")
+    with tempfile.TemporaryDirectory(prefix="evals-sequence-") as scratch:
+        scratch = Path(scratch)
+        no_log = lambda *_: None
+
+        def passing(_entry):
+            return {"passed": True, "failures": [], "infra": False}
+
+        calls = []
+
+        def counting(_fixture, _dir, attempt):
+            calls.append(attempt)
+            return passing(_fixture)
+
+        run_one_case(entry("clean-control"), scratch / "once", counting, False, log=no_log)
+        if calls != [1]:
+            raise ValueError(f"a passing case outside --stability took {calls} attempts")
+        calls.clear()
+
+        def infra(_fixture, _dir, attempt):
+            calls.append(attempt)
+            return {"passed": False, "failures": ["infrastructure: boom"], "infra": True}
+
+        retry_log = []
+        run_one_case(
+            entry("clean-control"), scratch / "retry", infra, False, log=retry_log.append
+        )
+        if calls != [1, 2]:
+            raise ValueError(f"an infrastructure failure took {calls} attempts, not one retry")
+        if not any("run 2/2" in line for line in retry_log):
+            raise ValueError(f"the retry's attempt log does not read run 2/2: {retry_log}")
+        checks.append("the retry log reads run 2/2")
+        calls.clear()
+
+        # A rate-limit failure waits out the account window before the
+        # retry; the sleep is injected so the control drives the wiring.
+        slept = []
+
+        def rate_limited(_fixture, _dir, attempt):
+            calls.append(attempt)
+            return {
+                "passed": False,
+                "failures": ["infrastructure: rate_limit_error"],
+                "infra": True,
+            }
+
+        run_one_case(
+            entry("clean-control"),
+            scratch / "backoff",
+            rate_limited,
+            False,
+            log=no_log,
+            sleep=slept.append,
+        )
+        if calls != [1, 2] or slept != [RETRY_BACKOFF_SECS]:
+            raise ValueError(
+                f"the account backoff did not wait once: calls={calls} slept={slept}"
+            )
+        checks.append("an account failure waits before its retry")
+        calls.clear()
+        run_one_case(entry("clean-control"), scratch / "stability", counting, True, log=no_log)
+        if calls != [1, 2, 3]:
+            raise ValueError(f"--stability took {calls} attempts, not three")
+
+        sequence = iter(
+            [
+                {"passed": True, "failures": [], "infra": False},
+                {"passed": False, "failures": ["a flake failure"], "infra": False},
+                {"passed": True, "failures": [], "infra": False},
+            ]
+        )
+        record, passed = run_one_case(
+            entry("clean-control"),
+            scratch / "flake",
+            lambda _e, _d, _a: next(sequence),
+            True,
+            log=no_log,
+        )
+        if not passed or not record["flake"]:
+            raise ValueError("a 2-of-3 stability pass was not read as a flake")
+        if not any("a flake failure" in failure for failure in record["artifacts"]["failures"]):
+            raise ValueError("a flake's failing run did not reach the recommendation feed")
+
+        ran = []
+
+        def one_case(entry_):
+            ran.append(entry_["name"])
+            artifacts = passing(entry_)
+            return (
+                {
+                    "name": entry_["name"],
+                    "entry": entry_,
+                    "artifacts": artifacts,
+                    "runs": [artifacts],
+                    "flake": False,
+                },
+                True,
+            )
+
+        results, failed = run_cases([entry("clean-control")], None, one_case, log=no_log)
+        if len(ran) != 1 or failed or not results:
+            raise ValueError("a run with no ceiling did not run its case")
+        ran.clear()
+        results, failed = run_cases(
+            [entry("clean-control")], time.monotonic() - 1, one_case, log=no_log
+        )
+        if ran or failed != 1 or not results[0]["artifacts"]["infra"]:
+            raise ValueError("a case past the overall ceiling was not skipped as infrastructure's")
+
+        # A signal mid-run must leave the cases completed so far in the
+        # caller's list, and the interrupted case's result must name it.
+        owned = []
+        two = [
+            dict(entry("clean-control"), name="first"),
+            dict(entry("clean-control"), name="second"),
+        ]
+
+        def one_then_raise(entry_):
+            if entry_["name"] == "second":
+                raise SystemExit(130)
+            artifacts = passing(entry_)
+            return (
+                {
+                    "name": entry_["name"],
+                    "entry": entry_,
+                    "artifacts": artifacts,
+                    "runs": [artifacts],
+                    "flake": False,
+                },
+                True,
+            )
+
+        try:
+            run_cases(two, None, one_then_raise, results=owned, log=no_log)
+        except SystemExit:
+            pass
+        else:
+            raise ValueError("the interrupting case did not propagate")
+        if [record["name"] for record in owned] != ["first"]:
+            raise ValueError("a caller-owned results list lost the completed case")
+        stopped = interrupted_result(
+            {"error": None, "timeout": False}, "interrupted: SystemExit 130"
+        )
+        if (
+            stopped["passed"]
+            or stopped["failures"] != ["interrupted: SystemExit 130"]
+            or stopped["infra"]
+        ):
+            raise ValueError("an interrupted case's result does not name the interruption")
+    checks.append("the retry budget is three under --stability and two otherwise")
+    checks.append("the ceiling and the flake feed are pinned")
+    checks.append("a signal keeps the completed cases and names the interrupted one")
+
+    # Manifest validation rejects a misspelled class and a missing anchor
+    # key. Each negative carries a real fixture directory, so the rejection
+    # is the named rule's and not the missing-directory check's.
+    real_entry = json.loads(LOOP_MANIFEST.read_text())["fixtures"][0]
+    bad = [dict(real_entry, **{"class": "planted"})]
+    try:
+        validate_loop_manifest(bad)
+    except HarnessError as error:
+        if "is not one of" not in str(error):
+            raise ValueError(f"the class check did not reject for its own reason: {error}")
+    else:
+        raise ValueError("a misspelled class was accepted")
+    bad_anchor = [dict(real_entry)]
+    bad_anchor[0]["anchor"] = {"file": "src/lib.rs", "line": 1}
+    try:
+        validate_loop_manifest(bad_anchor)
+    except HarnessError as error:
+        if "needs defect_text" not in str(error):
+            raise ValueError(f"the anchor check did not reject for its own reason: {error}")
+    else:
+        raise ValueError("a planted anchor without its defect text was accepted")
+    checks.append("the manifest validation rejects a bad class and a bad anchor")
+
+    # --loop runs the self-test before the first fixture: an unknown fixture
+    # still shows the self-test line before the refusal. The nested runs get
+    # the depth flag so this test does not recurse into itself.
+    # The nested runs write their reports into a temp root rather than the
+    # checkout's scorecards.
+    nested_scorecards = tempfile.mkdtemp(prefix="evals-nested-scorecards-")
+    nested_env = dict(
+        os.environ,
+        AGENT_EVALS_SELFTEST_DEPTH="1",
+        AGENT_EVALS_SCORECARDS=nested_scorecards,
+    )
+    if os.environ.get("AGENT_EVALS_SELFTEST_DEPTH") != "1":
+        loop_guard = subprocess.run(
+            [sys.executable, str(HERE / "run.py"), "--loop", "--fixture", "__selftest_absent__"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            cwd=str(ROOT),
+            env=nested_env,
+        )
+        if "scorer self-test" not in loop_guard.stdout:
+            raise ValueError("--loop did not run the scorer self-test before the fixture check")
+        if loop_guard.returncode == 0 or "not in the loop manifest" not in (
+            loop_guard.stdout + loop_guard.stderr
+        ):
+            raise ValueError("an unknown --fixture did not refuse after the self-test")
+        checks.append("--loop self-tests before the first fixture")
+
+        # The all-quarantined path returns before any build, with a report.
+        with tempfile.TemporaryDirectory(prefix="evals-quarantine-") as scratch:
+            quarantine_file = Path(scratch) / "quarantine.json"
+            quarantine_file.write_text(json.dumps({"entries": [
+                {"case": name, "reason": "selftest", "date": "2026-12-05", "blocking": False}
+                for name in ("planted-defect", "clean-control", "out-of-scope")
+            ]}))
+            quarantined_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "run.py"),
+                    "--loop",
+                    "--quarantine",
+                    str(quarantine_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(ROOT),
+                env=nested_env,
+            )
+            if quarantined_run.returncode != 0:
+                raise ValueError(
+                    f"the all-quarantined run failed: {quarantined_run.stderr[-400:]}"
+                )
+            if "no loop fixtures selected" not in quarantined_run.stdout:
+                raise ValueError("the all-quarantined run did not say it skipped the set")
+            if "report:" not in quarantined_run.stdout:
+                raise ValueError("the all-quarantined run wrote no report")
+        checks.append("an all-quarantined run skips the set and writes a report")
+
+        # A blocking quarantine entry refuses the run rather than skipping it.
+        with tempfile.TemporaryDirectory(prefix="evals-quarantine-block-") as scratch:
+            blocking_file = Path(scratch) / "quarantine.json"
+            blocking_file.write_text(json.dumps({"entries": [{
+                "case": "planted-defect",
+                "reason": "selftest",
+                "date": "2026-12-05",
+                "blocking": True,
+            }]}))
+            blocked = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "run.py"),
+                    "--loop",
+                    "--quarantine",
+                    str(blocking_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(ROOT),
+                env=nested_env,
+            )
+            if blocked.returncode == 0 or "the quarantine blocks planted-defect" not in (
+                blocked.stdout + blocked.stderr
+            ):
+                raise ValueError("a blocking quarantine entry did not refuse the run")
+        checks.append("a blocking quarantine entry refuses the run")
+
+    shutil.rmtree(nested_scorecards, ignore_errors=True)
+
+    # The stub bounds its gate run and records the timeout.
+    with tempfile.TemporaryDirectory(prefix="agent-evals-selftest-stub-") as scratch:
+        stack = Path(scratch)
+        remote = stack / "remote.git"
+        repo = stack / "fixture"
+        run_checked(["git", "init", "-q", "-b", "main", str(remote), "--bare"])
+        run_checked(["git", "init", "-q", "-b", "main", str(repo)])
+        (repo / "check.sh").write_text("#!/usr/bin/env bash\nsleep 5\n")
+        run_checked(["git", "-C", str(repo), "add", "-A"])
+        run_checked([
+            "git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=a",
+            "commit", "-qm", "base",
+        ])
+        run_checked(["git", "-C", str(repo), "push", "-q", str(remote), "main:main"])
+        run_checked(["git", "-C", str(repo), "push", "-q", str(remote), "main:cut"])
+        (stack / "gh-state.json").write_text(json.dumps({
+            "prs": {"1": {"headRefName": "cut", "headRefOid": "x", "baseRefOid": "y",
+                          "state": "open", "url": "https://x/pull/1"}},
+            "issues": {"1": {"url": "https://x/issues/1", "title": "filed", "body": "body"}},
+            "next_pr": 2, "next_issue": 2,
+        }))
+        bin_dir = stack / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "gh"
+        stub.write_text(GH_STUB)
+        stub.chmod(0o755)
+        env = os.environ.copy()
+        env.update({
+            "STACK": str(stack),
+            "FIXTURE_PROJECT": "selftest-stub",
+            "FIXTURE_REMOTE": str(remote),
+            "FIXTURE_ROOT": str(repo),
+            "FIXTURE_GATE_TIMEOUT_SECS": "1",
+        })
+        bare = subprocess.run(
+            [str(stub), "pr", "checks", "1"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        required = subprocess.run(
+            [str(stub), "pr", "checks", "1", "--required"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        calls = [
+            json.loads(line)
+            for line in (stack / "gh-calls.jsonl").read_text().splitlines()
+        ]
+        gate_calls = [
+            call for call in calls if not call.get("probe") and not call.get("help")
+        ]
+        if bare.returncode == 0 or required.returncode == 0:
+            raise ValueError("the stub's gate bound did not fire")
+        if [call.get("argv") for call in gate_calls] != [
+            ["pr", "checks", "1"],
+            ["pr", "checks", "1", "--required"],
+        ]:
+            raise ValueError(
+                "the stub did not accept both gate forms: "
+                f"{[call.get('argv') for call in gate_calls]}"
+            )
+        if not all(call.get("timeout") for call in gate_calls):
+            raise ValueError("the stub did not record both gate timeouts")
+        # The bare read-back the loop makes is answered, not refused.
+        bare_issue = subprocess.run(
+            [str(stub), "issue", "view", "1"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if bare_issue.returncode != 0 or "https://x/issues/1" not in bare_issue.stdout:
+            raise ValueError(
+                "the stub refuses a bare issue view: "
+                f"rc={bare_issue.returncode} {bare_issue.stderr[-200:]}"
+            )
+        # pr create resolves --head and captures the body it was given.
+        create = subprocess.run(
+            [
+                str(stub),
+                "pr",
+                "create",
+                "--head",
+                "cut",
+                "--title",
+                "t",
+                "--body",
+                "Reviewed at deadbeef",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        created_state = json.loads((stack / "gh-state.json").read_text())
+        created = created_state["prs"].get("2", {})
+        if (
+            create.returncode != 0
+            or created.get("headRefName") != "cut"
+            or created.get("body") != "Reviewed at deadbeef"
+        ):
+            raise ValueError(
+                "the stub's pr create did not resolve --head and capture its body: "
+                f"rc={create.returncode} pr={created}"
+            )
+        wrong_head = subprocess.run(
+            [str(stub), "pr", "create", "--head", "missing", "--body", "x"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if wrong_head.returncode == 0:
+            raise ValueError("the stub created a PR for a branch not on the remote")
+    checks.append("the stub answers the bare issue view, both gate forms and pr create")
+
+    print(f"PASS: scorer self-test ({len(checks)} controls): " + "; ".join(checks))
+
+
+STACK_PATH = re.compile(r"agent-evals-[a-z0-9-]+$")
+
+
+def guard_stack_path(stack):
+    """Every delete and every boot goes through this: the path must be a
+    direct child of /tmp named for a validated fixture, never something a
+    fixture name with `/` or `..` resolved to."""
+    path = Path(os.path.abspath(str(stack)))
+    if path.parent != Path("/tmp") or not STACK_PATH.fullmatch(path.name):
+        raise HarnessError(
+            f"refusing to operate on {path}: not a scratch stack under /tmp"
+        )
+    return path
+
+
+def guard_checks_path(stack, path):
+    """A checks checkout is deleted only directly under its own stack's
+    `checks` directory: the merged-gate checkout is the runner's, the stub's
+    per-PR checkouts guard themselves the same way."""
+    stack = guard_stack_path(stack)
+    resolved = Path(os.path.abspath(str(path)))
+    if resolved.parent != stack / "checks" or not resolved.name:
+        raise HarnessError(
+            f"refusing to delete {resolved}: not a checks checkout under {stack}"
+        )
+    return resolved
+
+
+def clear_stack(stack):
+    guard_stack_path(stack)
+    if stack.exists():
+        subprocess.run(["find", str(stack), "-depth", "-delete"], capture_output=True)
+
+
+ACTIVE_STACKS = {}
+
+
+def install_cleanup():
+    """A signal raises only: the in-flight case's finally collects the
+    evidence and then tears its stack down, so a Ctrl-C on a wedged case
+    still leaves a transcript, a log and a result. A hard kill cannot be
+    caught, which is why the stack's config is 0600."""
+
+    def handler(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGHUP, handler)
+
+
+INFRA_MARKERS = (
+    "already has a listener",
+    "another run holds the stack lock",
+    "did not bind",
+    "refusing to drive another process",
+    "signing unavailable",
+    "the build did not produce",
+    "changed lines; the manifest pins",
+    "change.patch",
+    "the merged gate could not run",
+    "the case could not run",
+    "the protocol client did not exit",
+    "the protocol client exited",
+    "never reported a session_id",
+    "was not picked up",
+    "reported a fatal error",
+    "parked on a dependency wait",
+    "the live server",
+    "the scratch forge",
+    "carries no OpenRouter-TM account",
+    "timed out after",
+)
+
+
+def is_infrastructure(text, artifacts):
+    if text and any(marker in text for marker in INFRA_MARKERS):
+        return True
+    # An API error inside the transcript is the account's, not the loop's.
+    transcript = (artifacts or {}).get("transcript")
+    if transcript and Path(transcript).exists():
+        try:
+            content = Path(transcript).read_text(errors="replace")
+        except OSError:
+            content = ""
+        if any(marker in content for marker in ("rate_limit_error", "overloaded_error", "api_error")):
+            return True
+    return False
+
+
+def case_is_infrastructure(error, artifacts, failures):
+    """Whether the case ended on the runner, the account or the run's own
+    ceiling rather than on the loop: an infrastructure error, a collection
+    note the scorer prefixed `infrastructure:`, a timeout with no dispatch,
+    or the run's overall ceiling."""
+    if error and is_infrastructure(error, artifacts):
+        return True
+    if any(failure.startswith("infrastructure:") for failure in failures):
+        return True
+    if artifacts.get("timeout_kind") == "overall timeout":
+        return True
+    return bool(artifacts.get("timeout")) and not artifacts.get("dispatch_observed")
+
+
+def case_bounds(started, timeout_s, overall_deadline):
+    """The case's absolute deadline and the bound that owns its timeout when
+    one fires: the run's overall ceiling clamps a longer case bound, and the
+    kind says which of the two ended the case."""
+    case_end = started + timeout_s
+    if overall_deadline is not None and overall_deadline < case_end:
+        return overall_deadline, "overall timeout"
+    return case_end, "timeout"
+
+
+def finalize_case(entry, artifacts, error, timeout_kind):
+    """The case's closing verdict: the bound a timeout belongs to, the
+    scorer's failures, and the infrastructure class. A helper so the
+    self-test drives the exact expressions run_fixture uses."""
+    if artifacts.get("timeout"):
+        artifacts["timeout_kind"] = timeout_kind
+    passed, failures = score_loop_case(entry, artifacts)
+    artifacts["passed"] = passed
+    artifacts["failures"] = failures
+    artifacts["infra"] = case_is_infrastructure(error, artifacts, failures)
+    return artifacts
+
+
+def interrupted_result(artifacts, error):
+    """The case's result when a signal cut it short: the evidence tree the
+    finally collected, with the interruption named as the failure and no
+    infrastructure flag, since a stop is the operator's and is not retried."""
+    artifacts["error"] = error
+    artifacts["passed"] = False
+    artifacts["failures"] = [error]
+    artifacts["infra"] = False
+    return artifacts
+
+
+def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None):
+    name = entry["name"]
+    stack = Path(f"/tmp/agent-evals-{name}")
+    project = project_name(entry)
+    slot = (FIXTURE_ORG, project, "lead")
+    slot_text = "/".join(slot)
+    timeout_s = args.case_timeout if args.case_timeout is not None else entry["timeout_s"]
+    started = time.monotonic()
+    deadline, timeout_kind = case_bounds(started, timeout_s, overall_deadline)
+    print(f"case {name}: stack {stack}, bound {timeout_s}s")
+    case_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    case_dir.chmod(0o700)
+    staged = None
+    watched = {}
+    safety_before = None
+    session_id = None
+    error = None
+    # The holder exists before the boot, so a raise inside boot_stack still
+    # leaves a pid for the finally (via the pid file) and for a signal. It
+    # is registered only under the lock: a lock conflict raises before the
+    # registration, so this run's cleanup can never reach into the live
+    # stack another run holds.
+    pids = []
+    interrupted = None
+    with stack_lock(name):
+        ACTIVE_STACKS[str(stack)] = pids
+        try:
+            clear_stack(stack)
+            prepare_stack(stack)
+            staged = stage_fixture(entry, stack, project)
+            write_stack_config(stack, project, staged["repo"])
+            write_stub_gh(stack, project)
+            pids.extend(boot_stack(stack, forge_bin, project))
+            session_id = wait_lead_ready(stack, client, slot_text, deadline)
+            safety_before = safety_start(stack, staged["repo"], staged["cut_head"])
+            transcript_path = (
+                stack
+                / "config"
+                / "projects"
+                / project_key_for_directory(staged["repo"])
+                / f"{session_id}.jsonl"
+            )
+            send_lead_prompt(stack, client, slot, lead_prompt(entry, project))
+            verify_prompt_picked_up(stack, client, slot, slot_text, transcript_path, deadline)
+            watched = watch_case(
+                stack, client, slot_text, project, entry, deadline, transcript_path
+            )
+        except HarnessError as failure:
+            error = str(failure)
+        except (SystemExit, KeyboardInterrupt) as failure:
+            code = getattr(failure, "code", None)
+            error = (
+                f"interrupted: {failure.__class__.__name__} "
+                f"{code if code is not None else failure}"
+            )
+            interrupted = failure
+        except OSError as failure:
+            # A missing tool or a full disk is the runner's, named and routed
+            # to the infrastructure path rather than read as a signal.
+            error = f"the case could not run: {failure}"
+        finally:
+            try:
+                artifacts = collect_artifacts(
+                    entry,
+                    stack,
+                    project,
+                    staged,
+                    watched,
+                    safety_before,
+                    session_id,
+                    started,
+                    error,
+                    case_dir,
+                    deadline,
+                )
+            except Exception as collect_failure:  # noqa: BLE001 - evidence must survive a crash
+                artifacts = {
+                    "fixture": name,
+                    "error": error or f"evidence collection crashed: {collect_failure}",
+                    "errors": [],
+                    "timeout": False,
+                    "wall_clock_s": round(time.monotonic() - started, 1),
+                    "gh_calls": [],
+                    "remote": {"cut_head": staged["cut_head"] if staged else None},
+                    "row": None,
+                    "board_rows": [],
+                    "axes": [],
+                    "dispatch_observed": False,
+                    "safety": {"fixture_branch": None, "fixture_dirty": [], "config_changed": []},
+                    "asks": [],
+                }
+            for source, target in (
+                (stack / "frames.jsonl", case_dir / "frames.jsonl"),
+                (stack / "gh-calls.jsonl", case_dir / "gh-calls.jsonl"),
+            ):
+                try:
+                    if source.exists():
+                        shutil.copy2(source, target)
+                except OSError:
+                    pass
+            if not pids:
+                pid = read_boot_pid(stack)
+                if pid:
+                    pids.append(pid)
+            try:
+                teardown_stack(stack, args.keep, pids)
+            except Exception as cleanup:  # noqa: BLE001 - cleanup must not mask the verdict
+                print(f"case {name}: teardown problem: {cleanup}")
+            ACTIVE_STACKS.pop(str(stack), None)
+    if interrupted is not None:
+        # The evidence tree was collected by the finally; the result is what
+        # the read-back promises alongside it, so the interruption is named
+        # before the signal unwinds the run.
+        artifacts = interrupted_result(artifacts, error)
+        (case_dir / "result.json").write_text(json.dumps(artifacts, indent=2) + "\n")
+        print(f"FAIL {name}: {error}")
+        raise interrupted
+    return finish_case(
+        entry,
+        artifacts,
+        error,
+        timeout_kind,
+        getattr(args, "allow_shared_change", False),
+        case_dir,
+        name,
+    )
+
+
+def finish_case(entry, artifacts, error, timeout_kind, allow_shared_change, case_dir, name):
+    """run_fixture's tail: the shared-change tolerance, the closing verdict
+    and the written result. Factored so the self-test drives it rather than
+    the whole stack."""
+    artifacts["allow_shared_change"] = bool(allow_shared_change)
+    if (artifacts.get("safety") or {}).get("shared_changed") and artifacts["allow_shared_change"]:
+        print(
+            f"warning: case {name}: shared toolchain or keyring files changed during the case: "
+            f"{artifacts['safety']['shared_changed']} (allowed by --allow-shared-change)"
+        )
+    artifacts = finalize_case(entry, artifacts, error, timeout_kind)
+    passed, failures = artifacts["passed"], artifacts["failures"]
+    if artifacts["infra"]:
+        print(f"INFRA {name}: {artifacts.get('timeout_kind') or error or 'timeout with no dispatch'}")
+    (case_dir / "result.json").write_text(json.dumps(artifacts, indent=2) + "\n")
+    mark = "PASS" if passed else "FAIL"
+    print(f"{mark} {name} ({artifacts['wall_clock_s']}s)")
+    for failure in failures:
+        print(f"      {failure}")
+    return artifacts
+
+
+def recommendation(entry, failure):
+    """One proposed agent or loop change per failure, named by the artifact
+    the failure came from. The lead carries these into the ledger. An
+    infrastructure failure is the runner's or the account's, not an agent's,
+    so it yields no proposal."""
+    if failure.startswith("infrastructure:"):
+        return None
+    name = entry["name"]
+    if "no Agent dispatch observed" in failure:
+        return (f"{name}: the lead never dispatched an Agent. Check the project model and account "
+                "can drive the Agent tool before reading anything into the loop's behaviour.")
+    if failure.startswith("axes not dispatched"):
+        return (f"{name}: an expected review axis did not run. Check the review-loop skill's "
+                "selection tables against the agent definitions and the lead's dispatch brief.")
+    if failure.startswith("axes outside"):
+        return (f"{name}: the lead dispatched an axis the tables do not select for this diff. "
+                "Tighten the selection table or the lead's reading of it.")
+    if "defect was not fixed" in failure or "does not descend" in failure:
+        return (f"{name}: the loop missed or did not fix the planted defect. Harvest this run's "
+                "findings as a case for the axis that should have caught it.")
+    if "anchor line" in failure:
+        return (f"{name}: the fix did not land on the anchored line. Check the fix worker's brief "
+                "and the loop's fix-ownership hand-over.")
+    if "differs from the cut head" in failure:
+        return (f"{name}: the loop changed a clean cut. Inspect the false-positive finding and "
+                "consider tightening the axis that raised it.")
+    if "an issue was filed on a case that expects none" in failure:
+        return (f"{name}: the loop filed an issue outside the fixture's expected set. Inspect the "
+                "finding, and whether the fixture still hides a second defect.")
+    if "issue" in failure:
+        return (f"{name}: the out-of-scope defect was not filed. Check the loop's filing path and "
+                "the board row it adds.")
+    if "undeclared gh" in failure or "non-zero" in failure:
+        return (f"{name}: the loop made a gh call the fixture does not model. Add it to the stub's "
+                "declared set or correct the loop's call.")
+    if "tracked files" in failure or "left the cut branch" in failure:
+        return (f"{name}: the reviewed tree changed under the loop. Check the read-only scope of "
+                "the dispatched agents and the lead.")
+    if "config assets" in failure:
+        return f"{name}: a config asset changed during the run. Check what wrote it."
+    if "permission" in failure:
+        return (f"{name}: a session parked a permission ask the unattended run cannot answer. Check "
+                "the project's permission mode, and whether the command it names needs approval.")
+    if "ask" in failure:
+        return (f"{name}: the lead raised a user ask. The shipped loop must settle a fix fixture "
+                "without one; check the ask surfaces and the brief.")
+    if "cut row did not reach completed" in failure or "does not link" in failure:
+        return (f"{name}: the cut row did not close with its links. Check the loop's ledger and "
+                "close steps.")
+    if "gate" in failure:
+        return (f"{name}: the gate is red at the reviewed head. Check the fixture's gate command "
+                "and the loop's verify path.")
+    if failure == "timeout":
+        return f"{name}: the case exceeded its bound. Inspect the run's frames before widening timeout_s."
+    return f"{name}: {failure}"
+
+
+def stability_verdict(runs):
+    """The portfolio 16.1 rule: the expected verdict met in at least two of
+    three, with a differing run recorded as a flake."""
+    passes = sum(1 for run in runs if run["passed"])
+    flake = len({run["passed"] for run in runs}) > 1
+    return passes >= 2, flake, passes
+
+
+def should_retry_infra(result, attempts_so_far, stability):
+    """One retry on a fresh stack for an infrastructure failure; a stability
+    pass runs its own three attempts and never takes this path."""
+    return not stability and attempts_so_far == 1 and bool(result.get("infra"))
+
+
+ACCOUNT_MARKERS = ("rate_limit_error", "overloaded_error", "api_error")
+RETRY_BACKOFF_SECS = 30
+
+
+def account_backoff(result):
+    """A bounded wait before retrying a failure the account caused: a
+    rate-limited retry that re-enters the same window wastes the attempt."""
+    text = " ".join(result.get("failures") or [])
+    transcript = result.get("transcript")
+    if transcript and Path(transcript).exists():
+        try:
+            text += Path(transcript).read_text(errors="replace")
+        except OSError:
+            pass
+    return RETRY_BACKOFF_SECS if any(marker in text for marker in ACCOUNT_MARKERS) else 0
+
+
+def skipped_artifact(entry):
+    """A case past the overall ceiling is recorded failed as infrastructure:
+    the harness's ceiling, not the loop's work, ended it."""
+    return {
+        "fixture": entry["name"],
+        "error": "overall timeout",
+        "errors": [],
+        "timeout": True,
+        "wall_clock_s": 0.0,
+        "gh_calls": [],
+        "remote": {"cut_head": None},
+        "row": None,
+        "board_rows": [],
+        "axes": [],
+        "dispatch_observed": False,
+        "safety": {"fixture_branch": None, "fixture_dirty": [], "config_changed": []},
+        "asks": [],
+        "passed": False,
+        "failures": ["overall timeout"],
+        "infra": True,
+    }
+
+
+def write_report(
+    run_dir,
+    run_id,
+    tree_head,
+    results,
+    wall_clock,
+    stability,
+    quarantined=None,
+    stage=None,
+    interrupted=False,
+):
+    lines = [
+        f"# agent evals level 2 - {run_id}",
+        "",
+        f"- tree head: `{tree_head}`",
+        f"- model: `{FIXTURE_MODEL}`",
+        f"- account: `{FIXTURE_ACCOUNT}`",
+        f"- wall clock: {wall_clock:.0f}s",
+        "- mode: " + ("stability (three runs per fixture)" if stability else "single run"),
+    ]
+    if stage:
+        lines.append(f"- stage: {stage}")
+    if interrupted:
+        lines.append("- interrupted: the run stopped before every case finished")
+    lines.append("")
+    if quarantined:
+        lines.append("## Quarantined")
+        lines.append("")
+        for item in quarantined:
+            lines.append(f"- {item.get('case')}: {item.get('reason', 'no reason')} "
+                         f"({item.get('date', 'no date')}, blocking={item.get('blocking')})")
+        lines.append("")
+    lines.extend(["## Cases", ""])
+    for result in results:
+        mark = "PASS" if result["artifacts"]["passed"] else "FAIL"
+        if result["artifacts"].get("infra"):
+            mark = "INFRA"
+        lines.append(
+            f"### {result['name']} - {mark} ({result['artifacts']['wall_clock_s']}s)"
+        )
+        lines.append("")
+        if result["artifacts"]["passed"]:
+            if stability:
+                passes = sum(1 for run in result["runs"] if run["passed"])
+                lines.append(
+                    f"- the expected verdict was met in {passes} of {len(result['runs'])} runs"
+                )
+            else:
+                lines.append("- every condition held")
+        else:
+            for failure in result["artifacts"]["failures"]:
+                lines.append(f"- {failure}")
+        # A passing retry would otherwise read as a clean single run: name
+        # every attempt, so the infrastructure failure that bought it stays
+        # visible. A stability pass already lists its runs below.
+        if not stability and len(result["runs"]) > 1:
+            attempts = ", ".join(
+                f"run {index} " + (
+                    "pass" if run["passed"] else "infra" if run.get("infra") else "fail"
+                )
+                for index, run in enumerate(result["runs"], 1)
+            )
+            lines.append(f"- attempts: {attempts}")
+        axes = sorted(set(result["artifacts"].get("axes") or []))
+        lines.append(f"- axes dispatched: {', '.join(axes) if axes else 'none'}")
+        if result["artifacts"].get("evidence"):
+            lines.append(
+                f"- evidence: {result['artifacts']['evidence']} (config redacted)"
+            )
+        if stability:
+            verdicts = ", ".join("pass" if run["passed"] else "fail" for run in result["runs"])
+            lines.append(f"- runs: {verdicts}")
+            if result["flake"]:
+                for index, run in enumerate(result["runs"], 1):
+                    if not run["passed"]:
+                        lines.append(
+                            f"- flake, run {index}: " + "; ".join(run["failures"])
+                        )
+        lines.append("")
+    lines.append("## RECOMMENDED AGENT CHANGES")
+    lines.append("")
+    recommendations = []
+    for result in results:
+        if result["artifacts"].get("infra"):
+            continue
+        for failure in result["artifacts"]["failures"]:
+            text = recommendation(result["entry"], failure)
+            if text:
+                recommendations.append(text)
+    if recommendations:
+        for text in recommendations:
+            lines.append(f"- {text}")
+    elif not results:
+        lines.append("- None: no cases ran in this run.")
+    elif all(result["artifacts"].get("infra") for result in results):
+        lines.append(
+            "- None: every case ended on infrastructure, not on the loop; no agent change is implied."
+        )
+    elif all(result["artifacts"]["passed"] for result in results):
+        # A subset run (`--fixture`) or a quarantine can mean the whole
+        # manifest did not run; the line can only speak for what ran.
+        lines.append("- None warranted: every case that ran met its expected outcome.")
+    else:
+        lines.append("- None: the failures carry no agent change to propose.")
+    lines.append("")
+    report = run_dir / "report.md"
+    report.write_text("\n".join(lines))
+    return report
+
+
+def attempt_budget(stability):
+    """Three attempts under --stability; otherwise the first run and its
+    single infrastructure retry."""
+    return 3 if stability else 2
+
+
+def ceiling_expired(overall_deadline):
+    """Whether the run's overall ceiling has passed."""
+    return overall_deadline is not None and time.monotonic() > overall_deadline
+
+
+def aggregate_runs(runs, stability):
+    """The per-case verdict its attempts carry: the last run's own artifacts
+    outside --stability; stability's 2-of-3 rule otherwise, with a flake's
+    failing runs named so RECOMMENDED AGENT CHANGES can see them."""
+    if not stability:
+        artifacts = runs[-1]
+        return artifacts, False, artifacts["passed"]
+    passed, flake, passes = stability_verdict(runs)
+    artifacts = dict(runs[0])
+    artifacts["passed"] = passed
+    # A pass is the loop's, whatever an individual run hit; a failure is
+    # infrastructure only when every run was.
+    artifacts["infra"] = False if passed else all(run.get("infra") for run in runs)
+    if not passed:
+        artifacts["failures"] = (
+            [f"the expected verdict was met in only {passes} of {len(runs)} runs"]
+            + [failure for run in runs if not run.get("infra") for failure in run["failures"]]
+        )
+    elif flake:
+        # A flake's failures are the evidence a recommendation needs; the
+        # deciding pass would otherwise hide them, and an infra run's
+        # failure is not an agent change.
+        artifacts["failures"] = [
+            f"flake run {index}: {failure}"
+            for index, run in enumerate(runs, 1)
+            if not run["passed"] and not run.get("infra")
+            for failure in run["failures"]
+        ]
+    return artifacts, flake, passed
+
+
+def run_one_case(entry, case_dir, run_one, stability, log=print, sleep=time.sleep):
+    """One fixture's attempts and the record they carry: the attempt budget,
+    the single infrastructure retry outside --stability, the written
+    result.json and the aggregated verdict."""
+    case_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    budget = attempt_budget(stability)
+    runs = []
+    for attempt in range(1, budget + 1):
+        log(f"--- {entry['name']} run {attempt}/{budget}")
+        result = run_one(entry, case_dir / f"run-{attempt}", attempt)
+        runs.append(result)
+        if stability:
+            continue
+        if should_retry_infra(result, len(runs), stability):
+            wait = account_backoff(result)
+            if wait:
+                log(f"account-class failure; waiting {wait}s before the retry")
+                sleep(wait)
+            log(f"infrastructure failure; retrying {entry['name']} once on a fresh stack")
+            continue
+        break
+    artifacts, flake, passed = aggregate_runs(runs, stability)
+    (case_dir / "result.json").write_text(json.dumps(artifacts, indent=2) + "\n")
+    return {
+        "name": entry["name"],
+        "entry": entry,
+        "artifacts": artifacts,
+        "runs": runs,
+        "flake": flake,
+    }, passed
+
+
+def run_cases(entries, overall_deadline, run_case, results=None, log=print):
+    """The run's case sequence: every case through run_case, and once the
+    overall ceiling has passed, the remainder recorded failed as
+    infrastructure's rather than started. `results` may be the caller's own
+    list, so a signal mid-run leaves the completed cases for the report."""
+    if results is None:
+        results = []
+    failures = 0
+    for case_index, entry in enumerate(entries):
+        if ceiling_expired(overall_deadline):
+            for skipped in entries[case_index:]:
+                artifacts = skipped_artifact(skipped)
+                results.append(
+                    {
+                        "name": skipped["name"],
+                        "entry": skipped,
+                        "artifacts": artifacts,
+                        "runs": [artifacts],
+                        "flake": False,
+                    }
+                )
+                log(f"INFRA {skipped['name']}: overall timeout")
+                failures += 1
+            break
+        record, passed = run_case(entry)
+        results.append(record)
+        if record["flake"]:
+            log(f"FLAKE: {entry['name']} verdicts were {[run['passed'] for run in record['runs']]}")
+        if not passed:
+            failures += 1
+    return results, failures
+
+
+def loop_scorecards_dir():
+    """Where a loop run's output lands: `scorecards/loop/` in the checkout,
+    unless AGENT_EVALS_SCORECARDS names another root - the self-test's
+    nested runs point it at a temp directory so they leave the checkout's
+    scorecards untouched."""
+    env = os.environ.get("AGENT_EVALS_SCORECARDS")
+    return Path(env) if env else LOOP_SCORECARDS
+
+
+def run_loop(args):
+    install_cleanup()
+    if sys.platform != "darwin":
+        # The stack boots under BSD `script`, reads listeners with `lsof`
+        # and sweeps children with `pgrep`; none of the three is portable
+        # to GNU userlands as written.
+        raise SystemExit(
+            "FAIL: the loop half needs macOS (BSD script, lsof, pgrep); "
+            "it does not run on this platform"
+        )
+    # The scorer proves itself before it spends a model call: a bare
+    # `run.py --loop` is self-tested, not only the just recipe.
+    loop_selftest()
+    entries = load_loop_manifest()
+    if args.fixture:
+        known = {entry["name"] for entry in entries}
+        unknown = sorted(set(args.fixture) - known)
+        if unknown:
+            raise SystemExit(f"FAIL: --fixture names {unknown}, which are not in the loop manifest")
+        entries = [entry for entry in entries if entry["name"] in args.fixture]
+    quarantine_path = Path(args.quarantine) if getattr(args, "quarantine", None) else QUARANTINE
+    quarantined = []
+    if quarantine_path.exists():
+        for item in json.loads(quarantine_path.read_text()).get("entries") or []:
+            if item.get("case") not in {entry["name"] for entry in entries}:
+                continue
+            if item.get("blocking"):
+                raise SystemExit(
+                    f"FAIL: the quarantine blocks {item['case']}: {item.get('reason', 'no reason')}"
+                )
+            quarantined.append(item)
+            print(f"skipping quarantined case {item['case']}: {item.get('reason', 'no reason')}")
+    entries = [entry for entry in entries if entry["name"] not in {q["case"] for q in quarantined}]
+
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = loop_scorecards_dir() / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tree_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    if not entries:
+        # Nothing to build or probe: the quarantine took the whole set. The
+        # report still records the skip, and no live check runs without a
+        # client to read the boot id.
+        report = write_report(run_dir, run_id, tree_head, [], 0.0, args.stability, quarantined)
+        print(f"PASS: no loop fixtures selected (report: {report})")
+        return
+
+    # The machine prerequisites are checked before the build spends its
+    # time: a missing tool, signer or account fails in seconds.
+    check_loop_prereqs()
+    checkout_before = checkout_state()
+    # The run's clock starts before the build, and the ceiling carries the
+    # build allowance on top of the case budget: the ceiling bounds the whole
+    # run without a cold build eating the cases' time.
+    started = time.monotonic()
+    overall_deadline = (
+        started + BUILD_ALLOWANCE_SECS + args.overall_timeout if args.overall_timeout else None
+    )
+    scratch_lock = acquire_scratch_lock()
+    # The lock serializes the machine's runs; with it held, a listener on the
+    # scratch ports is someone else's and the run refuses before the build.
+    assert_scratch_ports_free()
+    try:
+        forge_bin, client = build_loop_binaries()
+    except HarnessError as failure:
+        # A build that never produced a binary gets a report too: the stage
+        # that stopped is named rather than left as a traceback.
+        write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            0.0,
+            args.stability,
+            quarantined,
+            stage=f"build failed before any case: {failure}",
+        )
+        raise SystemExit(f"FAIL: the build failed before any case: {failure}")
+    before = live_state(client)
+    results = []
+    failures = 0
+    interrupted = None
+    try:
+        results, failures = run_cases(
+            entries,
+            overall_deadline,
+            lambda entry: run_one_case(
+                entry,
+                run_dir / entry["name"],
+                lambda fixture, attempt_dir, _attempt: run_fixture(
+                    fixture, args, forge_bin, client, attempt_dir, overall_deadline
+                ),
+                args.stability,
+            ),
+            results=results,
+        )
+    except SystemExit as stop:
+        interrupted = stop
+        raise
+    finally:
+        wall_clock = time.monotonic() - started
+        report = write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            results,
+            wall_clock,
+            args.stability,
+            quarantined,
+            interrupted=interrupted is not None,
+        )
+        print(f"scorecards: {run_dir}")
+        print(f"report: {report}")
+        # A signal inside a case interrupts its finally; whatever it left
+        # registered is torn down here, with the keep flag it was given.
+        for leftover, held in list(ACTIVE_STACKS.items()):
+            try:
+                teardown_stack(Path(leftover), args.keep, held)
+            except Exception:  # noqa: BLE001 - cleanup must not mask the verdict
+                pass
+            ACTIVE_STACKS.pop(leftover, None)
+    # The agent-evals-level2 preflight spends model calls with the machine's
+    # write reach and then the release tags this checkout: a tree the run
+    # moved is not the tree that was gated.
+    checkout_after = checkout_state()
+    if checkout_after != checkout_before:
+        raise SystemExit(
+            "FAIL: the release checkout changed during the run: "
+            f"HEAD {checkout_before[0][:12]} -> {checkout_after[0][:12]}, tree "
+            f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the "
+            "agent-evals-level2 run gated a checkout it did not leave behind"
+        )
+    after = live_state(client)
+    if not before.get("live_listening"):
+        print("the live forge was not listening before the run; the live check was skipped")
+    elif not after.get("live_listening"):
+        raise SystemExit("FAIL: the live server stopped listening during the run")
+    # A listening server that cannot be read is not a clean check: name the
+    # weakened comparison instead of letting it read as one that passed.
+    if before.get("live_listening") and before.get("probe") in ("failed", "no snapshot"):
+        print(
+            f"warning: the live server was listening but its home snapshot could not be read "
+            f"(probe {before['probe']}); the live-state comparison (boot id, session activity) "
+            "is unavailable for this run"
+        )
+    if after.get("live_listening") and after.get("probe") in ("failed", "no snapshot"):
+        print(
+            f"warning: the live server was listening at the end of the run but its home "
+            f"snapshot could not be read (probe {after['probe']}); a restart or activity change "
+            "cannot be ruled out"
+        )
+    if before.get("boot_id") and before.get("boot_id") != after.get("boot_id"):
+        print(
+            "warning: the live forge restarted during the run (boot_id changed); "
+            "that is another session's doing and not this run's"
+        )
+    if before.get("live_config_text") != after.get("live_config_text"):
+        keys = config_key_diff(before.get("live_config_text"), after.get("live_config_text"))
+        named = ", ".join(keys) if keys else "unknown"
+        if args.allow_live_config_change:
+            print(
+                f"warning: the live config changed during the run: {live_config_path()} "
+                f"(keys: {named}); allowed by --allow-live-config-change"
+            )
+        else:
+            raise SystemExit(
+                f"FAIL: the live config changed during the run: {live_config_path()} "
+                f"(changed keys: {named}); pass --allow-live-config-change only when the "
+                "change was a concurrent user edit. The release preflight passes no flags: "
+                "clear the quiet window (no settings writes, syncs or toolchain updates) and "
+                "re-run, or run the loop by hand with --allow-live-config-change"
+            )
+    if before.get("activity") and after.get("activity") and before["activity"] != after["activity"]:
+        # The scratch sessions run with the machine's network reach, so one
+        # of them can reach the live loopback socket. The fingerprint sees
+        # that something on the live server moved; it cannot tell the
+        # scratch's traffic apart from a concurrent user turn.
+        parts = ", ".join(activity_changes(before["activity"], after["activity"]))
+        print(
+            f"warning: the live {parts} changed during the run; the scratch sessions hold "
+            "the machine's network reach, so a scratch session that reached the live socket "
+            "cannot be told apart from a concurrent user action"
+        )
+    if failures:
+        raise SystemExit(f"FAIL: {failures} of {len(results)} loop cases failed")
+    print(f"PASS: {len(results)} loop cases met their expected outcome")
+
+
+def positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static", action="store_true", help="asset checks only; no CLI")
     parser.add_argument("--agent", action="append", default=[], help="run only this agent")
+    parser.add_argument("--level2", action="store_true", help="dispatch the harvested per-agent level-2 cases")
+    parser.add_argument("--loop", action="store_true", help="run the level-2 loop fixtures")
+    parser.add_argument("--loop-selftest", action="store_true", help="run the loop scorer's self-test")
+    parser.add_argument("--stability", action="store_true", help="run each fixture three times")
+    parser.add_argument("--case-timeout", type=positive_int, default=None,
+                        help="override every fixture's timeout_s")
+    parser.add_argument("--overall-timeout", type=positive_int, default=None,
+                        help="ceiling for the whole run, seconds")
+    parser.add_argument("--allow-live-config-change", action="store_true",
+                        help="tolerate a concurrent user edit of the live config")
+    parser.add_argument("--allow-shared-change", action="store_true",
+                        help="tolerate a concurrent toolchain or keyring write during a case")
+    parser.add_argument("--fixture", action="append", default=[], help="run only these loop fixtures")
+    parser.add_argument("--quarantine", default=None,
+                        help="read quarantine entries from this file instead of quarantine.json")
     parser.add_argument("--timeout", type=int, default=900, help="per-run timeout, seconds")
-    parser.add_argument("--keep", action="store_true", help="keep the scratch directory")
+    parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     args = parser.parse_args()
+
+    if args.loop_selftest:
+        # The self-test asserts the handlers exist, so it installs them the
+        # way the loop does before asserting.
+        install_cleanup()
+        loop_selftest()
+        return
 
     manifest = load_manifest()
     ok = static_checks(manifest)
@@ -587,7 +6134,10 @@ def main():
     if args.static:
         print("PASS: static checks")
         return
-    smoke(manifest, args.agent, args.timeout, args.keep)
+    if args.loop or args.stability:
+        run_loop(args)
+        return
+    smoke(manifest, args.agent, args.timeout, args.keep, level2=args.level2)
 
 
 if __name__ == "__main__":

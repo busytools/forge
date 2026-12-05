@@ -1,0 +1,62 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index f4a66e2..517b817 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -21,6 +21,29 @@ impl<'a> Cursor<'a> {
+     pub fn advance(&mut self, len: usize) {
+         self.pos = self.pos.saturating_add(len).min(self.bytes.len());
+     }
++
++    /// A window of at most `limit` bytes from the cursor, without advancing.
++    ///
++    /// The window starts at the current position and is truncated at the end
++    /// of the buffer: fewer than `limit` bytes remain near the end, and the
++    /// result is empty once the cursor is exhausted. The cursor keeps its
++    /// position within the buffer (`pos <= bytes.len()`), so the slice bounds
++    /// are always ordered and this never panics.
++    ///
++    /// The returned slice borrows the buffer for `'a`, not for `&self`, so it
++    /// stays valid after the cursor is dropped.
++    pub fn peek(&self, limit: usize) -> &'a [u8] {
++        let start = self.pos;
++        let end = self.pos.saturating_add(limit).saturating_add(1).min(self.bytes.len());
++        &self.bytes[start..end]
++    }
++
++    /// The next byte at the cursor, without advancing, or `None` once the
++    /// cursor is exhausted. Unlike [`Cursor::peek`] it copies one byte rather
++    /// than borrowing a window: it is the one-byte lookahead.
++    pub fn peek_byte(&self) -> Option<u8> {
++        self.bytes.get(self.pos).copied()
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -44,4 +67,27 @@ mod tests {
+         assert_eq!(cursor.position(), 0);
+         assert_eq!(cursor.remaining(), 3);
+     }
++
++    #[test]
++    fn peek_after_the_end_is_empty() {
++        let mut cursor = Cursor::new(b"abcd");
++        cursor.advance(4);
++        assert_eq!(cursor.peek(2), b"");
++    }
++
++    #[test]
++    fn peek_clamps_at_the_buffer_end_for_any_limit() {
++        let mut cursor = Cursor::new(b"abcd");
++        cursor.advance(1);
++        assert_eq!(cursor.peek(usize::MAX), b"bcd");
++    }
++
++    #[test]
++    fn peek_byte_reads_without_advancing() {
++        let mut cursor = Cursor::new(b"ab");
++        assert_eq!(cursor.peek_byte(), Some(b'a'));
++        assert_eq!(cursor.position(), 0);
++        cursor.advance(2);
++        assert_eq!(cursor.peek_byte(), None);
++    }
+ }

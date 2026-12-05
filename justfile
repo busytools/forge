@@ -74,6 +74,30 @@ agent-evals *args:
 agent-evals-static:
     python3 evals/agents/run.py --static
 
+# The Level-2 loop half: the three fixture cuts in evals/agents/fixtures/loop/
+# run end to end against a scratch forge built from the tree - a planted
+# defect the review loop must catch and fix, a clean control it must pass, and
+# an out-of-scope change it must file. `--loop` runs the scorer's self-test
+# first, so a scorer regression fails before any fixture spends a model call.
+# `just release` runs this recipe as a preflight; a red blocks the tag. The
+# overall ceiling is three hours for a single pass and three times that for
+# `--stability`, which runs every fixture three times: 3 fixtures x 3
+# attempts x 3600s is exactly the tripled ceiling. The runner adds a fixed
+# thirty-minute build allowance once on top of whichever ceiling is passed.
+# The release preflight passes no flags: run it in a quiet window (no
+# live-config or settings writes, no sync, no rustup/cargo/gpg update), and
+# use --allow-live-config-change / --allow-shared-change by hand if a
+# concurrent edit was the cause.
+agent-evals-level2 *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case " {{args}} " in
+        *" --stability "*)
+            python3 evals/agents/run.py --loop --overall-timeout 32400 {{args}} ;;
+        *)
+            python3 evals/agents/run.py --loop --overall-timeout 10800 {{args}} ;;
+    esac
+
 # Rewrite files to match rustfmt. The shell is a workspace root of its own,
 # so it takes its own invocation.
 fmt:
@@ -1460,8 +1484,11 @@ remove-cert:
 # `git push --follow-tags origin main` and `just publish <version>`, and
 # re-running `just release` refuses on the existing tag.
 #
-# Cut a release: bump, commit, tag, install, stage, push, publish.
-release version: check-release check-feature-configs
+# The release's preconditions, as a dependency so they run BEFORE the
+# model-spending preflights: a dirty tree, an off-main checkout, a stale
+# local main or an existing tag refuses in seconds rather than after the
+# eval's run.
+release-guards version:
     @if ! cargo set-version --help >/dev/null 2>&1; then \
         echo "[ERROR] cargo set-version not available - run: cargo install cargo-edit" >&2; \
         exit 1; \
@@ -1474,7 +1501,9 @@ release version: check-release check-feature-configs
         echo "[ERROR] not on main - release tags should be cut from main" >&2; \
         exit 1; \
     fi
-    @git fetch --quiet origin main
+    # Bounded: a stalled connect must fail the guard rather than hang the
+    # release, over either transport.
+    @GIT_SSH_COMMAND='ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
     @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
         echo "[ERROR] local main is not origin/main - fast-forward before releasing (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
         exit 1; \
@@ -1483,6 +1512,128 @@ release version: check-release check-feature-configs
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
+    # Pin this checkout's origin URL(s) and HEAD before the eval stage
+    # (agent-evals-level2) touches anything: the post-eval compare reads both
+    # from here, not from the writable .git/config or a repointed remote.
+    # The file is 0600 inside the git dir. **What the URL layer buys, and
+    # what it does not:** it forces a same-user attacker to hold a real push
+    # credential on the canonical origin rather than redirecting the compare
+    # to a repository it controls; a same-user process can still rewrite the
+    # pinned HEAD line outright, so the guarantee here is to catch a
+    # checkout move that does not attack the pin. The pinned HEAD still
+    # refuses a move between the two stages, and the eval's own guard
+    # (`checkout_state` in evals/agents/run.py, compared after the case
+    # loop) covers the move inside its run window. The file is one HEAD
+    # line followed by the origin URL(s), so a multi-URL checkout still
+    # parses; only the first URL is consulted for the compare, and any
+    # further URL is recorded beside it. Its lifetime is one release:
+    # release-post-eval removes it through its trap, a pin left by an
+    # aborted release is overwritten by the next release-guards, and a
+    # post-eval that finds none refuses to run.
+    @(umask 077 && { git rev-parse HEAD; git config --get-all remote.origin.url; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
+
+# The agent-evals-level2 fixtures run the model with the machine's write
+# reach and then the release tags this checkout: after that preflight,
+# re-assert the branch, the clean tree, the pinned HEAD and HEAD==origin/main
+# that `release-guards` checked before the multi-hour eval. The pin lives in
+# the git dir at 0600, the URL must be one of this project's canonical
+# spellings, and the pinned-HEAD compare runs before any remote is
+# consulted. It is the last dependency, so a checkout the eval stage moved
+# stops the release before the bump rather than after the tag.
+release-post-eval:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
+    read_dir=""
+    trap 'rm -f "$pin" || true; if [ -n "$read_dir" ]; then rm -rf "$read_dir" || true; fi' EXIT
+    if [ ! -s "$pin" ]; then
+        echo "[ERROR] no pinned origin and HEAD from release-guards - run the guard stage first" >&2
+        exit 1
+    fi
+    pinned_head=$(head -n 1 "$pin")
+    if ! printf '%s' "$pinned_head" | grep -Eq '^[0-9a-f]{40}$'; then
+        echo "[ERROR] the pinned HEAD line is not a commit id: $pinned_head" >&2
+        exit 1
+    fi
+    url=$(sed -n 2p "$pin")
+    pinned_urls=$(sed -n '2,$p' "$pin")
+    # The allowlist is the exact canonical spellings, not a suffix match: an
+    # evil host path or a file:// or ext:: URL must not pass. This runs
+    # before any remote is consulted.
+    case "$url" in
+        "https://github.com/busytools/forge" | "https://github.com/busytools/forge.git" | "git@github.com:busytools/forge" | "git@github.com:busytools/forge.git" | "ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git") ;;
+        *)
+            echo "[ERROR] the pinned origin is not this project's canonical remote: $url" >&2
+            exit 1
+            ;;
+    esac
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
+        exit 1
+    fi
+    if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+        echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
+        exit 1
+    fi
+    current_head=$(git rev-parse HEAD)
+    if [ "$current_head" != "$pinned_head" ]; then
+        echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - move it back to the pinned head before releasing" >&2
+        exit 1
+    fi
+    # The checkout's own push destination is part of the anchor: the eval
+    # runs with write reach, so an origin URL or pushurl rewritten during it
+    # must stop the release even when every other check holds.
+    checkout_urls=$(git config --get-all remote.origin.url || true)
+    if [ "$checkout_urls" != "$pinned_urls" ]; then
+        echo "[ERROR] the checkout's origin URL changed since release-guards: $(printf '%s' "$checkout_urls" | tr '\n' ' ')" >&2
+        exit 1
+    fi
+    if [ -n "$(git config --get remote.origin.pushurl || true)" ]; then
+        echo "[ERROR] the checkout carries a remote.origin.pushurl; refusing to release to a rewritten push destination" >&2
+        exit 1
+    fi
+    # The remote read comes after the pinned-head compare: a HEAD change is
+    # refused before any remote is consulted. The allowlist above has proved
+    # the pin names this repository, so the read uses the canonical https
+    # spelling of the same public repository rather than the pin's own
+    # spelling: no ssh identity is involved, so no user ssh config can
+    # redirect it or lose the key. It runs in a fresh private directory with
+    # no ancestor repository reachable (GIT_CEILING_DIRECTORIES), the user
+    # and system configs disabled, GIT_TERMINAL_PROMPT=0 so a credential
+    # surprise fails fast, and GIT_DIR pointed at a nonexistent path, so a
+    # repository planted under the temp root, even one inserted between the
+    # sanity check and the read, is never discovered. The check itself stays
+    # as the sanity assertion.
+    read_dir=$(mktemp -d "${TMPDIR:-/tmp}/forge-release-read.XXXXXX")
+    # A relative or colon-bearing temp path would void the ceiling (git
+    # ignores non-absolute entries and splits the list on ':'): canonicalise
+    # the directory and refuse one that still contains a colon.
+    read_dir=$(cd "$read_dir" && pwd -P)
+    case "$read_dir" in
+        *:*)
+            echo "[ERROR] the isolated remote read's path contains ':' ($read_dir)" >&2
+            exit 1
+            ;;
+    esac
+    chmod 700 "$read_dir"
+    if (
+        cd "$read_dir" &&
+            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" git rev-parse --git-dir >/dev/null 2>&1
+    ); then
+        echo "[ERROR] the isolated remote read found a repository at $read_dir" >&2
+        exit 1
+    fi
+    remote_main=$(
+        cd "$read_dir" &&
+            GIT_DIR="$read_dir/forge-release-no-repo" GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote "https://github.com/busytools/forge.git" refs/heads/main | cut -f1
+    )
+    if [ "$current_head" != "$remote_main" ]; then
+        echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
+        exit 1
+    fi
+
+# Cut a release: bump, commit, tag, install, stage, push, publish.
+release version: (release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval
     cargo set-version --workspace {{version}}
     cargo set-version --manifest-path client/src-tauri/Cargo.toml {{version}}
     cargo update --workspace

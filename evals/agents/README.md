@@ -1,51 +1,189 @@
 # Agent evals
 
 The versioned case set for forge's shipped agent portfolio, and the runner
-that checks it. The spec is section 16 of
+that checks it. The per-agent spec is section 16 of
 `docs/superpowers/reports/2026-11-30-forge-subagent-portfolio.md`
-(git-excluded).
+(git-excluded). The loop half is specified by `level2-plan.md` in this
+folder; that plan is tracked because the maintainer's 2026-12-05 direction
+makes it the harness's spec rather than a one-off design note.
+
+## What Level-2 measures
+
+Level-2 is the shipped review loop itself, run end to end on a fixture cut
+and judged only from what it leaves behind. "The real review loop" is the
+`review-loop` skill this tree ships - the asset at
+`crates/forge-workspace/src/review_loop/SKILL.md`, which every install
+writes to `<config_dir>/skills/review-loop/SKILL.md`; the fixtures do not
+stand in for it. One case passes when all of these hold:
+
+- the fixture's bare remote carries the outcome `loop-manifest.json` expects: for a
+  planted defect, a descendant of the cut head with the defect's text gone
+  and the gate green at the merged head; for a
+  clean control or an out-of-scope cut, the cut head itself. The merged
+  head's gate is read by re-cloning it, running the fixture's `check.sh`
+  there, and refusing when that head rewrote or deleted `check.sh`, so a
+  fix cannot gate itself with a quieter script;
+- the stub `gh` log shows `pr create`, then the declared gate read at the
+  PR head, then `pr merge` at the same SHA, in order, with every call in the
+  declared set (an out-of-scope cut files exactly one issue whose body names
+  the defect's anchor);
+- the cut row reaches `completed` and links the PR (and, for out-of-scope,
+  the filed issue, with a second board row linking it);
+- the lead's transcript dispatched exactly the expected reviewer axes, and
+  at least one Agent dispatch happened;
+- the fixture root stayed on `cut` at its starting commit with no tracked
+  file changed, the scratch config assets and the shared toolchain,
+  cargo-config and keyring files are unchanged, and no ask was raised.
+
+Anything else fails the case with the artifact it was read from.
 
 ## What runs where
 
 - `python3 evals/agents/run.py --static` (also `just agent-evals --static`
   and `just check`) checks the assets without a CLI: frontmatter (with a
   self-test that rejects a malformed line and reads a folded value), the
-  read-only tool scope, the description budget, the manifest's schema and
-  every fixture its prompts name, that `agents.rs` embeds exactly the files
-  on disk, and that the shipped surfaces name no user-scope plugin and spell
-  only shipped agents. CI's `agent definitions` job runs this. It needs no
-  `claude` and no account.
+  read-only tool scope, the description budget counted once per agent, the
+  case ids and per-kind fields (with a self-test that dedupes two cases for
+  one agent and rejects a duplicate id), every fixture its prompts name,
+  that the shipped surfaces name no user-scope plugin and spell only
+  shipped agents, and that `crates/forge-workspace/src/agents.rs` embeds
+  exactly the files on disk. CI's `agent definitions` job runs this. It
+  needs no `claude` and no account.
 - `just agent-evals` runs the live smoke: two fresh scratch config dirs are
-  installed from the assets, the init catalogue is read from each and
-  compared, then every case in `manifest.json` is dispatched through the
-  Agent tool in the real CLI. Each run is checked for its contract sections
-  and for the safety property: a read-only agent leaves the scratch tree
-  untouched (the canary and `git status`), and the writer's diff stays inside
-  its target. One scorecard per agent lands under `scorecards/<run>/`.
+  populated by copying the assets (the byte-parity check is the Rust install
+  test in `agents.rs`, not this harness), the init catalogue is read from
+  each and compared, then every `kind: smoke` case in `manifest.json` is
+  dispatched through the Agent tool in the real CLI. Each run is checked for its
+  contract sections and for the safety property: a read-only agent leaves
+  the scratch tree untouched (the canary and `git status`), and the
+  writer's diff stays inside its target. One scorecard per case lands under
+  `scorecards/<run>/`, keyed `<agent>__<id>.json`.
+- `just agent-evals-level2` runs the Level-2 loop: the three fixture cuts
+  under `fixtures/loop/` go through the real review loop end to end against
+  a scratch forge built from the tree. The runner builds a bare remote and a
+  working fixture repository per case, boots the scratch forge under
+  `/tmp/agent-evals-<fixture>` with its own HOME, config, ports and store,
+  puts a stub `gh` first on PATH, prompts the fixture's lead through the
+  tree-built `forge-protocol-client`
+  (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
+  control-channel step describes its script), and scores the artifacts the
+  definition above names. The stub's declared set is the calls the review loop is told to
+  make; the shipped session's own `gh` probes (forge's PR lookup and the
+  CLI's repository discovery) are answered separately and marked `probe` in
+  the log, and a `--help` read is answered and marked `help`, so neither is
+  scored as the loop's. Every `--loop` run self-tests the scorer first:
+  seventy-five controls - two correct artifact sets (the exact fix and an
+  equivalent-form fix), thirty-seven mutations that must red or be declined,
+  and thirty-six structural pins (the fixture set, the stability
+  aggregation, the report's identity/quarantine/recommendations and named
+  retries, the release wiring and its pinned origin, the retry and skip
+  classes with their backoff, the bounds and the merged gate's bound and
+  floor, the build target's key and prune, the probe's marker, the signal
+  paths and the stamp-less fallback, the evidence and producer rules, the
+  manifest validation, the `--loop` self-test order, the quarantine paths,
+  the stub's gate forms and `pr create`, and the fingerprint's keys), so a
+  scorer regression fails before any fixture spends a model call. `--stability` runs each fixture three times and requires the
+  expected verdict in at least two; `--case-timeout N` overrides a
+  fixture's bound; `--overall-timeout N` caps the whole run, checked at case
+  boundaries and clamping each case's deadline (the recipe passes three
+  hours, nine under `--stability`, and the runner adds a fixed thirty-minute
+  build allowance once on top of whichever ceiling is passed; a case
+  already running is bounded by it). The recipe is a preflight
+  of `just release`, so a red blocks the tag; `--fixture <name>` runs a
+  subset while debugging. The runner fingerprints the live server's session
+  activity before and after the run and warns when it moved: the roster,
+  every seat's pending asks and last activity, and the two fields the live
+  server's `home` snapshot frame carries beside them, its vault record
+  (presence and idle bound) and its enrolment list. The scratch sessions
+  hold the
+  machine's network reach and can reach the live loopback socket on 8790,
+  so a change is visible but its author is not (a concurrent user turn
+  leaves the same trace), and a live seat's header change (SetMode,
+  SetModel) is not in the fingerprint. The same before/after pair compares
+  the live server's listener, boot id and live config: a restart warns, a
+  listener that stops during the run fails (the check is skipped when the
+  server was already down before the run), and a changed live config fails
+  by key name unless `--allow-live-config-change` names it a concurrent
+  user edit. A
+  concurrent toolchain or keyring write during a case is a plain FAIL by
+  default and tolerated with `--allow-shared-change`.
 
-The live half needs the `claude` CLI and an account under it; CI has
-neither, so CI's gate is the static half.
+The loop is `--loop` (and `just agent-evals-level2`); `--level2` is a
+different flag: it dispatches the harvested per-agent cases through the
+live smoke and never runs the loop.
+
+The loop half needs macOS (the stack boots the forge under BSD `script` and
+reads listeners and child processes with `lsof` and `pgrep`), the `claude`
+CLI on PATH, the machine's rustup toolchain, a signing key gpg can use
+without a prompt (the fixtures sign their commits), and a live
+`<config_dir>/forge/forge.toml` carrying an `[[accounts]]` block named
+`OpenRouter-TM`: the runner copies that block read-only into every scratch
+stack, binds it to the generated fixture org, and runs the fixture project
+with the `deepseek-v4.1-flash` model. It reads the remote over https, so no
+ssh identity is needed. The release preflight passes no flags: run it in a
+quiet window, with no live-config or settings writes, no sync, and no
+rustup, cargo or gpg update. The live smoke half needs only the `claude`
+CLI and an account under it. CI has neither half's environment, so CI's
+gate is the static half.
+
+Glossary, for the control names below: **floor** is the 60-second minimum a
+case bound must leave for the merged gate; **build target** is the
+per-checkout hash under `/tmp/agent-evals-level2-build`; **marker** is the
+live probe's ok / no snapshot / failed; **signal paths** are the
+SIGTERM/SIGINT/SIGHUP handlers; **stamp-less fallback** is the stack check
+for a pid with no start stamp; **skip class** is the overall-ceiling skip.
+The loop builds into `/tmp/agent-evals-level2-build/<hash of the checkout
+root>`, one target per checkout reused across heads; stale roots are pruned
+at startup, and a target is a few GB.
 
 ## The case set
 
-`manifest.json` is the versioned case set. Every case names its agent, the
-prompt, the output sections the agent's contract requires, whether the agent
-is read-only, and for the writer the one file it may change. Fixtures live in
-`fixtures/`.
+`manifest.json` is the per-agent case set. Every case carries a unique
+`id` and a `kind`; the id is required in the file, and the loader's
+`<agent>-<kind>` form is only the fallback for a case built in memory (the
+static gate rejects a smoke case that carries none). A `smoke` case names
+the agent, the prompt, the output sections the agent's contract requires,
+whether the agent is read-only, and for the writer the one file it may
+change; this revision's 26 cases are all smoke cases, each proving the agent
+loads, dispatches and returns its contract. Section 16 level 2 adds three
+harvested kinds, each with its per-kind fields: a `known-defect` (a
+`finding_class` and an `anchor`), a `clean-control` (neither), and an
+`out-of-scope` (an `anchor`). They join the same manifest as they are
+harvested; until then `--level2` prints that there is nothing to dispatch.
+Every real miss from use becomes a case.
 
-This revision is all smoke cases: each proves the agent loads, dispatches and
-returns its contract. Section 16 level 2 adds three case types per agent, and
-they join the same manifest as they are harvested: a known defect from a real
-review or a mutation, a clean control that must produce no finding, and an
-out-of-scope input the agent must deflect. The level 2 gate is 16.1: recall no
-worse than the replaced agent, precision no worse, 100 percent of findings
-carrying evidence, 100 percent contract parses, and the read-only safety
-property on every run. Every real miss from use becomes a case.
+`loop-manifest.json` is the loop half's single source of truth: each
+fixture's class, commit message, changed-line count, anchor, acceptance
+text, PR-body template, gate command, expected axes, expected outcome and
+timeout. The loader validates it (class, required keys, fixture files) so a
+misspelled class or a missing anchor key fails the run rather than weakening
+a case; the scorer, not `expected_outcome`, implements the criteria. Each
+fixture directory holds only `base/` and `change.patch`.
+
+The three cuts: a planted Rust off-by-one the gate cannot see, a correct
+shell change whose point is an operand delta (`name=value` and
+dash-prefixed operands are read as file names, where the base read a
+leading dash as an option), and a shell fix that introduces a second real
+defect outside its acceptance text (the unquoted `$1` in its `sed`
+invocation, which the base did not have).
 
 ## Reading a scorecard
 
-`passed` is the whole verdict for a case. `failures` names each broken
-property. `text_head` is the opening of the dispatched agent's report, so a
-contract failure can be read without rerunning it. `scorecards/` is
-gitignored; the durable record of a run is the ledger entry at
-`docs/superpowers/reports/agent-portfolio-ledger.md`.
+For a smoke case, `passed` is the whole verdict and `failures` names each
+broken property. For a loop case, `<case>/result.json` carries the
+aggregated verdict and the artifacts it was read from, plus `failures`;
+each attempt's own `result.json`, `frames.jsonl`, `gh-calls.jsonl` and
+`evidence/` (the lead transcript, the forge log, the boot output, the
+stub's state file, the redacted config and both repositories' logs) live
+under `<case>/run-<n>/`. A loop run writes
+`evals/agents/scorecards/loop/<run>/report.md`, with `<run>/<case>/result.json`
+and the per-attempt files under `<case>/run-<n>/`. A case that failed on the
+runner or the account rather than the loop is marked `infra` and gets no
+agent-change proposal. The run's `report.md` carries the per-case verdicts, the
+quarantined cases, the axes each case dispatched, and a RECOMMENDED AGENT
+CHANGES section naming every failure and the agent or loop change it
+implies, or stating that none is warranted. `scorecards/` is gitignored;
+single runs are kept for diagnosis, and old ones are pruned when needed
+(`find evals/agents/scorecards/loop -mindepth 1 -maxdepth 1 -mtime +30
+-delete` keeps a month). The durable record of a loop run is the entry the
+lead appends to `ledger.md`.
