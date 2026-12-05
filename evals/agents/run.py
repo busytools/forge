@@ -1039,9 +1039,13 @@ def live_state(client):
             state["probe"] = "failed"
             frames = []
         else:
-            state["probe"] = "ok"
+            # A clean exit is not a snapshot: an older server answers an
+            # unknown Subscribe with an Error frame and keeps the socket, so
+            # the marker comes from the frames that arrived.
+            state["probe"] = "no snapshot"
         for frame in frames:
             if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
+                state["probe"] = "ok"
                 data = frame.get("data") or {}
                 state["boot_id"] = data.get("boot_id")
                 state["fatal_error"] = data.get("fatal_error")
@@ -4819,15 +4823,17 @@ def run_loop(args):
         raise SystemExit("FAIL: the live server stopped listening during the run")
     # A listening server that cannot be read is not a clean check: name the
     # weakened comparison instead of letting it read as one that passed.
-    if before.get("live_listening") and before.get("probe") == "failed":
+    if before.get("live_listening") and before.get("probe") in ("failed", "no snapshot"):
         print(
-            "warning: the live server was listening but its home snapshot could not be read; "
-            "the live-state comparison (boot id, session activity) is unavailable for this run"
+            f"warning: the live server was listening but its home snapshot could not be read "
+            f"(probe {before['probe']}); the live-state comparison (boot id, session activity) "
+            "is unavailable for this run"
         )
-    if after.get("live_listening") and after.get("probe") == "failed":
+    if after.get("live_listening") and after.get("probe") in ("failed", "no snapshot"):
         print(
-            "warning: the live server was listening at the end of the run but its home snapshot "
-            "could not be read; a restart or activity change cannot be ruled out"
+            f"warning: the live server was listening at the end of the run but its home "
+            f"snapshot could not be read (probe {after['probe']}); a restart or activity change "
+            "cannot be ruled out"
         )
     if before.get("boot_id") and before.get("boot_id") != after.get("boot_id"):
         print(
