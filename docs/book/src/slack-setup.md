@@ -22,7 +22,8 @@ transport forge has not shipped yet would need it.
    the conversation listing covers only the conversations that user belongs
    to. A public conversation a session subscribes to by id is still read when
    the user never joined it, and a followed thread stays swept after the user
-   leaves its conversation.
+   leaves a public conversation, or for as long as the token can still read
+   it; leaving a private conversation removes that access.
 4. Open the app's **OAuth & Permissions** page and copy the **User OAuth
    Token**. It starts with `xoxp-`. That is the token forge reads, not a bot
    token (`xoxb-`).
@@ -99,7 +100,7 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 | `files:read` | `files.info`, the authenticated GET of a private file's bytes | resolving and fetching a file for `slack__attachment` |
 | `files:write` | `files.getUploadURLExternal`, `files.completeUploadExternal` | uploading a file with `slack__attachment` |
 | `search:read` | `search.messages` | the mention search, the thread probe (a periodic search for threads the user started) and `slack__search` |
-| `search:read.public` | `search.messages` | the public-channel portion of the three searches above |
+| `search:read.public` | none yet | Slack's Real-time Search family (`assistant.search.context`, `assistant.search.info`); forge does not call it |
 | `users:read` | `users.info`, `users.list` | author names, `slack__user`, `slack__users` |
 | `pins:read` | `pins.list` | `slack__pins` |
 | `identify` | `auth.test` | the boot identity proof behind `slack__me` |
@@ -108,10 +109,12 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 
 `identify` is added automatically to a user-token app; it is the legacy scope
 that lets the token identify itself and use the Web API, which is what
-`auth.test` does. Keep the two scopes marked `none yet`: `reactions:read` is
-what the `reaction_added` subscription above requires, and
-`users.profile:read` is the read-only profile scope Slack names for the
-profile reads, which forge does not call yet.
+`auth.test` does. Keep the three scopes marked `none yet`: `reactions:read` is
+what the `reaction_added` subscription above requires, `users.profile:read` is
+the read-only profile scope Slack names for the profile reads, and
+`search:read.public` covers Slack's Real-time Search family
+(`assistant.search.context`, `assistant.search.info`), which forge does not
+call.
 
 ## Where the token goes
 
@@ -185,12 +188,14 @@ Two things start delivery.
 
 A subscription does. `slack__subscribe` covers the whole DM class
 (`direct_messages: true`), mentions (`mentions: true`), or named conversations
-with a mode (`conversations`, each `all` or `mentions`). A mention subscription
-sees mentions anywhere the user can see - public channels they are not in and
-every conversation they are in, but not private channels they are not in -
-though search lag means a mention is not instantaneous. The DM class is every
-DM in the workspace, group DMs included. `slack__list` shows the subscriptions
-you hold; `slack__unsubscribe` removes one by its subscription id.
+with a mode (`conversations`, each `all` or `mentions`: `all` delivers every
+message in the conversation, and `mentions` only those that name the user). A
+mention subscription sees mentions anywhere the user can see - public channels
+they are not in and every conversation they are in, but not private channels
+they are not in - though search lag means a mention is not instantaneous. The
+DM class is every DM in the workspace, group DMs included. `slack__list` shows
+the subscriptions you hold; `slack__unsubscribe` removes one by its
+subscription id.
 
 A post into a thread does too: posting or uploading into a thread joins the
 session as a participant, so the session keeps receiving that thread's replies
@@ -206,22 +211,29 @@ for it:
 - with a mention target subscribed, the mention search runs: a periodic
   `search.messages` for messages that name the user;
 - with a mention target subscribed, the thread probe also runs every 60
-  seconds, searching for threads the user started and following them;
+  seconds, searching for threads the user started and following them for each
+  mention subscription's owner;
 - a followed thread keeps its conversation swept after the subscription that
   anchored it is removed.
 
 A followed thread is one forge keeps reading after the message that anchored
 it: a thread with replies in a swept conversation, one a mention or the thread
 probe found, or one a session posted into. One with nothing new for
-`thread_idle_days` is dropped; a thread the user is in gets four times that
-window.
+`thread_idle_days` is dropped; a thread the user is in - they replied in it, or
+one of its replies names them - gets four times that window.
 
-When a mention is delivered, forge subscribes its conversation in `all` mode
-for the mention's subscriber and follows the thread the mention landed in, so
-`slack__list` gains that conversation and its following messages are delivered
-too.
+A delivered mention changes the subscriptions. For the first mention
+subscription in the workspace, forge adds a conversation subscription in `all`
+mode unless that owner already names the conversation in some mode; an
+existing `mentions`-mode watch is left as it is. For every mention
+subscription, it also follows the thread the mention belongs to, when the hit
+has one. So `slack__list` can gain that conversation for the first mention
+subscriber, and the thread's later replies reach the mention subscribers who
+followed it.
 
-Subscriptions and followed threads are durable, so they survive a restart.
+Subscriptions from the lead and from durable workers are stored and survive a
+restart; one created by an ad-hoc worker with no persisted row lives in memory
+only, and is gone at the next start. Followed threads are stored durably too.
 
 Every write is held for the person's approval before it is sent, because the
 token is theirs: a post, edit, delete, reaction or upload appears as a card in
@@ -247,8 +259,9 @@ answers the same identity: the `[[slack]]` label, the team, the user and the
 user id. At boot forge makes the same `auth.test` call and logs
 `slack workspace verified` with the workspace, team and user; a failure logs
 `slack auth.test failed` and is retried in the background. Until the user id
-resolves, the conversation sweep, the DM sweep and the mention search all keep
-ticking but skip their passes, so the background sweeps deliver nothing.
+resolves, the conversation sweep, the DM sweep, the mention search and the
+thread probe all keep ticking but skip their passes, so the background sweeps
+deliver nothing.
 
 The boot log is at `<app-support>/logs/forge.log`, which is
 `~/Library/Application Support/forge/logs/forge.log` on macOS, or at the path
