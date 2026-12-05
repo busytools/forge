@@ -72,15 +72,16 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  seventy-five controls - two correct artifact sets (the exact fix and an
-  equivalent-form fix), thirty-seven mutations that must red or be declined,
-  and thirty-six structural pins (the fixture set, the stability
+  seventy-seven controls - two correct artifact sets (the exact fix and an
+  equivalent-form fix), thirty-five mutations that must red or be declined,
+  and forty structural pins (the fixture set, the stability
   aggregation, the report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
   classes with their backoff, the bounds and the merged gate's bound and
   floor, the build target's key and prune, the probe's marker, the signal
-  paths and the stamp-less fallback, the evidence and producer rules, the
-  manifest validation, the `--loop` self-test order, the quarantine paths,
+  paths and the stamp-less fallback, the safety set, the transcript parse,
+  the closing tail, the home state and the `--level2` filter, the manifest
+  validation, the `--loop` self-test order, the quarantine paths,
   the stub's gate forms and `pr create`, and the fingerprint's keys), so a
   scorer regression fails before any fixture spends a model call. `--stability` runs each fixture three times and requires the
   expected verdict in at least two; `--case-timeout N` overrides a
@@ -113,28 +114,32 @@ different flag: it dispatches the harvested per-agent cases through the
 live smoke and never runs the loop.
 
 The loop half needs macOS (the stack boots the forge under BSD `script` and
-reads listeners and child processes with `lsof` and `pgrep`), the `claude`
-CLI on PATH, the machine's rustup toolchain, a signing key gpg can use
+reads listeners and child processes with `lsof` and `pgrep`), the
+`claude-headless` binary on PATH (the fixture project runs the built-in
+`forge` engine; the `claude` CLI is read only for its version and plugin
+inventory), the machine's rustup toolchain, a signing key gpg can use
 without a prompt (the fixtures sign their commits), and a live
 `<config_dir>/forge/forge.toml` carrying an `[[accounts]]` block named
 `OpenRouter-TM`: the runner copies that block read-only into every scratch
 stack, binds it to the generated fixture org, and runs the fixture project
-with the `deepseek-v4.1-flash` model. It reads the remote over https, so no
-ssh identity is needed. The release preflight passes no flags: run it in a
-quiet window, with no live-config or settings writes, no sync, and no
-rustup, cargo or gpg update. The live smoke half needs only the `claude`
-CLI and an account under it. CI has neither half's environment, so CI's
-gate is the static half.
+with the `deepseek-v4.1-flash` model. The fixture remote is a local bare
+repository; the release preflight's post-eval read uses the canonical https
+URL, so that read needs no ssh identity. The release preflight passes no
+flags: run it in a quiet window, with no live-config or settings writes, no
+sync, and no rustup, cargo or gpg update. The live smoke half needs only
+the `claude` CLI and an account under it. CI has neither half's
+environment, so CI's gate is the static half.
 
-Glossary, for the control names below: **floor** is the 60-second minimum a
+Glossary, for the control names above: **floor** is the 60-second minimum a
 case bound must leave for the merged gate; **build target** is the
 per-checkout hash under `/tmp/agent-evals-level2-build`; **marker** is the
-live probe's ok / no snapshot / failed; **signal paths** are the
-SIGTERM/SIGINT/SIGHUP handlers; **stamp-less fallback** is the stack check
-for a pid with no start stamp; **skip class** is the overall-ceiling skip.
-The loop builds into `/tmp/agent-evals-level2-build/<hash of the checkout
-root>`, one target per checkout reused across heads; stale roots are pruned
-at startup, and a target is a few GB.
+live probe's ok / no snapshot / failed / skipped (when the live server was
+not listening); **signal paths** are the SIGTERM/SIGINT/SIGHUP handlers;
+**stamp-less fallback** is the stack check for a pid with no start stamp;
+**skip class** is the overall-ceiling skip. The loop builds into
+`/tmp/agent-evals-level2-build/<hash of the checkout root>`, one target per
+checkout reused across heads; stale roots are pruned at startup, and a
+target is a few GB.
 
 ## The case set
 
@@ -184,6 +189,7 @@ quarantined cases, the axes each case dispatched, and a RECOMMENDED AGENT
 CHANGES section naming every failure and the agent or loop change it
 implies, or stating that none is warranted. `scorecards/` is gitignored;
 single runs are kept for diagnosis, and old ones are pruned when needed
-(`find evals/agents/scorecards/loop -mindepth 1 -maxdepth 1 -mtime +30
--delete` keeps a month). The durable record of a loop run is the entry the
-lead appends to `ledger.md`.
+(`find evals/agents/scorecards/loop -mindepth 1 -depth -mtime +30 -delete`
+keeps a month; `-depth` is required, or a non-empty run directory is left
+behind). The durable record of a loop run is the entry the lead appends to
+`ledger.md`.

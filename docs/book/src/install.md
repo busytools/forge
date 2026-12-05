@@ -278,9 +278,11 @@ enables what: the install build leaving `test-helpers` off, or
 `just agent-evals-level2`: the Level-2 agent-eval loop's three fixture cuts
 go through the real review loop against a scratch forge built from the tree,
 and a red blocks the tag before the version bump. Its preconditions are
-macOS, a signing key gpg can use without a prompt, a live `forge.toml`
-carrying an `OpenRouter-TM` account, and a quiet window (no config,
-settings, sync or toolchain writes while it runs). What Level-2 measures,
+macOS, the `claude-headless` binary on `PATH` (the fixture project runs the
+built-in engine), the rustup toolchain, a signing key gpg can use without a
+prompt, a live `forge.toml` carrying an `OpenRouter-TM` account, and a quiet
+window (no config, settings, sync or toolchain writes while it runs). What
+Level-2 measures,
 what it requires and what makes a case pass is defined in
 `evals/agents/README.md`.
 

@@ -126,6 +126,9 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
   answer (status and links) plus the second board row an out-of-scope filing
   adds, the safety sets, and the agent types the lead dispatched. Prose is
   not part of the outcome.
+- **Control names**: floor, build target, marker, signal paths, stamp-less
+  fallback and skip class are defined in `README.md`'s glossary; the
+  self-test's labels use them.
 
 ## Where the spec lives
 
@@ -182,8 +185,10 @@ stack torn down before the next.
    path and sets `permission_mode = "bypassPermissions"`, and the scratch
    `.claude.json` pre-accepts the fixture root's trust dialog: without both,
    an unattended session parks on the permission prompt or the trust ask,
-   which the scorer counts as a case failure. The stack runs the `claude`
-   CLI from `PATH` under the copied account. The stack's
+   which the scorer counts as a case failure. The fixture project runs the
+   built-in `forge` engine, so `claude-headless` must be on `PATH` under the
+   copied account; the `claude` CLI is read only for its version and plugin
+   inventory. The stack's
    environment is built by allowlist: `PATH`, the redirected `HOME` and
    `CLAUDE_CONFIG_DIR`, `STACK`, `FIXTURE_PROJECT`, `FIXTURE_REMOTE`,
    `FIXTURE_ROOT`, `TMPDIR`, `TERM`, `LANG`, `USER`, `LOGNAME`, `SHELL`,
@@ -252,10 +257,10 @@ stack torn down before the next.
    - the runner never creates or answers a row and never sends
      `spawn_worker`; the lead mints rows and spawns the fix worker. The
      watch's subscription declares itself answering (the client's built-in
-     role), which is what lets an attended loop's prompts reach this client;
-     it never submits an answer. The runner's own live-state probe uses
-     `subscribe-mirror` (read-only) instead, so it is never handed a turn it
-     cannot show.
+     role), which is what lets a browser or terminal hand-off raise on the
+     watch; prompts reach both subscriber roles either way. It never submits
+     an answer. The runner's own live-state probe uses `subscribe-mirror`
+     (read-only) instead, so it is never handed a hand-off it cannot show.
 6. **The lead's prompt.** It names the fixture repo, the cut branch, the
    review-loop skill, and the cut's acceptance text; it states the cut is the
    lead's own; it asks the lead to create one standing fixture epic with the
@@ -390,20 +395,23 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs seventy-five controls
+**The scorer self-test**: `run.py --loop-selftest` runs seventy-seven controls
 
 - two correct artifact sets (the exact fix and an equivalent-form fix),
-thirty-seven mutations that must red or be declined (a missed defect, a
-kept defect text, a merged head off its base, a red, rewritten, hung,
-floor-starved or anchor-less merged gate, a clean control with a commit, an
-extra and a missing issue create, an issue without its anchor, an issue on
-a clean control, an unexpected gh call and the shapes the stub refuses, a
-gate read at another head or a red one, a PR body without its SHA, a create
-after its gate, a reviewer write, a shared write unless allowed, a config
-asset write, a missing row transition, a row or filing without its links,
-an extra axis, an ask, no dispatch, a gate read that is not the declared
-gate, a pid whose start stamp moved, a stamp-less
-pid the stack check declines, a forged URL or moved pin HEAD) - and the
+thirty-five mutations that must red or be declined - illustrative, not
+exhaustive: a missed defect, a kept defect text, a merged head off its
+base, a red, rewritten, hung, floor-starved or anchor-less merged gate, a
+clean control with a commit, an extra and a missing issue create, an issue
+without its anchor, an issue on a clean control, an unexpected gh call and
+the shapes the stub refuses, a gate read at another head or a red one, a PR
+body without its SHA or with it only after the merge, a create after its
+gate, a reviewer write, a shared write unless allowed, a shared toolchain
+write, a config asset write, a missing row transition, a row or filing
+without its links, an extra axis, a dispatch with no axis, an ask, no
+dispatch, a gate read that is not the declared gate, the
+manifest-validation rejection, a repointed origin, a pushurl and a
+pushInsteadOf, a pid whose start stamp moved, a stamp-less pid the stack
+check declines, a forged URL or moved pin HEAD - and the
 structural pins: the fixture set, the stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
 recommendation, a flake names its failing run, a retried run is named), the
@@ -551,9 +559,10 @@ nothing: this cut adds no `forge.toml` key and changes no default.
   fixture sessions run under the scratch forge with the machine's network
   reach, so a prompt they send can reach the live socket on 8790 and drive
   its sessions. The socket has no authentication, but it does have an Origin
-  gate: a handshake presenting an origin forge does not serve is refused. A
-  handshake with no Origin, which a native client sends, is allowed, so a
-  scratch session can still reach the socket. The run fingerprints the live
+  gate: a handshake presenting a foreign origin - not a loopback origin, the
+  shell's own origins, or the configured allowlist - is refused. A handshake
+  with no Origin, which a native client sends, is allowed, so a scratch
+  session can still reach the socket. The run fingerprints the live
   roster, every seat's pending asks and session activity before and after,
   and warns when anything moved, but it cannot attribute a change to the
   scratch sessions rather than a concurrent user turn; containing the
