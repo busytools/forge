@@ -3377,8 +3377,9 @@ def loop_selftest():
     # install_cleanup is what a TERM relies on to leave a result behind: a
     # dropped handler would kill the interpreter before any finally runs.
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        if signal.getsignal(signum) is signal.SIG_DFL:
-            raise ValueError(f"install_cleanup did not install the {signum} handler")
+        handler = signal.getsignal(signum)
+        if not callable(handler) or handler is signal.SIG_IGN:
+            raise ValueError(f"install_cleanup did not install a callable {signum} handler")
 
     checks = []
     checks.append("the signal handlers are installed")
