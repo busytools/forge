@@ -104,7 +104,7 @@ fn report_thread_clock_read_failure(
         );
     } else {
         tracing::debug!(
-            target: "forge_tools::slack",
+            target: "forge_tools::slack::budget",
             event_name = "slack_thread_clock_row_read_failed",
             workspace,
             conversation,
@@ -2075,7 +2075,7 @@ impl Slack {
                     );
                 } else {
                     tracing::debug!(
-                        target: "forge_tools::slack",
+                        target: "forge_tools::slack::budget",
                         event_name = "slack_thread_class_write_failed",
                         workspace,
                         conversation,
@@ -2138,7 +2138,7 @@ impl Slack {
                 );
             } else {
                 tracing::debug!(
-                    target: "forge_tools::slack",
+                    target: "forge_tools::slack::budget",
                     event_name = "slack_thread_cursor_write_failed",
                     workspace,
                     conversation,

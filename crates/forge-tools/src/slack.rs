@@ -1833,6 +1833,16 @@ struct HistoryWalk {
 /// times spends nine of the pass's slice, not one: charging per conversation
 /// is what let a backlog spend ~54 calls the meter recorded as 2 and answer
 /// 429. `start` resumes a read a previous pass's budget stopped.
+/// A paged read's failure: the error, and the pages the read had already
+/// spent when it hit it. **The spent pages are still calls** and are
+/// charged by the caller; dropping them let a page-2 5xx spend two or
+/// three calls the meter recorded as one, and the slice admitted several
+/// times its allowance on an error episode.
+struct FetchFailure {
+    error: SlackError,
+    pages: usize,
+}
+
 async fn fetch_history(
     api: &dyn SlackApi,
     workspace: &str,
@@ -1840,12 +1850,15 @@ async fn fetch_history(
     oldest: Option<&str>,
     max_pages: usize,
     start: Option<&str>,
-) -> Result<HistoryWalk, SlackError> {
+) -> Result<HistoryWalk, FetchFailure> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = start.map(str::to_owned);
     let mut pages = 0;
     loop {
-        let page = api.history(channel, oldest, None, SWEEP_LIMIT, cursor.as_deref()).await?;
+        let page = match api.history(channel, oldest, None, SWEEP_LIMIT, cursor.as_deref()).await {
+            Ok(page) => page,
+            Err(error) => return Err(FetchFailure { error, pages }),
+        };
         out.extend(page.messages);
         pages += 1;
         match page.next_cursor {
@@ -1866,8 +1879,11 @@ async fn fetch_history(
                     "conversations.history exceeded the page cap; the channel is longer than \
                      forge reads, so the walk is not treated as complete",
                 );
-                return Err(SlackError::Truncated {
-                    method: "conversations.history".to_owned(),
+                return Err(FetchFailure {
+                    error: SlackError::Truncated {
+                        method: "conversations.history".to_owned(),
+                        pages,
+                    },
                     pages,
                 });
             }
@@ -1939,12 +1955,15 @@ async fn fetch_replies(
     oldest: Option<&str>,
     max_pages: usize,
     start: Option<&str>,
-) -> Result<ReplyWalk, SlackError> {
+) -> Result<ReplyWalk, FetchFailure> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = start.map(str::to_owned);
     let mut pages = 0;
     loop {
-        let page = api.replies(channel, ts, oldest, SWEEP_LIMIT, cursor.as_deref()).await?;
+        let page = match api.replies(channel, ts, oldest, SWEEP_LIMIT, cursor.as_deref()).await {
+            Ok(page) => page,
+            Err(error) => return Err(FetchFailure { error, pages }),
+        };
         out.extend(page.messages);
         pages += 1;
         match page.next_cursor {
@@ -1968,8 +1987,11 @@ async fn fetch_replies(
                     "conversations.replies exceeded the page cap; the thread is longer than \
                      forge reads, so the walk is not treated as complete",
                 );
-                return Err(SlackError::Truncated {
-                    method: "conversations.replies".to_owned(),
+                return Err(FetchFailure {
+                    error: SlackError::Truncated {
+                        method: "conversations.replies".to_owned(),
+                        pages,
+                    },
                     pages,
                 });
             }
@@ -2582,8 +2604,10 @@ async fn sweep_pass(
                     conversation_gone = true;
                 }
                 // Once per process, then at debug: an error episode would
-                // otherwise re-warn per conversation per pass.
-                if host.first_sweep_mark_failure(workspace, scope.name(), "history-read") {
+                // otherwise re-warn per conversation per pass. The kind is
+                // distinct from the store-mark reads so neither consumes the
+                // other's warn.
+                if host.first_sweep_mark_failure(workspace, scope.name(), "window-read-failed") {
                     tracing::warn!(
                         target: "forge_tools::slack",
                         event_name = "slack_window_read_failed",
@@ -2594,7 +2618,7 @@ async fn sweep_pass(
                     );
                 } else {
                     tracing::debug!(
-                        target: "forge_tools::slack",
+                        target: "forge_tools::slack::budget",
                         event_name = "slack_window_read_failed",
                         workspace,
                         conversation = %conversation.id,
@@ -2789,20 +2813,41 @@ async fn sweep_pass(
                     }
                     walk.messages
                 }
-                Err(SlackError::RateLimited { retry_after, .. }) => {
-                    stopped_at = Some(conversation.id.clone());
-                    rate_limited = Some(retry_after);
-                    break;
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        event_name = "slack_cursor_read_failed",
-                        workspace,
-                        conversation = %conversation.id,
-                        %error,
-                        "reading a conversation's history failed; skipping it this tick",
-                    );
+                Err(failure) => {
+                    // **A failed read still spent its pages** (see
+                    // FetchFailure), and the failed attempt is itself a call.
+                    let spent = failure.pages + 1;
+                    history_spent += spent;
+                    calls.history += spent;
+                    let error = failure.error;
+                    if let SlackError::RateLimited { retry_after, .. } = error {
+                        stopped_at = Some(conversation.id.clone());
+                        rate_limited = Some(retry_after);
+                        break;
+                    }
+                    // Once per process, then at debug; the kind is distinct
+                    // from the store-mark reads so neither consumes the
+                    // other's warn.
+                    if host.first_sweep_mark_failure(workspace, scope.name(), "history-walk-failed")
+                    {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_cursor_read_failed",
+                            workspace,
+                            conversation = %conversation.id,
+                            %error,
+                            "reading a conversation's history failed; skipping it this tick",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_tools::slack::budget",
+                            event_name = "slack_cursor_read_failed",
+                            workspace,
+                            conversation = %conversation.id,
+                            %error,
+                            "reading a conversation's history still fails; skipping it this tick",
+                        );
+                    }
                     // Same as the window arm: prune on the way out, or a
                     // followed thread in a channel that can never be read
                     // never expires.
@@ -2943,21 +2988,28 @@ async fn sweep_pass(
                     thread_walk.spent += walk.pages;
                     walk
                 }
-                Err(SlackError::RateLimited { retry_after, .. }) => {
-                    stopped_at = Some(conversation.id.clone());
-                    rate_limited = Some(retry_after);
-                    break;
-                }
                 // One conversation's failure is not the workspace's: the
                 // sweep continues with the conversations after it.
-                Err(error) => {
-                    // **A failed attempt is a spent call** (see the history
-                    // arm): the batch's share of the slice must cover
-                    // failures, or an error episode reads every parent.
-                    thread_walk.spent += 1;
-                    calls.replies += 1;
+                Err(failure) => {
+                    // **A failed read still spent its pages** (see
+                    // FetchFailure), and the failed attempt is itself a call:
+                    // the batch's share of the slice must cover both, or an
+                    // error episode reads every parent.
+                    let spent = failure.pages + 1;
+                    thread_walk.spent += spent;
+                    calls.replies += spent;
+                    let error = failure.error;
+                    if let SlackError::RateLimited { retry_after, .. } = error {
+                        stopped_at = Some(conversation.id.clone());
+                        rate_limited = Some(retry_after);
+                        break;
+                    }
                     // Once per process, then at debug.
-                    if host.first_sweep_mark_failure(workspace, scope.name(), "replies-read") {
+                    if host.first_sweep_mark_failure(
+                        workspace,
+                        scope.name(),
+                        "batch-replies-read-failed",
+                    ) {
                         tracing::warn!(
                             target: "forge_tools::slack",
                             event_name = "slack_batch_replies_read_failed",
@@ -2969,7 +3021,7 @@ async fn sweep_pass(
                         );
                     } else {
                         tracing::debug!(
-                            target: "forge_tools::slack",
+                            target: "forge_tools::slack::budget",
                             event_name = "slack_batch_replies_read_failed",
                             workspace,
                             conversation = %conversation.id,
@@ -3211,7 +3263,7 @@ async fn sweep_pass(
                                 );
                             } else {
                                 tracing::debug!(
-                                    target: "forge_tools::slack",
+                                    target: "forge_tools::slack::budget",
                                     event_name = "slack_thread_generation_read_failed",
                                     workspace,
                                     conversation = %conversation.id,
@@ -3319,7 +3371,7 @@ async fn sweep_pass(
                             );
                         } else {
                             tracing::debug!(
-                                target: "forge_tools::slack",
+                                target: "forge_tools::slack::budget",
                                 event_name = "slack_thread_generation_read_failed",
                                 workspace,
                                 conversation = %conversation.id,
@@ -3473,15 +3525,38 @@ async fn sweep_pass(
         let cursor = match host.thread_watermark(workspace, conversation_id, parent_ts) {
             Ok(cursor) => cursor,
             Err(error) => {
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_cursor_read_failed",
-                    workspace,
-                    conversation = %conversation_id,
-                    parent = %parent_ts,
-                    %error,
-                    "reading a thread cursor failed; skipping the thread this tick",
-                );
+                // **A failing store read must not walk the whole followed
+                // set.** It spends no API call, so the record's counter
+                // stays, but it spends the walk's slice: otherwise a store
+                // that cannot answer walks every followed thread per pass.
+                // The thread is marked complete-as-far-as-the-walk-is-
+                // concerned, so the pass advances rather than retrying it
+                // forever; the next cycle reaches it again.
+                thread_walk.spent += 1;
+                thread_walk.last = Some(key);
+                // Once per process, then at debug; a kind of its own so the
+                // store-mark reads do not consume this warn.
+                if host.first_sweep_mark_failure(workspace, scope.name(), "thread-cursor-read") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_cursor_read_failed",
+                        workspace,
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "reading a thread cursor failed; skipping the thread this tick",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_tools::slack::budget",
+                        event_name = "slack_thread_cursor_read_failed",
+                        workspace,
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "reading a thread cursor still fails; skipping the thread this tick",
+                    );
+                }
                 continue;
             }
         };
@@ -3606,32 +3681,37 @@ async fn sweep_pass(
                 thread_walk.spent += walk.pages;
                 walk
             }
-            // **The slice stops on its first 429.** The rest of the slice
-            // would spend calls that answer 429 too, and the thread the walk
-            // stopped on is the mark: the resumed pass retries there.
-            Err(SlackError::RateLimited { retry_after, .. }) => {
-                if whole_read {
-                    host.mark_thread_full_read(
-                        workspace,
-                        conversation_id,
-                        parent_ts,
-                        now,
-                        walked.generation,
-                    );
-                }
-                rate_limited = Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
-                thread_walk.exhausted = true;
-                calls.deferred = true;
-                break;
-            }
             // One thread's failure is not the workspace's: the walk continues
             // with the threads after it, and the cursor stays where it was.
-            Err(error) => {
-                // **A failed attempt is a spent call** (see the history
-                // arm), or an error episode walks the whole followed set in
-                // one pass and the slice never fires.
-                thread_walk.spent += 1;
-                calls.replies += 1;
+            Err(failure) => {
+                // **A failed read still spent its pages** (see
+                // FetchFailure), and the failed attempt is itself a call, or
+                // an error episode walks the whole followed set in one pass
+                // and the slice never fires.
+                let spent = failure.pages + 1;
+                thread_walk.spent += spent;
+                calls.replies += spent;
+                let error = failure.error;
+                // **The slice stops on its first 429.** The rest of the
+                // slice would spend calls that answer 429 too, and the
+                // thread the walk stopped on is the mark: the resumed pass
+                // retries there.
+                if let SlackError::RateLimited { retry_after, .. } = error {
+                    if whole_read {
+                        host.mark_thread_full_read(
+                            workspace,
+                            conversation_id,
+                            parent_ts,
+                            now,
+                            walked.generation,
+                        );
+                    }
+                    rate_limited =
+                        Some(rate_limited.map_or(retry_after, |held| held.max(retry_after)));
+                    thread_walk.exhausted = true;
+                    calls.deferred = true;
+                    break;
+                }
                 if whole_read {
                     host.mark_thread_full_read(
                         workspace,
@@ -3641,8 +3721,11 @@ async fn sweep_pass(
                         walked.generation,
                     );
                 }
-                // Once per process, then at debug.
-                if host.first_sweep_mark_failure(workspace, scope.name(), "thread-read") {
+                // Once per process, then at debug. The kind is distinct
+                // from the store-mark reads so neither consumes the other's
+                // warn.
+                if host.first_sweep_mark_failure(workspace, scope.name(), "thread-walk-read-failed")
+                {
                     tracing::warn!(
                         target: "forge_tools::slack",
                         event_name = "slack_thread_walk_failed",
@@ -3654,7 +3737,7 @@ async fn sweep_pass(
                     );
                 } else {
                     tracing::debug!(
-                        target: "forge_tools::slack",
+                        target: "forge_tools::slack::budget",
                         event_name = "slack_thread_walk_failed",
                         workspace,
                         conversation = %conversation_id,
@@ -6713,6 +6796,10 @@ mod tests {
         /// A seeded non-429 failure per channel's `conversations.replies`:
         /// the error episode the budget must charge like any other call.
         replies_errors: std::sync::Mutex<HashMap<String, SlackError>>,
+        /// The 0-based `conversations.history` call that answers a non-429
+        /// error, so a test can fail a page mid-walk (or only the cursor
+        /// walk) while the window read lands.
+        history_fail_at: std::sync::Mutex<Option<usize>>,
         /// Per channel, the next this many `conversations.history` calls
         /// answer 429 with a 1 s Retry-After. Keyed per channel so each
         /// pump's episode does not depend on how the two interleave.
@@ -6990,6 +7077,12 @@ mod tests {
         /// error.
         fn fail_replies_with(&self, channel: &str, error: SlackError) {
             self.replies_errors.lock().expect("lock").insert(channel.to_owned(), error);
+        }
+
+        /// Make exactly the 0-based `call`th `conversations.history` call
+        /// answer a non-429 error.
+        fn fail_history_call_at(&self, call: usize) {
+            *self.history_fail_at.lock().expect("lock") = Some(call);
         }
 
         /// Resolve the user id late, or leave it unresolved with `None` -
@@ -8174,6 +8267,13 @@ mod tests {
                 call
             };
             self.history_order.lock().expect("lock").push(channel.to_owned());
+            if *self.history_fail_at.lock().expect("lock") == Some(call) {
+                return Err(SlackError::Api {
+                    method: "conversations.history".to_owned(),
+                    error: "internal_error".to_owned(),
+                    needed: None,
+                });
+            }
             if *self.history_rate_limit_at.lock().expect("lock") == Some(call) {
                 return Err(SlackError::RateLimited {
                     method: "conversations.history".to_owned(),
@@ -10330,7 +10430,8 @@ mod tests {
 
         let err = fetch_history(&host, "acme", "C1", None, usize::MAX, None)
             .await
-            .expect_err("the walk must not read as complete");
+            .expect_err("the walk must not read as complete")
+            .error;
 
         assert!(
             matches!(&err, SlackError::Truncated { pages, .. } if *pages == MAX_HISTORY_PAGES),
@@ -10372,7 +10473,8 @@ mod tests {
 
         let err = fetch_replies(&host, "acme", "C1", "100.0", None, usize::MAX, None)
             .await
-            .expect_err("the walk must not read as complete");
+            .expect_err("the walk must not read as complete")
+            .error;
 
         assert!(
             matches!(&err, SlackError::Truncated { pages, .. } if *pages == MAX_REPLY_PAGES),
@@ -11513,6 +11615,49 @@ mod tests {
             3,
             "the shared slice bounds the whole pass: one batch attempt, then the walk's two; \
              without the charges every parent is tried",
+        );
+    }
+
+    /// **A failed page still spends the pages before it.** A page-2 5xx on a
+    /// backlog walk spends two calls; charging only the failed attempt lets
+    /// the three-call slice admit several times its allowance.
+    #[tokio::test]
+    async fn a_page_two_failure_charges_the_pages_it_spent() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+        ]);
+        host.set_watermark("acme", "C1", "500.0");
+        // The window returns the newest page; the cursor walk pages behind
+        // it. Its first page (call 1) lands, its second (call 2) fails.
+        host.seed_history_pages(
+            "C1",
+            vec![
+                vec![history_message("600.0", "U9", "newest")],
+                vec![history_message("550.0", "U9", "behind it")],
+                vec![history_message("450.0", "U9", "oldest")],
+            ],
+        );
+        host.fail_history_call_at(2);
+        host.set_watermark("acme", "C2", "050.0");
+        host.seed_history(
+            "C2",
+            vec![history_message("200.0", "U9", "news"), history_message("050.0", "U9", "old")],
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.history_calls(),
+            3,
+            "window plus the walk's two pages, the failed one included",
+        );
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C2"),
+            "with the spent pages charged, the slice is spent and C2 waits",
         );
     }
 
