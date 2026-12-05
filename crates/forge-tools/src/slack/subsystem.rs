@@ -1925,11 +1925,29 @@ impl Slack {
         if let Err(error) =
             self.store.update_thread(workspace, conversation, parent_ts, &mut update)
         {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                %error,
-                "reading or writing a Slack thread cursor failed",
-            );
+            // Once per process: a store that fails writes would otherwise
+            // re-warn per thread per pass.
+            if self.first_sweep_mark_failure(workspace, "thread-cursor", "write") {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_cursor_write_failed",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
+                    %error,
+                    "reading or writing a Slack thread cursor failed",
+                );
+            } else {
+                tracing::debug!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_cursor_write_failed",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
+                    %error,
+                    "reading or writing a Slack thread cursor still fails",
+                );
+            }
         }
     }
 
@@ -1940,15 +1958,13 @@ impl Slack {
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, String> {
         if !self.store.available() {
-            return None;
+            return Ok(None);
         }
         self.store
             .thread(workspace, conversation, parent_ts)
-            .ok()
-            .flatten()
-            .map(|record| record.generation)
+            .map(|record| record.map(|record| record.generation))
     }
 
     /// How long the walk has held this thread because no listing names its
