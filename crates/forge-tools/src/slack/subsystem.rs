@@ -6209,7 +6209,7 @@ mod tests {
             .iter()
             .find(|line| line.contains("parent=200.0"))
             .unwrap_or_else(|| panic!("the empty drop is named: {log}"));
-        assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}",);
+        assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}");
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff

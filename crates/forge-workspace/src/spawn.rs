@@ -1055,11 +1055,11 @@ pub(crate) fn deliver_slack_block(
     // crash; the re-run must drop what was already handed over. A message
     // another hand-off holds in flight is NOT handed over: its outcome is
     // unknown, so the caller must hold its cursor over it.
-    let Some(head) = messages.first() else {
+    let Some(first) = messages.first() else {
         return SlackDelivery::Committed { dispatched: Vec::new() };
     };
-    let conversation = head.conversation.clone();
-    let workspace_label = head.workspace.clone();
+    let conversation = first.conversation.clone();
+    let workspace_label = first.workspace.clone();
     // **Claim in one lock.** The mention sweep and a conversation walk can
     // hold the same message at the same moment; a check here and a record
     // after the dispatch would let both pass and both deliver. A failed
