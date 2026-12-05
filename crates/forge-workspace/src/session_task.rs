@@ -385,7 +385,7 @@ impl SessionTask {
                 // its queue; re-running a row the transcript holds would
                 // duplicate the turn, so the carry settles it as already
                 // sent instead (#3190).
-                let replayed = ReplayedPrompts::of(&history);
+                let mut replayed = ReplayedPrompts::of(&history);
                 self.compaction_count = compaction_count;
                 // The slot the task was spawned under, which the CLI's
                 // own id never moves: it names the occupant, this names
@@ -608,7 +608,7 @@ impl SessionTask {
                     // so a swap that ends them loses the message outright
                     // (#3190). They come before what the window held: they
                     // were accepted first.
-                    self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &replayed);
+                    self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &mut replayed);
                     if let (Some(workspace), Some((_window, held))) =
                         (self.workspace.upgrade(), closed)
                     {
@@ -1634,7 +1634,7 @@ impl SessionTask {
     fn redispatch_lost_queued(
         &self,
         prompts: Vec<crate::protocol::QueuedPrompt>,
-        replayed: &ReplayedPrompts,
+        replayed: &mut ReplayedPrompts,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             self.settle_lost_queued(prompts);
@@ -3492,6 +3492,13 @@ fn record_queued_for_carry(
 
 /// The ids and words a replayed transcript already carries, for the carry's
 /// duplicate check.
+///
+/// **One id-space rule, shared with the read's re-key.** A row a forge id
+/// names answers by that id alone; a row the CLI minted its own id for is
+/// paired by its words, and each replayed row answers at most one carried
+/// prompt, in arrival order - N identical-text prompts need N replayed rows.
+/// A carried prompt with a forge id never consults the words space: another
+/// prompt's words are not its own.
 #[derive(Debug, Default)]
 struct ReplayedPrompts {
     /// A forge id on the row, or the id the CLI keeps inside a queued
@@ -3499,7 +3506,7 @@ struct ReplayedPrompts {
     uuids: std::collections::HashSet<String>,
     /// The words of a row the CLI minted its own id for: the read pairs
     /// exactly those by text, so the carry does too.
-    texts: std::collections::HashSet<String>,
+    texts: std::collections::HashMap<String, usize>,
 }
 
 impl ReplayedPrompts {
@@ -3527,14 +3534,30 @@ impl ReplayedPrompts {
             if !crate::conversation_turns::forge_minted(uuid.as_deref())
                 && let Some(text) = user_row_text(envelope)
             {
-                replayed.texts.insert(text);
+                *replayed.texts.entry(text).or_default() += 1;
             }
         }
         replayed
     }
 
-    fn contains(&self, prompt: &crate::protocol::QueuedPrompt) -> bool {
-        self.uuids.contains(&prompt.uuid) || self.texts.contains(&prompt.text)
+    /// Whether a replayed row already answers `prompt`, consuming the one
+    /// occurrence that does.
+    fn contains(&mut self, prompt: &crate::protocol::QueuedPrompt) -> bool {
+        if self.uuids.contains(&prompt.uuid) {
+            return true;
+        }
+        // A forge id on the prompt is answered by the id space alone: the
+        // words of another prompt are not this prompt's row.
+        if crate::conversation_turns::forge_minted(Some(&prompt.uuid)) {
+            return false;
+        }
+        match self.texts.get_mut(&prompt.text) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -6175,6 +6198,9 @@ mod tests {
     /// entry queued, while the transcript holds its row; `/resume` replays
     /// that row, so re-dispatching the prompt would run the turn twice
     /// (#3190).
+    ///
+    /// **The row's words are deliberately not the prompt's.** The id on the
+    /// row is the carrier, so a text fallback cannot mask a broken id read.
     #[tokio::test]
     async fn a_replayed_prompt_is_settled_instead_of_rerun() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6182,6 +6208,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::worker("TestOrg", "forge", "replayed-carry");
+        let carried = "forge_prompt_3_00000000";
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("same-session-id"));
         task.connected_once = true;
@@ -6189,7 +6216,7 @@ mod tests {
             key: slot.clone(),
             text: "a slack delivery".to_owned(),
             attachments: Vec::new(),
-            uuid: "slack-1".to_owned(),
+            uuid: carried.to_owned(),
             source: PromptSource::Slack,
             dispatch_id: None,
         });
@@ -6197,8 +6224,8 @@ mod tests {
 
         // The same transcript comes back with the row the unread start wrote.
         let row = forge_primitives::Message::display_only_user(
-            "a slack delivery".to_owned(),
-            "slack-1".to_owned(),
+            "a rendered row".to_owned(),
+            carried.to_owned(),
         );
         task.translate_event(connected_event_with_history(
             "same-session-id",
@@ -6209,7 +6236,7 @@ mod tests {
         assert!(
             !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
                 command,
-                Command::PromptUnder { uuid, .. } if uuid == "slack-1"
+                Command::PromptUnder { uuid, .. } if uuid == carried
             )),
             "the prompt the transcript already holds is not run again",
         );
@@ -6222,7 +6249,7 @@ mod tests {
             }
         }
         assert!(
-            settled.iter().any(|(uuid, state, source)| uuid == "slack-1"
+            settled.iter().any(|(uuid, state, source)| uuid == carried
                 && matches!(state, crate::protocol::PromptState::Sent)
                 && matches!(
                     source,
@@ -6238,6 +6265,7 @@ mod tests {
     fn queued_slack_prompt(
         workspace: &Arc<crate::Workspace>,
         slot: &SessionSlot,
+        uuid: &str,
     ) -> (SessionTask, mpsc::UnboundedReceiver<SeatUpdate>) {
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(workspace, slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("same-session-id"));
@@ -6246,7 +6274,7 @@ mod tests {
             key: slot.clone(),
             text: "a slack delivery".to_owned(),
             attachments: Vec::new(),
-            uuid: "slack-1".to_owned(),
+            uuid: uuid.to_owned(),
             source: PromptSource::Slack,
             dispatch_id: None,
         });
@@ -6292,6 +6320,10 @@ mod tests {
     /// scanner hoists a queued prompt into keeps the forge id in its
     /// `source_uuid`, not in the row's uuid, and the carry must read it
     /// (#3190).
+    ///
+    /// **The words are deliberately not the carrier here.** The block renders
+    /// other words than the prompt's own, so only the id space can settle it;
+    /// a text fallback would mask a broken `source_uuid` read.
     #[tokio::test]
     async fn a_queued_prompt_row_settles_the_carried_prompt() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6299,23 +6331,24 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::worker("TestOrg", "forge", "queued-carrier");
-        let (mut task, mut update_rx) = queued_slack_prompt(&workspace, &slot);
+        let carried = "forge_prompt_2_00000000";
+        let (mut task, mut update_rx) = queued_slack_prompt(&workspace, &slot, carried);
 
         task.translate_event(connected_event_with_history(
             "same-session-id",
             "/tmp/forge",
-            vec![queued_command_row("cli-queued-row", "slack-1", "a slack delivery")],
+            vec![queued_command_row("cli-queued-row", carried, "the queued block's own words")],
         ));
 
         assert!(
             !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
                 command,
-                Command::PromptUnder { uuid, .. } if uuid == "slack-1"
+                Command::PromptUnder { uuid, .. } if uuid == carried
             )),
             "the prompt the queued row carries is not run again",
         );
         assert!(
-            settled_frames(&mut update_rx).iter().any(|(uuid, state, source)| uuid == "slack-1"
+            settled_frames(&mut update_rx).iter().any(|(uuid, state, source)| uuid == carried
                 && matches!(state, crate::protocol::PromptState::Sent)
                 && matches!(
                     source,
@@ -6336,7 +6369,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::worker("TestOrg", "forge", "text-carrier");
-        let (mut task, mut update_rx) = queued_slack_prompt(&workspace, &slot);
+        let (mut task, mut update_rx) = queued_slack_prompt(&workspace, &slot, "slack-1");
 
         task.translate_event(connected_event_with_history(
             "same-session-id",
@@ -6361,6 +6394,100 @@ mod tests {
         );
     }
 
+    /// **One ran, one carried: a shared sentence does not settle the other
+    /// prompt.** A CLI-minted row is paired to a carried prompt by its
+    /// words, and a listed prompt whose own id is nowhere in the transcript
+    /// is not the prompt those words belong to - it runs.
+    #[tokio::test]
+    async fn a_carried_prompt_sharing_a_replayed_rows_words_still_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "same-words-carry");
+        let carried = "forge_prompt_2_00000000";
+        let (mut task, _update_rx) = queued_slack_prompt(&workspace, &slot, carried);
+        let _ = workspace.drain_test_dispatch_buffer();
+
+        // A different prompt ran, the CLI recorded it under its own id, and
+        // its words happen to be the carried prompt's words.
+        task.translate_event(connected_event_with_history(
+            "new-session-id",
+            "/tmp/forge",
+            vec![forge_primitives::Message::display_only_user(
+                "a slack delivery".to_owned(),
+                "cli-minted-id".to_owned(),
+            )],
+        ));
+
+        assert!(
+            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                command,
+                Command::PromptUnder { uuid, .. } if uuid == carried
+            )),
+            "the carried prompt is a different prompt and runs",
+        );
+    }
+
+    /// **A replayed row answers one carried prompt, not every prompt with its
+    /// words.** The multiset is consumed in arrival order: one CLI-minted row
+    /// settles the first of two identical-text carried prompts and the second
+    /// still runs.
+    #[tokio::test]
+    async fn one_replayed_row_settles_one_of_two_identical_carried_prompts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "same-words-pair");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("same-session-id"));
+        task.connected_once = true;
+        for uuid in ["slack-1", "slack-2"] {
+            task.execute_command(Command::PromptUnder {
+                key: slot.clone(),
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                uuid: uuid.to_owned(),
+                source: PromptSource::Slack,
+                dispatch_id: None,
+            });
+        }
+        while update_rx.try_recv().is_ok() {}
+        {
+            let guard = task.domain.lock();
+            assert_eq!(
+                guard.prompt_queue.iter().map(|p| p.uuid.clone()).collect::<Vec<_>>(),
+                vec!["slack-1".to_owned(), "slack-2".to_owned()],
+                "premise: both wait",
+            );
+        }
+        let _ = workspace.drain_test_dispatch_buffer();
+
+        task.translate_event(connected_event_with_history(
+            "new-session-id",
+            "/tmp/forge",
+            vec![forge_primitives::Message::display_only_user(
+                "a slack delivery".to_owned(),
+                "cli-minted-id".to_owned(),
+            )],
+        ));
+
+        let routed: Vec<String> = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::PromptUnder { uuid, .. } => Some(uuid),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            routed,
+            vec!["slack-2".to_owned()],
+            "the row answers the first prompt; the second is a different prompt",
+        );
+    }
+
     /// **A re-dispatched prompt survives the task that routed it**, as an
     /// ending rather than a silent drop: it is recorded in the queue before
     /// the route, and teardown settles what the queue still holds (#3190).
@@ -6380,7 +6507,7 @@ mod tests {
                 text: "first lost".to_owned(),
                 attachments: Vec::new(),
             }],
-            &ReplayedPrompts::default(),
+            &mut ReplayedPrompts::default(),
         );
         assert!(
             workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
