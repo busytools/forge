@@ -82,8 +82,6 @@ pub enum SlackUpdate {
     DraftResolved { key: SessionSlot, id: Uuid, ending: SlackDraftEnding },
 }
 
-/// Where the subsystem emits its updates and reaches the two host actions
-/// that are not a wire frame of its own.
 /// Report a failed row read behind a thread clock once per process, with
 /// the cost named: the stamp or the clear is skipped, never applied to a
 /// row the read could not identify.
@@ -176,6 +174,8 @@ impl DeliveryMark {
     }
 }
 
+/// Where the subsystem emits its updates and reaches the two host actions
+/// that are not a wire frame of its own.
 pub trait SlackEmit: Send + Sync {
     /// Emit one update, reporting whether a subscriber that can answer it
     /// took it. The report does not decide a held draft: the draft waits
