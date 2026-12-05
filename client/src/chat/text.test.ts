@@ -316,6 +316,23 @@ describe('the text a command produced, as a page draws it', () => {
     expect(withoutMarks('*a**b*')).toBe('a**b');
   });
 
+  it('never refuses a strike pair the renderer draws (#3206)', () => {
+    // **The rule of three is emphasis-only.** markdown-it's strikethrough has
+    // no such rule: a `~~` pair it draws must never be refused (its marks
+    // would stay literal on a plain line), and a cut through one must still
+    // find the span. A lone tilde is never a delimiter at all.
+    expect(withoutMarks('~~stale~~'), 'a strike pair comes off').toBe('stale');
+    expect(withoutMarks('x~~y~~z'), 'intraword strikes pair like the renderer').toBe('xyz');
+    expect(withoutMarks('~x~'), 'one tilde never pairs').toBe('~x~');
+    expect(withoutMarks('~~~x~~~'), 'a run of three keeps one literal each side').toBe('~x~');
+
+    const tildes = previewText(`${'a'.repeat(10)}~~stale~~~~${'b'.repeat(10)}`, 18);
+    for (const run of tildes.matchAll(/~+/g)) {
+      expect(run[0].length % 2, 'no half tilde run at the cut').toBe(0);
+    }
+    expect(tildes, 'and the pair survives whole').toContain('~~stale~~');
+  });
+
   it('takes paired marks off a plain-text surface, literals untouched (#3206)', () => {
     expect(withoutMarks('***Verdict:*** done')).toBe('Verdict: done');
     expect(withoutMarks('the **fold** and `code`')).toBe('the fold and code');

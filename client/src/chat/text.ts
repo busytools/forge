@@ -417,6 +417,10 @@ interface Delimiter {
  * strips marks the page would have drawn.
  */
 function ruleOfThreeBlocks(opener: Delimiter, closer: Delimiter): boolean {
+  // **Emphasis runs only.** CommonMark's rules 9 and 10 govern `*` and `_`;
+  // markdown-it's strikethrough has no such rule, so a `~~` pair it draws is
+  // never refused here (and a cut through one must still find the span).
+  if (opener.ch !== '*' && opener.ch !== '_') return false;
   const either = (opener.open && opener.close) || (closer.open && closer.close);
   if (!either) return false;
   return (opener.orig + closer.orig) % 3 === 0 && (opener.orig % 3 !== 0 || closer.orig % 3 !== 0);
@@ -496,12 +500,15 @@ function pairedSpans(text: string): MarkSpan[] {
     // **A closer closes before it opens, and its remainder closes again
     // before it would open.** `***Verdict:***` takes two characters and then
     // one; a `**` whose nearest opener is a lone `*` settles for that star.
-    while (run.close && run.len > 0) {
+    // **A `~` pair is always two tilde characters**, never one: markdown-it's
+    // strikethrough pairs runs of at least two (`~~~x~~~` keeps one tilde
+    // each side), so a lone tilde is never a delimiter.
+    while (run.close && run.len >= (run.ch === '~' ? 2 : 1)) {
       const stack = openers[run.ch];
       let found = -1;
       for (let at = stack.length - 1; at >= 0; at -= 1) {
         const held = stack[at];
-        if (held === undefined || held.len <= 0) continue;
+        if (held === undefined || held.len < (run.ch === '~' ? 2 : 1)) continue;
         // A refused opener is not a match: the search carries on to the one
         // before it, and the skipped delimiter stays live for another closer.
         if (ruleOfThreeBlocks(held, run)) continue;
@@ -511,7 +518,7 @@ function pairedSpans(text: string): MarkSpan[] {
       if (found < 0) break;
       const opener = stack[found];
       if (opener === undefined) break;
-      const take = opener.len >= 2 && run.len >= 2 ? 2 : 1;
+      const take = opener.ch === '~' ? 2 : opener.len >= 2 && run.len >= 2 ? 2 : 1;
       // The opener is eaten from its end and the closer from its start, which
       // is how `***x***` nests an em around a strong rather than crossing.
       spans.push({
@@ -531,7 +538,7 @@ function pairedSpans(text: string): MarkSpan[] {
         while (list.length > 0 && (list[list.length - 1]?.seq ?? -1) > opener.seq) list.pop();
       }
     }
-    if (run.len > 0 && run.open) {
+    if (run.len >= (run.ch === '~' ? 2 : 1) && run.open) {
       openers[run.ch].push({ ...run, pos: run.pos + run.head, head: 0, seq: nextSeq });
       nextSeq += 1;
     }
