@@ -386,10 +386,19 @@ pub mod wire;
 /// together. The `settings` frame and the greeting's `[client]` axes are
 /// unchanged. `baselines/socket/42/` is the record a v42 server emitted.
 ///
+/// **v43 is the engine flip's.** The seat record's and the session header's
+/// `engine` carry `"cli"`/`"forge"` with `null` for the built-in engine,
+/// replacing `"default"`/`"forge"`; the field and its nullability are
+/// unchanged. A v42 client reading `"cli"` narrows it to no engine and
+/// draws no chip, and a v43 client reading a v42 `"default"` does the same,
+/// so the skew costs the chip rather than the connection - but the two
+/// halves now state different numbers, which is what makes a mixed install
+/// visible. `baselines/socket/43/` is the record a v43 server emitted.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
