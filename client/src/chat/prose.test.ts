@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { fenceLanguage, renderCode } from './code';
-import { renderInlineProse, renderProse } from './prose';
+import { doorTakesFocus, renderInlineProse, renderProse, renderReport } from './prose';
 
 const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
@@ -279,6 +279,90 @@ describe('markdown, as the maintained module renders it', () => {
     expect(html, 'bold draws bold').toContain('<strong>fold</strong>');
     expect(html, 'code draws code').toContain('<code>cargo check</code>');
     expect(html, 'and nothing wraps it in a paragraph').not.toContain('<p>');
+  });
+
+  it('renders a preview without anchors, so no summary holds a tab stop', () => {
+    // A preview is a pointer: an anchor inside it is a focus stop nested in a
+    // summary and takes the browser's default blue. Every preview surface
+    // reads this renderer, so the rule is pinned here once.
+    const preview = renderInlineProse(
+      'the [PR](https://example.test/x) and <a@example.test> and <irc://example.test/x>',
+    );
+    expect(preview, 'no anchor at all').not.toContain('<a');
+    expect(preview, 'the words stay').toContain('the PR');
+    expect(preview, 'the address stays').toContain('a@example.test');
+    // The body keeps its links: only the one-line preview turns them to words.
+    expect(renderProse('the [PR](https://example.test/x)')).toContain(
+      'href="https://example.test/x"',
+    );
+  });
+
+  it('wraps a report table in its own scroll door, and only a report', () => {
+    // The door is the row's keyboard route to the columns past the edge: a
+    // six- or seven-column table is wider than the conversation's column.
+    const table = '| Exit code | Elapsed time |\n| - | - |\n| 0 | 1m |';
+    const report = renderReport(table);
+
+    expect(report, 'the door opens the table').toContain(
+      `<div class="tbl" role="region" aria-label="the report's table" data-door-name="the report's table"><table>`,
+    );
+    expect(report.indexOf('</table>'), 'and closes after it').toBeLessThan(
+      report.indexOf('</div>'),
+    );
+    expect(report, 'the stacked labels still reach their cells').toContain(
+      'data-label="Exit code"',
+    );
+    // **The focus stop is the client's to add** (#3206): the renderer cannot
+    // measure, so a door that fits carries none and cannot be a dead stop.
+    expect(report, 'the renderer adds no tabindex').not.toContain('tabindex');
+
+    // **The shared renderers keep their own tables.** Only the report's
+    // renderer carries the door.
+    expect(renderProse(table), 'prose tables stay as they were').not.toContain('class="tbl"');
+    expect(renderProse(table, true), 'and so do prompts').not.toContain('class="tbl"');
+  });
+
+  it('names each door from its heading, and keeps the base for the client (#3206)', () => {
+    // The renderer names each door from its table's preceding heading and
+    // keeps that base in `data-door-name`; the client numbers duplicates
+    // page-wide, because two ending rows can each carry a "Findings" table.
+    const other = renderReport(
+      '## Findings\n\n| a |\n| - |\n| 1 |\n\n## Verdict\n\n| b |\n| - |\n| 2 |',
+    );
+    expect(other).toContain('aria-label="Findings table"');
+    expect(other).toContain('aria-label="Verdict table"');
+    expect(other).toContain('data-door-name="Findings table"');
+    // **The name is the heading's words, not its source.** Emphasis, code and
+    // link syntax never reach the region's name: a door named from
+    // `inline.content` announced `See [the PR](https://...) table`.
+    const marked = renderReport(
+      '## See [the PR](https://example.test/x) and `code`\n\n| a |\n| - |\n| 1 |',
+    );
+    expect(marked, 'the words alone name the door').toContain(
+      'aria-label="See the PR and code table"',
+    );
+    expect(marked, 'no link source in the name').not.toContain('[the PR]');
+    // A heading text that would open a tag is escaped rather than drawn.
+    expect(renderReport('## <b>x</b>\n\n| a |\n| - |\n| 1 |')).not.toContain('aria-label="<b>');
+  });
+
+  it('takes a tab stop only while the table overflows (#3206)', () => {
+    expect(doorTakesFocus(0, 0), 'no layout, no stop').toBe(false);
+    expect(doorTakesFocus(1531, 1531), 'a fitting table is not a dead stop').toBe(false);
+    expect(doorTakesFocus(1229, 731), 'an overflowing table is reachable').toBe(true);
+  });
+
+  it('draws a report through the same guards as prose (#3206)', () => {
+    // Removing `withPanels(REPORT)` left every test green while a report's
+    // images would be fetched and its fences lose the panel.
+    expect(renderReport('before <img src=x onerror="alert(1)"> after')).not.toContain('<img');
+    expect(renderReport('before ![a picture](https://example.test/x.png) after')).not.toContain(
+      '<img',
+    );
+    const fence = renderReport('```yaml\nkey: value\n```');
+    expect(fence, 'a report fence keeps the panel').toContain('<div class="code panel">');
+    expect(fence, 'and its language').toContain('<div class="lang">yaml</div>');
+    expect(fence, 'with no fence marks').not.toContain('```');
   });
 
   it('never lets raw HTML through into the page', () => {
