@@ -1582,7 +1582,13 @@ stale_after_hours = {hours}
             message_saying("C1", "101.0", "second"),
             message_saying("C1", "102.0", "third"),
         ];
-        assert!(ws.slack_ports.deliver("glead", None, &messages), "a running lead takes the batch");
+        assert!(
+            matches!(
+                ws.slack_ports.deliver("glead", None, &messages),
+                forge_tools::slack::SlackDelivery::Committed { .. }
+            ),
+            "a running lead takes the batch",
+        );
 
         let mut prose = None;
         while let Ok(frame) = rx.try_recv() {

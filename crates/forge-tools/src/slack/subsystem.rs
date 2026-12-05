@@ -3740,6 +3740,10 @@ mod tests {
         format!("{}.{:06}", now.as_secs(), now.subsec_micros())
     }
 
+    fn now_secs() -> u64 {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("past the epoch").as_secs()
+    }
+
     fn message(conversation: &str, ts: &str) -> SlackMessage {
         SlackMessage {
             workspace: "acme".to_owned(),
@@ -4656,13 +4660,19 @@ mod tests {
             project: &str,
             team_role: Option<&str>,
             messages: &[SlackMessage],
-        ) -> bool {
+        ) -> crate::slack::SlackDelivery {
             self.delivered.lock().push((
                 project.to_owned(),
                 team_role.map(str::to_owned),
                 messages.to_vec(),
             ));
-            self.delivery_ok.load(Ordering::SeqCst)
+            if self.delivery_ok.load(Ordering::SeqCst) {
+                crate::slack::SlackDelivery::Committed {
+                    dispatched: messages.iter().map(|message| message.ts.clone()).collect(),
+                }
+            } else {
+                crate::slack::SlackDelivery::Failed
+            }
         }
     }
 
@@ -5732,21 +5742,30 @@ mod tests {
     #[test]
     fn a_thread_cursor_write_is_bound_to_the_row_the_walk_listed() {
         let h = harness();
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "5.0", 1);
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "5.0", 1, &[]);
         assert!(h.store.thread("acme", "C1", "100.0").is_none(), "no row is created");
 
         let since = recent_ts();
         h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
-        let generation = h.store.thread("acme", "C1", "100.0").expect("the row").generation;
+        let row = h.store.thread("acme", "C1", "100.0").expect("the row");
+        let generation = row.generation;
         assert!(generation > 0, "a freshly followed row's generation is nonzero");
+        let destinations = row.owners.clone();
 
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation + 1);
+        h.slack.set_slack_thread_watermark(
+            "acme",
+            "C1",
+            "100.0",
+            "6.0",
+            generation + 1,
+            &destinations,
+        );
         assert_eq!(
             h.store.thread("acme", "C1", "100.0").expect("the row").cursor,
             since,
             "a stale generation is refused",
         );
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation);
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation, &destinations);
         assert_eq!(
             h.store.thread("acme", "C1", "100.0").expect("the row").cursor,
             "7.0",
@@ -5783,6 +5802,7 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
@@ -5819,8 +5839,9 @@ mod tests {
         let h = harness();
         let since = recent_ts();
         h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
-        let generation =
-            h.store.thread("acme", "C1", "100.0").expect("the row the follow created").generation;
+        let row = h.store.thread("acme", "C1", "100.0").expect("the row the follow created");
+        let generation = row.generation;
+        let destinations = row.owners.clone();
         h.store.fail_thread_writes.store(true, Ordering::SeqCst);
 
         let capture = LogCapture::default();
@@ -5831,8 +5852,8 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation);
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation);
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation, &destinations);
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation, &destinations);
 
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         let level_lines = |level: &str| {
@@ -5844,8 +5865,80 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
         assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
         assert!(log.contains("parent=100.0"), "and the thread: {log}");
+    }
+
+    /// **A participating thread's drop names itself at info.** Losing a
+    /// thread the user is in stops its replies for good, and the default
+    /// filter drops debug.
+    #[test]
+    fn a_participating_thread_drop_names_itself_at_info() {
+        let h = harness();
+        let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
+            SlackThreadRecord {
+                cursor: stale_cursor.clone(),
+                generation: 0,
+                dm_class: Some(true),
+                edit_watermark: None,
+                owners: Vec::new(),
+                participants: vec![owner("forge", Some("tester"))],
+                participating: true,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let _ = h.slack.slack_followed_threads("acme", "C1");
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let line = log
+            .lines()
+            .find(|line| line.contains("slack_participating_thread_dropped"))
+            .unwrap_or_else(|| panic!("the drop line fires at info: {log}"));
+        assert!(line.contains("INFO"), "the line is emitted at info: {line}");
+        assert!(line.contains("forge_tools::slack"), "on the family's target: {line}");
+        assert!(line.contains("workspace=\"acme\""), "the line names the workspace: {line}");
+        assert!(line.contains("conversation=\"C1\""), "the conversation: {line}");
+        assert!(line.contains("parent=100.0"), "the thread: {line}");
+        assert!(line.contains(&format!("cursor={stale_cursor}")), "its cursor: {line}");
+        assert!(line.contains("idle_window_days=56"), "and the window: {line}");
+    }
+
+    /// **The thread clocks refuse a replaced row.** A stale walk's backoff
+    /// must not suppress the new row's first whole read, and its clear must
+    /// not drop the first-walk mark the follow just set.
+    #[test]
+    fn the_thread_clocks_refuse_a_replaced_row() {
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
+        let parent = recent_ts();
+        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
+
+        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation + 1);
+        host.clear_thread_first_walk("acme", "C1", &parent, generation + 1);
+        assert!(
+            host.thread_full_read_at("acme", "C1", &parent).is_none(),
+            "a stale generation's backoff is refused",
+        );
+        assert!(
+            host.thread_first_walk("acme", "C1", &parent),
+            "and a stale walk cannot clear the first-walk mark",
+        );
+
+        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+        host.clear_thread_first_walk("acme", "C1", &parent, generation);
+        assert!(host.thread_full_read_at("acme", "C1", &parent).is_some(), "the row's own writes");
+        assert!(!host.thread_first_walk("acme", "C1", &parent), "clear the mark");
     }
 
     /// **The edit-stamp and participation writes refuse a replaced row.**
@@ -5867,6 +5960,15 @@ mod tests {
             "a stale generation takes no edit stamp",
         );
         assert!(!row.participating, "and no participation mark");
+        assert_eq!(
+            h.slack
+                .slack_thread_edit_watermarks
+                .lock()
+                .get(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()))
+                .cloned(),
+            Some((generation, since.clone())),
+            "and the stale walk's stamp never reaches the cache",
+        );
 
         h.slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "999.0", generation);
         h.slack.mark_slack_thread_participating("acme", "C1", "100.0", generation);
@@ -5968,7 +6070,7 @@ mod tests {
             // Only the advance's CACHE write matters here: it is the one a
             // seed's late insert could roll back. Its own durable write would
             // re-enter the store's lock.
-            slack.cache_slack_thread_edit_watermark(&advance_key, "900.0");
+            slack.cache_slack_thread_edit_watermark(&advance_key, 0, "900.0");
         }));
 
         assert_eq!(
@@ -6152,7 +6254,7 @@ mod tests {
             "forge posts as the user, so the post puts the user in the thread",
         );
         assert!(
-            !h.slack.slack_thread_first_walks.lock().contains(&(
+            !h.slack.slack_thread_first_walks.lock().contains_key(&(
                 "acme".to_owned(),
                 "C1".to_owned(),
                 parent.clone()
@@ -6436,9 +6538,10 @@ mod tests {
         let parent = recent_ts();
         host.follow_thread("acme", "C1", &parent, owner("forge", Some("tester")), &parent);
         let advanced = recent_ts();
-        let generation =
-            store.thread("acme", "C1", &parent).expect("the row the follow created").generation;
-        host.set_thread_watermark("acme", "C1", &parent, &advanced, generation);
+        let row = store.thread("acme", "C1", &parent).expect("the row the follow created");
+        let generation = row.generation;
+        let destinations = row.owners.clone();
+        host.set_thread_watermark("acme", "C1", &parent, &advanced, generation, &destinations);
         assert_eq!(
             host.thread_watermark("acme", "C1", &parent).expect("read"),
             Some(advanced),
@@ -6474,20 +6577,23 @@ mod tests {
         let message = message("C1", "200.1");
         let batch = || vec![message.clone()];
 
-        assert_eq!(
-            h.slack.slack_delivery_claim("forge", None, batch()).len(),
-            1,
-            "the first delivery is claimed",
-        );
-        assert!(
-            h.slack.slack_delivery_claim("forge", None, batch()).is_empty(),
-            "the same ts in the same conversation to the same owner is a re-run",
-        );
+        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert_eq!(pending.len(), 1, "the first delivery is claimed");
+        assert!(!in_flight, "and nothing held it");
+        // A claim in flight is not a delivery: the same ts is Held, not a
+        // re-run, until the claim commits.
+        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "another in-flight hand-off holds it");
+        assert!(in_flight, "and the caller must treat it as held");
+        h.slack.slack_delivery_commit("forge", None, &batch());
+        let (pending, in_flight) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "the same ts after a commit is a re-run");
+        assert!(!in_flight, "which is delivered, not held");
 
         // A failed hand-off gives the claim back, so the sweep retries it.
         h.slack.slack_delivery_release("forge", None, &batch());
         assert_eq!(
-            h.slack.slack_delivery_claim("forge", None, batch()).len(),
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
             1,
             "a released claim is retried, not lost",
         );
@@ -6507,7 +6613,7 @@ mod tests {
                 .map(|_| {
                     let h = std::sync::Arc::clone(&h);
                     let batch = vec![message.clone()];
-                    scope.spawn(move || h.slack.slack_delivery_claim("forge", None, batch).len())
+                    scope.spawn(move || h.slack.slack_delivery_claim("forge", None, batch).0.len())
                 })
                 .collect();
             for handle in handles {
@@ -6526,18 +6632,19 @@ mod tests {
     fn the_delivery_memory_outlasts_the_mention_overlap_by_a_pass() {
         let h = harness();
         let message = message("C1", "1700000000.000100");
-        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).len(), 1,);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.len(), 1,);
+        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
 
         // Age the memory to the overlap plus one mention pass: the overlap
         // still offers the hit there, so the memory has to hold it.
         let age = MENTION_OVERLAP + Duration::from_secs(MENTION_POLL_SECONDS);
         let at = std::time::Instant::now().checked_sub(age).expect("the clock is past the span");
-        for seen_at in h.slack.slack_recently_delivered.lock().values_mut() {
-            *seen_at = at;
+        for mark in h.slack.slack_recently_delivered.lock().values_mut() {
+            *mark = DeliveryMark::Delivered(at);
         }
 
         assert!(
-            h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).is_empty(),
+            h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.is_empty(),
             "a hit the overlap still offers is a repeat, not a fresh delivery",
         );
     }
@@ -6551,19 +6658,20 @@ mod tests {
     fn the_delivery_memory_outlasts_the_thread_slice_cycle() {
         let h = harness();
         let message = message("C1", "1700000000.000100");
-        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).len(), 1,);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.len(), 1,);
+        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
 
         // The measured 725-thread cycle is about 20 minutes; age the memory
         // past that, and the held replies are still a repeat, not news.
         let at = std::time::Instant::now()
             .checked_sub(Duration::from_secs(22 * 60))
             .expect("the clock is past the span");
-        for seen_at in h.slack.slack_recently_delivered.lock().values_mut() {
-            *seen_at = at;
+        for mark in h.slack.slack_recently_delivered.lock().values_mut() {
+            *mark = DeliveryMark::Delivered(at);
         }
 
         assert!(
-            h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).is_empty(),
+            h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.is_empty(),
             "a thread the slice revisits after 20 minutes is a re-run, not a redelivery",
         );
     }
@@ -6576,7 +6684,8 @@ mod tests {
     fn a_correction_is_a_new_delivery_while_a_re_run_is_not() {
         let h = harness();
         let message = message("C1", "200.1");
-        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).len(), 1,);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.len(), 1,);
+        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&message));
 
         let corrected = SlackMessage {
             text: "deploy is RED".to_owned(),
@@ -6584,12 +6693,13 @@ mod tests {
             ..message
         };
         assert_eq!(
-            h.slack.slack_delivery_claim("forge", None, vec![corrected.clone()]).len(),
+            h.slack.slack_delivery_claim("forge", None, vec![corrected.clone()]).0.len(),
             1,
             "an edit past the delivered version is a new delivery, not a duplicate",
         );
+        h.slack.slack_delivery_commit("forge", None, std::slice::from_ref(&corrected));
         assert!(
-            h.slack.slack_delivery_claim("forge", None, vec![corrected.clone()]).is_empty(),
+            h.slack.slack_delivery_claim("forge", None, vec![corrected.clone()]).0.is_empty(),
             "and the same edit re-run is the duplicate the memory is for",
         );
     }
@@ -6601,9 +6711,9 @@ mod tests {
         let h = harness();
         let message = message("C1", "200.1");
 
-        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).len(), 1,);
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, vec![message.clone()]).0.len(), 1,);
         assert_eq!(
-            h.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]).len(),
+            h.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]).0.len(),
             1,
             "the worker's delivery is its own, never the lead's duplicate",
         );
@@ -6819,14 +6929,16 @@ mod tests {
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
         // The pump hands over a reply's correction and records its stamp; a
         // newer reply then moves the reply cursor past it.
-        let generation = slack
+        let row = slack
             .store
             .thread("acme", "C1", "100.0")
             .expect("read")
-            .expect("the row the follow created")
-            .generation;
+            .expect("the row the follow created");
+        let generation = row.generation;
+        let destinations: Vec<SlackThreadOwner> =
+            row.owners.iter().chain(row.participants.iter()).cloned().collect();
         host.set_thread_edit_watermark("acme", "C1", "100.0", "990.0", generation);
-        host.set_thread_watermark("acme", "C1", "100.0", "995.0", generation);
+        host.set_thread_watermark("acme", "C1", "100.0", "995.0", generation, &destinations);
 
         // A restart keeps the store and drops every process-lifetime clock.
         slack.forget_thread_clocks("acme", "C1", "100.0");
@@ -6964,7 +7076,7 @@ mod tests {
         // refuses each one the way the port's no-store defaults do, so the
         // no-store paths cannot write durably while claiming not to.
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("a")), "100.0");
-        slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0", 1);
+        slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0", 1, &[]);
         slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "101.0", 1);
         slack.mark_slack_thread_participating("acme", "C1", "100.0", 1);
         slack.name_slack_conversation("acme", "C1", "general");
@@ -6989,7 +7101,10 @@ mod tests {
         let messages = vec![message("C1", "200.1")];
 
         assert!(
-            host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+            matches!(
+                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                crate::slack::SlackDelivery::Committed { .. }
+            ),
             "a successful delivery reports success",
         );
         assert_eq!(
@@ -7000,7 +7115,10 @@ mod tests {
 
         h.emit.delivery_ok.store(false, Ordering::SeqCst);
         assert!(
-            !host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+            matches!(
+                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                crate::slack::SlackDelivery::Failed
+            ),
             "a refused delivery reports failure",
         );
     }

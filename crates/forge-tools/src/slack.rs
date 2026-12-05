@@ -6679,6 +6679,9 @@ mod tests {
         /// Fails the thread-generation read, so the batch path's error arm
         /// can be pinned.
         fail_thread_generation: std::sync::atomic::AtomicBool,
+        /// Answers `Held` from the next deliveries, so the walk's
+        /// claimed-elsewhere hold can be pinned.
+        delivery_held: std::sync::atomic::AtomicBool,
     }
 
     fn conversation_for(id: &str) -> SlackConversation {
@@ -7190,7 +7193,7 @@ mod tests {
             project: &str,
             team_role: Option<&str>,
             messages: &[SlackMessage],
-        ) -> bool {
+        ) -> SlackDelivery {
             // One attempt per batch, not per message: the whole slice lands
             // or none of it does, which is what `fail_delivery_at` indexes.
             let attempt = {
@@ -7199,7 +7202,7 @@ mod tests {
                 *attempts - 1
             };
             if self.deliver_failures.lock().expect("lock").contains(&attempt) {
-                return false;
+                return SlackDelivery::Failed;
             }
             // Land an armed follow in the middle of the walk: the owner is
             // on the row before the walk re-reads it.
@@ -7218,7 +7221,13 @@ mod tests {
                 self.delivered.lock().expect("lock").push(message.clone());
                 self.delivered_owners.lock().expect("lock").push(owner.clone());
             }
-            true
+            let dispatched: Vec<String> =
+                messages.iter().map(|message| message.ts.clone()).collect();
+            if self.delivery_held.load(std::sync::atomic::Ordering::SeqCst) {
+                SlackDelivery::Held { dispatched }
+            } else {
+                SlackDelivery::Committed { dispatched }
+            }
         }
 
         /// Mirrors the real host's subscription prune and its participants:
@@ -7566,13 +7575,20 @@ mod tests {
             parent_ts: &str,
             ts: &str,
             generation: u64,
+            destinations: &[SlackThreadOwner],
         ) {
-            // Mirror the host: only the row the walk listed moves, and a
-            // missing row is a pruned thread rather than a new one.
+            // Mirror the host: only the row the walk listed moves, a missing
+            // row is a pruned thread rather than a new one, and an owner
+            // added since the walk's snapshot holds the cursor.
             let mut threads = self.threads.lock().expect("lock");
             if let Some(record) =
                 threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
                 && record.generation == generation
+                && record
+                    .owners
+                    .iter()
+                    .chain(record.participants.iter())
+                    .all(|owner| destinations.contains(owner))
             {
                 record.cursor = ts.to_owned();
             }
@@ -13406,15 +13422,18 @@ mod tests {
         let root =
             SlackHistoryMessage { text: "root".to_owned(), ..parent_with_replies("100.0", 2) };
         host.seed_history("C1", vec![root.clone()]);
+        let mut corrected = reply("200.1", "100.0", "U8", "a reply");
+        corrected.edited = Some("200.5".to_owned());
         host.seed_replies(
             "C1",
             "100.0",
             vec![
                 root,
                 // The user's own reply makes the thread theirs, which is what
-                // lets the batch carry its replies to the subscription.
+                // lets the batch carry its replies to the subscription; the
+                // edited reply drives the batch's edit-stamp arm too.
                 history_message("150.0", "U1", "the user's own reply"),
-                reply("200.1", "100.0", "U8", "a reply"),
+                corrected,
             ],
         );
         host.fail_thread_generation.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -13441,9 +13460,17 @@ mod tests {
                 .count()
         };
         assert_eq!(level_lines("WARN"), 1, "one warn across two failing passes: {log}");
-        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        assert!(level_lines("DEBUG") >= 1, "the repeat is reported at debug: {log}");
         assert!(log.contains("conversation=C1"), "the line names the conversation: {log}");
         assert!(log.contains("parent=100.0"), "and the thread: {log}");
+        assert!(
+            log.contains("its delivery high-water is not advanced"),
+            "the delivery arm is exercised: {log}",
+        );
+        assert!(
+            log.contains("its edit stamp is not advanced"),
+            "the edit-stamp arm is exercised too: {log}",
+        );
     }
 
     /// **The unnamed-class wait is named once per thread, on the target the
@@ -13481,16 +13508,64 @@ mod tests {
         sweep(&host, &host, "acme").await.expect("the second pass");
 
         let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
-        let lines = log.lines().filter(|line| line.contains("slack_thread_unclassified")).count();
-        assert_eq!(lines, 1, "the wait is named once per thread: {log}");
-        assert!(log.contains("DEBUG"), "the line is emitted at debug: {log}");
+        let lines: Vec<&str> =
+            log.lines().filter(|line| line.contains("slack_thread_unclassified")).collect();
+        assert_eq!(lines.len(), 1, "the wait is named once per thread: {log}");
+        let line = lines.first().expect("the named line");
+        assert!(line.contains("DEBUG"), "the line is emitted at debug: {line}");
         assert!(
-            log.contains("forge_tools::slack::budget"),
-            "on the target the default filter carries: {log}",
+            line.contains("forge_tools::slack::budget"),
+            "on the target the default filter carries: {line}",
         );
-        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
-        assert!(log.contains("conversation=D9"), "the line names the conversation: {log}");
-        assert!(log.contains("parent=1700000200.0"), "and the thread: {log}");
+        assert!(line.contains("workspace=\"acme\""), "the line names the workspace: {line}");
+        assert!(line.contains("conversation=D9"), "the line names the conversation: {line}");
+        assert!(line.contains("parent=1700000200.0"), "and the thread: {line}");
+        assert!(line.contains("hold_secs=60"), "and states the hold's bound: {line}");
+    }
+
+    /// **A message another hand-off holds in flight is not a delivery.** The
+    /// walk must hold the shared cursor over it even when this call
+    /// dispatched part of the block, or the message the other hand-off may
+    /// still fail to deliver sits below the cursor forever.
+    #[tokio::test]
+    async fn a_claim_held_elsewhere_holds_the_thread_cursor() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        host.seed_replies(
+            "C1",
+            "1700000200.0",
+            vec![reply("1700000250.0", "1700000200.0", "U8", "the answer")],
+        );
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1700000200.0",
+            thread_owner("forge", Some("tester")),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "C1", "1700000200.0");
+        host.delivery_held.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        sweep(&host, &host, "acme").await.expect("the held pass");
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000050.0"),
+            "the claimed-elsewhere block holds the shared cursor",
+        );
+
+        host.delivery_held.store(false, std::sync::atomic::Ordering::SeqCst);
+        sweep(&host, &host, "acme").await.expect("the committed pass");
+        assert_eq!(
+            host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
+            Some("1700000250.0"),
+            "once the claim is a committed delivery, the cursor advances",
+        );
     }
 
     /// **A partial read whose destination set grew mid-read clears its page
