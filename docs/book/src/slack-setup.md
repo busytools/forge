@@ -5,20 +5,27 @@ user token. A user token acts in exactly one workspace, so create one app per
 workspace and install it as the person forge should act as: every message,
 edit, reaction and upload forge sends appears as that user.
 
-The app-level token and the user-event subscription in the manifest below are
-not consumed by forge yet; they belong to the unshipped Socket Mode cut.
+forge reaches Slack over the Web API by polling. The manifest below also turns
+on Socket Mode and a user-event subscription; forge does not consume either
+yet. The app-level token is not part of the manifest: it is a separate
+`xapp-` credential generated in the app's settings, and only the Socket Mode
+transport forge has not shipped yet would need it.
 
 ## Create the app
 
-1. Open https://api.slack.com/apps, choose **Create New App**, then **From an
-   app manifest**, and pick the workspace.
-2. Paste the manifest below and create the app. Its user scopes are granular;
-   the table after it says what each one covers.
-3. Install the app to the workspace. Install it as the account forge should
-   act as, and make sure that account is a member of every channel the
-   connector should see: it reads only the conversations that user belongs to.
-4. Copy the **User OAuth Token** from the install page. It starts with
-   `xoxp-`. That is the token forge reads, not a bot token (`xoxb-`).
+1. Open [api.slack.com/apps](https://api.slack.com/apps), choose **Create New
+   App**, then **From an app manifest**, and pick the workspace.
+2. Paste the manifest below and create the app. It is a granular app with
+   exactly these user scopes; the table after it says what each one covers.
+3. Install the app to the workspace, as the account forge should act as. Make
+   sure that account is a member of every channel the connector should see:
+   the conversation listing covers only the conversations that user belongs
+   to. A conversation a session subscribes to by id is still read when the
+   user never joined it, and a followed thread stays swept after the user
+   leaves its conversation.
+4. Open the app's **OAuth & Permissions** page and copy the **User OAuth
+   Token**. It starts with `xoxp-`. That is the token forge reads, not a bot
+   token (`xoxb-`).
 
 ```yaml
 display_information:
@@ -54,7 +61,7 @@ oauth_config:
       - users.profile:read
       - users:read
 settings:
-  # For the unshipped Socket Mode cut: forge does not consume this yet.
+  # For a Socket Mode transport forge has not shipped yet: not consumed today.
   event_subscriptions:
     user_events:
       - message.channels
@@ -62,32 +69,36 @@ settings:
       - message.im
       - message.mpim
       - reaction_added
-  # For the unshipped Socket Mode cut: forge does not consume this yet.
+  # For a Socket Mode transport forge has not shipped yet: not consumed today.
   socket_mode_enabled: true
   token_rotation_enabled: false
 ```
 
+`token_rotation_enabled` stays off because forge reads a static token from
+`forge.toml` and has no refresh path; with rotation on, Slack would expire a
+token forge cannot renew.
+
 ## What each scope authorises
 
 These are the Slack Web API calls the connector makes, and the scope each one
-needs:
+needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 
 | Scope | Call | What forge uses it for |
 | --- | --- | --- |
 | `bookmarks:read` | `bookmarks.list` | `slack__bookmarks` |
-| `channels:read` | `users.conversations` | the public channels the user belongs to |
-| `channels:history` | `conversations.history`, `conversations.replies` | message sweeps and thread walks in public channels |
-| `groups:read` | `users.conversations` | the private channels the user belongs to |
-| `groups:history` | `conversations.history`, `conversations.replies` | message sweeps and thread walks in private channels |
-| `im:read` | `users.conversations` | the user's DMs |
-| `im:history` | `conversations.history`, `conversations.replies` | message sweeps and thread walks in DMs |
-| `mpim:read` | `users.conversations` | the user's group DMs |
-| `mpim:history` | `conversations.history`, `conversations.replies` | message sweeps and thread walks in group DMs |
+| `channels:read` | `users.conversations` | `slack__list` and the background sweeps: the public channels the user belongs to |
+| `channels:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in public channels |
+| `groups:read` | `users.conversations` | `slack__list` and the background sweeps: the private channels the user belongs to |
+| `groups:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in private channels |
+| `im:read` | `users.conversations` | `slack__list` and the background sweeps: the user's DMs |
+| `im:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in DMs |
+| `mpim:read` | `users.conversations` | `slack__list` and the background sweeps: the user's group DMs |
+| `mpim:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in group DMs |
 | `chat:write` | `chat.postMessage`, `chat.update`, `chat.delete` | `slack__post`, `slack__edit`, posting an attachment |
 | `reactions:write` | `reactions.add`, `reactions.remove` | `slack__react` |
 | `files:read` | `files.info`, the authenticated GET of a private file's bytes | resolving and fetching a file for `slack__attachment` |
 | `files:write` | `files.getUploadURLExternal`, `files.completeUploadExternal` | uploading a file with `slack__attachment` |
-| `search:read` | `search.messages` | the mention sweep and the thread probe |
+| `search:read` | `search.messages` | the mention search and `slack__search` |
 | `search:read.public` | `search.messages` | the public-channel half of the same search |
 | `users:read` | `users.info`, `users.list` | author names, `slack__user`, `slack__users` |
 | `pins:read` | `pins.list` | `slack__pins` |
@@ -95,29 +106,40 @@ needs:
 | `reactions:read` | none yet | the `reaction_added` subscription above; no Web API call in the current tree uses it |
 | `users.profile:read` | none yet | Slack's profile read (`users.profile.get`, `team.profile.get`); forge reads author names through `users.info` and `users.list` under `users:read` |
 
-Slack adds `identify` to a user-token app automatically; it is the legacy scope
+`identify` is added automatically to a user-token app; it is the legacy scope
 that lets the token identify itself and use the Web API, which is what
-`auth.test` does. `reactions:read` serves the `reaction_added` subscription of
-the unshipped Socket Mode cut above, and `users.profile:read` serves Slack's
-profile read; no Web API call in the current tree uses either.
+`auth.test` does. Keep the two scopes marked `none yet`: `reactions:read` is
+what the `reaction_added` subscription above requires, and
+`users.profile:read` is the read-only profile scope Slack names for the
+profile reads, which forge does not call yet.
 
 ## Where the token goes
 
-`forge.toml` takes one `[[slack]]` entry per workspace, each with a distinct
-label:
+`forge.toml` lives at `<config_dir>/forge/forge.toml`, where `<config_dir>` is
+`$CLAUDE_CONFIG_DIR` when it is set and `~/.claude` otherwise. It takes one
+`[[slack]]` entry per workspace, each with a distinct workspace label and its
+token:
 
 ```toml
 [[slack]]
 workspace = "Work Slack"
 token = "xoxp-..."
+
+[[slack]]
+workspace = "Service Alerts"
+token = "xoxp-..."
 ```
 
-A session acts in the workspace its project binds. An org binds one for all its
-projects, and a project can bind its own:
+The token sits in `forge.toml` in cleartext at the file's own permissions, so
+anyone who can read that file can act as that user in Slack.
+
+A session acts in the workspace its project binds. An org binds one for all
+its projects, and a project can bind its own:
 
 ```toml
 [[orgs]]
 name = "Work"
+# The org's provider account pool; unrelated to Slack.
 accounts = ["Work"]
 
   [orgs.slack]
@@ -131,14 +153,52 @@ accounts = ["Work"]
   workspace = "Service Alerts"
 ```
 
-A project's binding wins over its org's, and a project with neither has no
-Slack tools. The remaining keys (`poll_seconds`, `dm_poll_seconds`,
-`thread_idle_days`, `stale_after_hours`) and their defaults are in the
-[forge.toml reference](./configuration.md#slack).
+A project's binding wins over its org's. The binding keys and every entry key
+are documented in the [forge.toml reference](./configuration.md#slack). A
+binding that names no `[[slack]]` entry fails the load with `no [[slack]]
+workspace named '<label>'; configured: ...`, listing the labels that exist. A project with no binding, and an org with
+none, still gets all 15 `slack__*` tools: every call answers the refusal naming
+the keys to add, `no Slack workspace is bound to <org>/<project>; add
+[orgs.slack] workspace = "<label>" to the org, or [orgs.projects.slack]
+workspace = "<label>" to the project in forge.toml`.
 
-A new or renamed `[[slack]]` entry is read at the next start. While forge is
-running, a binding to one answers that the workspace is "bound but not live",
-so restart forge once after adding the entry.
+An entry's `workspace` and `token`, and its `poll_seconds` and
+`dm_poll_seconds`, are read once at start. Adding, renaming or removing an
+entry, changing its label or token, and re-minting a token in place all take
+effect only after forge restarts; `thread_idle_days` and `stale_after_hours`
+apply live. Restart by stopping the running forge process and starting it
+again with `forge`. Until then, a binding to a newly added entry answers `the
+[[slack]] workspace '<label>' is bound but not live; a [[slack]] entry added
+or renamed since boot needs a forge restart`; when the entry you added is the
+file's first, there is no loaded workspace to name, and every call answers `no
+Slack workspace configured in forge.toml [[slack]]`.
+
+## What starts delivery
+
+Only `slack__subscribe` starts delivery. It subscribes the calling session to
+the whole DM class (`direct_messages: true`), to mentions anywhere in the
+workspace (`mentions: true`), or to named conversations with a mode
+(`conversations`, each `all` or `mentions`). The DM class is every DM in the
+workspace, group DMs included. `slack__list` shows the subscriptions you hold
+and `slack__unsubscribe` removes one.
+
+Once a workspace has a subscription, forge starts a pump for it:
+
+- a named conversation is swept on `poll_seconds`;
+- with a DM target subscribed, every other DM in the workspace is swept on
+  `dm_poll_seconds` - a DM a conversation subscription already names stays on
+  `poll_seconds`;
+- with a mention target subscribed, the mention search runs: a periodic
+  `search.messages` for messages that name the user;
+- a followed thread keeps its conversation swept after the subscription that
+  anchored it is removed.
+
+Every write is held for the person's approval before it is sent, because the
+token is theirs: a post, edit, delete, reaction or upload appears as a card in
+the composer's dock, with verbs that name the act - `Post` and `Do not post`
+for a post, `Apply edit` and `Do not apply` for an edit, `Delete` and `Keep
+it`, `React` and `Do not react`, `Unreact` and `Do not unreact`, `Upload` and
+`Do not upload`. See [the ask's dock](./ui/client/composer.md#the-asks-dock).
 
 ## Verify the token
 
@@ -155,15 +215,11 @@ lacks.
 Forge side, in a session whose project is bound to the workspace, `slack__me`
 answers the same identity: the `[[slack]]` label, the team, the user and the
 user id. At boot forge makes the same `auth.test` call and logs
-`slack workspace verified` with the workspace, team and user. A failure logs
-`slack auth.test failed` and is retried in the background; the mention stream
-stays down until it succeeds, while the conversation sweeps keep running.
+`slack workspace verified` with the workspace, team and user; a failure logs
+`slack auth.test failed` and is retried in the background. Until the user id
+resolves, the conversation sweep, the DM sweep and the mention search all keep
+ticking but skip their passes, so the background sweeps deliver nothing.
 
-## What the connector does with it
-
-For each bound workspace forge sweeps the conversations the user belongs to on
-`poll_seconds` and the DM class on `dm_poll_seconds`, and searches for mentions
-of the user through `search.messages`. Posts, edits, deletions, reactions and
-uploads are held for the user's approval before they are sent, because the
-token is theirs. Subscriptions choose what is delivered into which project;
-see the [forge.toml reference](./configuration.md#slack).
+The boot log is at `<app-support>/logs/forge.log`, which is
+`~/Library/Application Support/forge/logs/forge.log` on macOS, or at the path
+`--log-file` names.
