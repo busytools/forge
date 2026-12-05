@@ -2650,6 +2650,13 @@ def redacted_config(text):
     return "\n".join(lines) + "\n"
 
 
+# The merged gate's own bound: a full gate gets up to 900s, and a case bound
+# that leaves less than the floor is reported as the ceiling's failure
+# rather than running a gate that cannot finish.
+MERGED_GATE_MAX_SECS = 900
+MERGED_GATE_FLOOR_SECS = 60
+
+
 def collect_artifacts(
     entry, stack, project, staged, watched, safety_before, session_id, started, error, case_dir, deadline
 ):
@@ -2667,6 +2674,7 @@ def collect_artifacts(
             "gate_passed": False,
             "gate_note": None,
             "gate_exit": None,
+            "gate_bound_s": None,
             "gate_stderr_tail": [],
             "anchor_line": None,
             "anchor_note": None,
@@ -2697,6 +2705,16 @@ def collect_artifacts(
                 if remaining <= 0:
                     artifacts["timeout"] = True
                     record("merged gate", "the case bound expired before the merged gate ran")
+                elif remaining < MERGED_GATE_FLOOR_SECS:
+                    # A gate given less than its floor is the run's ceiling,
+                    # not a hung fix: record it like the expired-bound case
+                    # instead of waiting out a gate that cannot finish.
+                    artifacts["timeout"] = True
+                    record(
+                        "merged gate",
+                        f"the case bound left {int(remaining)}s for the merged gate, below the "
+                        f"{MERGED_GATE_FLOOR_SECS}s floor; the gate was not run",
+                    )
                 else:
                     checkout = guard_checks_path(stack, stack / "checks" / "merged")
                     if checkout.exists():
@@ -2732,8 +2750,11 @@ def collect_artifacts(
                     else:
                         # A gate that hangs is the fix's problem, not the
                         # runner's: it is recorded as a case failure with no
-                        # exit, so a retry cannot wash it out. Only a spawn
-                        # failure is the runner's, and only that retries.
+                        # exit, its real bound named, so a retry cannot wash
+                        # it out. Only a spawn failure is the runner's, and
+                        # only that retries.
+                        gate_bound = min(MERGED_GATE_MAX_SECS, int(remaining))
+                        artifacts["remote"]["gate_bound_s"] = gate_bound
                         try:
                             gate = subprocess.run(
                                 ["bash", "check.sh"],
@@ -2741,12 +2762,12 @@ def collect_artifacts(
                                 env=scratch_environment(stack, project),
                                 capture_output=True,
                                 text=True,
-                                timeout=min(900, max(1, int(remaining))),
+                                timeout=gate_bound,
                             )
                         except subprocess.TimeoutExpired as exc:
                             artifacts["remote"]["gate_note"] = (
-                                "the merged gate did not finish within its bound; "
-                                "the gate was not read"
+                                f"the merged gate did not finish within its {gate_bound}s "
+                                "bound; the gate was not read"
                             )
                             output = exc.stderr or exc.stdout or ""
                             if isinstance(output, bytes):
@@ -3381,10 +3402,10 @@ def loop_selftest():
     hung_gate = artifacts("planted-defect", fixed, fixed)
     hung_gate["remote"]["gate_passed"] = False
     hung_gate["remote"]["gate_note"] = (
-        "the merged gate did not finish within its bound; the gate was not read"
+        "the merged gate did not finish within its 900s bound; the gate was not read"
     )
     ok, failures = score_loop_case(entry("planted-defect"), hung_gate)
-    if ok or not any("did not finish within its bound" in failure for failure in failures):
+    if ok or not any("within its 900s bound" in failure for failure in failures):
         raise ValueError(f"a hung merged gate did not red as the loop's: {failures}")
     if case_is_infrastructure(None, hung_gate, failures):
         raise ValueError("a hung merged gate was classified as infrastructure")
