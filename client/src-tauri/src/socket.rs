@@ -939,12 +939,32 @@ impl Socket {
 
     /// One binary frame the caller waits for, for an upload that paces
     /// itself on the link rather than queueing a whole file.
+    ///
+    /// **The wait is bounded like every other crossing.** A chunk write that
+    /// stalls holds the upload at the byte it last reported - the page sits at
+    /// 0% with no answer to act on - so a write that outlives the writer's own
+    /// bound answers the refusal instead of hanging, and poisons the link the
+    /// writer is already failing. The frame cannot land after the refusal:
+    /// the connection leaves rather than flushing a chunk a retry would send
+    /// again.
     pub async fn send_binary_ack(&self, bytes: Vec<u8>) -> Result<(), String> {
         let (sent, sent_rx) = oneshot::channel();
         self.tx
             .send(Outbound::BinaryAck { bytes, sent })
             .map_err(|_| "the socket is closed".to_owned())?;
-        sent_rx.await.map_err(|_| "the socket dropped before writing".to_owned())?
+        let bound = self.write_bound.saturating_add(self.crossing_slack);
+        match tokio::time::timeout(bound, sent_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("the socket dropped before writing".to_owned()),
+            Err(_) => {
+                // **The write itself ran out the writer's bound**, so the
+                // writer is failing it in the same instant. Poisoning here is
+                // what guarantees the connection leaves, so a chunk buffered
+                // in the sink cannot land after the refusal.
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(FRAME_DID_NOT_GO.to_owned())
+            }
+        }
     }
 
     /// Attach this connection to a seat's browser tab as a viewer, and wait
@@ -3687,6 +3707,46 @@ pub(crate) mod tests {
                 break;
             }
         }
+    }
+
+    /// **An uploaded chunk the peer never reads is refused at the bound, not
+    /// held.** A share upload paces itself on this answer, so a write with no
+    /// caller bound left the bar at 0% with nothing to retry (#3193). The
+    /// poisoned writer is what keeps the chunk from landing after the refusal.
+    #[tokio::test]
+    async fn an_upload_chunk_the_peer_never_reads_is_refused_at_the_bound() {
+        let mut stub = stalled_stub().await;
+        let (socket, _rx) = connected_with_bound(&stub, TEST_WRITE_BOUND, TEST_SLACK).await;
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move { socket.send_binary_ack(vec![0; UNWRITABLE_FRAME_BYTES]).await }
+        });
+        // The write is open at the peer before the bound can land, so the
+        // refusal below is the BOUND's and not a frame the buffers swallowed.
+        let began =
+            tokio::time::timeout(FRAME_STARTED_WAIT + Duration::from_secs(1), stub.primed.recv())
+                .await
+                .expect("the peer answers within its own bound plus slack")
+                .expect("the stub still feeding");
+        assert_eq!(
+            began,
+            WriteBegan::Yes,
+            "the peer's socket never queued the chunk's first bytes"
+        );
+
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
+            .await
+            .expect("the refusal lands at the bound")
+            .expect("the call task")
+            .expect_err("a chunk the peer never read is refused");
+        // The writer's own failure and the caller's bound answer the same
+        // instant, and either name is the link's: what the page must not get
+        // is a wait with no answer.
+        assert!(
+            why.contains("did not go") || why.contains("closing"),
+            "the stall is answered, not held: {why}",
+        );
     }
 
     /// **Both link-failure lines are said at a level the client keeps.**

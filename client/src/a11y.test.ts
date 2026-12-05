@@ -283,6 +283,7 @@ describe('axe over the rendered pages', () => {
           files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
           error: null,
           empty: false,
+          text: null,
         },
         onclose: () => {},
       },

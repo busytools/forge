@@ -34,6 +34,13 @@ export interface Shared {
   files: SharedFile[];
   error: string | null;
   empty: boolean;
+  /**
+   * The words the share carried, when it carried any.
+   *
+   * **Words alone are a share**: they are sent as an ordinary prompt with no
+   * upload, and words shared beside files seed the box that goes with them.
+   */
+  text: string | null;
 }
 
 /**
@@ -95,6 +102,9 @@ export const uploadShare: UploadFn = async (seat, files, uploadId, onProgress) =
 export function composePrompt(text: string, paths: string[]): string {
   const lines = paths.map((path) => `file: ${path}`);
   const trimmed = text.trim();
+  // **Words alone are the whole prompt**: no blank line opens or closes it, so
+  // a words-only share sends exactly what the person shared.
+  if (lines.length === 0) return trimmed;
   return trimmed === '' ? lines.join('\n') : [trimmed, '', ...lines].join('\n');
 }
 

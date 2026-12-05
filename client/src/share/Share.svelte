@@ -3,11 +3,13 @@
    * The share sheet: the files another app shared with forge, a seat to send
    * them to, and the words that go with them.
    *
-   * **The upload comes first and the prompt second.** The agent is messaged
-   * only after the server has answered the paths it wrote, so a failed
-   * upload sends nothing; a retry continues from the server's offsets while
-   * it still holds the upload and starts over when it does not, and the
-   * sheet says which.
+   * **Words alone are a share, and they send as an ordinary prompt**: the
+   * sheet carries the text the intent shared in its box, and sends it with no
+   * upload. With files, the upload comes first and the prompt second - the
+   * agent is messaged only after the server has answered the paths it wrote,
+   * so a failed upload sends nothing; a retry continues from the server's
+   * offsets while it still holds the upload and starts over when it does not,
+   * and the sheet says which.
    *
    * The box carries the composer's own dictation: one take, one landing, the
    * same `DictateControl` every box in this client wears.
@@ -58,8 +60,8 @@
     connection: Connection;
     /** Every seat the roster carries, in the order the picker draws them. */
     seats: SessionSlot[];
-    /** The files the share handed this app, why there are none, or that it carried none. */
-    shared: { files: SharedFile[]; error: string | null; empty: boolean };
+    /** The files and words the share handed this app, why there are none, or that it carried none. */
+    shared: { files: SharedFile[]; error: string | null; empty: boolean; text: string | null };
     /** Whether this install offers dictation at all. */
     dictate?: boolean;
     /** The seat the reader was last on, offered as the picker's first value. */
@@ -105,7 +107,11 @@
     })),
   );
 
-  let text = $state('');
+  // **The words the share carried open in the box.** A words-only share is
+  // the prompt itself; words beside files are the message that goes with them.
+  // Read once, at mount, on purpose: the sheet is keyed on the share, so a
+  // new share is a fresh sheet rather than a box rewritten under the reader.
+  let text = $state(untrack(() => shared.text ?? ''));
   let phase = $state<'idle' | 'uploading' | 'failed' | 'done'>('idle');
   let failure = $state<string | null>(null);
   /** The upload the last attempt began, so a retry can resume it. */
@@ -127,7 +133,13 @@
 
   /** How much of the share has crossed, as the bar draws it. */
   const percent = $derived.by(() => {
-    if (progress === null || total === 0) return 0;
+    if (total === 0) return 0;
+    // **The begin's own offsets are progress too**: the bar starts where the
+    // server already stands rather than appearing only at the first chunk,
+    // and a 0% reading is drawn as the bar's floor instead of no bar at all.
+    if (progress === null) {
+      return Math.min(100, Math.round((received.reduce((sum, at) => sum + at, 0) / total) * 100));
+    }
     const before = received.slice(0, progress.file).reduce((sum, at) => sum + at, 0);
     return Math.min(100, Math.round(((before + progress.sent) / total) * 100));
   });
@@ -197,7 +209,7 @@
   const canSend = $derived(
     phase === 'idle' &&
       picked !== null &&
-      shared.files.length > 0 &&
+      (shared.files.length > 0 || text.trim() !== '') &&
       !over &&
       dictate.take === null &&
       !dictate.opening,
@@ -211,18 +223,20 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
+    // **Whether this sheet is the one that began the take**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this sheet has no claim on.
+    const armedHere = landing.armed;
     const words = landing.place(seatId, composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     // **A carried notice is the record re-handing words to a box this sheet
     // no longer holds**: the share that began the take is gone, and the next
-    // share is a fresh sheet for other files, so the words are dropped
-    // rather than guessed into its box - the same rule every page that
-    // dictates follows.
-    if (
-      composer.take === null &&
-      composer.notice?.kind === 'landed' &&
-      composer.notice.carried === true
-    ) {
+    // share is a fresh sheet for other files, so a re-hand the sheet did not
+    // dictate is dropped rather than guessed into its box - the same rule
+    // every page that dictates follows. A landing this sheet's own take
+    // produced is placed whether the record re-hands it carried or not
+    // (#3193): its composer patch took the take away and arrives here.
+    if (!armedHere && composer.notice?.kind === 'landed' && composer.notice.carried === true) {
       return;
     }
     text = joined(text, words);
@@ -233,17 +247,20 @@
   /**
    * Upload, then send the prompt.
    *
-   * **A retry after the upload landed re-sends only the prompt.** The paths
-   * are the upload's answer, so they are kept as soon as they arrive; a
-   * second upload would write the files again under new names.
+   * **Words alone skip the upload**: there are no paths to write, so the
+   * prompt is the words themselves. With files, **a retry after the upload
+   * landed re-sends only the prompt** - the paths are the upload's answer, so
+   * they are kept as soon as they arrive; a second upload would write the
+   * files again under new names.
    */
   async function send(): Promise<void> {
     if (picked === null) return;
-    if (phase === 'uploading' || shared.files.length === 0 || over) return;
+    if (phase === 'uploading' || over) return;
+    if (shared.files.length === 0 && text.trim() === '') return;
     const seat = picked;
     phase = 'uploading';
     failure = null;
-    if (paths.length === 0) {
+    if (paths.length === 0 && shared.files.length > 0) {
       resumed = null;
       progress = null;
       try {
@@ -316,25 +333,27 @@
 
   {#if shared.error !== null}
     <p class="line bad">The share could not be read: {shared.error}</p>
-  {:else if shared.empty || shared.files.length === 0}
+  {:else if shared.empty || (shared.files.length === 0 && text.trim() === '')}
     <p class="line">This share carried no files.</p>
   {:else if seats.length === 0}
     <p class="line">No seat is running to send to.</p>
   {:else}
-    <section class="files" aria-label="the shared files">
-      {#each shared.files as file, index (file.path)}
-        <div class="file" class:current={phase === 'uploading' && progress?.file === index}>
-          <span class="name">{file.name}</span>
-          <span class="size">{sizeLabel(file.size)}</span>
-        </div>
-      {/each}
-      <p class="total" class:over>
-        {sizeLabel(total)} of {sizeLabel(MAX_SHARE_BYTES)}
-        {#if over}<span class="over">
-            - one share carries at most {sizeLabel(MAX_SHARE_BYTES)}</span
-          >{/if}
-      </p>
-    </section>
+    {#if shared.files.length > 0}
+      <section class="files" aria-label="the shared files">
+        {#each shared.files as file, index (file.path)}
+          <div class="file" class:current={phase === 'uploading' && progress?.file === index}>
+            <span class="name">{file.name}</span>
+            <span class="size">{sizeLabel(file.size)}</span>
+          </div>
+        {/each}
+        <p class="total" class:over>
+          {sizeLabel(total)} of {sizeLabel(MAX_SHARE_BYTES)}
+          {#if over}<span class="over">
+              - one share carries at most {sizeLabel(MAX_SHARE_BYTES)}</span
+            >{/if}
+        </p>
+      </section>
+    {/if}
 
     <div class="seatpick">
       <Picker
@@ -367,7 +386,7 @@
         <Field
           editor="share"
           bind:value={text}
-          placeholder="say something about the files"
+          placeholder={shared.files.length > 0 ? 'say something about the files' : 'say something'}
           rows={3}
           aria={{ label: 'message' }}
           field={(el: HTMLElement | null) => {
@@ -397,33 +416,31 @@
       {/if}
     </div>
 
-    {#if phase === 'uploading' && paths.length > 0}
-      <!-- **The upload already landed**: a retry after it is the message
-           alone, so the last attempt's line and bar must not be drawn as if
-           the files were going again. -->
+    {#if phase === 'uploading' && (paths.length > 0 || shared.files.length === 0)}
+      <!-- **The upload already landed, or there was none**: a retry after it
+           is the message alone - and a words-only share is the message alone
+           from the start - so the last attempt's line and bar must not be
+           drawn as if the files were going again. -->
       <p class="line">Sending the message...</p>
     {:else if phase === 'uploading'}
+      <!-- **The line and bar draw from the begin onwards**: the percent is
+           the true share of bytes crossed (0% included), so the first chunk's
+           event moves the bar rather than it appearing then. -->
       <p class="line" id="share-uploading">
-        {#if progress === null}
-          Uploading {shared.files.length === 1 ? 'the file' : 'the files'}...
-        {:else}
-          Uploading {shared.files[progress.file]?.name ?? 'the files'} - {percent}%
-        {/if}
+        Uploading {shared.files[progress?.file ?? 0]?.name ?? 'the files'} - {percent}%
       </p>
-      {#if progress !== null}
-        <!-- The bar's name is the line above it: a progressbar with no
-             accessible name is a serious axe failure. -->
-        <div
-          class="bar"
-          role="progressbar"
-          aria-labelledby="share-uploading"
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <div class="fill" style:width={`${percent}%`}></div>
-        </div>
-      {/if}
+      <!-- The bar's name is the line above it: a progressbar with no
+           accessible name is a serious axe failure. -->
+      <div
+        class="bar"
+        role="progressbar"
+        aria-labelledby="share-uploading"
+        aria-valuenow={percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div class="fill" style:width={`${percent}%`}></div>
+      </div>
       {#if attempted}
         <p class="line dim">
           {resumed ? "resuming from the server's offsets" : 'starting over from the first byte'}

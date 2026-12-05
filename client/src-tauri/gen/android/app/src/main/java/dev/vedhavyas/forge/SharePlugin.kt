@@ -111,12 +111,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     }
     val intent = MainActivity.newest
     val streams = streamsOf(intent)
-    val token = shareToken(MainActivity.launches, intent?.action, intent?.type, streams)
+    val text = textOf(intent)
+    val token = shareToken(MainActivity.launches, intent?.action, intent?.type, streams, text)
     if (token == null || !shouldAnswer(token, answered)) {
       invoke.resolveObject(payload(emptyList(), null))
       return
     }
-    answer(streams) { answerPayload ->
+    answer(streams, text) { answerPayload ->
       markAnswered(token)
       invoke.resolveObject(answerPayload)
     }
@@ -175,9 +176,10 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     val streams = streamsOf(intent)
-    val token = shareToken(MainActivity.launches, intent.action, intent.type, streams) ?: return
+    val text = textOf(intent)
+    val token = shareToken(MainActivity.launches, intent.action, intent.type, streams, text) ?: return
     val seq = nextSeq()
-    answer(streams) { answerPayload ->
+    answer(streams, text) { answerPayload ->
       answerPayload.put("seq", seq)
       activity.runOnUiThread {
         // **The answer is held until the page takes or acknowledges it.** A
@@ -190,20 +192,25 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** Answer one share: an empty SEND is said, and the rest are copied. */
-  private fun answer(streams: List<String>, done: (JSObject) -> Unit) {
+  /** Answer one share: words, files, or the neutral answer for nothing. */
+  private fun answer(streams: List<String>, text: String?, done: (JSObject) -> Unit) {
     if (streams.isEmpty()) {
-      // **A SEND that carries no stream is a share of nothing, not a
-      // failure**: the payload says so with its own flag, so the sheet draws
-      // its neutral "carried no files" rather than an error it did not meet.
-      done(payload(emptyList(), null, empty = true))
+      // **Words alone are a share**: the sheet sends them as an ordinary
+      // prompt with no upload. A SEND that carried neither is a share of
+      // nothing, not a failure: the payload says so with its own flag, so the
+      // sheet draws its neutral "carried no files" rather than an error it
+      // did not meet.
+      done(
+        if (text != null) payload(emptyList(), null, text = text)
+        else payload(emptyList(), null, empty = true),
+      )
       return
     }
     if (streams.size > MAX_FILES) {
       done(payload(emptyList(), "one share carries at most $MAX_FILES files"))
       return
     }
-    copy(streams, done)
+    copy(streams, text, done)
   }
 
   /**
@@ -213,14 +220,14 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
    * timer answers the timeout even while the copy thread is blocked, and the
    * first answer wins.
    */
-  private fun copy(streams: List<String>, done: (JSObject) -> Unit) {
+  private fun copy(streams: List<String>, text: String?, done: (JSObject) -> Unit) {
     val delivered = AtomicBoolean(false)
     val finish: (List<SharedFile>, String?) -> Unit = { files, error ->
       if (delivered.compareAndSet(false, true)) {
         // **The door that asked marks the delivery, not this copy**: an ask
         // resolves it to the page, an event buffers and triggers it, and only
         // the page's acknowledgement proves the pushed one arrived.
-        activity.runOnUiThread { done(payload(files, error)) }
+        activity.runOnUiThread { done(payload(files, error, text = text)) }
       }
     }
     val running = AtomicReference<Future<*>?>(null)
@@ -424,13 +431,21 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile private var answered: String? = null
 
     /**
-     * The payload both doors answer with: the files, or why there are none.
+     * The payload both doors answer with: the files and the words, or why
+     * there are none.
      *
-     * **`empty` is its own fact, not an error**: a SEND that carried no stream
-     * is a share of nothing and draws the sheet's neutral line, while `error`
-     * is a share that could not be read and draws its reason.
+     * **`empty` is its own fact, not an error**: a SEND that carried neither
+     * a stream nor words is a share of nothing and draws the sheet's neutral
+     * line, while `error` is a share that could not be read and draws its
+     * reason. **`text` is the share's words**, which the sheet sends as an
+     * ordinary prompt when no file rides with them.
      */
-    internal fun payload(files: List<SharedFile>, error: String?, empty: Boolean = false): JSObject {
+    internal fun payload(
+      files: List<SharedFile>,
+      error: String?,
+      empty: Boolean = false,
+      text: String? = null,
+    ): JSObject {
       val rows = JSArray()
       for (file in files) {
         val row = JSObject()
@@ -444,6 +459,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       payload.put("files", rows)
       payload.put("error", error)
       payload.put("empty", empty)
+      payload.put("text", text)
       return payload
     }
 
@@ -479,17 +495,38 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
      *
      * **A SEND with no stream still has a token**: it is a share this app
      * takes, it carried no file, and the sheet says so rather than the app
-     * opening on nothing.
+     * opening on nothing. **The words are part of it**: a second share of
+     * different text in one launch is a different share.
      */
     internal fun shareToken(
       launch: Int,
       action: String?,
       type: String?,
       streams: List<String>,
+      text: String? = null,
     ): String? {
       if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
-      return listOf(launch.toString(), action ?: "", type ?: "", streams.joinToString("\u0000"))
+      return listOf(
+        launch.toString(),
+        action ?: "",
+        type ?: "",
+        streams.joinToString("\u0000"),
+        text ?: "",
+      )
         .joinToString("\u0000")
+    }
+
+    /**
+     * The words an intent shares, or `null` when it carries none.
+     *
+     * **Words ride `ACTION_SEND`; a multiple share is about its files.** A
+     * blank string is not words: some senders attach an empty `EXTRA_TEXT` to
+     * a photo, and the sheet must draw its neutral line for a share that
+     * carried nothing rather than an empty prompt.
+     */
+    internal fun words(text: String?): String? {
+      val trimmed = text?.trim()
+      return if (trimmed.isNullOrEmpty()) null else trimmed
     }
 
     /**
@@ -590,5 +627,16 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     val multiple =
       IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
     return streamStrings(intent.action, single?.toString(), multiple?.map { it.toString() })
+  }
+
+  /**
+   * The words this activity's newest intent carries.
+   *
+   * **Only `ACTION_SEND` carries them**: a multiple share is about its files,
+   * and a sender's empty `EXTRA_TEXT` beside a photo is no words at all.
+   */
+  private fun textOf(intent: Intent?): String? {
+    if (intent == null || intent.action != Intent.ACTION_SEND) return null
+    return SharePlugin.words(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
   }
 }

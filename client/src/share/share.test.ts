@@ -67,6 +67,7 @@ function draw(
     files?: SharedFile[];
     error?: string | null;
     empty?: boolean;
+    text?: string | null;
     preselect?: SessionSlot | null;
     upload?: UploadFn;
   } = {},
@@ -81,6 +82,7 @@ function draw(
         files: over.files ?? FILES,
         error: over.error ?? null,
         empty: over.empty ?? false,
+        text: over.text ?? null,
       },
       preselect: over.preselect ?? null,
       onclose: () => {},
@@ -361,6 +363,80 @@ describe('the share sheet', () => {
   });
 });
 
+describe('the share progress', () => {
+  /**
+   * **Every chunk's report moves the bar.** The shell emits one per 64 KiB
+   * frame; a page that drew only the endpoints would show 0 then 100 for a
+   * file that crossed in three (#3193).
+   */
+  it('draws each per-chunk report, from the begin onwards', () => {
+    let report: (progress: ShareProgress) => void = () => {};
+    const upload = vi.fn(
+      (
+        _seat: SessionSlot,
+        _files: unknown,
+        _id: number | null,
+        onProgress: (p: ShareProgress) => void,
+      ) => {
+        report = onProgress;
+        return new Promise<{ paths: string[] }>(() => {});
+      },
+    );
+    draw({
+      files: [
+        { path: '/cache/share/1/video.mp4', name: 'video.mp4', size: 152 * 1024, mime: null },
+      ],
+      upload,
+    });
+    sendButton()?.click();
+    flushSync();
+    report({ kind: 'begin', upload_id: 1, attempted: false, resumed: false, received: [0] });
+    flushSync();
+    expect(
+      lines().some((line) => line.includes('- 0%')),
+      'the begin draws its own reading rather than no bar at all',
+    ).toBe(true);
+
+    const seen: string[] = [];
+    for (const sent of [64 * 1024, 128 * 1024, 152 * 1024]) {
+      report({ kind: 'progress', file: 0, sent, total: 152 * 1024 });
+      flushSync();
+      seen.push(lines().find((line) => line.includes('Uploading')) ?? '');
+    }
+    expect(seen[0]).toContain('42%');
+    expect(seen[1]).toContain('84%');
+    expect(seen[2]).toContain('100%');
+  });
+});
+
+describe('a words-only share', () => {
+  /**
+   * **Words alone are the prompt.** The sheet opens with them in the box, no
+   * file list is drawn, and send dispatches them with no upload at all.
+   */
+  it('opens the words in the box and sends them without an upload', async () => {
+    const upload = vi.fn(() => Promise.resolve({ paths: [] as string[] }));
+    const { dispatched } = draw({ files: [], text: 'look at this', upload });
+
+    const field = document.querySelector<HTMLTextAreaElement>('textarea');
+    expect(field?.value, 'the share words open in the box').toBe('look at this');
+    expect(document.querySelector('.files'), 'no file list is drawn').toBeNull();
+
+    sendButton()?.click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(dispatched).toHaveLength(1);
+    });
+    expect(upload, 'a words-only share uploads nothing').not.toHaveBeenCalled();
+    const command = dispatched[0]?.command as { prompt_under?: { text?: string } } | undefined;
+    expect(command?.prompt_under?.text).toBe('look at this');
+    await vi.waitFor(() => {
+      flushSync();
+      expect(lines().some((line) => line.includes('Sent to'))).toBe(true);
+    });
+  });
+});
+
 describe('the share prompt', () => {
   it('is the words, a blank line, then one file line per path', () => {
     expect(composePrompt('look at these', ['/a.jpg', '/b.pdf'])).toBe(
@@ -406,10 +482,25 @@ describe('a share payload', () => {
   });
 
   it('is not a share worth opening when it names nothing', () => {
-    expect(worthOpening({ files: [], error: null, empty: false })).toBe(false);
-    expect(worthOpening({ files: [], error: 'refused', empty: false })).toBe(true);
-    expect(worthOpening({ files: [], error: null, empty: true })).toBe(true);
+    expect(worthOpening({ files: [], error: null, empty: false, text: null })).toBe(false);
+    expect(worthOpening({ files: [], error: 'refused', empty: false, text: null })).toBe(true);
+    expect(worthOpening({ files: [], error: null, empty: true, text: null })).toBe(true);
     expect(shareOf({ nothing: true })).toBeNull();
+  });
+
+  /// **Words alone are a share worth opening**: the sheet is the prompt.
+  it('opens a share that carried only words', () => {
+    const shared = shareOf({ files: [], error: null, empty: false, text: 'hello' });
+    expect(shared?.text).toBe('hello');
+    expect(shared?.empty).toBe(false);
+    expect(worthOpening(shared ?? { files: [], error: null, empty: true, text: null })).toBe(true);
+  });
+
+  /// **Blank text is no text**, as a sender's empty `EXTRA_TEXT` beside a
+  /// photo must not turn a share of nothing into a prompt.
+  it('drops blank words', () => {
+    expect(shareOf({ files: [], error: null, empty: true, text: '   ' })?.text).toBeNull();
+    expect(shareOf({ files: [], error: null, empty: true, text: 7 })?.text).toBeNull();
   });
 });
 

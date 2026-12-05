@@ -72,6 +72,10 @@ pub(crate) struct Shared {
     pub error: Option<String>,
     #[serde(default)]
     pub empty: bool,
+    /// The words the share carried, when it carried any. **Words alone are a
+    /// share**: the sheet sends them as an ordinary prompt with no upload.
+    #[serde(default)]
+    pub text: Option<String>,
     /// The delivery number a pushed answer carries, echoed by the page's
     /// acknowledgement. **It must survive this struct**: the channel parses
     /// the Kotlin answer into `Shared` and re-emits it, and a field dropped
@@ -202,7 +206,15 @@ pub async fn client_share_upload(
         let bridge = Arc::clone(bridge.inner());
         let socket = bridge.socket().ok_or_else(|| "the socket is not open".to_owned())?;
         let mut progress = |update: ShareProgress| {
-            let _ = channel.send(update);
+            // **A progress answer the page never receives is said**: the
+            // only other trace is a bar that stops moving, which reads as a
+            // slow upload rather than a lost one.
+            if let Err(why) = channel.send(update) {
+                tauri_plugin_log::log::warn!(
+                    "a share upload's progress was not handed to the page: {why} \
+                     (event_name share_progress_not_sent)"
+                );
+            }
         };
         upload(&socket, &mut progress, seat, checked, upload_id).await
     }
@@ -827,7 +839,8 @@ mod tests {
     }
 
     /// **The Kotlin half's payload parses as itself**: an absent `mime` is
-    /// none, and a share with no files still carries its reason.
+    /// none, a share with no files still carries its reason, and a words-only
+    /// share carries the words the sheet sends.
     #[test]
     fn the_share_payload_parses() {
         let shared: Shared = serde_json::from_value(json!({
@@ -839,6 +852,7 @@ mod tests {
         assert_eq!(shared.files[0].size, 5);
         assert_eq!(shared.files[0].mime, None);
         assert_eq!(shared.error, None);
+        assert_eq!(shared.text, None);
 
         let refused: Shared =
             serde_json::from_value(json!({ "files": [], "error": "the provider refused it" }))
@@ -853,6 +867,31 @@ mod tests {
         assert!(nothing.files.is_empty());
         assert_eq!(nothing.error, None);
         assert!(nothing.empty, "a SEND with no stream is its own fact");
+        assert_eq!(nothing.text, None);
+
+        let words: Shared = serde_json::from_value(json!({
+            "files": [],
+            "error": null,
+            "empty": false,
+            "text": "look at this",
+        }))
+        .expect("a words-only share");
+        assert_eq!(words.text.as_deref(), Some("look at this"));
+        assert!(
+            !words.empty,
+            "a share that carried words is not a share of nothing",
+        );
+    }
+
+    /// **The words survive the channel's own parse**, as the delivery number
+    /// does: a field this struct drops is a field the page never sees.
+    #[test]
+    fn a_pushed_words_only_share_keeps_its_text() {
+        let parsed: Shared =
+            serde_json::from_str(r#"{"files":[],"error":null,"empty":false,"text":"hello"}"#)
+                .expect("the Kotlin answer parses");
+        let emitted = serde_json::to_value(&parsed).expect("the answer serialises");
+        assert_eq!(emitted["text"], json!("hello"));
     }
 
     /// **Two files cross in one upload**, each at its own index: a driver
