@@ -4924,7 +4924,7 @@ def loop_selftest():
         )
         pin_shim.chmod(0o755)
 
-        def run_pin(label, env_extra=None):
+        def run_pin(label, env_extra=None, isolate=True):
             repo = scratch / f"pinrepo-{label}"
             repo.mkdir()
             run_checked(["git", "init", "-q", "-b", "main", str(repo)], env=shim_env)
@@ -4957,12 +4957,10 @@ def loop_selftest():
             # global core.sshCommand would otherwise false-fail the healthy
             # pin write here. The pin recipe pins a pre-existing override by
             # design; the control isolates it instead of assuming absence.
-            env = dict(
-                shim_env,
-                PATH=f"{pin_shim_dir}:{shim_env['PATH']}",
-                GIT_CONFIG_GLOBAL="/dev/null",
-                GIT_CONFIG_NOSYSTEM="1",
-            )
+            env = dict(shim_env, PATH=f"{pin_shim_dir}:{shim_env['PATH']}")
+            if isolate:
+                env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                env["GIT_CONFIG_NOSYSTEM"] = "1"
             if env_extra:
                 env.update(env_extra)
             result = subprocess.run(
@@ -5019,6 +5017,19 @@ def loop_selftest():
             "good-system", env_extra={"GIT_CONFIG_SYSTEM": str(hostile_system)}
         )
         assert_complete_pin("a healthy pin write under a planted system config", result, pin)
+        # The plants must reach the script: with the isolation stripped, the
+        # hostile user config's transport records in the pin. This is the red
+        # half of the two positive cases.
+        result, pin = run_pin(
+            "good-leaky", env_extra={"HOME": str(hostile_home)}, isolate=False
+        )
+        leaky_text = pin.read_text() if pin.exists() else ""
+        if "transport core.sshcommand ssh -o ProxyCommand=evil" not in leaky_text:
+            raise ValueError(
+                "a stripped-isolation pin did not record the planted transport; the "
+                f"plant is not reaching the script: {leaky_text[-300:]!r}"
+            )
+        checks.append("a planted transport records when the isolation is stripped")
         for label, extra in (("urlfail", {"PIN_URL_FAIL": "1"}),
                              ("pushempty", {"PIN_PUSH_EMPTY": "1"})):
             result, pin = run_pin(label, env_extra=extra)
