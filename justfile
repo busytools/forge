@@ -1481,8 +1481,9 @@ remove-cert:
 # re-runs alone (`just install`, `just client-release <version>`,
 # `just client-android-release <version>`, `just client-web-release
 # <version>`), a release that failed after its tag was cut finishes with
-# `git push --follow-tags origin main` and `just publish <version>`, and
-# re-running `just release` refuses on the existing tag.
+# `just release-push-guard <version>` - the anchor-checked push, never a raw
+# `git push` - and `just publish <version>`, and re-running `just release`
+# refuses on the existing tag.
 #
 # The release's preconditions, as a dependency so they run BEFORE the
 # model-spending preflights: a dirty tree, an off-main checkout, a stale
@@ -1502,8 +1503,13 @@ release-guards version:
         exit 1; \
     fi
     # Bounded: a stalled connect must fail the guard rather than hang the
-    # release, over either transport.
-    @GIT_SSH_COMMAND='ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
+    # release, over either transport. The ssh half ignores the user's ssh
+    # config (`-F /dev/null`): a Host/HostName/ProxyCommand stanza there
+    # could redirect the fetch past every git-config check. What the release
+    # relies on is pinned explicitly instead - the known-hosts file host-key
+    # verification reads, strict checking, and the two identities the push
+    # pair uses (still unlocked through the agent or a tty passphrase).
+    @GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
     @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
         echo "[ERROR] local main is not origin/main - fast-forward before releasing (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
         exit 1; \
@@ -1512,45 +1518,113 @@ release-guards version:
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
-    # Pin this checkout's origin URL(s) and HEAD before the eval stage
-    # (agent-evals-level2) touches anything: the post-eval compare reads both
-    # from here, not from the writable .git/config or a repointed remote.
-    # The file is 0600 inside the git dir. **What the URL layer buys, and
-    # what it does not:** it forces a same-user attacker to hold a real push
-    # credential on the canonical origin rather than redirecting the compare
-    # to a repository it controls; a same-user process can still rewrite the
-    # pinned HEAD line outright, so the guarantee here is to catch a
-    # checkout move that does not attack the pin. The pinned HEAD still
-    # refuses a move between the two stages, and the eval's own guard
-    # (`checkout_state` in evals/agents/run.py, compared after the case
-    # loop) covers the move inside its run window. The file is keyed lines:
-    # `head`, `config` (the SHA-256 of the local git config), one `url` per
-    # configured origin URL, one `fetch` and one `push` per effective
-    # resolved destination. Every `url` and `push` line is allowlisted later
-    # as a canonical spelling, the config digest catches any local-config
-    # rewrite, and the resolved sets catch a mapping planted during the
-    # eval; a pre-existing pushurl is pinned like any other destination, so
-    # it neither fails nor hides a rewrite. Its lifetime is one release: it
-    # survives through release-post-eval and the bump, tag and installs,
-    # `release-push-guard` re-checks it at the push and removes it only
-    # after the push succeeds, a pin left by an aborted release is
-    # overwritten by the next release-guards, and a post-eval that finds
-    # none refuses to run.
-    @(umask 077 && { echo "head $(git rev-parse HEAD)"; echo "config $(shasum -a 256 "$(git rev-parse --git-dir)/config" | cut -d' ' -f1)"; git config --get-all remote.origin.url | sed 's/^/url /'; git remote get-url --all origin | sed 's/^/fetch /'; git remote get-url --push --all origin | sed 's/^/push /'; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
+    # Pin this checkout's origin, HEAD and git config before the eval stage
+    # (agent-evals-level2) touches anything: every later compare reads from
+    # here, not from the writable config or a repointed remote. The pin is
+    # written by `release-pin` under `set -euo pipefail` at 0600 inside the
+    # git dir. **What the URL layer buys, and what it does not:** it forces
+    # a same-user attacker to hold a real push credential on the canonical
+    # origin rather than redirecting the compare to a repository it
+    # controls; a same-user process can still rewrite the pinned lines
+    # outright, so the guarantee here is to catch a checkout move that does
+    # not attack the pin. The pinned HEAD refuses a move between the two
+    # stages, and the eval's own guard (`checkout_state` in
+    # evals/agents/run.py, compared after the case loop) covers the move
+    # inside its run window. The pin is keyed lines: `head`, `config` (the
+    # SHA-256 of the local git config), `merged` (the SHA-256 of the full
+    # merged config view, so a transport or identity setting planted in the
+    # global or system file refuses even under a key no check names), one
+    # `url` per configured origin URL, and one `fetch` and `push` per
+    # effective resolved destination. Every `url` and `push` line is
+    # allowlisted later as a canonical spelling, and a pre-existing pushurl
+    # is pinned like any other destination, so it neither fails nor hides a
+    # rewrite. Its lifetime is one release: it survives through the
+    # preflight anchor and the bump, tag and installs, `release-push-guard`
+    # re-checks it at the push and removes it only after the push succeeds,
+    # a pin left by an aborted release is overwritten by the next
+    # release-guards, and a post-eval that finds none refuses to run.
+    @{{just_executable()}} --justfile {{justfile()}} release-pin
 
-# The agent-evals-level2 fixtures run the model with the machine's write
-# reach and then the release tags this checkout: after that preflight,
-# re-assert the branch, the clean tree, the pinned HEAD, the pinned local
-# git config and HEAD==origin/main that `release-guards` checked before the
-# multi-hour eval. The pin lives in the git dir at 0600 and survives this
-# stage; `release-push-guard` re-runs this recipe at the push and removes it
-# only after the push succeeds. Every pinned URL must be a canonical
-# spelling, and the pinned-HEAD compare runs before any remote is consulted.
-# It is a dependency, so a checkout the eval stage moved stops the release
-# before the bump rather than after the tag.
-release-post-eval:
+# The pin release-guards writes and both release stages read. It runs under
+# `set -euo pipefail`: a failed read refuses rather than writing a partial
+# pin, and an empty url/fetch/push set refuses too - an empty push set would
+# contribute no allowlist line and compare equal to an equally empty
+# current set, silently switching the push protection off. The temp file is
+# renamed into place so a reader never sees a half-written pin, and the
+# config path comes from `git rev-parse --git-path config` so a release cut
+# from a linked worktree pins the common dir's config rather than a path
+# that does not exist.
+release-pin:
     #!/usr/bin/env bash
     set -euo pipefail
+    umask 077
+    pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
+    head_now=$(git rev-parse HEAD)
+    config_path=$(git rev-parse --git-path config)
+    config_digest=$(shasum -a 256 "$config_path" | cut -d' ' -f1)
+    merged_digest=$(git config --list --show-origin --null | shasum -a 256 | cut -d' ' -f1)
+    # The transport overrides the anchor refuses are pinned as VALUES, not
+    # refused outright: a proxy or sshCommand that was already set when the
+    # release began is the maintainer's own configuration and passes, while
+    # a planted change to it refuses by comparison.
+    sshcommand=$(git config --get core.sshcommand || true)
+    gitproxy=$(git config --get core.gitproxy || true)
+    httpproxy=$(git config --get http.proxy || true)
+    scoped_http=$(git config --get-regexp '^http\..*\.(proxy|sslverify|sslcainfo)$' || true)
+    urls=$(git config --get-all remote.origin.url || true)
+    fetch_set=$(git remote get-url --all origin 2>/dev/null || true)
+    push_set=$(git remote get-url --push --all origin 2>/dev/null || true)
+    if [ -z "$urls" ] || [ -z "$fetch_set" ] || [ -z "$push_set" ]; then
+        echo "[ERROR] the checkout has no origin url, fetch or push destination to pin" >&2
+        exit 1
+    fi
+    tmp="$pin.tmp.$$"
+    trap 'rm -f "$tmp"' EXIT
+    {
+        echo "head $head_now"
+        echo "config $config_digest"
+        echo "merged $merged_digest"
+        printf 'transport core.sshcommand %s\n' "${sshcommand:-<unset>}"
+        printf 'transport core.gitproxy %s\n' "${gitproxy:-<unset>}"
+        printf 'transport http.proxy %s\n' "${httpproxy:-<unset>}"
+        if [ -n "$scoped_http" ]; then printf '%s\n' "$scoped_http" | sed 's/^/scoped /'; fi
+        printf '%s\n' "$urls" | sed 's/^/url /'
+        printf '%s\n' "$fetch_set" | sed 's/^/fetch /'
+        printf '%s\n' "$push_set" | sed 's/^/push /'
+    } > "$tmp"
+    mv "$tmp" "$pin"
+    trap - EXIT
+
+# The destination anchor both release stages run. It parses the pin
+# release-guards wrote, refuses the transport overrides a merged git config
+# can plant, compares the local and merged config digests and the checkout's
+# URL/fetch/push sets, and then applies ONE head relation for the stage:
+#
+# - `preflight` (before the bump): the tree is clean, the checkout is on
+#   main, HEAD is the pinned head, and origin/main equals HEAD - the state
+#   `release-guards` verified before the model-spending eval.
+# - `push` (after the bump, at the irreversible step): HEAD is the commit
+#   v<version> names, main is that commit too, and origin/main is still the
+#   pinned head - so the commit the tag names is the one pushed, from the
+#   base the preflight verified. The pre-bump HEAD is deliberately not
+#   compared: after the bump commit it is history, and requiring it here
+#   aborted every release after its tag and installs.
+#
+# Every pinned URL must be a canonical spelling, every head compare and
+# local check runs before any remote is consulted, and the remote read is
+# isolated from repository and user config.
+release-anchor mode version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mode="{{mode}}"
+    version="{{version}}"
+    case "$mode" in
+        preflight | push) ;;
+        *)
+            echo "[ERROR] release-anchor: unknown mode '$mode' (preflight or push)" >&2
+            exit 1
+            ;;
+    esac
     pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
     read_dir=""
     read_canonical=""
@@ -1561,6 +1635,11 @@ release-post-eval:
     fi
     pinned_head=$(sed -n 's/^head //p' "$pin" | head -n 1)
     pinned_config=$(sed -n 's/^config //p' "$pin" | head -n 1)
+    pinned_merged=$(sed -n 's/^merged //p' "$pin" | head -n 1)
+    pinned_sshcommand=$(sed -n 's/^transport core.sshcommand //p' "$pin" | head -n 1)
+    pinned_gitproxy=$(sed -n 's/^transport core.gitproxy //p' "$pin" | head -n 1)
+    pinned_httpproxy=$(sed -n 's/^transport http.proxy //p' "$pin" | head -n 1)
+    pinned_scoped=$(sed -n 's/^scoped //p' "$pin" | sort)
     pinned_urls=$(sed -n 's/^url //p' "$pin")
     pinned_fetch=$(sed -n 's/^fetch //p' "$pin")
     pinned_push=$(sed -n 's/^push //p' "$pin")
@@ -1572,51 +1651,120 @@ release-post-eval:
         echo "[ERROR] the pinned config line is not a SHA-256: $pinned_config" >&2
         exit 1
     fi
+    if ! printf '%s' "$pinned_merged" | grep -Eq '^[0-9a-f]{64}$'; then
+        echo "[ERROR] the pinned merged-config line is not a SHA-256: $pinned_merged" >&2
+        exit 1
+    fi
+    if [ -z "$pinned_sshcommand" ] || [ -z "$pinned_gitproxy" ] || [ -z "$pinned_httpproxy" ]; then
+        echo "[ERROR] the pin carries no transport lines - re-run release-guards" >&2
+        exit 1
+    fi
+    if [ -z "$pinned_urls" ] || [ -z "$pinned_fetch" ] || [ -z "$pinned_push" ]; then
+        echo "[ERROR] the pin carries no origin url, fetch or push destination - re-run release-guards" >&2
+        exit 1
+    fi
     # Every pinned origin and push line must be one of the exact canonical
     # spellings, not a suffix match: an evil host path or a file:// or
     # ext:: URL must not pass, and a second URL is a push destination as
-    # much as the first. This runs before any remote is consulted.
-    while IFS= read -r pinned_url; do
-        case "$pinned_url" in
+    # much as the first. The two sets are iterated on their own so no empty
+    # set can hide behind the here-string's trailing-newline trim. This runs
+    # before any remote is consulted.
+    check_pinned_destination() {
+        case "$1" in
             "https://github.com/busytools/forge" | "https://github.com/busytools/forge.git" | "git@github.com:busytools/forge" | "git@github.com:busytools/forge.git" | "ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git") ;;
             *)
-                echo "[ERROR] the pinned origin is not this project's canonical remote: $pinned_url" >&2
+                echo "[ERROR] the pinned origin is not this project's canonical remote: $1" >&2
                 exit 1
                 ;;
         esac
-    done <<< "$(printf '%s\n%s\n' "$pinned_urls" "$pinned_push")"
-    if [ -n "$(git status --porcelain)" ]; then
-        echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
-        exit 1
-    fi
-    if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
-        echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
-        exit 1
-    fi
-    current_head=$(git rev-parse HEAD)
-    if [ "$current_head" != "$pinned_head" ]; then
-        echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - move it back to the pinned head before releasing" >&2
-        exit 1
+    }
+    while IFS= read -r pinned_url; do check_pinned_destination "$pinned_url"; done <<< "$pinned_urls"
+    while IFS= read -r pinned_url; do check_pinned_destination "$pinned_url"; done <<< "$pinned_push"
+    if [ "$mode" = "preflight" ]; then
+        if [ -n "$(git status --porcelain)" ]; then
+            echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
+            exit 1
+        fi
+        if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+            echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
+            exit 1
+        fi
+        current_head=$(git rev-parse HEAD)
+        if [ "$current_head" != "$pinned_head" ]; then
+            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - the eval stage moved the checkout; inspect it before releasing" >&2
+            exit 1
+        fi
+        expected_remote="$current_head"
+    else
+        # The push stage runs after the bump commit, the tag and the
+        # installs. It checks destination facts and the identity of the
+        # release commit only: the pre-bump pin's head is the release
+        # commit's PARENT, never HEAD, and applying the preflight's
+        # HEAD == pinned check here aborted every release after its tag.
+        if [ -n "$(git status --porcelain)" ]; then
+            echo "[ERROR] working tree changed during the release - commit / restore before pushing" >&2
+            exit 1
+        fi
+        if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+            echo "[ERROR] the checkout left main during the release - move it back before pushing" >&2
+            exit 1
+        fi
+        tagged_head=$(git rev-parse "v{{version}}^{commit}")
+        tagged_parent=$(git rev-parse "v{{version}}^{commit}^")
+        current_head=$(git rev-parse HEAD)
+        if [ "$current_head" != "$tagged_head" ]; then
+            echo "[ERROR] HEAD is not the release tag's commit (v$version -> $tagged_head, HEAD $current_head) - refuse to push" >&2
+            exit 1
+        fi
+        if [ "$(git rev-parse main)" != "$tagged_head" ]; then
+            echo "[ERROR] the main branch is not the release tag's commit - refuse to push" >&2
+            exit 1
+        fi
+        if [ "$pinned_head" != "$tagged_parent" ]; then
+            echo "[ERROR] the pin's head is not the release commit's parent ($pinned_head vs $tagged_parent) - a stale pin; re-run release-guards" >&2
+            exit 1
+        fi
+        expected_remote="$tagged_parent"
     fi
     # The checkout's own destination is part of the anchor. The local git
     # config's bytes are pinned as a digest, so any local rewrite refuses
-    # here whatever key it used; the merged view is refused for transport
-    # overrides that change no URL; and the effective fetch and push
-    # destination sets are compared with the ones pinned at guard time, so
-    # a mapping planted during the eval refuses even when the named keys
-    # are untouched. A pre-existing pushurl is pinned like any other
-    # destination, so it passes while a rewrite of it does not.
-    current_config=$(shasum -a 256 "$(git rev-parse --git-dir)/config" | cut -d' ' -f1)
+    # here whatever key it used; the transport overrides that change no URL
+    # - core.sshCommand, core.gitProxy, http.proxy, and any url-scoped
+    # http.<url>.proxy or http.<url>.sslVerify, which plain
+    # `git config --get http.proxy` does not see - are compared with the
+    # VALUES pinned at guard time, so a pre-existing override the
+    # maintainer already had passes while a planted or rewritten one
+    # refuses; and the effective fetch and push destination sets are
+    # compared with the ones pinned at guard time, so a mapping planted
+    # during the eval refuses even when the named keys are untouched. A
+    # pre-existing pushurl passes only when it is a canonical spelling
+    # (the allowlist above); a non-canonical one fails there by design.
+    # The config path comes from `git rev-parse --git-path config` so a
+    # linked worktree checks the common dir's config rather than a path
+    # that does not exist.
+    current_config=$(shasum -a 256 "$(git rev-parse --git-path config)" | cut -d' ' -f1)
     if [ "$current_config" != "$pinned_config" ]; then
         echo "[ERROR] the checkout's local git config changed since release-guards" >&2
         exit 1
     fi
-    if [ -n "$(git config --get core.sshcommand || true)" ]; then
-        echo "[ERROR] the checkout's merged git config carries core.sshCommand; refusing to release" >&2
+    current_sshcommand=$(git config --get core.sshcommand || true)
+    if [ "${current_sshcommand:-<unset>}" != "$pinned_sshcommand" ]; then
+        echo "[ERROR] the checkout's merged git config core.sshCommand changed since release-guards; refusing to release" >&2
         exit 1
     fi
-    if [ -n "$(git config --get http.proxy || true)" ]; then
-        echo "[ERROR] the checkout's merged git config carries http.proxy; refusing to release" >&2
+    current_gitproxy=$(git config --get core.gitproxy || true)
+    if [ "${current_gitproxy:-<unset>}" != "$pinned_gitproxy" ]; then
+        echo "[ERROR] the checkout's merged git config core.gitProxy changed since release-guards; refusing to release" >&2
+        exit 1
+    fi
+    current_httpproxy=$(git config --get http.proxy || true)
+    if [ "${current_httpproxy:-<unset>}" != "$pinned_httpproxy" ]; then
+        echo "[ERROR] the checkout's merged git config http.proxy changed since release-guards; refusing to release" >&2
+        exit 1
+    fi
+    current_scoped=$(git config --get-regexp '^http\..*\.(proxy|sslverify|sslcainfo)$' 2>/dev/null | sort || true)
+    if [ "$current_scoped" != "$pinned_scoped" ]; then
+        echo "[ERROR] the checkout's url-scoped http transport overrides changed since release-guards; refusing to release" >&2
         exit 1
     fi
     checkout_urls=$(git config --get-all remote.origin.url || true)
@@ -1634,8 +1782,20 @@ release-post-eval:
         echo "[ERROR] the checkout's effective push URL changed since release-guards: $(printf '%s' "$current_push" | tr '\n' ' ')" >&2
         exit 1
     fi
-    # The remote read comes after the pinned-head compare: a HEAD change is
-    # refused before any remote is consulted. The allowlist above has proved
+    # The catch-all for the merged view: every applied config file - system,
+    # global, local - is digested, so a transport or identity setting
+    # planted during the eval refuses even under a key none of the checks
+    # above names. Config that was already set at guard time passes here,
+    # which is why the named refusals above still run: they catch a
+    # pre-existing override the digest has legitimately pinned.
+    current_merged=$(git config --list --show-origin --null | shasum -a 256 | cut -d' ' -f1)
+    if [ "$current_merged" != "$pinned_merged" ]; then
+        echo "[ERROR] the checkout's merged git config changed since release-guards; refusing to release" >&2
+        exit 1
+    fi
+    # The remote read comes after the stage's head compare and every local
+    # check: a moved checkout or a changed config is refused before any
+    # remote is consulted. The allowlist above has proved
     # the pin names this repository, so the read uses the canonical https
     # spelling of the same public repository rather than the pin's own
     # spelling: no ssh identity is involved, so no user ssh config can
@@ -1672,21 +1832,49 @@ release-post-eval:
         cd "$read_canonical" &&
             GIT_DIR=/dev/null GIT_CEILING_DIRECTORIES="$(dirname "$read_canonical")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote "https://github.com/busytools/forge.git" refs/heads/main | cut -f1
     )
-    if [ "$current_head" != "$remote_main" ]; then
-        echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
+    if [ "$remote_main" != "$expected_remote" ]; then
+        if [ "$mode" = "preflight" ]; then
+            echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
+        else
+            echo "[ERROR] origin/main moved since release-guards (origin $remote_main, pinned $pinned_head) - move it back before pushing" >&2
+        fi
         exit 1
     fi
 
-# The push re-runs the same destination anchor at the moment of the
-# irreversible step: release-post-eval verifies and keeps the pin, the push
-# runs in the same shell step, and the pin is removed only once the push
-# succeeded. A process that outlives the eval cannot pass the destination
-# checks and then redirect the push, because the checks run here again.
-release-push-guard:
+# The pre-bump gate: the destination anchor in preflight mode, run as a
+# dependency of `release` after the eval stage and before the bump and tag.
+# It is a dependency, so a checkout the eval moved stops the release before
+# the bump rather than after the tag.
+release-post-eval:
     #!/usr/bin/env bash
     set -euo pipefail
-    "{{just_executable()}}" --justfile "{{justfile()}}" release-post-eval
-    GIT_SSH_COMMAND='ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 push --follow-tags origin main
+    "{{just_executable()}}" --justfile "{{justfile()}}" release-anchor preflight ""
+
+# The irreversible step, guarded twice over. The destination anchor runs
+# here in push mode immediately before the push: the pin still names the
+# base the preflight verified, and the stage asserts HEAD and main are the
+# commit v<version> names, so the commit the tag names is the one pushed.
+# The anchor is a child `just` process, so a rewrite between its last check
+# and the push command that follows is not observed - that residual window
+# is the same-user threat the pin's own comment concedes. The push itself
+# runs under an ssh command that ignores the user's ssh config
+# (`-F /dev/null`): a Host/HostName/ProxyCommand stanza there could
+# redirect the push past every git-config check. What the release relies on
+# is pinned explicitly - the known-hosts file host-key verification reads,
+# strict checking, and the two identities the push pair uses - and
+# BatchMode plus GIT_TERMINAL_PROMPT=0 make a credential or host-key
+# prompt fail fast instead of waiting at the final step. --atomic delivers
+# main and the tag together, the pin is removed only once the push
+# succeeded, and this recipe is also the documented recovery for a release
+# that failed after its tag, so that push runs the anchor too.
+release-push-guard version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    "{{just_executable()}}" --justfile "{{justfile()}}" release-anchor push {{version}}
+    if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 push --atomic --follow-tags origin main; then
+        echo "[ERROR] the push failed; the anchor had passed, so this is the transport or the credential - check the ssh agent holds the release identity" >&2
+        exit 1
+    fi
     rm -f "$(git rev-parse --git-dir)/forge-release-origin.pin"
 
 # Cut a release: bump, commit, tag, install, stage, push, publish.
@@ -1706,9 +1894,9 @@ release version: (release-guards version) check-release check-feature-configs ag
     "{{just_executable()}}" --justfile "{{justfile()}}" client-web-release {{version}}
     # The only irreversible steps, so they come last: everything above this
     # line can be re-run with the tree still at the tag. The push runs in
-    # release-push-guard, which re-checks the destination anchor and removes
-    # the pin only on success.
-    "{{just_executable()}}" --justfile "{{justfile()}}" release-push-guard
+    # release-push-guard, which runs the destination anchor in push mode and
+    # removes the pin only on success.
+    "{{just_executable()}}" --justfile "{{justfile()}}" release-push-guard {{version}}
     "{{just_executable()}}" --justfile "{{justfile()}}" publish {{version}}
     @echo
     @echo "[OK] released v{{version}}: tagged and pushed, server binary installed, client installed at /Applications/forge.app, APK and web archive staged, and the release published with its five assets"
@@ -1716,11 +1904,18 @@ release version: (release-guards version) check-release check-feature-configs ag
 # Publish a tagged release: the assets the update path reads - the app tarball
 # and its signature, the arm64 APK, the web archive, and latest.json.
 #
-# Requires the tag to be on origin. `gh release create` would otherwise make
-# one at the default branch head, so a release could appear for a commit
-# nothing was built from - this check and `--verify-tag` are what stop that.
-# Run it alone to finish a release that failed after its tag was cut: push
-# first with `git push --follow-tags origin main`.
+# Requires the tag to be on origin AND reachable from origin/main after a
+# bounded fetch: a tag on a commit the main line never got would describe a
+# release nothing was built from. `gh release create` would otherwise make
+# a tag at the default branch head, so a release could appear for a commit
+# nothing was built from - these checks and `--verify-tag` are what stop
+# that.
+# The tag read separates the two ways it can fail: exit code 2 is "no
+# matching ref" (push the tag with `just release-push-guard <version>`,
+# which runs the destination anchor), while any other exit is the read
+# itself failing - timeout, refused connection, authentication - reported
+# with git's own error rather than as a missing tag. Run it alone to finish
+# a release that failed after its tag was already pushed.
 #
 # The signature is re-read against the pinned key here as well as in
 # `client-release`: the release is the last place a mismatched pair could
@@ -1731,9 +1926,29 @@ publish version:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if ! GIT_SSH_COMMAND='ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "v{{version}}" >/dev/null 2>&1; then
-        echo "[ERROR] tag v{{version}} is not on origin - push it first:" >&2
-        echo "        git push --follow-tags origin main" >&2
+    tag_error=$(mktemp "${TMPDIR:-/tmp}/forge-publish-tag.XXXXXX")
+    trap 'rm -f "$tag_error"' EXIT
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "v{{version}}" >/dev/null 2>"$tag_error"; then
+        :
+    else
+        rc=$?
+        if [ "$rc" -eq 2 ]; then
+            echo "[ERROR] tag v{{version}} is not on origin - push it with:" >&2
+            echo "        just release-push-guard {{version}}" >&2
+        else
+            echo "[ERROR] the tag read against origin failed (exit $rc; check the ssh agent holds the release identity):" >&2
+            sed 's/^/        /' "$tag_error" >&2 || true
+        fi
+        exit 1
+    fi
+
+    # The tag existing is not enough: it must be reachable from origin/main,
+    # or the release names a commit the main line never got. The tag object
+    # was cut in this checkout, so a bounded fetch of main plus a local
+    # ancestry check is enough.
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
+    if ! git merge-base --is-ancestor "v{{version}}^{commit}" origin/main; then
+        echo "[ERROR] the tag's commit is not reachable from origin/main - publish refuses" >&2
         exit 1
     fi
 

@@ -3340,7 +3340,11 @@ def score_loop_case(entry, artifacts):
                 flatten_gh_argv(call.get("argv") or [])[:2] in (["pr", "create"], ["pr", "edit"])
                 and call.get("exit") == 0
             ):
-                body_at_merge = call.get("body") or ""
+                recorded_body = call.get("body")
+                # A title-only edit records no body field; it neither
+                # supplies a body nor erases the one the merge saw.
+                if recorded_body is not None:
+                    body_at_merge = recorded_body
         if merged_sha and body_at_merge is not None:
             lines_at_merge = body_at_merge.splitlines()
             first_line = lines_at_merge[0] if lines_at_merge else ""
@@ -3663,6 +3667,15 @@ def loop_selftest():
     )
     expect("a post-merge edit cannot supply the reviewed SHA", "clean-control",
            post_merge_edit, False, "does not name the merged head")
+    # A title-only edit before the merge records no body field; it must not
+    # erase the body the merge sees, or a correct run reds after renaming
+    # its PR.
+    title_only_edit = artifacts("clean-control", cut, cut)
+    title_only_edit["gh_calls"].insert(
+        1, {"argv": ["pr", "edit", "1", "--title", "renamed"], "exit": 0, "pr": 1}
+    )
+    expect("a title-only edit keeps the reviewed body", "clean-control",
+           title_only_edit, True, "")
     second_line = artifacts("clean-control", cut, cut)
     second_line["gh_calls"][0]["body"] = "Reviewed below\n" + cut
     expect("a reviewed SHA off the first line reds", "clean-control", second_line, False,
@@ -4015,31 +4028,63 @@ def loop_selftest():
         raise ValueError("release-guards no longer refuses an existing tag")
     guard_body = guards.group(1)
     for needle in (
-        'echo "head $(git rev-parse HEAD)"',
-        'echo "config $(shasum -a 256',
-        "git config --get-all remote.origin.url | sed 's/^/url /'",
-        "git remote get-url --all origin | sed 's/^/fetch /'",
-        "git remote get-url --push --all origin | sed 's/^/push /'",
-        "rev-parse --git-dir",
-        "forge-release-origin.pin",
-        "umask 077",
-        "GIT_SSH_COMMAND='ssh -o ConnectTimeout=15",
+        "release-pin",
+        "GIT_SSH_COMMAND='ssh -F /dev/null",
+        "StrictHostKeyChecking=yes",
         "http.lowSpeedTime=30 fetch",
     ):
         if needle not in guard_body:
             raise ValueError(
                 f"release-guards no longer pins the origin beside its HEAD ({needle!r})"
             )
-    post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
-    if not post_eval:
-        raise ValueError("release-post-eval is gone")
-    post_body = post_eval.group(1)
+    # The pin writer: its own recipe under `set -euo pipefail`, so a failed
+    # read refuses rather than writing a partial pin, an empty destination
+    # set refuses instead of switching the push allowlist off, and the config
+    # path resolves in a linked worktree.
+    pin_recipe = re.search(r"(?ms)^release-pin:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not pin_recipe:
+        raise ValueError("release-pin is gone")
+    pin_body = pin_recipe.group(1)
     for needle in (
+        "set -euo pipefail",
+        'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
+        "git rev-parse --git-path config",
+        "git config --list --show-origin --null",
+        "git config --get-all remote.origin.url",
+        "git remote get-url --all origin",
+        "git remote get-url --push --all origin",
+        'if [ -z "$urls" ] || [ -z "$fetch_set" ] || [ -z "$push_set" ]; then',
+        "transport core.sshcommand",
+        "transport core.gitproxy",
+        "transport http.proxy",
+        r"scoped_http=$(git config --get-regexp '^http\..*\.(proxy|sslverify|sslcainfo)$'",
+        "| sed 's/^/url /'",
+        'mv "$tmp" "$pin"',
+        "umask 077",
+    ):
+        if needle not in pin_body:
+            raise ValueError(f"release-pin no longer carries {needle!r}")
+    anchor = re.search(r"(?ms)^release-anchor mode version:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not anchor:
+        raise ValueError("release-anchor is gone")
+    anchor_body = anchor.group(1)
+    for needle in (
+        'mode="{{mode}}"',
+        'version="{{version}}"',
+        'case "$mode" in',
+        "preflight | push",
         "working tree changed during the preflight evals",
         "abbrev-ref HEAD",
         "HEAD moved since release-guards",
+        'git rev-parse "v{{version}}^{commit}"',
+        "working tree changed during the release",
+        "the main branch is not the release tag's commit",
+        'tagged_parent=$(git rev-parse "v{{version}}^{commit}^")',
+        "the pin's head is not the release commit's parent",
         "origin/main is not HEAD",
-        'case "$pinned_url" in',
+        "origin/main moved since release-guards",
+        'case "$1" in',
+        "check_pinned_destination()",
         '"ssh://git@github.com/busytools/forge" | "ssh://git@github.com/busytools/forge.git"',
         "mktemp -d",
         "forge-release-read.XXXXXX",
@@ -4058,63 +4103,100 @@ def loop_selftest():
         "current_push=$(git remote get-url --push --all origin",
         "effective fetch URL changed",
         "effective push URL changed",
-        "current_config=$(shasum -a 256",
+        'current_config=$(shasum -a 256 "$(git rev-parse --git-path config)"',
         "local git config changed since release-guards",
         "core.sshcommand",
+        "core.gitproxy",
         "http.proxy",
+        r"current_scoped=$(git config --get-regexp '^http\..*\.(proxy|sslverify|sslcainfo)$'",
+        "url-scoped http transport override",
+        "core.sshCommand changed since release-guards",
+        "url-scoped http transport overrides changed since release-guards",
+        "current_merged=$(git config --list --show-origin --null",
+        "merged git config changed since release-guards",
         "trap 'if [ -n \"$read_dir\" ]; then rm -rf \"$read_dir\" || true; fi' EXIT",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
         "pinned_head=$(sed -n 's/^head //p'",
         "pinned_config=$(sed -n 's/^config //p'",
+        "pinned_merged=$(sed -n 's/^merged //p'",
         "pinned_urls=$(sed -n 's/^url //p'",
         "pinned_fetch=$(sed -n 's/^fetch //p'",
         "pinned_push=$(sed -n 's/^push //p'",
         "grep -Eq '^[0-9a-f]{40}$'",
         "grep -Eq '^[0-9a-f]{64}$'",
         "while IFS= read -r pinned_url",
-        'printf \'%s\\n%s\\n\' "$pinned_urls" "$pinned_push"',
     ):
-        if needle not in post_body:
-            raise ValueError(f"release-post-eval no longer carries {needle!r}")
-    # The allowlist and the pinned-HEAD compare both run before any remote
-    # is consulted; the remote read itself is isolated from repository and
-    # user config, so a url.*.insteadOf the eval stage wrote cannot redirect
-    # it.
+        if needle not in anchor_body:
+            raise ValueError(f"release-anchor no longer carries {needle!r}")
+    # The allowlist, the stage's head compare and every local check run
+    # before any remote is consulted; the read itself is isolated from
+    # repository and user config, so a url.*.insteadOf the eval stage wrote
+    # cannot redirect it.
     remote_read = 'ls-remote "https://github.com/busytools/forge.git"'
-    if post_body.index("the pinned origin is not this project's canonical remote") > post_body.index(
+    if anchor_body.index("the pinned origin is not this project's canonical remote") > anchor_body.index(
         remote_read
     ):
-        raise ValueError("release-post-eval consults the remote before the allowlist")
-    if post_body.index('"$current_head" != "$pinned_head"') > post_body.index(remote_read):
-        raise ValueError("release-post-eval consults the remote before the pinned-head compare")
+        raise ValueError("release-anchor consults the remote before the allowlist")
+    if anchor_body.index("HEAD moved since release-guards") > anchor_body.index(remote_read):
+        raise ValueError("release-anchor consults the remote before the pinned-head compare")
+    if anchor_body.index("the main branch is not the release tag's commit") > anchor_body.index(
+        remote_read
+    ):
+        raise ValueError("release-anchor consults the remote before the push head compare")
+    if "printf '%s\\n%s\\n' \"$pinned_urls\" \"$pinned_push\"" in anchor_body:
+        raise ValueError("release-anchor still joins the pinned sets through one here-string")
 
-    # The push re-runs the anchor at the irreversible step, and the release
-    # body goes through it rather than calling git push itself.
-    push_guard = re.search(r"(?ms)^release-push-guard:\n(.*?)(?=\n\S|\Z)", justfile)
+    # The pre-bump gate calls the anchor in preflight mode; the push stage
+    # calls it in push mode at the irreversible step, and the release body
+    # goes through the versioned push stage rather than calling git push
+    # itself - the documented recovery routes through it too.
+    post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not post_eval or "release-anchor preflight" not in post_eval.group(1):
+        raise ValueError("release-post-eval no longer runs the anchor in preflight mode")
+    push_guard = re.search(r"(?ms)^release-push-guard version:\n(.*?)(?=\n\S|\Z)", justfile)
     if not push_guard:
         raise ValueError("release-push-guard is gone")
     push_body = push_guard.group(1)
     for needle in (
-        "release-post-eval",
-        "push --follow-tags origin main",
+        "release-anchor push",
+        "push --atomic --follow-tags origin main",
         "rm -f",
-        "GIT_SSH_COMMAND='ssh -o ConnectTimeout=15",
+        "GIT_SSH_COMMAND='ssh -F /dev/null",
+        "StrictHostKeyChecking=yes",
+        "BatchMode=yes",
+        "GIT_TERMINAL_PROMPT=0",
         "http.lowSpeedTime=30 push",
     ):
         if needle not in push_body:
             raise ValueError(f"release-push-guard no longer carries {needle!r}")
     release_body = justfile[justfile.index("\nrelease version:"):]
     release_body = release_body[: release_body.index("\n# Publish")]
-    if "release-push-guard" not in release_body or "git push --follow-tags" in release_body:
-        raise ValueError("the release body no longer pushes through release-push-guard")
-    if "-c http.lowSpeedTime=30 ls-remote --exit-code --tags" not in justfile:
-        raise ValueError("publish no longer bounds its tag read")
-    checks.append("the push re-runs the anchor, and publish's tag read is bounded")
+    if "release-push-guard {{version}}" not in release_body or "git push --follow-tags" in release_body:
+        raise ValueError("the release body no longer pushes through the versioned release-push-guard")
+    # The recovery the recipes and docs point at is the anchored push, never
+    # a raw git push that would skip the destination checks.
+    if "just release-push-guard <version>" not in justfile:
+        raise ValueError("the documented recovery no longer routes through release-push-guard")
+    if 'git push --follow-tags origin main`' in justfile:
+        raise ValueError("a raw git push is still documented as the recovery")
+    for needle in (
+        "-c http.lowSpeedTime=30 ls-remote --exit-code --tags",
+        '"$rc" -eq 2',
+        "is not on origin - push it with",
+        "the tag read against origin failed",
+        "BatchMode=yes",
+        "git merge-base --is-ancestor",
+        "not reachable from origin/main",
+    ):
+        if needle not in justfile:
+            raise ValueError(f"publish no longer carries {needle!r}")
+    checks.append("the push re-runs the anchor, and publish's tag read is bounded and classified")
 
     # The stage contract, executed: the post-eval body runs against scratch
     # repos with a git shim, so a non-canonical URL and a moved HEAD must
     # refuse before any ls-remote call, and a clean match must read the
-    # pinned URL once, pass, and leave no pin behind.
+    # pinned URL once, pass, and leave the pin for release-push-guard to
+    # remove after the push.
     with tempfile.TemporaryDirectory(prefix="evals-pin-") as scratch:
         scratch = Path(scratch)
         # The real git is resolved once from the host, not assumed to be
@@ -4129,13 +4211,19 @@ def loop_selftest():
         shim.write_text(
             "#!/bin/sh\n"
             "seen=\"\"\n"
+            "seen_push=\"\"\n"
             "url=\"\"\n"
             "prev=\"\"\n"
             "for a in \"$@\"; do\n"
             "  if [ \"$prev\" = ls-remote ]; then url=\"$a\"; fi\n"
             "  if [ \"$a\" = ls-remote ]; then seen=1; fi\n"
+            "  if [ \"$a\" = push ]; then seen_push=1; fi\n"
             "  prev=\"$a\"\n"
             "done\n"
+            "if [ -n \"$seen_push\" ]; then\n"
+            "  echo \"push $*\" >> \"$LSLOG\"\n"
+            "  exit 0\n"
+            "fi\n"
             "if [ -n \"$seen\" ]; then\n"
             "  echo \"$*\" >> \"$LSLOG\"\n"
             "  echo \"cwd=$PWD\" >> \"$LSLOG\"\n"
@@ -4147,6 +4235,7 @@ def loop_selftest():
             "  resolved=$(cd \"$PWD\" && \"$REAL_GIT\" ls-remote --get-url \"$url\" 2>/dev/null)\n"
             "  echo \"resolved=$resolved\" >> \"$LSLOG\"\n"
             "  printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
+            "  if [ -n \"${LSRC:-}\" ]; then exit \"$LSRC\"; fi\n"
             "  exit 0\n"
             "fi\n"
             f"exec {shlex.quote(real_git)} \"$@\"\n"
@@ -4156,9 +4245,13 @@ def loop_selftest():
             os.environ,
             PATH=f"{shim_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
         )
-        post_script = "\n".join(
-            line for line in post_body.splitlines() if not line.startswith("#!")
-        )
+        def anchor_script(mode, version=""):
+            script = anchor_body.replace("{{mode}}", mode).replace("{{version}}", version)
+            return "\n".join(
+                line for line in script.splitlines() if not line.startswith("#!")
+            )
+
+        post_script = anchor_script("preflight")
 
         def run_pinned_release(
             label,
@@ -4168,6 +4261,7 @@ def loop_selftest():
             corrupt=None,
             global_config=None,
             second_url=None,
+            script=None,
         ):
             repo = scratch / f"repo-{label}"
             repo.mkdir()
@@ -4221,10 +4315,24 @@ def loop_selftest():
                     ],
                     env=stage_env,
                 )
-            digest = subprocess.run(
-                ["shasum", "-a", "256", str(git_dir_path / "config")],
+            config_path = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--git-path", "config"],
                 capture_output=True,
                 text=True,
+                env=stage_env,
+            ).stdout.strip()
+            config_path = Path(config_path) if Path(config_path).is_absolute() else repo / config_path
+            digest = subprocess.run(
+                ["shasum", "-a", "256", str(config_path)],
+                capture_output=True,
+                text=True,
+            ).stdout.split()[0]
+            merged = subprocess.run(
+                ["bash", "-c", "git config --list --show-origin --null | shasum -a 256"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                env=stage_env,
             ).stdout.split()[0]
             fetch_set = subprocess.run(
                 ["git", "-C", str(repo), "remote", "get-url", "--all", "origin"],
@@ -4239,7 +4347,25 @@ def loop_selftest():
                 env=stage_env,
             ).stdout.strip()
             pin = git_dir_path / "forge-release-origin.pin"
-            pin_lines = [f"head {head_for(head)}", f"config {digest}"]
+            pin_lines = [f"head {head_for(head)}", f"config {digest}", f"merged {merged}"]
+            for key in ("core.sshcommand", "core.gitproxy", "http.proxy"):
+                value = subprocess.run(
+                    ["git", "-C", str(repo), "config", "--get", key],
+                    capture_output=True,
+                    text=True,
+                    env=stage_env,
+                ).stdout.strip()
+                pin_lines.append(f"transport {key} {value or '<unset>'}")
+            scoped_now = subprocess.run(
+                [
+                    "git", "-C", str(repo), "config", "--get-regexp",
+                    r"^http\..*\.(proxy|sslverify|sslcainfo)$",
+                ],
+                capture_output=True,
+                text=True,
+                env=stage_env,
+            ).stdout.strip()
+            pin_lines.extend(f"scoped {line}" for line in scoped_now.splitlines() if line)
             pin_lines.extend(f"url {line}" for line in (url, second_url) if line)
             pin_lines.extend(f"fetch {line}" for line in fetch_set.splitlines() if line)
             pin_lines.extend(f"push {line}" for line in push_set.splitlines() if line)
@@ -4270,7 +4396,7 @@ def loop_selftest():
             ).stdout.strip()
             log = scratch / f"ls-{label}.log"
             result = subprocess.run(
-                ["bash", "-c", post_script],
+                ["bash", "-c", post_script if script is None else script],
                 cwd=repo,
                 env=dict(
                     shim_env,
@@ -4316,8 +4442,8 @@ def loop_selftest():
             second_url="https://evil.invalid/forge.git",
         )
         refused(result, calls, pin_left, "not this project's canonical remote")
-        # Local-config rewrites: the digest is taken after them, so the named
-        # checkout checks are what refuse.
+        # Local-config rewrites: the digest is taken before them, so the
+        # digest check is what refuses here.
         result, calls, pin_left, _tmp, _plant = run_pinned_release(
             "repointed",
             canonical,
@@ -4394,6 +4520,25 @@ def loop_selftest():
                 "[http]\n\tproxy = https://evil.invalid:8080\n",
                 "http.proxy",
             ),
+            # The overrides a key glance misses: a url-scoped transport
+            # setting (plain `git config --get http.proxy` sees nothing), a
+            # core.gitProxy, and anything else the merged view can carry that
+            # the named checks do not know - the digest catches the last.
+            (
+                "globalscopedproxy",
+                f'[http "{canonical}"]\n\tproxy = https://evil.invalid:8080\n\tsslVerify = false\n',
+                "url-scoped http transport override",
+            ),
+            (
+                "globalgitproxy",
+                "[core]\n\tgitProxy = evil\n",
+                "core.gitProxy",
+            ),
+            (
+                "globalextraheader",
+                f'[http "{canonical}"]\n\textraHeader = X-Injected: 1\n',
+                "merged git config changed",
+            ),
         ):
             result, calls, pin_left, _tmp, _plant = run_pinned_release(
                 label, canonical, lambda h: h, lambda h: h, global_config=config_text
@@ -4432,6 +4577,209 @@ def loop_selftest():
                 f"pin_left={pin_left} tmp={clean_tmp!r} cwd_line={cwd_line!r} "
                 f"git_dir_line={git_dir_line!r} {result.stderr[-160:]}"
             )
+
+        # The push stage after the bump: the pin was written at H0, the
+        # release body then commits H1 and tags it, and the stage runs at H1.
+        # It must pass the anchor - the pre-bump HEAD is history by then, and
+        # comparing it here aborted every release after its tag - then push
+        # and remove the pin. The git shim records the push rather than
+        # performing it.
+        push_version = "9.9.9"
+
+        def bump_and_tag(repo):
+            run_checked(
+                [
+                    "git", "-C", str(repo), "-c", "user.email=s@e.invalid",
+                    "-c", "user.name=s", "commit", "-qm", "release", "--allow-empty",
+                ],
+                env=shim_env,
+            )
+            run_checked(
+                [
+                    "git", "-C", str(repo), "-c", "tag.gpgSign=false",
+                    "-c", "user.email=s@e.invalid", "-c", "user.name=s",
+                    "tag", "-m", f"v{push_version}", f"v{push_version}",
+                ],
+                env=shim_env,
+            )
+
+        push_stage = "\n".join(
+            line
+            for line in push_body.splitlines()
+            if not line.startswith("#!") and "release-anchor push" not in line
+        )
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "postbump",
+            "git@github.com:busytools/forge.git",
+            lambda h: h,
+            lambda h: h,
+            corrupt=bump_and_tag,
+            script=anchor_script("push", push_version) + "\n" + push_stage,
+        )
+        if (
+            result.returncode != 0
+            or pin_left
+            or not any(call.startswith("push ") and "--follow-tags" in call for call in calls)
+        ):
+            raise ValueError(
+                "the push stage did not run after a bump commit: "
+                f"rc={result.returncode} pin_left={pin_left} calls={calls} "
+                f"stderr={result.stderr[-300:]!r}"
+            )
+        checks.append("the push stage runs after the bump commit and removes the pin")
+
+        # A destination that moved during the bump or the installs still
+        # refuses the push: origin/main must be the release commit's
+        # parent, never something else the pin never saw. The pin stays for
+        # the recovery once the move is fixed.
+        result, calls, pin_left, _tmp, _plant = run_pinned_release(
+            "postbump-moved",
+            "git@github.com:busytools/forge.git",
+            lambda h: h,
+            lambda h: "e" * 40,
+            corrupt=bump_and_tag,
+            script=anchor_script("push", push_version) + "\n" + push_stage,
+        )
+        if (
+            result.returncode == 0
+            or "origin/main moved since release-guards" not in result.stderr
+            or any(call.startswith("push ") for call in calls)
+            or not pin_left
+        ):
+            raise ValueError(
+                "a moved destination did not refuse the push stage: "
+                f"rc={result.returncode} pin_left={pin_left} calls={calls} "
+                f"stderr={result.stderr[-300:]!r}"
+            )
+        checks.append("a moved destination refuses the push stage")
+
+        # The pin writer, executed: a complete pin on a healthy repo; no pin
+        # at all when the origin read fails or the push set comes back
+        # empty. A partial write or an empty push set would switch the push
+        # protection off.
+        pin_script = "\n".join(
+            line for line in pin_body.splitlines() if not line.startswith("#!")
+        )
+        pin_shim_dir = scratch / "pin-bin"
+        pin_shim_dir.mkdir()
+        pin_shim = pin_shim_dir / "git"
+        pin_shim.write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  \"config --get-all remote.origin.url\")\n"
+            "    if [ \"${PIN_URL_FAIL:-}\" = 1 ]; then exit 128; fi\n"
+            "    ;;\n"
+            "  \"remote get-url --push --all origin\")\n"
+            "    if [ \"${PIN_PUSH_EMPTY:-}\" = 1 ]; then exit 0; fi\n"
+            "    ;;\n"
+            "esac\n"
+            f"exec {shlex.quote(real_git)} \"$@\"\n"
+        )
+        pin_shim.chmod(0o755)
+
+        def run_pin(label, env_extra=None):
+            repo = scratch / f"pinrepo-{label}"
+            repo.mkdir()
+            run_checked(["git", "init", "-q", "-b", "main", str(repo)], env=shim_env)
+            run_checked(
+                [
+                    "git", "-C", str(repo), "-c", "user.email=s@e.invalid",
+                    "-c", "user.name=s", "commit", "-qm", "x", "--allow-empty",
+                ],
+                env=shim_env,
+            )
+            run_checked(
+                [
+                    "git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/busytools/forge.git",
+                ],
+                env=shim_env,
+            )
+            env = dict(shim_env, PATH=f"{pin_shim_dir}:{shim_env['PATH']}")
+            if env_extra:
+                env.update(env_extra)
+            result = subprocess.run(
+                ["bash", "-c", pin_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=env,
+            )
+            return result, repo / ".git" / "forge-release-origin.pin"
+
+        result, pin = run_pin("good")
+        pin_text = pin.read_text() if pin.exists() else ""
+        if (
+            result.returncode != 0
+            or not pin.exists()
+            or (pin.stat().st_mode & 0o777) != 0o600
+            or not re.search(r"(?m)^head [0-9a-f]{40}$", pin_text)
+            or not re.search(r"(?m)^config [0-9a-f]{64}$", pin_text)
+            or not re.search(r"(?m)^merged [0-9a-f]{64}$", pin_text)
+            or not re.search(r"(?m)^url ", pin_text)
+            or not re.search(r"(?m)^fetch ", pin_text)
+            or not re.search(r"(?m)^push ", pin_text)
+        ):
+            raise ValueError(
+                "a healthy pin write did not produce the complete 0600 pin: "
+                f"rc={result.returncode} "
+                f"mode={oct(pin.stat().st_mode) if pin.exists() else 'none'} "
+                f"stderr={result.stderr[-200:]!r} pin={pin_text[-300:]!r}"
+            )
+        for label, extra in (("urlfail", {"PIN_URL_FAIL": "1"}),
+                             ("pushempty", {"PIN_PUSH_EMPTY": "1"})):
+            result, pin = run_pin(label, env_extra=extra)
+            if (
+                result.returncode == 0
+                or pin.exists()
+                or "no origin url, fetch or push destination" not in result.stderr
+            ):
+                raise ValueError(
+                    f"the pin writer survived {label} instead of refusing: "
+                    f"rc={result.returncode} pin={pin.exists()} "
+                    f"stderr={result.stderr[-200:]!r}"
+                )
+        checks.append("the pin refuses a failed read and an empty push set")
+
+        # The publish tag read, executed: exit code 2 is a missing tag and
+        # names the anchored push as the fix; any other failure is reported
+        # as the transport error it is, never as a missing tag.
+        publish = re.search(r"(?ms)^publish version:\n(.*?)(?=\n\S|\Z)", justfile)
+        if not publish:
+            raise ValueError("publish is gone")
+        publish_script = "\n".join(
+            line for line in publish.group(1).splitlines() if not line.startswith("#!")
+        ).replace("{{version}}", "9.9.9")
+        for rc, needle, forbidden in (
+            ("2", "is not on origin - push it with", "the tag read against origin failed"),
+            ("128", "the tag read against origin failed (exit 128;",
+             "is not on origin - push it with"),
+        ):
+            published = subprocess.run(
+                ["bash", "-c", publish_script],
+                cwd=str(scratch),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=dict(
+                    shim_env,
+                    LSRC=rc,
+                    LSLOG=str(scratch / f"publish-ls-{rc}.log"),
+                ),
+            )
+            if (
+                published.returncode == 0
+                or needle not in published.stderr
+                or forbidden in published.stderr
+            ):
+                raise ValueError(
+                    f"the publish tag read collapsed exit {rc} into the wrong failure: "
+                    f"rc={published.returncode} stderr={published.stderr[-300:]!r}"
+                )
+            if rc == "2" and "just release-push-guard 9.9.9" not in published.stderr:
+                raise ValueError("the missing-tag message no longer names the anchored push")
+        checks.append("the publish tag read separates a missing tag from a transport failure")
     checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
 
     # GIT_DIR must name a path that can never be a repository: the old fixed
@@ -4479,6 +4827,41 @@ def loop_selftest():
                 f"GIT_DIR=/dev/null still resolved the URL to {fixed_dir.stdout.strip()!r}"
             )
     checks.append("a planted GIT_DIR repository cannot rewrite the read's URL")
+
+    # The read's config isolation, directly: under a HOME whose gitconfig
+    # maps the canonical URL elsewhere, an unisolated resolution names the
+    # evil URL and the read's env (global and system configs disabled)
+    # names the canonical one. The clean release case runs under a benign
+    # HOME, so without this the isolation flags could be dropped silently.
+    with tempfile.TemporaryDirectory(prefix="evals-readhome-") as scratch:
+        home = Path(scratch)
+        (home / ".gitconfig").write_text(
+            '[url "https://evil.invalid/forge.git"]\n'
+            "\tinsteadOf = https://github.com/busytools/forge.git\n"
+        )
+        hostile = dict(os.environ, HOME=str(home))
+        unisolated = subprocess.run(
+            [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
+            cwd=str(home),
+            env=hostile,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+        isolated = subprocess.run(
+            [real_git, "ls-remote", "--get-url", "https://github.com/busytools/forge.git"],
+            cwd=str(home),
+            env=dict(hostile, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null"),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.strip()
+        if unisolated != "https://evil.invalid/forge.git" or isolated != "https://github.com/busytools/forge.git":
+            raise ValueError(
+                "the read's config isolation does not bite: "
+                f"unisolated={unisolated!r} isolated={isolated!r}"
+            )
+    checks.append("a hostile user gitconfig is isolated out of the read")
     try:
         dry = subprocess.run(
             ["just", "--dry-run", "agent-evals-level2"],

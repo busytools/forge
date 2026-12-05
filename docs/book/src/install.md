@@ -344,9 +344,11 @@ running forge picks the new one up at its next restart. A failure after
 the tag aborts the release with the tag cut; each half re-runs alone with
 the tree still at the tag (`just install`, `just client-release <version>`,
 `just client-android-release <version>`, `just client-web-release
-<version>`), and a release whose tag was cut and pushed finishes with
-`just publish <version>`, while re-running `just release` refuses
-because the tag exists.
+<version>`), and a release whose tag was cut but not yet pushed finishes
+with `just release-push-guard <version>` - the destination-anchored push,
+never a raw `git push` - and `just publish <version>`; a release whose
+tag was already pushed finishes with `just publish <version>` alone, while
+re-running `just release` refuses because the tag exists.
 
 ## First run
 
