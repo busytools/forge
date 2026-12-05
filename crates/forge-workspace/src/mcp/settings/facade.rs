@@ -76,8 +76,9 @@ pub(crate) struct SettingsValue {
     pub effect: EffectClass,
     /// Whether the file sets this key. Kept beside `value` because a few
     /// keys answer their effective value: an unset `engine` answers the
-    /// built-in while `set` stays false, and `settings__unset` reads the
-    /// same raw state to refuse "already unset".
+    /// built-in while `set` stays false. The file's presence is also what
+    /// `settings__unset` reads to refuse "already unset"; the document row
+    /// is the answer surface, not the guard's.
     pub set: bool,
     pub value: Value,
 }
@@ -228,12 +229,17 @@ impl ProdSettingsFacade {
                 op: SettingsEditOp::Set,
                 value: (!unset).then(|| item.value.clone()),
             });
-            changes.push(SettingsWriteChange {
-                key: item.key.clone(),
-                current: target.current.clone(),
-                proposed,
-                unset,
-            });
+            // A rowless key the file names - a gateway key the loader drops
+            // from the env layers - has no document value, so the card and
+            // the no-change gate take the file's own value. Without it an
+            // unset would compare null against null and refuse a clear it
+            // was asked to make.
+            let current = if target.current.is_null() {
+                presence.row_value(&target.pattern, &target.path).unwrap_or(Value::Null)
+            } else {
+                target.current.clone()
+            };
+            changes.push(SettingsWriteChange { key: item.key.clone(), current, proposed, unset });
             if !effects.contains(&target.class) {
                 effects.push(target.class);
             }
@@ -664,6 +670,37 @@ provider = "anthropic"
             facade.get(&caller(), "env.ANTHROPIC_API_KEY").await.expect("the env key reads");
         assert!(value.set, "the file names it");
         assert_eq!(value.value, json!("file-value"), "and the answer carries its value");
+    }
+
+    /// **A rowless file-named key can be cleared.** The unset gate takes the
+    /// file's own value as current, so the clear parks and lands instead of
+    /// refusing "already holds that value" against the document's null.
+    #[tokio::test]
+    async fn a_rowless_file_named_key_can_be_unset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge/");
+        fs::write(
+            config_dir.join("forge.toml"),
+            format!("{CONFIG}\n[env]\nANTHROPIC_API_KEY = \"file-value\"\n"),
+        )
+        .expect("write forge.toml");
+        let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.unset(&caller(), "env.ANTHROPIC_API_KEY").await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the clear lands");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+
+        ws.reload_config().expect("the written file loads");
+        let after =
+            facade.get(&caller(), "env.ANTHROPIC_API_KEY").await.expect("the env key still reads");
+        assert!(!after.set, "the file no longer names it");
     }
 
     /// **Unset reads the file's presence, not the resolved row.** A key the
