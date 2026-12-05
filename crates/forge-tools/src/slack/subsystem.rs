@@ -3434,14 +3434,24 @@ impl SlackHost for SlackSubsystemHost {
         let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
         let (held_generation, at) = *slack.slack_thread_full_reads.lock().get(&key)?;
         // **The stamp belongs to the row it was taken on.** A row pruned and
-        // re-created under the same key starts its own clock.
-        let same_row = slack
-            .store
-            .thread(workspace, conversation, parent_ts)
-            .ok()
-            .flatten()
-            .is_some_and(|record| record.generation == held_generation);
-        same_row.then_some(at)
+        // re-created under the same key starts its own clock. A store error
+        // is not "no row": the stamp is withheld either way, but reading it
+        // as no clock would defeat the whole-read backoff for every followed
+        // thread, so it is reported.
+        let row = match slack.store.thread(workspace, conversation, parent_ts) {
+            Ok(row) => row,
+            Err(error) => {
+                report_thread_clock_read_failure(
+                    &slack,
+                    workspace,
+                    conversation,
+                    parent_ts,
+                    &error,
+                );
+                return None;
+            }
+        };
+        row.is_some_and(|record| record.generation == held_generation).then_some(at)
     }
 
     fn mark_thread_full_read(
@@ -3485,12 +3495,22 @@ impl SlackHost for SlackSubsystemHost {
         let Some(held_generation) = slack.slack_thread_first_walks.lock().get(&key).copied() else {
             return false;
         };
-        slack
-            .store
-            .thread(workspace, conversation, parent_ts)
-            .ok()
-            .flatten()
-            .is_some_and(|record| record.generation == held_generation)
+        // A failing store read answers false, which judges the thread a tail
+        // read - and nothing would ever say why, so it is reported.
+        let row = match slack.store.thread(workspace, conversation, parent_ts) {
+            Ok(row) => row,
+            Err(error) => {
+                report_thread_clock_read_failure(
+                    &slack,
+                    workspace,
+                    conversation,
+                    parent_ts,
+                    &error,
+                );
+                return false;
+            }
+        };
+        row.is_some_and(|record| record.generation == held_generation)
     }
 
     fn clear_thread_first_walk(
