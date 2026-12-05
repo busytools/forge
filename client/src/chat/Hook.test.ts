@@ -606,15 +606,46 @@ function classesIn(selector: string): string[] {
   return [...selector.matchAll(/\.([\w-]+)/g)].map(([, name = '']) => name);
 }
 
-/** The classes of the body's own that a selector names, if any. */
+/**
+ * The leaf kinds whose own box a rule can be scoped to besides this one.
+ *
+ * A selector like `details.leaf.ending > .body` names the body's class but its
+ * ancestor compound requires the ending box, which this row can never be - the
+ * `.body` beneath belongs to that row (#3206). Without this the ending row's
+ * own rules were read as reaching the hook body and their properties failed
+ * its allowlist.
+ */
+const OTHER_LEAF_CLASSES = ['think', 'nudge', 'procedure', 'ending', 'inboundrow'];
+
+/** The members of a selector list, each with its whitespace normalised. */
+function selectorMembers(selector: string): string[] {
+  return selector
+    .split(',')
+    .map((member) => member.trim().replace(/\s+/g, ' '))
+    .filter((member) => member !== '');
+}
+
+/** The classes of the body's own that a selector names, if any member can reach it. */
 function reachesBody(selector: string): string[] {
-  return classesIn(selector).filter((name) => BODY_CLASSES.includes(name));
+  for (const member of selectorMembers(selector)) {
+    const classes = classesIn(member);
+    const scopedElsewhere = classes.some((name) => OTHER_LEAF_CLASSES.includes(name));
+    if (scopedElsewhere) continue;
+    const body = classes.filter((name) => BODY_CLASSES.includes(name));
+    if (body.length > 0) return body;
+  }
+  return [];
 }
 
 /** Whether a selector can reach what the row draws, by its own class or the body's. */
 function reachesRow(selector: string): boolean {
-  const classes = classesIn(selector);
-  return classes.includes(ROW_CLASS) || classes.some((name) => BODY_CLASSES.includes(name));
+  for (const member of selectorMembers(selector)) {
+    const classes = classesIn(member);
+    if (classes.includes(ROW_CLASS)) return true;
+    if (classes.some((name) => OTHER_LEAF_CLASSES.includes(name))) continue;
+    if (classes.some((name) => BODY_CLASSES.includes(name))) return true;
+  }
+  return false;
 }
 
 /** Every rule whose selector reaches the classes the body draws with. */

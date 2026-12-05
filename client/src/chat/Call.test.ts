@@ -221,6 +221,9 @@ describe('the row one call draws', () => {
     expect(sheet, 'the summary tone reaches the body').toContain(
       '.term .sum, .bodytext .sum { color: var(--ok); }',
     );
+    expect(sheet, 'the stop tone reaches the body').toContain(
+      '.term .warn, .bodytext .warn { color: var(--warn); }',
+    );
     expect(sheet, 'the failure tone reaches the body').toContain(
       '.term .fail, .bodytext .fail { color: var(--bad); }',
     );
