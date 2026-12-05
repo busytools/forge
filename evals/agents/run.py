@@ -4596,6 +4596,15 @@ def loop_selftest():
             )
     checks.append("the build-target prune keeps a live root and drops stale ones")
 
+    # The startup front of build_loop_binaries is pinned textually: the
+    # self-test cannot spend a build, so a bypass of the pre-build sequence
+    # (and with it the stale-target prune) reds here.
+    source = (HERE / "run.py").read_text()
+    build_body = re.search(r"(?ms)^def build_loop_binaries\(\):\n(.*?)(?=^def |\Z)", source)
+    if not build_body or "target = prepare_build()" not in build_body.group(1):
+        raise ValueError("build_loop_binaries no longer starts from prepare_build()")
+    checks.append("the loop build goes through prepare_build")
+
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
     def build_gate_fixture(stack):
