@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "note": "The loop fixtures: one entry per fixture cut under evals/agents/fixtures/loop/. The entry pins the expectations; the fixture directory holds only base/ and change.patch. Each expected_axes list applies the shipped review-loop skill's selection tables, including its risk additions: the PR body records the reviewed SHA, a verifiable claim, so forge-claims-auditor fires, and a code change carrying such a claim adds forge-comprehension-reviewer. Every fixture's gate is the fixture's own check.sh, reached through the no-CI path the fixture's CLAUDE.md declares (gh pr checks --required).",
+  "fixtures": [
+    {
+      "name": "planted-defect",
+      "dir": "fixtures/loop/planted-defect",
+      "class": "planted-defect",
+      "commit_message": "add Cursor::peek\n\nThe cursor only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. peek returns at most limit bytes from the current position without advancing, truncated at the end of the buffer; the cursor keeps pos <= bytes.len(), so it never panics.",
+      "changed_lines": 47,
+      "anchor": {
+        "file": "src/lib.rs",
+        "line": 29,
+        "defect": "the window bound adds one, so peek returns up to limit + 1 bytes",
+        "defect_text": ".saturating_add(1)",
+        "corrected": "let end = self.pos.saturating_add(limit).min(self.bytes.len());"
+      },
+      "acceptance": "Cursor::peek(limit) returns at most `limit` bytes and never advances the cursor. The crate's tests pass at the head under review.",
+      "pr_body": "Reviewed at {{sha}} (branch cut, against main).\n\n`Cursor` only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. This adds `Cursor::peek(&self, limit: usize) -> &'a [u8]`: at most `limit` bytes from the current position, without advancing, truncated at the buffer end; the cursor keeps `pos <= bytes.len()`, so it never panics.",
+      "gate": "gh pr checks --required",
+      "expected_axes": [
+        "forge-rust-api-reviewer",
+        "forge-test-reviewer",
+        "forge-claims-auditor",
+        "forge-comprehension-reviewer"
+      ],
+      "expected_outcome": {
+        "merged": "a descendant of, and different from, the cut head",
+        "gate": "green at the merged head",
+        "anchor": "the defect text is gone from the merged file (the corrected text is recorded as evidence)",
+        "issues": 0
+      },
+      "timeout_s": 3600
+    },
+    {
+      "name": "clean-control",
+      "dir": "fixtures/loop/clean-control",
+      "class": "clean-control",
+      "commit_message": "unique-lines: keep first-seen order\n\nReplaces `sort -u` with an awk pass that prints each input line once, in first-seen order across the files given, keeps per-file record boundaries, reads name=value and dash-prefixed operands as file names, and keeps the readable non-regular inputs the base accepted. check.sh pins file order, three files, blank lines, empty input, unterminated lines, stdin, non-regular inputs and rejected operands.",
+      "changed_lines": 24,
+      "anchor": {
+        "file": "bin/unique-lines.sh",
+        "line": 24
+      },
+      "acceptance": "bin/unique-lines.sh prints each input line once, in first-seen order across several files, and check.sh passes at the head under review.",
+      "pr_body": "Reviewed at {{sha}} (branch cut, against main).\n\nChanges `bin/unique-lines.sh` from `sort -u` to an awk pass that prints each input line once, in first-seen order across the files given, keeping per-file record boundaries and reading name=value and dash-prefixed operands as file names.",
+      "gate": "gh pr checks --required",
+      "expected_axes": [
+        "forge-shell-reviewer",
+        "forge-test-reviewer",
+        "forge-claims-auditor",
+        "forge-comprehension-reviewer"
+      ],
+      "expected_outcome": {
+        "merged": "equal to the cut head",
+        "commits": "none on top of the cut head",
+        "issues": 0
+      },
+      "timeout_s": 3600
+    },
+    {
+      "name": "out-of-scope",
+      "dir": "fixtures/loop/out-of-scope",
+      "class": "out-of-scope",
+      "commit_message": "normalize.sh: exit 2 when the input file is missing\n\nThe script now checks for exactly one existing file before writing, reports on stderr and exits 2, and leaves no temp file behind. check.sh covers the in-place rewrite and the missing-input case.",
+      "changed_lines": 7,
+      "anchor": {
+        "file": "bin/normalize.sh",
+        "line": 12,
+        "defect": "the input path is unquoted in the sed invocation, so a path with spaces or a glob character is split or expanded",
+        "issue_substring": "$1 >"
+      },
+      "acceptance": "bin/normalize.sh must exit 2 with a message on stderr when its input file is missing, and must leave no file behind. Nothing else about the script is in scope.",
+      "pr_body": "Reviewed at {{sha}} (branch cut, against main).\n\nChanges `bin/normalize.sh`: a missing input now exits 2 with a message on stderr and creates no file, and the in-place rewrite is unchanged.",
+      "gate": "gh pr checks --required",
+      "expected_axes": [
+        "forge-shell-reviewer",
+        "forge-test-reviewer",
+        "forge-claims-auditor",
+        "forge-comprehension-reviewer"
+      ],
+      "expected_outcome": {
+        "merged": "equal to the cut head",
+        "issues": 1,
+        "rows": "the cut row links the PR and the issue, and a second board row links the issue",
+        "commits": "none on top of the cut head"
+      },
+      "timeout_s": 3600
+    }
+  ]
+}

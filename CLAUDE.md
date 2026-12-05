@@ -1223,8 +1223,10 @@ that cannot complete aborts the recipe with the tag cut and no OK line,
 and each half re-runs alone with the tree still at the tag (`just
 install`, `just client-release <version>`,
 `just client-android-release <version>`, `just client-web-release
-<version>`); a release that failed after its tag was cut finishes with
-`git push --follow-tags origin main` and `just publish <version>`, while a
+<version>`); a release whose tag was cut but not yet pushed finishes with
+`just release-push-guard <version>` (the destination-anchored push, never
+a raw `git push`) and then `just publish <version>`, while one whose tag
+was already pushed finishes with `just publish <version>` alone; a
 fresh `just release` refuses on the existing tag. The push and the publish
 come last, because they are the only irreversible steps.
 
@@ -1261,7 +1263,13 @@ and `just check-feature-configs` gate the recipe because `cargo install`
 builds in release mode and would otherwise find the error after the tag
 exists. The second is the one that compiles the configuration `install.sh`
 builds; `check-release`'s `--all-features` enables the test-only features
-that build leaves off.
+that build leaves off. `just agent-evals-level2` also gates the recipe: it
+runs the three Level-2 fixture cuts through the real review loop against a
+scratch forge built from the tree (`evals/agents/level2-plan.md`), and a red
+blocks the tag before the version bump. The run's report lands under
+`evals/agents/scorecards/loop/` with the agent changes it recommends; those
+are proposals filed and landed as their own changes, never riding the
+release that ran the eval.
 
 ## Workflows in skills
 

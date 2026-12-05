@@ -274,7 +274,20 @@ feature on regardless and so never exercises which configuration
 enables what: the install build leaving `test-helpers` off, or
 `testing` having to forward it.
 
-`just release` gates on both.
+`just release` gates on both, and its preflight also runs
+`just agent-evals-level2`: the Level-2 agent-eval loop's three fixture cuts
+go through the real review loop against a scratch forge built from the tree,
+and a red blocks the tag before the version bump. Its preconditions are
+macOS, the `claude-headless` binary on `PATH` (the fixture project runs the
+built-in engine), the rustup toolchain, a signing key gpg can use without a
+prompt, a live `forge.toml` carrying an `OpenRouter-TM` account, and a quiet
+window (no config or settings writes, no file-sync daemon such as
+Syncthing applying changes to the config dir, and no toolchain writes
+while it runs). What
+Level-2 measures,
+what it requires and what makes a case pass is defined in
+`evals/agents/README.md` (in the repository:
+https://github.com/busytools/forge/blob/main/evals/agents/README.md).
 
 ## Install the binary
 
@@ -334,9 +347,11 @@ running forge picks the new one up at its next restart. A failure after
 the tag aborts the release with the tag cut; each half re-runs alone with
 the tree still at the tag (`just install`, `just client-release <version>`,
 `just client-android-release <version>`, `just client-web-release
-<version>`), and a release whose tag was cut and pushed finishes with
-`just publish <version>`, while re-running `just release` refuses
-because the tag exists.
+<version>`), and a release whose tag was cut but not yet pushed finishes
+with `just release-push-guard <version>` - the destination-anchored push,
+never a raw `git push` - and `just publish <version>`; a release whose
+tag was already pushed finishes with `just publish <version>` alone, while
+re-running `just release` refuses because the tag exists.
 
 ## First run
 
