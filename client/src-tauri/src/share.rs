@@ -636,6 +636,33 @@ mod tests {
         assert_eq!(FILE_CHUNK_TAG, 6, "the kind the server decodes");
     }
 
+    /// **The progress shape is the page's own** (#3221 review): the page
+    /// reads `kind`, `upload_id`, `file`, `sent` and `total`, so a rename
+    /// here would leave the bar at 0 with every variant-matching test green.
+    #[test]
+    fn the_progress_shape_is_the_pages_own() {
+        let begin = serde_json::to_value(ShareProgress::Begin {
+            upload_id: 7,
+            attempted: true,
+            resumed: false,
+            received: vec![3],
+        })
+        .expect("the begin serialises");
+        assert_eq!(
+            begin,
+            json!({
+                "kind": "begin",
+                "upload_id": 7,
+                "attempted": true,
+                "resumed": false,
+                "received": [3],
+            }),
+        );
+        let progress = serde_json::to_value(ShareProgress::Progress { file: 1, sent: 5, total: 9 })
+            .expect("a progress report serialises");
+        assert_eq!(progress, json!({ "kind": "progress", "file": 1, "sent": 5, "total": 9 }),);
+    }
+
     /// A reply body's two shapes: an object is the answer, a string is the
     /// core's own refusal, and neither is inferred from a field.
     #[test]
