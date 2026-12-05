@@ -405,6 +405,42 @@ mod tests {
         );
     }
 
+    /// The review loop counts a report only when it names the repo it
+    /// read, the head SHA and the commands it ran, and records a blind
+    /// return as not run. The shipped lenses carry that ask themselves,
+    /// so a compliant reviewer cannot return a clean report the loop has
+    /// to discard on a formality it was never given. The six agents the
+    /// loop does not dispatch as per-change lenses are excluded: the
+    /// builder, the authors, and the two standalone dispatches.
+    #[test]
+    fn every_reviewer_asset_asks_for_its_provenance() {
+        const NOT_PER_CHANGE_REVIEWERS: [&str; 6] = [
+            "forge-frontend-builder",
+            "forge-incident-diagnoser",
+            "forge-release-auditor",
+            "forge-requirements-writer",
+            "forge-source-researcher",
+            "forge-system-designer",
+        ];
+        let mut checked = 0usize;
+        for agent in agents() {
+            if NOT_PER_CHANGE_REVIEWERS.contains(&agent.name) {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                agent.contents.contains(
+                    "Every report names the repo it read, the head SHA it read and the commands \
+                     it ran; a no-findings return without them is UNRUN and does not count as a \
+                     review."
+                ),
+                "{} does not ask for its provenance",
+                agent.name,
+            );
+        }
+        assert_eq!(checked, 20, "twenty per-change review lenses carry the provenance ask");
+    }
+
     #[test]
     fn every_declared_tool_resolves() {
         const KNOWN: &[&str] = &[

@@ -27,6 +27,8 @@ Checked against: the concurrency failure modes above, and each runtime's documen
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Findings
