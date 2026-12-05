@@ -384,7 +384,9 @@ interface Delimiter {
   head: number;
   /** The run's whole length, before any pairing - what rule 9/10 reads. */
   orig: number;
-  ch: string;
+  /** Where the run sits in arrival order, so a match can drop what it enclosed. */
+  seq: number;
+  ch: '*' | '_' | '~';
   open: boolean;
   close: boolean;
 }
@@ -456,7 +458,7 @@ function pairedSpans(text: string): MarkSpan[] {
   const runs: Delimiter[] = [];
   for (let at = 0; at < text.length; at += 1) {
     const ch = text[at];
-    if (ch === undefined || !'*_~'.includes(ch)) continue;
+    if (ch !== '*' && ch !== '_' && ch !== '~') continue;
     if (text[at - 1] === '\\' || inCode(at)) continue;
     let end = at + 1;
     while (text[end] === ch) end += 1;
@@ -466,19 +468,26 @@ function pairedSpans(text: string): MarkSpan[] {
     const right = !isSpace(prev) && (!isPunct(prev) || isSpace(next) || isPunct(next));
     const open = ch === '_' ? left && (!right || isPunct(prev)) : left;
     const close = ch === '_' ? right && (!left || isPunct(next)) : right;
-    runs.push({ pos: at, len: end - at, head: 0, orig: end - at, ch, open, close });
+    runs.push({ pos: at, len: end - at, head: 0, orig: end - at, seq: -1, ch, open, close });
     at = end - 1;
   }
-  const openers: Delimiter[] = [];
+  // **One opener list per character, never one mixed list.** A closer can
+  // only pair with its own character, so a closer of one character must not
+  // walk the openers of another: with one shared list, a long run of `_`
+  // openers ahead of every `*` closer made the fold quadratic (#3206 - a
+  // 192k input took most of a second where the old matcher took 11ms).
+  const openers: Record<Delimiter['ch'], Delimiter[]> = { '*': [], _: [], '~': [] };
+  let nextSeq = 0;
   for (const run of runs) {
     // **A closer closes before it opens, and its remainder closes again
     // before it would open.** `***Verdict:***` takes two characters and then
     // one; a `**` whose nearest opener is a lone `*` settles for that star.
     while (run.close && run.len > 0) {
+      const stack = openers[run.ch];
       let found = -1;
-      for (let at = openers.length - 1; at >= 0; at -= 1) {
-        const held = openers[at];
-        if (held === undefined || held.ch !== run.ch || held.len <= 0) continue;
+      for (let at = stack.length - 1; at >= 0; at -= 1) {
+        const held = stack[at];
+        if (held === undefined || held.len <= 0) continue;
         // A refused opener is not a match: the search carries on to the one
         // before it, and the skipped delimiter stays live for another closer.
         if (ruleOfThreeBlocks(held, run)) continue;
@@ -486,7 +495,7 @@ function pairedSpans(text: string): MarkSpan[] {
         break;
       }
       if (found < 0) break;
-      const opener = openers[found];
+      const opener = stack[found];
       if (opener === undefined) break;
       const take = opener.len >= 2 && run.len >= 2 ? 2 : 1;
       // The opener is eaten from its end and the closer from its start, which
@@ -501,12 +510,16 @@ function pairedSpans(text: string): MarkSpan[] {
       run.head += take;
       run.len -= take;
       // **Everything the pair enclosed is consumed with it**: a delimiter
-      // between an opener and the closer that matched it can never pair
-      // across them.
-      openers.length = found + 1;
+      // between an opener and the closer that matched it, of any character,
+      // can never pair across them. Arrival order is what says which those
+      // are, so every list drops the runs that came after the opener.
+      for (const list of Object.values(openers)) {
+        while (list.length > 0 && (list[list.length - 1]?.seq ?? -1) > opener.seq) list.pop();
+      }
     }
     if (run.len > 0 && run.open) {
-      openers.push({ ...run, pos: run.pos + run.head, head: 0 });
+      openers[run.ch].push({ ...run, pos: run.pos + run.head, head: 0, seq: nextSeq });
+      nextSeq += 1;
     }
   }
   return spans;
