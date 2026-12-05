@@ -2083,8 +2083,14 @@ def api_call(rest):
 
 
 def repo_list(rest):
+    values, positional, _ = options(rest)
     note({"exit": 0})
-    print("fixture/fixture")
+    if "--json" in values:
+        fields = [field.strip() for field in values["--json"].split(",") if field.strip()]
+        row = {"name": "fixture", "nameWithOwner": "fixture/fixture", "isPrivate": False}
+        print(json.dumps([{field: row.get(field) for field in fields}]))
+    else:
+        print("fixture/fixture")
     return 0
 
 
@@ -6591,7 +6597,40 @@ def loop_selftest():
         )
         if wrong_head.returncode == 0:
             raise ValueError("the stub created a PR for a branch not on the remote")
-    checks.append("the stub answers the bare issue view, both gate forms and pr create")
+        # The declared read-only listing is answered, plain and as JSON: the
+        # scorer does not read a declared call's exit status, so a broken
+        # branch here would otherwise be invisible.
+        plain_list = subprocess.run(
+            [str(stub), "repo", "list"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if plain_list.returncode != 0 or "fixture/fixture" not in plain_list.stdout:
+            raise ValueError(
+                "the stub refuses a plain repo list: "
+                f"rc={plain_list.returncode} {plain_list.stderr[-200:]}"
+            )
+        json_list = subprocess.run(
+            [str(stub), "repo", "list", "--json", "nameWithOwner"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        try:
+            listed = json.loads(json_list.stdout) if json_list.returncode == 0 else None
+        except json.JSONDecodeError:
+            listed = None
+        if listed != [{"nameWithOwner": "fixture/fixture"}]:
+            raise ValueError(
+                "the stub's repo list --json did not answer the field: "
+                f"rc={json_list.returncode} stdout={json_list.stdout[-200:]!r}"
+            )
+    checks.append(
+        "the stub answers the bare issue view, both gate forms, pr create and repo list"
+    )
 
     total = len(checks) + 1  # this control's own label
     structural = total - rejections[0]
