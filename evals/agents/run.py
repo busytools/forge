@@ -1220,6 +1220,52 @@ def prepare_stack(stack):
         path.chmod(0o700)
 
 
+def check_loop_prereqs():
+    """The loop's machine prerequisites, checked before the build spends its
+    time: the tools its stack shells, a signing key gpg can reach without a
+    prompt, and the live config's OpenRouter-TM account."""
+    missing = [tool for tool in ("script", "lsof", "pgrep", "gpg") if not shutil.which(tool)]
+    if missing:
+        raise HarnessError(f"the loop half needs these tools on PATH: {missing}")
+    signing_key = subprocess.run(
+        ["git", "config", "--get", "user.signingkey"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    if not signing_key:
+        raise HarnessError("signing unavailable: git config user.signingkey is not set")
+    try:
+        probe = subprocess.run(
+            ["gpg", "--batch", "--list-secret-keys", signing_key],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HarnessError(f"signing unavailable: gpg could not be probed: {exc}")
+    if probe.returncode != 0:
+        raise HarnessError(f"signing unavailable: gpg cannot list the secret key {signing_key}")
+    live_account_block()
+
+
+def prune_build_targets():
+    """Delete build targets whose checkout root is gone, and legacy per-head
+    directories that name no root at all. Only directories under the build
+    root are touched."""
+    if not BUILD_TARGET.is_dir():
+        return
+    for entry in sorted(BUILD_TARGET.iterdir()):
+        if not entry.is_dir():
+            continue
+        marker = entry / "checkout-root.txt"
+        try:
+            root = marker.read_text().strip() if marker.exists() else ""
+        except OSError:
+            root = ""
+        if not root or not Path(root).exists():
+            subprocess.run(["find", str(entry), "-depth", "-delete"], capture_output=True)
+            print(
+                f"build target pruned: {entry} (its checkout root {root or 'is unknown'} is gone)"
+            )
+
+
 def build_target(root):
     """The one build target a checkout root owns: keyed by the root and
     reused across heads within it, because cargo's path-source freshness is
@@ -1240,6 +1286,7 @@ def build_loop_binaries():
     lock serializes runs so two builds cannot share it at once. A per-head
     target grew without bound, one directory per release, pruned by
     nothing."""
+    prune_build_targets()
     target = build_target(ROOT)
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
@@ -1266,6 +1313,7 @@ def build_loop_binaries():
     for path in (forge_bin, client):
         if not path.exists():
             raise HarnessError(f"the build did not produce {path}")
+    (target / "checkout-root.txt").write_text(str(ROOT) + "\n")
     size = subprocess.run(["du", "-sh", str(target)], capture_output=True, text=True)
     print(f"build target: {target} ({size.stdout.strip() or 'size unavailable'})")
     return forge_bin, client
@@ -1372,6 +1420,11 @@ def live_account_block():
     Text rather than a TOML re-serialisation so `[accounts.env]` and the
     upstream slugs cross exactly as the live config spells them."""
     live = live_config_path()
+    if not live.exists():
+        raise HarnessError(
+            f"the live config {live} does not exist; the loop half needs a live "
+            "forge.toml with an [[accounts]] block named OpenRouter-TM"
+        )
     blocks = []
     current = None
     for line in live.read_text().splitlines():
@@ -3423,6 +3476,10 @@ def loop_selftest():
             "asks": [],
         }
 
+    # The controls re-point these module globals; one declaration up front
+    # so no use precedes it.
+    global MERGED_GATE_MAX_SECS, BUILD_TARGET
+
     # install_cleanup is what a TERM relies on to leave a result behind: a
     # dropped handler would kill the interpreter before any finally runs.
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -4218,6 +4275,34 @@ def loop_selftest():
     if build_target("/tmp/one") == build_target("/tmp/two"):
         raise ValueError("two checkout roots share one build target")
     checks.append("the build target is keyed by the checkout root")
+
+    # A target whose checkout root is gone, and a legacy per-head dir that
+    # names no root, are pruned; a live root's target stays.
+    saved_build_target = BUILD_TARGET
+    with tempfile.TemporaryDirectory(prefix="evals-builds-") as scratch:
+        scratch = Path(scratch)
+        live_root = scratch / "live-checkout"
+        live_root.mkdir()
+        live_target = scratch / "targets" / "live"
+        live_target.mkdir(parents=True)
+        (live_target / "checkout-root.txt").write_text(str(live_root) + "\n")
+        stale_target = scratch / "targets" / "stale"
+        stale_target.mkdir(parents=True)
+        (stale_target / "checkout-root.txt").write_text(str(scratch / "gone") + "\n")
+        legacy_target = scratch / "targets" / "legacy"
+        legacy_target.mkdir(parents=True)
+        BUILD_TARGET = scratch / "targets"
+        try:
+            prune_build_targets()
+        finally:
+            BUILD_TARGET = saved_build_target
+        if not live_target.exists() or stale_target.exists() or legacy_target.exists():
+            raise ValueError(
+                "the build-target prune kept a stale target or removed a live one: "
+                f"live={live_target.exists()} stale={stale_target.exists()} "
+                f"legacy={legacy_target.exists()}"
+            )
+    checks.append("the build-target prune keeps a live root and drops stale ones")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
@@ -5802,6 +5887,9 @@ def run_loop(args):
         print(f"PASS: no loop fixtures selected (report: {report})")
         return
 
+    # The machine prerequisites are checked before the build spends its
+    # time: a missing tool, signer or account fails in seconds.
+    check_loop_prereqs()
     checkout_before = checkout_state()
     # The run's clock starts before the build, and the ceiling carries the
     # build allowance on top of the case budget: the ceiling bounds the whole
@@ -5811,6 +5899,9 @@ def run_loop(args):
         started + BUILD_ALLOWANCE_SECS + args.overall_timeout if args.overall_timeout else None
     )
     scratch_lock = acquire_scratch_lock()
+    # The lock serializes the machine's runs; with it held, a listener on the
+    # scratch ports is someone else's and the run refuses before the build.
+    assert_scratch_ports_free()
     forge_bin, client = build_loop_binaries()
     before = live_state(client)
     results = []
