@@ -287,12 +287,16 @@ export class Landing {
     // coming - nor spend the arm on them, whatever identity the arm was set
     // under (an intervening failed take moves `under` off them).
     //
-    // **Unless it is that take's own landing.** A record read can be taken
-    // after the landing frame and carry the words back as `carried`, with the
-    // frame itself never arriving - and the take's generation, which the page
-    // holds while its take is drawn, is what tells its own words from an
-    // older re-hand (#2283). Without it the arm stands for ever and the words
-    // arrive late or not at all.
+    // **Unless it is that take's own landing, on the arm's own seat.** A
+    // record read can be taken after the landing frame and carry the words
+    // back as `carried`, with the frame itself never arriving - and the
+    // take's generation, which the page holds while its take is drawn, is
+    // what tells its own words from an older re-hand (#2283). Without it the
+    // arm stands for ever and the words arrive late or not at all. **The
+    // drawn take is the PICKED seat's, though**: while the arm stands on
+    // another seat, that seat's stale take can carry the same number and a
+    // matching notice, so the exception is gated on the arm's seat - any
+    // standing arm refuses another seat's carried notice (#3221 review).
     //
     // **And the seat's composer patch takes the take away with it** (#3193):
     // at a landing the whole composer is replaced, which drops the take this
@@ -317,7 +321,7 @@ export class Landing {
       notice.kind === 'landed' &&
       notice.carried === true &&
       !ownLanding &&
-      (inFlight === null || notice.generation !== inFlight)
+      !(this.#armed.seat === seat && inFlight !== null && notice.generation === inFlight)
     ) {
       return null;
     }

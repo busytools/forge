@@ -570,6 +570,51 @@ describe('the share take', () => {
   });
 
   /**
+   * **The picked seat's stale take cannot carry another seat's words**
+   * (#3221 review, final): the arm stands on the old seat, the picked seat's
+   * record draws a take carrying the same generation, and its carried notice
+   * matches it - the exception in `place` is the arm's seat's alone, so the
+   * box stays empty.
+   */
+  it("refuses another seat's stale take carrying its words", async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true, { seats: [SLOT, other] });
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    pick('busymail');
+    push(
+      record(
+        {
+          kind: 'landed',
+          text: 'their words',
+          truncated: false,
+          generation: 7,
+          carried: true,
+          surface: 'share',
+        },
+        { phase: 'recording', generation: 7 },
+      ),
+    );
+    flushSync();
+    expect(
+      box().value,
+      "a stale take on the picked seat let another seat's words into the box",
+    ).toBe('');
+  });
+
+  /**
    * **A preselect that is gone leaves no pick** (#3221 review, V3): the
    * sheet was opened for that session, and falling back to the roster's
    * first seat would bind the share to one the person never chose.
