@@ -1952,6 +1952,18 @@ publish version:
         exit 1
     fi
 
+    # The tag on origin must name the same commit this checkout cut: a tag
+    # pushed from elsewhere under the same version would otherwise publish
+    # assets built from this tree beside a release pointing at another.
+    # `^{}` is the peeled commit of the annotated tag; it must equal the
+    # local tag's own commit.
+    remote_tag=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote origin "refs/tags/v{{version}}^{}" | cut -f1)
+    local_tag=$(git rev-parse "v{{version}}^{commit}")
+    if [ "$remote_tag" != "$local_tag" ]; then
+        echo "[ERROR] the remote tag v{{version}} names $remote_tag, not this checkout's $local_tag - publish refuses" >&2
+        exit 1
+    fi
+
     ./scripts/check_client_entitlements.py \
         client/src-tauri/target/release/bundle/macos/forge.app
     ./scripts/check_updater_signature.py . {{version}}
