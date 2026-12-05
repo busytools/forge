@@ -4835,6 +4835,16 @@ def loop_selftest():
                 ],
                 env=shim_env,
             )
+            # A pre-existing url-scoped transport setting must be PINNED, not
+            # refused: the guard passes the maintainer's own config and
+            # catches a planted change to it.
+            run_checked(
+                [
+                    "git", "-C", str(repo), "config",
+                    "http.https://github.com/.proxy", "http://127.0.0.1:9",
+                ],
+                env=shim_env,
+            )
             env = dict(shim_env, PATH=f"{pin_shim_dir}:{shim_env['PATH']}")
             if env_extra:
                 env.update(env_extra)
@@ -4857,6 +4867,13 @@ def loop_selftest():
             or not re.search(r"(?m)^head [0-9a-f]{40}$", pin_text)
             or not re.search(r"(?m)^config [0-9a-f]{64}$", pin_text)
             or not re.search(r"(?m)^merged [0-9a-f]{64}$", pin_text)
+            or not re.search(r"(?m)^transport core\.sshcommand <unset>$", pin_text)
+            or not re.search(r"(?m)^transport core\.gitproxy <unset>$", pin_text)
+            or not re.search(r"(?m)^transport http\.proxy <unset>$", pin_text)
+            or not re.search(
+                r"(?m)^scoped http\.https://github\.com/\.proxy http://127\.0\.0\.1:9$",
+                pin_text,
+            )
             or not re.search(r"(?m)^url ", pin_text)
             or not re.search(r"(?m)^fetch ", pin_text)
             or not re.search(r"(?m)^push ", pin_text)
@@ -5185,8 +5202,11 @@ def loop_selftest():
                 '[[accounts]]\ndisplay_name = "OpenRouter-TM"\n'
                 '[accounts.env]\nOPENROUTER_API_KEY = "selftest"\n'
             )
-            if 'display_name = "OpenRouter-TM"' not in live_account_block():
+            read_back = live_account_block()
+            if 'display_name = "OpenRouter-TM"' not in read_back:
                 raise ValueError("the account block was not read back from its own config")
+            if 'OPENROUTER_API_KEY = "selftest"' not in read_back:
+                raise ValueError("the account block dropped its env key line")
         finally:
             if previous is None:
                 os.environ.pop("CLAUDE_CONFIG_DIR", None)
