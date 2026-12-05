@@ -6072,6 +6072,29 @@ def loop_selftest():
                 raise ValueError("a blocking quarantine entry did not refuse the run")
         checks.append("a blocking quarantine entry refuses the run")
 
+        # An explicit --quarantine path that does not exist is refused, not
+        # silently replaced by the default file: that path is the
+        # operator's intent.
+        missing_quarantine = subprocess.run(
+            [
+                sys.executable,
+                str(HERE / "run.py"),
+                "--loop",
+                "--quarantine",
+                str(Path(nested_scorecards) / "no-such-quarantine.json"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            cwd=str(ROOT),
+            env=nested_env,
+        )
+        if missing_quarantine.returncode == 0 or "does not exist" not in (
+            missing_quarantine.stdout + missing_quarantine.stderr
+        ):
+            raise ValueError("a missing explicit --quarantine path was not refused")
+        checks.append("a missing --quarantine path is refused")
+
         # A missing engine prerequisite refuses before any case, with the
         # stage named in a report that lands under the run's own scorecards
         # root: a run the prerequisites refuse must not touch the checkout's
@@ -7007,7 +7030,12 @@ def run_loop(args):
         if unknown:
             raise SystemExit(f"FAIL: --fixture names {unknown}, which are not in the loop manifest")
         entries = [entry for entry in entries if entry["name"] in args.fixture]
-    quarantine_path = Path(args.quarantine) if getattr(args, "quarantine", None) else QUARANTINE
+    explicit_quarantine = getattr(args, "quarantine", None)
+    quarantine_path = Path(explicit_quarantine) if explicit_quarantine else QUARANTINE
+    if explicit_quarantine and not quarantine_path.exists():
+        # An explicit path is the operator's intent; silently reading the
+        # default instead would run a set the caller did not ask for.
+        raise SystemExit(f"FAIL: the --quarantine file {quarantine_path} does not exist")
     quarantined = []
     if quarantine_path.exists():
         for item in json.loads(quarantine_path.read_text()).get("entries") or []:
