@@ -1506,27 +1506,39 @@ release-guards version:
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
-    # Pin the origin URL(s) this checkout carried before the eval touches
-    # anything: the post-eval compare reads main from here, not from the
-    # writable .git/config the eval could repoint.
-    @git config --get-all remote.origin.url > /tmp/forge-release-origin.url
+    # Pin the origin URL(s) this checkout carried and its HEAD before the
+    # eval touches anything: the post-eval compare reads both from here, not
+    # from the writable .git/config or a repointed remote. The file lives in
+    # the git dir at 0600, and the post-eval stage refuses a URL that is not
+    # this project's canonical remote, so a pin the eval rewrote cannot
+    # redirect the compare to a repository it controls. **Residual:** a
+    # process running as this user can still rewrite the pin; that is why
+    # the run's own checkout guard and the pinned HEAD matter too.
+    @(umask 077 && { git config --get-all remote.origin.url; git rev-parse HEAD; } > "$(git rev-parse --git-dir)/forge-release-origin.pin")
 
 # The eval fixtures run the model with the machine's write reach and then
 # the release tags this checkout: after the preflights, re-assert the
-# branch, the clean tree and HEAD==origin/main that `release-guards` checked
-# before the multi-hour eval. The main read targets the URL release-guards
-# pinned and runs before the comparison. It is the last dependency, so a
-# checkout the eval moved stops the release before the bump rather than
-# after the tag.
+# branch, the clean tree, the pinned HEAD and HEAD==origin/main that
+# `release-guards` checked before the multi-hour eval. The pin lives in the
+# git dir at 0600, the URL must be this project's canonical remote, and the
+# pinned-HEAD compare runs before any remote is consulted. It is the last
+# dependency, so a checkout the eval moved stops the release before the bump
+# rather than after the tag.
 release-post-eval:
     #!/usr/bin/env bash
     set -euo pipefail
-    marker=/tmp/forge-release-origin.url
-    if [ ! -s "$marker" ]; then
-        echo "[ERROR] no pinned origin URL from release-guards - run the guard stage first" >&2
+    pin="$(git rev-parse --git-dir)/forge-release-origin.pin"
+    trap 'rm -f "$pin"' EXIT
+    if [ ! -s "$pin" ]; then
+        echo "[ERROR] no pinned origin and HEAD from release-guards - run the guard stage first" >&2
         exit 1
     fi
-    url=$(head -n 1 "$marker")
+    url=$(head -n 1 "$pin")
+    pinned_head=$(sed -n 2p "$pin")
+    if ! printf '%s' "$url" | grep -Eq 'github\.com[:/]busytools/forge(\.git)?$'; then
+        echo "[ERROR] the pinned origin is not this project's canonical remote: $url" >&2
+        exit 1
+    fi
     if [ -n "$(git status --porcelain)" ]; then
         echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
         exit 1
@@ -1535,9 +1547,17 @@ release-post-eval:
         echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
         exit 1
     fi
+    current_head=$(git rev-parse HEAD)
+    if [ "$current_head" != "$pinned_head" ]; then
+        echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - move it back to the pinned head before releasing" >&2
+        exit 1
+    fi
+    # The remote read comes after the pinned-head compare: a HEAD change is
+    # refused before any remote is consulted, and the URL is the one
+    # release-guards pinned and the allowlist above accepted.
     remote_main=$(git ls-remote "$url" refs/heads/main | cut -f1)
-    if [ "$(git rev-parse HEAD)" != "$remote_main" ]; then
-        echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $(git rev-parse HEAD)) - fast-forward before releasing" >&2
+    if [ "$current_head" != "$remote_main" ]; then
+        echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
         exit 1
     fi
 

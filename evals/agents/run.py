@@ -3572,11 +3572,14 @@ def loop_selftest():
             f"{release_line.group(1) if release_line else 'no release line'}"
         )
     guards = re.search(r"(?ms)^release-guards version:\n(.*?)(?=\n\S|\Z)", justfile)
-    if not guards or "tag v{{version}} already exists" not in guards.group(1) \
-            or "remote.origin.url" not in guards.group(1):
-        raise ValueError(
-            "release-guards no longer refuses an existing tag or pins the origin URL"
-        )
+    if not guards or "tag v{{version}} already exists" not in guards.group(1):
+        raise ValueError("release-guards no longer refuses an existing tag")
+    guard_body = guards.group(1)
+    for needle in ("remote.origin.url", "rev-parse --git-dir", "umask 077"):
+        if needle not in guard_body:
+            raise ValueError(
+                f"release-guards no longer pins the origin beside its HEAD ({needle!r})"
+            )
     post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
     if not post_eval:
         raise ValueError("release-post-eval is gone")
@@ -3585,18 +3588,20 @@ def loop_selftest():
         "working tree changed during the preflight evals",
         "abbrev-ref HEAD",
         "git ls-remote",
+        "HEAD moved since release-guards",
         "origin/main is not HEAD",
+        "grep -Eq 'github\\.com[:/]busytools/forge",
+        "trap 'rm -f \"$pin\"' EXIT",
+        'url=$(head -n 1 "$pin")',
+        'pinned_head=$(sed -n 2p "$pin")',
     ):
         if needle not in post_body:
             raise ValueError(f"release-post-eval no longer carries {needle!r}")
-    # The freshness read runs against the URL release-guards pinned, not the
-    # writable .git/config the eval could have repointed, and it precedes
-    # the comparison: a compare against a stale ref is the bug this exists
-    # to stop.
-    if "$(head -n 1 \"$marker\")" not in post_body:
-        raise ValueError("release-post-eval no longer reads the pinned origin URL")
-    if post_body.index("git ls-remote") > post_body.index("rev-parse HEAD"):
-        raise ValueError("release-post-eval compares HEAD before it reads origin/main")
+    # A HEAD change is refused before any remote is consulted; the remote
+    # read itself targets the URL release-guards pinned and the allowlist
+    # accepted, not the writable .git/config the eval could have repointed.
+    if post_body.index('"$current_head" != "$pinned_head"') > post_body.index("git ls-remote"):
+        raise ValueError("release-post-eval consults the remote before the pinned-head compare")
     try:
         dry = subprocess.run(
             ["just", "--dry-run", "agent-evals-level2"],
