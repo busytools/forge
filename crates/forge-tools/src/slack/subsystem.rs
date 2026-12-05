@@ -2117,6 +2117,11 @@ impl Slack {
                     .iter()
                     .chain(record.participants.iter())
                     .all(|owner| destinations.contains(owner))
+                // **The cursor only moves forward.** Two walks of one thread
+                // can land their writes in either order, and a backwards
+                // move would offer replies a later tail walk never carried
+                // while the high-water hides them.
+                && ts > record.cursor.as_str()
             {
                 ts.clone_into(&mut record.cursor);
             }
@@ -7015,6 +7020,32 @@ mod tests {
             host.followed_threads("acme", "C1")[0].owners,
             vec![owner("forge", Some("tester"))],
             "and the owners ride along untouched",
+        );
+    }
+
+    /// **The thread cursor only moves forward.** Two walks of one thread can
+    /// land their writes in either order, and a backwards move would offer
+    /// replies a later tail walk never carried while the high-water hides
+    /// them.
+    #[test]
+    fn a_thread_cursor_never_moves_backwards() {
+        let (host, _slack, store) = host_with_c1_subscriber("forge", Some("tester"));
+        let parent = recent_ts();
+        host.follow_thread("acme", "C1", &parent, owner("forge", Some("tester")), &parent);
+        let row = store.thread("acme", "C1", &parent).expect("the row the follow created");
+        let generation = row.generation;
+        let destinations = row.owners.clone();
+        let secs: u64 =
+            parent.split('.').next().expect("a seconds prefix").parse().expect("numeric");
+        let advanced = format!("{}.000000", secs + 120);
+
+        host.set_thread_watermark("acme", "C1", &parent, &advanced, generation, &destinations);
+        host.set_thread_watermark("acme", "C1", &parent, &parent, generation, &destinations);
+
+        assert_eq!(
+            host.thread_watermark("acme", "C1", &parent).expect("read"),
+            Some(advanced),
+            "a stale write does not roll the cursor back",
         );
     }
 
