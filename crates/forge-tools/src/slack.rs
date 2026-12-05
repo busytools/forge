@@ -135,10 +135,14 @@ pub trait SlackHost: Send + Sync {
     /// listed: `generation` is the row's generation as the walk read it, and
     /// a row pruned or re-created since keeps its own position instead of
     /// inheriting the walk's. A missing row is a pruned thread, not a new
-    /// one: the write does not create it. The cursor is compared as a
-    /// string, and the per-tick read sends one microsecond below it as the
-    /// walk's `oldest` - see `just_below` - so a reply at the cursor is
-    /// re-read for an edit.
+    /// one: the write does not create it. **The write also applies only when
+    /// every owner and participant on the row is present in
+    /// `destinations`**: that set is the walk's snapshot taken before its
+    /// fetch, and a follower added since has not seen the block, so
+    /// advancing the shared cursor would put those replies above it for that
+    /// follower forever. The cursor is compared as a string, and the
+    /// per-tick read sends one microsecond below it as the walk's `oldest` -
+    /// see `just_below` - so a reply at the cursor is re-read for an edit.
     fn set_thread_watermark(
         &self,
         workspace: &str,
