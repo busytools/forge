@@ -261,7 +261,11 @@ feature on regardless and so never exercises which configuration
 enables what: the install build leaving `test-helpers` off, or
 `testing` having to forward it.
 
-`just release` gates on both.
+`just release` gates on both, and its preflight also runs
+`just agent-evals-level2`: the Level-2 agent-eval loop's three fixture cuts
+go through the real review loop against a scratch forge built from the tree,
+and a red blocks the tag before the version bump. What Level-2 measures and
+what makes a case pass is defined in `evals/agents/README.md`.
 
 ## Install the binary
 

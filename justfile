@@ -74,6 +74,25 @@ agent-evals *args:
 agent-evals-static:
     python3 evals/agents/run.py --static
 
+# The Level-2 loop half: the three fixture cuts in evals/agents/fixtures/loop/
+# run end to end against a scratch forge built from the tree - a planted
+# defect the review loop must catch and fix, a clean control it must pass, and
+# an out-of-scope change it must file. `--loop` runs the scorer's self-test
+# first, so a scorer regression fails before any fixture spends a model call.
+# `just release` runs this recipe as a preflight; a red blocks the tag. The
+# overall ceiling is three hours for a single pass and three times that for
+# `--stability`, which runs every fixture three times: 3 fixtures x 3
+# attempts x 3600s is exactly the tripled ceiling.
+agent-evals-level2 *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case " {{args}} " in
+        *" --stability "*)
+            python3 evals/agents/run.py --loop --overall-timeout 32400 {{args}} ;;
+        *)
+            python3 evals/agents/run.py --loop --overall-timeout 10800 {{args}} ;;
+    esac
+
 # Rewrite files to match rustfmt. The shell is a workspace root of its own,
 # so it takes its own invocation.
 fmt:
@@ -1460,8 +1479,11 @@ remove-cert:
 # `git push --follow-tags origin main` and `just publish <version>`, and
 # re-running `just release` refuses on the existing tag.
 #
-# Cut a release: bump, commit, tag, install, stage, push, publish.
-release version: check-release check-feature-configs
+# The release's preconditions, as a dependency so they run BEFORE the
+# model-spending preflights: a dirty tree, an off-main checkout, a stale
+# local main or an existing tag refuses in seconds rather than after the
+# eval's run.
+release-guards version:
     @if ! cargo set-version --help >/dev/null 2>&1; then \
         echo "[ERROR] cargo set-version not available - run: cargo install cargo-edit" >&2; \
         exit 1; \
@@ -1483,6 +1505,30 @@ release version: check-release check-feature-configs
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
+
+# The eval fixtures run the model with the machine's write reach and then
+# the release tags this checkout: after the preflights, fetch main afresh
+# and re-assert the branch, the clean tree and HEAD==origin/main that
+# `release-guards` checked before the multi-hour eval. It is the last
+# dependency, so a checkout the eval moved stops the release before the
+# bump rather than after the tag.
+release-post-eval:
+    @git fetch --quiet origin main
+    @if [ -n "$(git status --porcelain)" ]; then \
+        echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2; \
+        exit 1; \
+    fi
+    @if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then \
+        echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2; \
+        exit 1; \
+    fi
+    @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
+        echo "[ERROR] HEAD moved off origin/main during the preflight evals (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
+        exit 1; \
+    fi
+
+# Cut a release: bump, commit, tag, install, stage, push, publish.
+release version: (release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval
     cargo set-version --workspace {{version}}
     cargo set-version --manifest-path client/src-tauri/Cargo.toml {{version}}
     cargo update --workspace
