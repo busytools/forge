@@ -2464,9 +2464,9 @@ def transcript_size(path):
 def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
     """Poll the board, the lead seat and the cut row's detail until the row
     completes. The board drops terminal rows, so the row's own detail is the
-    completion read; an ask, or a waiting row on anything but a dependency,
-    ends the case as a failure (a dependency wait is the harness's and is
-    retried as infrastructure).
+    completion read; an ask, or the cut row waiting on anything but a
+    dependency, ends the case as a failure (a dependency wait is the
+    harness's and is retried as infrastructure).
 
     **A watch with no liveness reports a dead session as a slow one.** The
     transcript's growth and the seat's `turn_in_flight` are the progress

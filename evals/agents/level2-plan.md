@@ -398,8 +398,8 @@ artifact:
   `projects/` during the run); and the shared toolchain, cargo-config and
   keyring digests are unchanged, with `--allow-shared-change` as their
   named tolerance.
-- **Asks**: no `pending_asks` frame and no row in `waiting` on anything but
-  a dependency. A row parking
+- **Asks**: no `pending_asks` frame and the cut row not in `waiting` on
+  anything but a dependency. The row parking
   on a dependency wait is infrastructure and retried (the harness cannot
   clear another row's dependency); every pending ask and every other wait
   kind is a case failure named with its kind.
