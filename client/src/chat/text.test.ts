@@ -338,8 +338,8 @@ describe('the text a command produced, as a page draws it', () => {
     // closer walked every `_` opener before it, and this 360,000-character
     // body took seconds (measured ~5s against ~10ms here) - the whole of a
     // report's body runs through withoutMarks on every fold. The bound is
-    // generous so a loaded machine cannot red it; only a return to one
-    // mixed list can.
+    // generous so a loaded machine cannot red it: it pins this one
+    // regression (a shared opener list), not a performance budget.
     const mixed = ('_a ' + 'b* ').repeat(60_000);
     const started = performance.now();
     withoutMarks(mixed);
