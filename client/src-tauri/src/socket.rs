@@ -651,9 +651,15 @@ enum Outbound {
     /// **The share upload's flow control.** The queue is unbounded, so a
     /// driver that only posted frames would hold a whole share in memory on
     /// a phone; waiting on each write paces the upload to the link.
+    ///
+    /// **`started` is the writer saying it has begun this frame**, exactly as
+    /// [`Outbound::Dispatch`]'s is: the caller's write bound runs from here,
+    /// not from the post, so a frame that waited in a busy queue is not
+    /// charged another frame's time.
     BinaryAck {
         bytes: Vec<u8>,
         sent: oneshot::Sender<Result<(), String>>,
+        started: Option<oneshot::Sender<()>>,
     },
     /// Probe the link now, rather than waiting out the quiet: the page's
     /// half of a return from the background, where the socket may have died
@@ -940,18 +946,23 @@ impl Socket {
     /// One binary frame the caller waits for, for an upload that paces
     /// itself on the link rather than queueing a whole file.
     ///
-    /// **The wait is bounded like every other crossing.** A chunk write that
-    /// stalls holds the upload at the byte it last reported - the page sits at
-    /// 0% with no answer to act on - so a write that outlives the writer's own
-    /// bound answers the refusal instead of hanging, and poisons the link the
-    /// writer is already failing. The frame cannot land after the refusal:
-    /// the connection leaves rather than flushing a chunk a retry would send
-    /// again.
+    /// **The wait is bounded like every other crossing, and timed from the
+    /// write.** The queue wait is unbounded: a chunk queued behind a slow
+    /// frame is not late, and charging the wait to the write's bound would
+    /// refuse a chunk still inside its own bound and poison the link. Once
+    /// the writer begins the frame, a stall holds the upload at the byte it
+    /// last reported - the page sits at 0% with no answer to act on - so a
+    /// write that outlives the writer's own bound answers the refusal instead
+    /// of hanging, and poisons the link the writer is already failing.
     pub async fn send_binary_ack(&self, bytes: Vec<u8>) -> Result<(), String> {
         let (sent, sent_rx) = oneshot::channel();
+        let (started, started_rx) = oneshot::channel();
         self.tx
-            .send(Outbound::BinaryAck { bytes, sent })
+            .send(Outbound::BinaryAck { bytes, sent, started: Some(started) })
             .map_err(|_| "the socket is closed".to_owned())?;
+        // The writer's own answer is authoritative for a frame it never
+        // dequeues; a queue that dies without one is a link that left.
+        started_rx.await.map_err(|_| self.gone())?;
         let bound = self.write_bound.saturating_add(self.crossing_slack);
         match tokio::time::timeout(bound, sent_rx).await {
             Ok(Ok(result)) => result,
@@ -2199,7 +2210,15 @@ async fn run(
                                 frame_not_sent_line("dictate_frame");
                             }
                         }
-                        Outbound::BinaryAck { bytes, sent } => {
+                        Outbound::BinaryAck { bytes, sent, started } => {
+                            // **The caller's clock starts here, not at the
+                            // post**, for the same reason a dispatch's does:
+                            // this frame's bound is its write's, and a frame
+                            // that waited in the queue owes nothing for the
+                            // wait.
+                            if let Some(started) = started {
+                                let _ = started.send(());
+                            }
                             let ok = writer.send(Message::Binary(bytes.into())).await.is_ok();
                             let _ = sent.send(if ok {
                                 Ok(())
@@ -3823,6 +3842,70 @@ pub(crate) mod tests {
         .await
         .expect("the queued dispatch answers");
         assert!(outcome.is_ok(), "a frame queued is not a frame late: {outcome:?}");
+    }
+
+    /// **An upload chunk queued behind slow writes is not late either.** The
+    /// frames ahead of it outlast its own write bound; timed from the post,
+    /// the caller would refuse it as `did not go` and poison the link while
+    /// it was still inside its own bound. Timed from its own write, it waits
+    /// and goes (#3193 review).
+    #[tokio::test]
+    async fn an_upload_chunk_queued_behind_slow_writes_is_not_refused_for_the_wait() {
+        let stub = paced_stub(Duration::from_millis(400)).await;
+        let (socket, _rx) = connected_with_bound(&stub, Duration::from_secs(1), TEST_SLACK).await;
+
+        for _ in 0..6 {
+            let _ = socket.tx.send(Outbound::Binary(vec![0; UNWRITABLE_FRAME_BYTES]));
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+            socket.send_binary_ack(vec![0; UNWRITABLE_FRAME_BYTES]).await
+        })
+        .await
+        .expect("the queued chunk answers");
+        assert!(outcome.is_ok(), "a chunk queued is not a chunk late: {outcome:?}");
+    }
+
+    /// **The caller's own clock is the last answer for a begun chunk.** The
+    /// writer starting the frame and then never answering it is the wedge
+    /// nothing else can surface: the caller's bound answers `did not go` and
+    /// poisons the link, rather than holding the upload for ever. Removing
+    /// the caller's timeout hangs this test.
+    #[tokio::test]
+    async fn a_chunk_the_writer_starts_and_never_answers_is_refused_at_its_bound() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Socket {
+            tx,
+            next_reply: Arc::new(AtomicU64::new(1)),
+            reply_bound: TEST_WRITE_BOUND,
+            write_bound: TEST_WRITE_BOUND,
+            crossing_slack: TEST_SLACK,
+            poisoned: Arc::clone(&poisoned),
+        };
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move { socket.send_binary_ack(vec![0; 16]).await }
+        });
+        let queued = rx.recv().await.expect("the chunk was posted");
+        let Outbound::BinaryAck { started, .. } = queued else {
+            panic!("a chunk was posted as itself");
+        };
+        started
+            .expect("the caller waits for the write's start")
+            .send(())
+            .expect("the caller is listening");
+
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
+            .await
+            .expect("the caller's bound is the only answer")
+            .expect("the call task")
+            .expect_err("a chunk the writer never answers is refused");
+        assert!(why.contains("did not go"), "the caller's refusal is the answer: {why}");
+        assert!(
+            poisoned.load(Ordering::Relaxed),
+            "the caller poisons the link it gave up on",
+        );
     }
 
     /// A sink that takes anything and forgets it, for the writer's own rules.

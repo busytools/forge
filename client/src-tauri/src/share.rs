@@ -205,19 +205,41 @@ pub async fn client_share_upload(
         }
         let bridge = Arc::clone(bridge.inner());
         let socket = bridge.socket().ok_or_else(|| "the socket is not open".to_owned())?;
+        // **A lost progress message names its upload and seat, once.** A
+        // webview reload mid-upload fails every remaining send, and a warning
+        // per chunk would bury the one line that matters. Later failures of
+        // the same upload are debug: they are the same fact.
+        let named = seat_named(&seat);
+        let mut upload_seen: Option<u64> = None;
+        let mut lost = false;
         let mut progress = |update: ShareProgress| {
-            // **A progress answer the page never receives is said**: the
-            // only other trace is a bar that stops moving, which reads as a
-            // slow upload rather than a lost one.
+            if let ShareProgress::Begin { upload_id, .. } = &update {
+                upload_seen = Some(*upload_id);
+            }
             if let Err(why) = channel.send(update) {
+                if lost {
+                    tauri_plugin_log::log::debug!(
+                        "another share upload progress message was not handed to the page: {why}"
+                    );
+                    return;
+                }
+                lost = true;
+                let upload = upload_seen.map_or_else(|| "not begun".to_owned(), |id| id.to_string());
                 tauri_plugin_log::log::warn!(
-                    "a share upload's progress was not handed to the page: {why} \
-                     (event_name share_progress_not_sent)"
+                    "a share upload's progress was not handed to the page (event_name \
+                     share_progress_not_sent): seat {named}, upload {upload}, first failure: {why}"
                 );
             }
         };
         upload(&socket, &mut progress, seat, checked, upload_id).await
     }
+}
+
+/// A seat as a log line names it: `org/project/label`, blanks when absent.
+#[cfg(target_os = "android")]
+fn seat_named(seat: &Value) -> String {
+    let field = |name: &str| seat.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+    format!("{}/{}/{}", field("org"), field("project"), field("label"))
 }
 
 /// The cache root the share intake copies into: `<app cache>/share`.
@@ -881,6 +903,15 @@ mod tests {
             !words.empty,
             "a share that carried words is not a share of nothing",
         );
+
+        let captioned: Shared = serde_json::from_value(json!({
+            "files": [{ "path": "/cache/share/1/photo.jpg", "name": "photo.jpg", "size": 5 }],
+            "error": null,
+            "text": "a caption",
+        }))
+        .expect("a captioned photo");
+        assert_eq!(captioned.files.len(), 1);
+        assert_eq!(captioned.text.as_deref(), Some("a caption"));
     }
 
     /// **The words survive the channel's own parse**, as the delivery number
@@ -934,6 +965,57 @@ mod tests {
         reply(&stub, &end, &json!({ "paths": ["/inbox/a.bin", "/inbox/b.bin"] }));
         let answer = calling.await.expect("the call task").expect("the upload lands");
         assert_eq!(answer, json!({ "paths": ["/inbox/a.bin", "/inbox/b.bin"] }));
+    }
+
+    /// **Progress is reported once per 64 KiB chunk, not once per file.** A
+    /// regression to one report per file is exactly the 0-then-100 the phone
+    /// showed (#3193), and every other fixture here fits in one chunk, so it
+    /// would stay green without this one.
+    #[tokio::test]
+    async fn an_upload_reports_progress_once_per_chunk() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bytes = vec![7u8; CHUNK * 2 + 5];
+        let file = share_of(dir.path(), "large.bin", &bytes);
+        let mut stub = stub().await;
+        let (socket, _events) = connected(&stub).await;
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            let files = vec![file];
+            async move {
+                let mut progress = Vec::new();
+                let answer =
+                    upload(&socket, &mut |update| progress.push(update), seat(), files, None).await;
+                (answer, progress)
+            }
+        });
+
+        let begin = next_command(&mut stub, "file_upload_begin").await;
+        reply(&stub, &begin, &json!({ "upload_id": 7, "paths": ["/inbox/large.bin"] }));
+
+        for chunk in 0..3 {
+            let frame = stub.binary.recv().await.expect("one chunk of the file");
+            let (_, _, offset, sent) = chunk_fields(&frame);
+            let expected = u32::try_from(chunk * CHUNK).expect("the fixture fits an offset");
+            assert_eq!(offset, expected, "each chunk starts where the last ended");
+            assert_eq!(sent.len(), if chunk == 2 { 5 } else { CHUNK }, "the last chunk is partial");
+        }
+        let end = next_command(&mut stub, "file_upload_end").await;
+        reply(&stub, &end, &json!({ "paths": ["/inbox/large.bin"] }));
+
+        let (answer, progress) = calling.await.expect("the call task");
+        assert!(answer.is_ok());
+        let sent: Vec<u64> = progress
+            .iter()
+            .filter_map(|update| match update {
+                ShareProgress::Progress { sent, .. } => Some(*sent),
+                ShareProgress::Begin { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            vec![CHUNK as u64, (CHUNK * 2) as u64, (CHUNK * 2 + 5) as u64],
+            "one report per chunk, each at the bytes crossed",
+        );
     }
 
     /// **A refused resume starts over at zero**, and the sheet is told the
