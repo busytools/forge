@@ -3537,9 +3537,9 @@ async fn sweep_pass(
                 // **The slice fires here, not at the loop's own check**: this
                 // arm continues before that check, so without this a store
                 // that cannot answer walks the whole followed set in one
-                // pass.
-                let exhausted = thread_walk.spent >= thread_walk.budget;
-                if exhausted {
+                // pass. The exhausted flag is what ends the walk - the loop
+                // checks it at its top.
+                if thread_walk.spent >= thread_walk.budget {
                     thread_walk.exhausted = true;
                     calls.deferred = true;
                 }
@@ -3565,9 +3565,6 @@ async fn sweep_pass(
                         %error,
                         "reading a thread cursor still fails; skipping the thread this tick",
                     );
-                }
-                if exhausted {
-                    break;
                 }
                 continue;
             }
