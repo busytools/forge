@@ -15200,6 +15200,79 @@ provider = "anthropic"
         assert!(!workspace.window_in_progress(&slot), "the refusal closes the window");
     }
 
+    /// **A failure settles only the window its own attempt opened.** The
+    /// first attempt's settle closes its window, gives its claim back and
+    /// ends its press under the resume's own reason; running again after a
+    /// later replacement opened the seat's next window leaves that window and
+    /// its holds alone (#3225).
+    #[tokio::test]
+    async fn a_settled_window_is_closed_by_its_own_attempt() {
+        let dir = tempdir().expect("tempdir");
+        let (workspace, mut updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.seed_test_project("forge", "/tmp/settle-attempt");
+        let slot = SessionSlot::worker("TestOrg", "forge", "labourer");
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message.clone()]);
+        let first = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                crate::protocol::PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("labourer".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+
+        // Nothing started for the first attempt: its settle closes its own
+        // window, gives the claim back, and ends the press unsent.
+        workspace.settle_unstarted_window(
+            &slot,
+            first,
+            "the resume failed before this prompt could run",
+        );
+        assert!(!workspace.attempt_is_current(&slot, first), "the failed attempt's window closed");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message]);
+        assert_eq!(pending.len(), 1, "the delivery's claim is free for the next sweep");
+        assert!(held.is_empty(), "and it is not left in flight");
+        let mut settled_reason = None;
+        while let Ok(seat) = updates.try_recv() {
+            if let SessionUpdate::PromptLifecycle {
+                state: crate::protocol::PromptState::NotSent { reason },
+                ..
+            } = &*seat.update
+            {
+                settled_reason = Some(reason.clone());
+            }
+        }
+        assert_eq!(
+            settled_reason.as_deref(),
+            Some("the resume failed before this prompt could run"),
+            "and the press ends with the resume's reason",
+        );
+
+        // A later replacement opens the seat's next window; the first
+        // attempt's settle running late leaves it untouched.
+        let second = workspace.begin_respawn(&slot, "second-id").expect("the seat is free");
+        workspace.settle_unstarted_window(
+            &slot,
+            first,
+            "the resume failed before this prompt could run",
+        );
+        assert!(
+            workspace.attempt_is_current(&slot, second),
+            "the later window survives the stale settle",
+        );
+        let _ = workspace.close_window(&slot, second);
+    }
+
     /// The worker door refuses, by name, what it cannot restore: a project
     /// the config does not declare, a label with no row, and a row the store
     /// cannot read.
