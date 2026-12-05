@@ -2123,11 +2123,18 @@ impl Slack {
                     .iter()
                     .chain(record.participants.iter())
                     .all(|owner| destinations.contains(owner))
-                // **The cursor only moves forward.** Two walks of one thread
-                // can land their writes in either order, and a backwards
-                // move would re-read replies the later walk already carried:
-                // wasted calls, and a duplicate for any destination whose
-                // high-water sits above them.
+                // **The cursor only moves forward.** The block's gate reads
+                // this cursor and writes its high-water in a separate
+                // transaction: two walks of one thread can land their writes
+                // in either order, and a stale backwards write landing
+                // between the gate's read and the block's write breaks the
+                // gate's premise - the block records a high-water above the
+                // watermark for replies it never carried, and the walk's
+                // filter hides them for good. It also costs the next walk a
+                // re-read of replies an earlier walk carried, and that
+                // re-read is a duplicate for any destination whose durable
+                // high-water does not cover them: below them, or never
+                // written while the row trailed the conversation watermark.
                 && ts > record.cursor.as_str()
             {
                 ts.clone_into(&mut record.cursor);
@@ -7030,10 +7037,12 @@ mod tests {
         );
     }
 
-    /// **The thread cursor only moves forward.** Two walks of one thread can
-    /// land their writes in either order, and a backwards move would offer
-    /// replies a later tail walk never carried while the high-water hides
-    /// them.
+    /// **The thread cursor only moves forward.** A stale backwards write
+    /// landing between the block's cursor gate and its high-water write
+    /// would record a high-water for replies the block never carried,
+    /// hiding them for good, and it costs the next walk a re-read. The
+    /// production comment on [`super::Slack::set_slack_thread_watermark`]
+    /// carries the full rule.
     #[test]
     fn a_thread_cursor_never_moves_backwards() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", Some("tester"));
@@ -7153,9 +7162,10 @@ mod tests {
 
     /// **The delivery memory outlasts the thread walk's own cycle.** A
     /// failed hand-off holds the thread cursor, and the slice revisits that
-    /// thread on its next cycle - about twenty minutes for the measured 725
-    /// rows at the conversation share. A memory shorter than the cycle
-    /// re-delivers the held replies to every owner when the revisit lands.
+    /// thread on its next cycle - about thirty minutes at worst for the
+    /// measured 725 rows at the conversation share. A memory shorter than
+    /// the cycle re-delivers the held replies to every owner when the
+    /// revisit lands.
     #[test]
     fn the_delivery_memory_outlasts_the_thread_slice_cycle() {
         let h = harness();

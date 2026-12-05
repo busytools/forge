@@ -144,9 +144,11 @@ pub trait SlackHost: Send + Sync {
     /// `destinations`**: that set is the walk's snapshot taken before its
     /// fetch, and a follower added since has not seen the block, so
     /// advancing the shared cursor would put those replies above it for that
-    /// follower forever. **The cursor only moves forward**: two walks of one
-    /// thread can land their writes in either order, and a backwards move
-    /// would re-read replies the later walk already carried. The cursor is
+    /// follower forever. **The cursor only moves forward**: a stale
+    /// backwards write landing between the block's cursor gate and its
+    /// high-water write would record a high-water for replies the block
+    /// never carried - hiding them for good - and it costs the next walk a
+    /// re-read of replies an earlier one already carried. The cursor is
     /// compared as a string, and the per-tick read sends one microsecond
     /// below it as the walk's `oldest` - see `just_below` - so a reply at
     /// the cursor is re-read for an edit.
@@ -11940,6 +11942,36 @@ mod tests {
         assert!(
             budget.contains("conversations_history=3"),
             "the pages and the 429 are charged: {budget}",
+        );
+    }
+
+    /// **The fake's cursor write is monotonic too, as the host's is.** A
+    /// newer ts then an older one: the row keeps the newer, so a test
+    /// relying on the fake cannot pass a backwards write production would
+    /// refuse.
+    #[test]
+    fn the_fake_thread_cursor_never_moves_backwards() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        let owner = thread_owner("forge", Some("tester"));
+        host.follow_thread("acme", "C1", "100.0", owner.clone(), "100.000000");
+        let generation = host
+            .thread_generation("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the row the follow created");
+        let destinations = vec![owner];
+
+        host.set_thread_watermark("acme", "C1", "100.0", "300.0", generation, &destinations);
+        host.set_thread_watermark("acme", "C1", "100.0", "200.0", generation, &destinations);
+
+        assert_eq!(
+            host.thread_watermark("acme", "C1", "100.0").expect("read"),
+            Some("300.0".to_owned()),
+            "a stale write does not roll the fake's cursor back",
         );
     }
 
