@@ -3525,9 +3525,13 @@ def loop_selftest():
         if needle not in post_body:
             raise ValueError(f"release-post-eval no longer carries {needle!r}")
     # The freshness read runs against the URL release-guards pinned, not the
-    # writable .git/config the eval could have repointed.
+    # writable .git/config the eval could have repointed, and it precedes
+    # the comparison: a compare against a stale ref is the bug this exists
+    # to stop.
     if "$(head -n 1 \"$marker\")" not in post_body:
         raise ValueError("release-post-eval no longer reads the pinned origin URL")
+    if post_body.index("git ls-remote") > post_body.index("rev-parse HEAD"):
+        raise ValueError("release-post-eval compares HEAD before it reads origin/main")
     dry = subprocess.run(
         ["just", "--dry-run", "agent-evals-level2"],
         cwd=ROOT,
