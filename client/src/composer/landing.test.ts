@@ -221,6 +221,49 @@ describe('a landing', () => {
   });
 
   /**
+   * **The carried record of this page's own take is its landing** (#3193).
+   * The seat patch that carries the landed words replaces the whole composer,
+   * which drops the take the landing would match its generation against - so
+   * the arm is what still says the words are this box's, and the surface is
+   * what says the take was this page's.
+   */
+  it("places the carried record of this page's own take, once", () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'spoken on the share sheet',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    expect(
+      landing.place(SEAT, own, null),
+      'the arm proves the words are the take this page began',
+    ).toBe('spoken on the share sheet');
+    landing.placed(own);
+    expect(landing.place(SEAT, own, null), 'and the record re-hand places once').toBeNull();
+  });
+
+  /// **Another surface's carried record is not this arm's**: the arm stands
+  /// for a take this page began, and these words are some other page's.
+  it("places nothing for another surface's carried record under this arm", () => {
+    const foreign: Notice = {
+      kind: 'landed',
+      text: 'spoken in the composer',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'composer',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    expect(landing.place(SEAT, foreign, null)).toBeNull();
+    expect(landing.armed, 'and the arm survives for the landing it is owed').toBe(true);
+  });
+
+  /**
    * **A re-handed notice the arm was set under is still skipped** (#1360). A
    * whole-record read can bring the seat's unsent words back after the take's
    * start cleared them; the arm belongs to the take, so the old words must

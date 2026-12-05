@@ -189,11 +189,19 @@
     ) {
       seat = boxKey(route.slot);
     }
+    // **The share sheet dictates without a seat of its own at this level**:
+    // its seat is picked inside the page, so no device is held for it and a
+    // press opens cold. Its hide reading is still this effect's to state, and
+    // the sheet commonly mounts after another app's share put forge in the
+    // background - without clearing that stale reading the shell answers every
+    // press with "the microphone is away" (#3193).
+    const clearsHidden = route.name === 'share';
     // **The hide releases and the show re-holds**, and the hold itself says
     // the page is visible, so the two readings can never cross.
     const sync = (): void => {
       if (document.hidden) void setShellMicHidden(true);
       else if (seat !== null) holdDeviceFor(seat);
+      else if (clearsHidden) void setShellMicHidden(false);
     };
     sync();
     document.addEventListener('visibilitychange', sync);
@@ -387,7 +395,7 @@
       <Share
         {connection}
         seats={home.wire.agents.map((agent) => agent.slot)}
-        shared={$pendingShare ?? { files: [], error: null, empty: false }}
+        shared={$pendingShare ?? { files: [], error: null, empty: false, text: null }}
         {dictate}
         preselect={$lastSeat}
         onclose={closeShare}

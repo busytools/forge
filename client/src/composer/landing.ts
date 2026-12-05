@@ -230,10 +230,25 @@ export class Landing {
     // holds while its take is drawn, is what tells its own words from an
     // older re-hand (#2283). Without it the arm stands for ever and the words
     // arrive late or not at all.
+    //
+    // **And the seat's composer patch takes the take away with it** (#3193):
+    // at a landing the whole composer is replaced, which drops the take this
+    // page's own capture began, so its re-handed notice arrives with nothing
+    // left to match its generation against. The arm still says this page
+    // began a take, and the notice's surface says the words were that take's
+    // - accept it as this box's landing rather than refusing it for want of
+    // the take the patch removed.
+    const ownLanding =
+      this.#armed !== null &&
+      notice.kind === 'landed' &&
+      notice.carried === true &&
+      notice.surface === this.#surface &&
+      inFlight === null;
     if (
       this.#armed !== null &&
       notice.kind === 'landed' &&
       notice.carried === true &&
+      !ownLanding &&
       (inFlight === null || notice.generation !== inFlight)
     ) {
       return null;
@@ -261,8 +276,15 @@ export class Landing {
     // A take in flight already proves the words are this client's own. Only
     // the reload case - no take in flight - needs the stored generation. A
     // server older than the generation field cannot route per client, so its
-    // re-hand places as it always did.
-    if (notice.carried === true && inFlight === null && notice.generation !== undefined) {
+    // re-hand places as it always did. **This page's own landing needs no
+    // stored generation either**: the arm is fresher proof than storage, and
+    // the first take on a fresh install has none to compare against (#3193).
+    if (
+      notice.carried === true &&
+      inFlight === null &&
+      !ownLanding &&
+      notice.generation !== undefined
+    ) {
       if (notice.generation !== lastTake(seat)) return null;
     }
     // **Every landing this page places seeds the generation a reload reads**,

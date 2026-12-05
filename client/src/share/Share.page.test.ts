@@ -95,6 +95,7 @@ function mountSheet(connection: Connection, dictate = false): void {
         files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
         error: null,
         empty: false,
+        text: null,
       },
       dictate,
       onclose: () => {},
@@ -174,6 +175,7 @@ describe('the share seat picker', () => {
           files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
           error: null,
           empty: false,
+          text: null,
         },
         dictate: false,
         onclose: () => {},
@@ -201,6 +203,49 @@ describe('the share take', () => {
     button.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
     button.click();
   }
+
+  /**
+   * **The seat's record re-hand inside the sheet's own take is its landing**
+   * (#3193). At a landing the whole composer is replaced by the seat patch,
+   * which drops the take the sheet began, so the re-handed notice arrives
+   * carried with nothing to match its generation against - the arm is what
+   * still says the words are this box's. They place once, and the next
+   * re-hand appends nothing.
+   */
+  it('places a carried landing its own take produced, once', async () => {
+    mountSheet(fakeConnection().connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+
+    // Finish the take, as the person's second press does: the words land
+    // after the microphone is let go.
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    const notice = {
+      kind: 'landed',
+      text: 'hello there',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    push(record(notice));
+    flushSync();
+    expect(box().value, "the sheet's own landing was dropped").toBe('hello there');
+
+    // The record re-hands the same words on every write; the box takes them
+    // once.
+    push(record(notice));
+    flushSync();
+    expect(box().value, 'the re-hand appended the words again').toBe('hello there');
+  });
 
   /**
    * **The card is not the whole row.** A take started on the share page is
