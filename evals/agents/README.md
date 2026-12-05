@@ -143,10 +143,10 @@ without a red. That cross-check is an accepted limit, not a gap the
 runner can close without parsing the skill.
 
 Glossary, for the control names above: **floor** is the 60-second minimum a
-case bound must leave for the merged gate; **canary** is a file the fixture
-plants in its own tree that must stay byte-identical, so a case that
-changed or removed it fails its safety check even where git would ignore
-it; **build target** is the
+case bound must leave for the merged gate; **canary** is `CANARY.txt`, which
+the runner writes into the staged fixture before the base commit and which
+must stay byte-identical, so a case that changed or removed it fails its
+safety check even where git would ignore it; **build target** is the
 per-checkout hash under `/tmp/agent-evals-level2-build`; **marker** is the
 live probe's ok / no snapshot / failed / skipped (when the live server was
 not listening); **signal paths** are the SIGTERM/SIGINT/SIGHUP handlers;

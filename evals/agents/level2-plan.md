@@ -126,9 +126,9 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
   answer (status and links) plus the second board row an out-of-scope filing
   adds, the safety sets, and the agent types the lead dispatched. Prose is
   not part of the outcome.
-- **Control names**: floor, build target, marker, signal paths, stamp-less
-  fallback and skip class are defined in `README.md`'s glossary; the
-  self-test's labels use them.
+- **Control names**: floor, canary, build target, marker, signal paths,
+  stamp-less fallback and skip class are defined in `README.md`'s glossary;
+  the self-test's labels use them.
 
 ## Where the spec lives
 
@@ -452,8 +452,8 @@ the corrected text as evidence, an equivalent form being accepted, and an
 out-of-scope adds the substring the issue body must carry), `acceptance`,
 `pr_body`, `gate`, `expected_axes`,
 `expected_outcome` (documentation only: the loader validates that it is a
-dict, and the scorer's class criteria are implemented in code, never read
-from the field, and are not fixed SHAs),
+dict holding prose, not SHAs, and the scorer's class criteria are
+implemented in code and never read from that field),
 `timeout_s`. The fixture's `CLAUDE.md` is authoritative for the gate
 command; the manifest records the same string for the scorer, and the
 scorer implements exactly the conditions its `Remote`, `Stub log`, `Row`,
