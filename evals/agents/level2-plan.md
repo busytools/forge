@@ -186,9 +186,10 @@ stack torn down before the next.
    redirected HOME would otherwise hide, plus a scratch `CARGO_HOME`. The
    invoker's environment is not inherited - no provider keys, no
    notarisation password, no proxy variables. One account,
-   `OpenRouter-TM` (the org's only bound account), copied read-only from the
-   live `forge.toml`, with the project model pinned to
-   `deepseek-v4.1-flash`; both recorded in the run's ledger entry.
+   `OpenRouter-TM`, copied read-only from the live `forge.toml` and bound to
+   the generated fixture org (`Fixture`, the stack config's `[[orgs]]`
+   entry), with the project model pinned to `deepseek-v4.1-flash`; both
+   recorded in the run's ledger entry.
 3. **The signing smoke.** At each fixture's staging (step 1 places it, before
    the base commit), a throwaway signed commit in the fixture repo under
    `gpg --batch --pinentry-mode error` with a short timeout; its `%G?` must
