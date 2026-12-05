@@ -43,7 +43,7 @@
     composePrompt,
     sizeLabel,
     uploadShare,
-    type SharedFile,
+    type Shared,
     type UploadFn,
   } from './upload';
 
@@ -61,7 +61,7 @@
     /** Every seat the roster carries, in the order the picker draws them. */
     seats: SessionSlot[];
     /** The files and words the share handed this app, why there are none, or that it carried none. */
-    shared: { files: SharedFile[]; error: string | null; empty: boolean; text: string | null };
+    shared: Shared;
     /** Whether this install offers dictation at all. */
     dictate?: boolean;
     /** The seat the reader was last on, offered as the picker's first value. */
@@ -223,6 +223,10 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
+    // **The take the record shows while this sheet's arm stands is the arm's
+    // own**: its generation is kept, so a carried record re-hand can be
+    // proved this take's even after the patch that drops it (#3193).
+    landing.noteTake(seatId, composer.take?.generation ?? null);
     // **Whether this sheet is the one that began the take**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this sheet has no claim on.
@@ -243,6 +247,29 @@
     landing.placed(composer.notice);
     field?.focus();
   });
+
+  // **A take the record shows, then ends with no notice at all, was
+  // cancelled**, and the arm goes with it: nothing landed for that take, so
+  // an arm left standing would ride whatever carried notice arrives next -
+  // words this sheet's own take never produced (the review's finding, #3193).
+  // The transition is what counts, so a press still waiting on its take's
+  // start is not mistaken for one that ended.
+  let takeShown = false;
+  $effect(() => {
+    if (composer.take !== null) {
+      takeShown = true;
+      return;
+    }
+    if (!takeShown) return;
+    takeShown = false;
+    if (composer.notice === null && landing.armed) landing.drop();
+  });
+
+  /** Abandon this sheet's take: the arm goes with it, as it does everywhere. */
+  function dropTake(): void {
+    landing.drop();
+    dictate.act('cancel');
+  }
 
   /**
    * Upload, then send the prompt.
@@ -295,9 +322,14 @@
         seat,
       );
     } catch (why) {
-      failure = `the files are uploaded; the message did not send: ${
-        why instanceof Error ? why.message : String(why)
-      }`;
+      // **Only a share with files has an upload to claim.** A words-only send
+      // that fails never uploaded anything, and saying it did describes a
+      // step that never ran.
+      const reason = why instanceof Error ? why.message : String(why);
+      failure =
+        shared.files.length > 0
+          ? `the files are uploaded; the message did not send: ${reason}`
+          : `the message did not send: ${reason}`;
       phase = 'failed';
       return;
     }
@@ -333,7 +365,11 @@
 
   {#if shared.error !== null}
     <p class="line bad">The share could not be read: {shared.error}</p>
-  {:else if shared.empty || (shared.files.length === 0 && text.trim() === '')}
+  {:else if shared.empty || (shared.files.length === 0 && (shared.text ?? '').trim() === '')}
+    <!-- **The branch reads the SHARE's facts, never the live draft**: a
+         words-only share stays a share when the reader clears the box, and
+         emptying it must not unmount the form they are editing. The draft's
+         only reader is `canSend`. -->
     <p class="line">This share carried no files.</p>
   {:else if seats.length === 0}
     <p class="line">No seat is running to send to.</p>
@@ -374,7 +410,7 @@
           take={composer.take}
           wire={rowWire}
           phase={rowPhase ?? 'ready'}
-          oncancel={() => dictate.act('cancel')}
+          oncancel={dropTake}
           spread
         />
         <!-- **The card is not the whole row.** The mic that started the take

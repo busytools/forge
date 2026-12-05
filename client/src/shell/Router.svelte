@@ -27,6 +27,7 @@
   import Session from '../session/Session.svelte';
   import Share from '../share/Share.svelte';
   import { pendingShare } from '../share/pending';
+  import type { Shared } from '../share/upload';
   import { report, type Connection } from '../socket';
   import type { ClientSettings } from '../wire/types';
 
@@ -140,6 +141,13 @@
   function boardAct(command: Record<string, Record<string, unknown>>): void {
     void connection?.dispatch(command);
   }
+
+  /**
+   * The share the sheet draws with none waiting: a route visit with no share
+   * behind it. Typed as the page's own `Shared`, so a new field is widened in
+   * one place rather than re-declared here.
+   */
+  const noShare: Shared = { files: [], error: null, empty: false, text: null };
 
   /** Close the share sheet: back the way the reader came, or home from a deep link. */
   function closeShare(): void {
@@ -395,7 +403,7 @@
       <Share
         {connection}
         seats={home.wire.agents.map((agent) => agent.slot)}
-        shared={$pendingShare ?? { files: [], error: null, empty: false, text: null }}
+        shared={$pendingShare ?? noShare}
         {dictate}
         preselect={$lastSeat}
         onclose={closeShare}

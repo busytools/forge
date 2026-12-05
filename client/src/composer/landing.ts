@@ -113,8 +113,18 @@ export class Landing {
   /** Which surface this memory belongs to: the name its own takes carry. */
   readonly #surface: Surface;
   #seat: string | null = null;
-  /** The seat this page's own capture began a take on, and the notice it was set under. */
-  #armed: { seat: string; under: string | null } | null = null;
+  /**
+   * The seat this page's own capture began a take on, the notice it was set
+   * under, and the take's own generation once the record shows it.
+   *
+   * **The generation is what ties a carried record re-hand to THIS take**: the
+   * seat patch that carries the landed words replaces the whole composer, so
+   * the take whose generation would prove the pairing is gone by the time the
+   * notice arrives. Read off the record while the take is drawn, it is kept
+   * here - and a re-hand whose generation differs is another take's words,
+   * however much the surface matches.
+   */
+  #armed: { seat: string; under: string | null; generation: number | null } | null = null;
   /** The notice whose words this box took, by identity. */
   #placed: string | null = null;
 
@@ -138,7 +148,22 @@ export class Landing {
    * there left the new take's own words nowhere to go.
    */
   arm(seat: string, under: Notice | null): void {
-    this.#armed = { seat, under: under === null ? null : noticeIdentity(under) };
+    this.#armed = { seat, under: under === null ? null : noticeIdentity(under), generation: null };
+  }
+
+  /**
+   * The record shows this page's take at `generation`: the arm keeps it, so a
+   * carried re-hand can be proved this take's own even after the composer
+   * patch that drops the take itself (#3193).
+   *
+   * **Only this page's arming seat is recorded**, and only once: a take the
+   * record shows on another seat is not the arm's, and a later generation on
+   * the same seat is a take this arm does not belong to.
+   */
+  noteTake(seat: string, generation: number | null): void {
+    if (generation === null) return;
+    if (this.#armed === null || this.#armed.seat !== seat) return;
+    if (this.#armed.generation === null) this.#armed.generation = generation;
   }
 
   /**
@@ -235,15 +260,20 @@ export class Landing {
     // at a landing the whole composer is replaced, which drops the take this
     // page's own capture began, so its re-handed notice arrives with nothing
     // left to match its generation against. The arm still says this page
-    // began a take, and the notice's surface says the words were that take's
-    // - accept it as this box's landing rather than refusing it for want of
-    // the take the patch removed.
+    // began a take on this seat, the surface says the words were that take's,
+    // and the generation the arm kept while the take was drawn is what proves
+    // the pairing - accept it as this box's landing rather than refusing it
+    // for want of the take the patch removed. A record with no generation
+    // (an older server) falls back to the arm, seat and surface alone.
     const ownLanding =
       this.#armed !== null &&
+      this.#armed.seat === seat &&
       notice.kind === 'landed' &&
       notice.carried === true &&
       notice.surface === this.#surface &&
-      inFlight === null;
+      inFlight === null &&
+      (notice.generation === undefined ||
+        (this.#armed.generation !== null && notice.generation === this.#armed.generation));
     if (
       this.#armed !== null &&
       notice.kind === 'landed' &&

@@ -59,9 +59,12 @@ function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
 }
 
-/** One seat's record with a landed notice, as the sheet reads it. */
-function record(notice: Record<string, unknown> | null): unknown {
-  return { wire: { composer: { take: null, notice, machine: null } }, refused: null };
+/** One seat's record with a landed notice (and the take it may show), as the sheet reads it. */
+function record(
+  notice: Record<string, unknown> | null,
+  take: Record<string, unknown> | null = null,
+): unknown {
+  return { wire: { composer: { take, notice, machine: null } }, refused: null };
 }
 
 let app: Record<string, unknown> | null = null;
@@ -85,17 +88,27 @@ function fakeConnection(): { sent: Record<string, unknown>[]; connection: Connec
   };
 }
 
-function mountSheet(connection: Connection, dictate = false): void {
+function mountSheet(
+  connection: Connection,
+  dictate = false,
+  over: {
+    seats?: SessionSlot[];
+    files?: { path: string; name: string; size: number; mime: null }[];
+    text?: string | null;
+  } = {},
+): void {
   app = mount(Share, {
     target: document.body,
     props: {
       connection,
-      seats: [SLOT],
+      seats: over.seats ?? [SLOT],
       shared: {
-        files: [{ path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null }],
+        files: over.files ?? [
+          { path: '/cache/share/1/photo.jpg', name: 'photo.jpg', size: 10, mime: null },
+        ],
         error: null,
         empty: false,
-        text: null,
+        text: over.text ?? null,
       },
       dictate,
       onclose: () => {},
@@ -108,6 +121,18 @@ function box(): HTMLTextAreaElement {
   const field = document.querySelector('textarea');
   if (field === null) throw new Error('the sheet drew no box');
   return field;
+}
+
+/** Choose a seat through the page-drawn sheet. */
+function pick(label: string): void {
+  document.querySelector<HTMLButtonElement>('.pick')?.click();
+  flushSync();
+  const row = [...document.querySelectorAll<HTMLElement>('.pickopt')].find((option) =>
+    option.textContent?.includes(label),
+  );
+  if (row === undefined) throw new Error(`the sheet offers no seat named ${label}`);
+  row.click();
+  flushSync();
 }
 
 beforeEach(() => {
@@ -219,6 +244,10 @@ describe('the share take', () => {
     if (start === null) throw new Error('the idle box drew no mic');
     pressMic(start);
     await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    // The record shows the take while it runs, which is where the arm keeps
+    // the generation that proves the carried re-hand this take's own.
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
 
     // Finish the take, as the person's second press does: the words land
     // after the microphone is let go.
@@ -245,6 +274,92 @@ describe('the share take', () => {
     push(record(notice));
     flushSync();
     expect(box().value, 'the re-hand appended the words again').toBe('hello there');
+  });
+
+  /**
+   * **A cancelled take takes its arm with it** (#3193 review). The core ends
+   * a cancelled take with no notice at all, so nothing spends the arm unless
+   * the sheet does: left standing, it would accept a later carried landing
+   * the sheet's own take never produced.
+   */
+  it('drops the arm with a cancelled take, so a carried landing places nothing', async () => {
+    mountSheet(fakeConnection().connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+
+    const abandon = document.querySelector<HTMLButtonElement>('.tc .x');
+    if (abandon === null) throw new Error('the card drew no abandon control');
+    abandon.click();
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'someone else',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a cancelled take placed words it never produced').toBe('');
+  });
+
+  /**
+   * **The arm belongs to its seat and its generation** (#3193 review). A
+   * carried re-hand after the picker moves is another seat's words, and one
+   * with a different generation is another take's; the sheet's own seat and
+   * take still place after the picker comes back.
+   */
+  it('places its own carried landing only for its own seat and generation', async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    mountSheet(fakeConnection().connection, true, { seats: [SLOT, other] });
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    const own = {
+      kind: 'landed',
+      text: 'my words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    // Another generation is another take's words, even on this seat.
+    push(record({ ...own, generation: 8 }));
+    flushSync();
+    expect(box().value, "a different take's carried words placed").toBe('');
+
+    // Another seat is not the arm's, whichever generation it carries.
+    pick('busymail');
+    push(record(own));
+    flushSync();
+    expect(box().value, 'another seat placed the landing').toBe('');
+
+    // The sheet's own seat and take still place after the picker returns.
+    pick('forge');
+    push(record(own));
+    flushSync();
+    expect(box().value, "the sheet's own landing was dropped after a picker change").toBe(
+      'my words',
+    );
   });
 
   /**
