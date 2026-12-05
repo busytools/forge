@@ -4,13 +4,13 @@ A Rust workspace that drives an engine binary over the `claude` CLI's
 stream-json wire: a server that runs multi-session orchestration, the
 clients that draw it, plus an SDK that speaks that protocol over stdio.
 The engine is the certified `claude-headless` port by default, or the
-`claude` CLI when the config names it (an org or project `engine` key, a
+`claude` CLI when something names it (an org or project `engine` key, a
 worker's recorded engine, or a spawn argument - see
 [the engine](docs/book/src/configuration.md#the-engine)).
 
 forge never calls the Anthropic API directly. It spawns an engine binary
 and talks to it - the certified `claude-headless` port by default, or the
-`claude` CLI when the config names it - so the engine stays the thing that
+`claude` CLI when something names it - so the engine stays the thing that
 runs the agent loop.
 
 **[Documentation](https://busytools.github.io/forge/)** - **[API reference](https://busytools.github.io/forge/rustdoc/)**

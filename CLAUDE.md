@@ -494,7 +494,7 @@ inspected.
 1. **The `claude` CLI's behaviour is the standard.** forge spawns an
    engine binary and speaks stream-json to it: the certified
    `claude-headless` port - which replicates the reference CLI and is the
-   built-in - or the `claude` CLI itself when the config names it. Never
+   built-in - or the `claude` CLI itself when something names it. Never
    reach the Anthropic API directly.
 2. **Stream-json wire-compatibility with `claude`.** Byte-identical to
    what `claude` expects on stdin and what we decode from its stdout.

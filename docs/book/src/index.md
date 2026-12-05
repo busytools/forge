@@ -2,7 +2,7 @@
 
 forge is a Rust workspace that drives an engine binary over the `claude`
 CLI's stream-json wire - the certified `claude-headless` port by default,
-or the `claude` CLI when the config names it (an org or project `engine`
+or the `claude` CLI when something names it (an org or project `engine`
 key, a worker's recorded engine, or a spawn argument; see
 [The engine](./configuration.md#the-engine)). It is three things sharing a
 repository:
@@ -33,7 +33,7 @@ repository:
 
 forge never calls the Anthropic API itself. It spawns an engine binary and
 talks to it - the certified `claude-headless` port by default, or the
-`claude` CLI when the config names it - so the engine stays the thing that
+`claude` CLI when something names it - so the engine stays the thing that
 runs the agent loop.
 
 ## It is not a port of the Python SDK
