@@ -1518,6 +1518,11 @@ release-guards version:
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
+    # The local tag check above sees a re-cut in this checkout; the remote
+    # check sees a version already released from anywhere. Exit 2 is "no
+    # matching ref" (the good case); 0 means the version is out; any other
+    # exit is the read failing and is named as itself.
+    @rc=0; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "v{{version}}" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 0 ]; then echo "[ERROR] tag v{{version}} is already on origin - the version is released; bump it" >&2; exit 1; fi; if [ "$rc" -ne 2 ]; then echo "[ERROR] the remote tag read failed (exit $rc); check the ssh agent holds the release identity" >&2; exit 1; fi
     # Pin this checkout's origin, HEAD and git config before the eval stage
     # (agent-evals-level2) touches anything: every later compare reads from
     # here, not from the writable config or a repointed remote. The pin is
