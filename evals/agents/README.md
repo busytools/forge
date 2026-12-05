@@ -171,7 +171,9 @@ fixture's class, commit message, changed-line count, anchor, acceptance
 text, PR-body template, gate command, expected axes, expected outcome and
 timeout. The loader validates it (class, required keys, fixture files) so a
 misspelled class or a missing anchor key fails the run rather than weakening
-a case; the scorer, not `expected_outcome`, implements the criteria. Each
+a case. `expected_outcome` is documentation only: the loader validates it
+is a dict, and the scorer's class criteria are implemented in code, never
+read from that field. Each
 fixture directory holds only `base/` and `change.patch`.
 
 The three cuts: a planted Rust off-by-one the gate cannot see, a correct
