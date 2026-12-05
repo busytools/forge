@@ -1579,8 +1579,11 @@ release-post-eval:
     # fresh private directory with no ancestor repository reachable
     # (GIT_CEILING_DIRECTORIES) and the user and system configs disabled, so
     # a `.git/config` planted under the temp root cannot rewrite the URL
-    # through url.*.insteadOf. A repository discovered there at all is
-    # refused rather than trusted.
+    # through url.*.insteadOf; the ssh client is forced past the user's ssh
+    # config too (-F /dev/null, BatchMode), so an accepted ssh spelling
+    # cannot be redirected through ~/.ssh/config. A repository discovered
+    # there at all is refused rather than trusted. Both the https and ssh
+    # spellings therefore resolve as written.
     read_dir=$(mktemp -d "${TMPDIR:-/tmp}/forge-release-read.XXXXXX")
     chmod 700 "$read_dir"
     if (
@@ -1592,7 +1595,7 @@ release-post-eval:
     fi
     remote_main=$(
         cd "$read_dir" &&
-            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git ls-remote "$url" refs/heads/main | cut -f1
+            GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes' GIT_SSH_VARIANT=ssh git ls-remote "$url" refs/heads/main | cut -f1
     )
     if [ "$current_head" != "$remote_main" ]; then
         echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2

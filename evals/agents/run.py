@@ -3699,6 +3699,8 @@ def loop_selftest():
         "forge-release-read.XXXXXX",
         "GIT_CEILING_DIRECTORIES",
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
+        "GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes'",
+        "GIT_SSH_VARIANT=ssh",
         "trap '[ -n \"$read_dir\" ] && rm -rf \"$read_dir\"; rm -f \"$pin\"' EXIT",
         'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
         'pinned_head=$(head -n 1 "$pin")',
