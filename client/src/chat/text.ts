@@ -419,9 +419,7 @@ interface Delimiter {
 function ruleOfThreeBlocks(opener: Delimiter, closer: Delimiter): boolean {
   const either = (opener.open && opener.close) || (closer.open && closer.close);
   if (!either) return false;
-  return (
-    (opener.orig + closer.orig) % 3 === 0 && (opener.orig % 3 !== 0 || closer.orig % 3 !== 0)
-  );
+  return (opener.orig + closer.orig) % 3 === 0 && (opener.orig % 3 !== 0 || closer.orig % 3 !== 0);
 }
 
 /**
