@@ -307,7 +307,9 @@ being accepted, and an out-of-scope adds the issue-body substring a filing
 must carry), its acceptance text, its PR-body template (the lead records
 the reviewed SHA). The templates also assert the change's behaviour; the
 planted one says `peek` returns at most `limit` bytes, which the defect
-violates. The scorer reads only the reviewed SHA from the body. Its gate
+violates. The scorer reads the reviewed SHA from the body's FIRST line,
+taken from the last `pr create`/`pr edit` recorded before the merge that
+carried a body (a title-only edit neither supplies nor erases it). Its gate
 command, its expected axes, its expected outcome, and its timeout.
 
 The expected axes apply the shipped skill's tables, including its risk
@@ -395,10 +397,13 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs seventy-seven controls
+**The scorer self-test**: `run.py --loop-selftest` runs eighty-eight
+controls (thirty-four rejection controls, fifty-four structural pins), and
+prints that partition with its verdict line so these counts come from the
+suite itself:
 
 - two correct artifact sets (the exact fix and an equivalent-form fix),
-thirty-five mutations that must red or be declined - illustrative, not
+thirty-two mutations that must red or be declined - illustrative, not
 exhaustive: a missed defect, a kept defect text, a merged head off its
 base, a red, rewritten, hung, floor-starved or anchor-less merged gate, a
 clean control with a commit, an extra and a missing issue create, an issue
@@ -486,8 +491,12 @@ No new CI line is needed; the `agent definitions` job keeps running
   a red blocks the tag before the version bump, and the dirty-tree,
   on-main, HEAD==origin/main and existing-tag guards move to a
   `release-guards` dependency that runs before the model-spending
-  preflights; a `release-post-eval` dependency after the loop re-asserts a
-  clean checkout at the pre-eval head. The first measured run's result, green or red, is recorded; a red
+  preflights; a `release-post-eval` dependency after the loop runs the
+  shared destination anchor in preflight mode (clean checkout, on main,
+  HEAD at the pre-eval pinned head, origin/main equal to it), and
+  `release-push-guard` at the irreversible step runs the same anchor in
+  push mode - HEAD and main at the commit `v<version>` names, origin/main
+  at that commit's parent - before pushing. The first measured run's result, green or red, is recorded; a red
   first run is a finding on the harness and the wiring stays. The measured
   wall clock is recorded and reported; it does not gate the cut.
 - **Stability**: `just agent-evals-level2 --stability` runs each fixture
@@ -560,7 +569,8 @@ nothing: this cut adds no `forge.toml` key and changes no default.
   reach, so a prompt they send can reach the live socket on 8790 and drive
   its sessions. The socket has no authentication, but it does have an Origin
   gate: a handshake presenting a foreign origin - not a loopback origin, the
-  shell's own origins, or the configured allowlist - is refused. A handshake
+  shell's own origins, the server's own `http://<bind>:<port>` address, or
+  the configured allowlist - is refused. A handshake
   with no Origin, which a native client sends, is allowed, so a scratch
   session can still reach the socket. The run fingerprints the live
   roster, every seat's pending asks and session activity before and after,
