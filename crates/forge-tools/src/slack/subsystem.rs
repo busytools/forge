@@ -1760,7 +1760,7 @@ impl Slack {
                     );
                 } else {
                     tracing::debug!(
-                        target: "forge_tools::slack",
+                        target: "forge_tools::slack::budget",
                         event_name = "slack_mention_delivered_read_failed",
                         workspace,
                         %error,
@@ -5781,6 +5781,16 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn line across two failing reads: {log}");
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        let repeat = log
+            .lines()
+            .find(|line| {
+                line.contains("DEBUG") && line.contains("slack_mention_delivered_read_failed")
+            })
+            .unwrap_or_else(|| panic!("the repeat line: {log}"));
+        assert!(
+            repeat.contains("forge_tools::slack::budget"),
+            "the repeat is on the target the defaults keep at debug: {repeat}",
+        );
     }
 
     /// **A failed workspace-wide thread read names its cause.** The prune
