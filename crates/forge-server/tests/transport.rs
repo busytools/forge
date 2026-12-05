@@ -7209,6 +7209,52 @@ async fn a_connect_is_never_handed_back_by_a_repair() {
     assert!(!body.contains("the seal's words"), "the history crossed on a repair: {body}");
 }
 
+/// **A burst of range asks that fall to the transcript shares one parse.**
+/// A return asks the socket range after range, and before the shared read
+/// every ask parsed the whole transcript and its sub-agent sidecars again -
+/// the hot loop the cache bounds. Two asks in one burst, one parse: reverting
+/// the transport's call site to the plain conversation read fails this.
+#[tokio::test]
+async fn a_burst_of_range_asks_parses_the_transcript_once() {
+    let (url, fleet, state) = a_server_with_state().await;
+    let seat = lead_seat();
+    wait_for_the_fold(&fleet).await;
+    fleet
+        .seed_asleep_transcript(
+            "TestOrg",
+            "proj",
+            "lead",
+            &[
+                r#"{"type":"user","uuid":"u-file","message":{"role":"user","content":"the file's row"}}"#,
+                r#"{"type":"assistant","uuid":"a-file","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"done"}]}}"#,
+            ],
+        )
+        .expect("the transcript seeds");
+    // Long enough that the burst is one window and the test does not race it.
+    state.surface.set_conversation_read_window(std::time::Duration::from_secs(60));
+
+    let mut socket = connect(&url).await;
+    // Nothing was emitted on this seat, so its ring holds nothing and both
+    // asks are answered from the transcript.
+    for _ in 0..2 {
+        send(
+            &mut socket,
+            ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1 },
+        )
+        .await;
+        let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
+            panic!("a range ask is answered with the frames it asked for")
+        };
+        assert!(!frames.is_empty(), "the transcript answers the range");
+    }
+
+    assert_eq!(
+        state.surface.test_conversation_reads(),
+        1,
+        "two asks in one burst must share one whole-transcript parse",
+    );
+}
+
 /// **A live frame carries the same bound a page does** (#2374): an over-cap
 /// record is capped on its way to a subscribed client, so the row drawn live
 /// and the row drawn after a switch are the same marker.

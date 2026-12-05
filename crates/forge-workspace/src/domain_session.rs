@@ -816,6 +816,19 @@ impl DomainSession {
         }
     }
 
+    /// [`Self::delivered_log`]'s content as a few numbers, read without
+    /// cloning the prompt bodies: what a caller keying a cached transcript
+    /// read by the delivery state needs.
+    pub(crate) fn delivered_stamp(&self) -> forge_primitives::messages::DeliveredStamp {
+        let newest = self.delivered_prompts.back();
+        forge_primitives::messages::DeliveredStamp {
+            len: self.delivered_prompts.len(),
+            since_ms: self.occupant_since_ms,
+            last_at_ms: newest.map_or(0, |prompt| prompt.at_ms),
+            last_uuid: newest.map(|prompt| prompt.uuid.clone()).unwrap_or_default(),
+        }
+    }
+
     /// Fill in the call that began each entry, and the command its card
     /// carried, wherever both halves are known. Called after either half
     /// lands, so the order the CLI sends them in does not matter.
@@ -1065,6 +1078,42 @@ mod tests {
                 ("forge_prompt_2".to_owned(), "second".to_owned()),
             ],
         );
+    }
+
+    /// **A full ring's push-and-pop is told apart by its newest id.** At the
+    /// cap a new record pushes one out and the length stays; within one
+    /// millisecond the newest stamp stays too, so a cache keyed on those two
+    /// alone would serve a read under the old delivery state. The uuid is
+    /// what a `DeliveredStamp` carries for exactly this case.
+    ///
+    /// **The collision is forced, not hoped for**: every record is pinned to
+    /// one millisecond, so the two stamps agree on the length, the run start
+    /// and the newest time, and only the id can tell them apart.
+    #[test]
+    fn a_full_delivery_ring_is_told_apart_by_its_newest_id() {
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let mut domain = DomainSession::new(slot, None);
+        for at in 0..DELIVERED_PROMPTS_KEPT {
+            domain.record_delivered_prompt(&format!("forge_prompt_{at}"), "words");
+        }
+        for prompt in &mut domain.delivered_prompts {
+            prompt.at_ms = 7;
+        }
+        let full = domain.delivered_stamp();
+        assert_eq!(full.len, DELIVERED_PROMPTS_KEPT, "the ring sits at its cap");
+        assert_eq!(full.last_uuid, format!("forge_prompt_{}", DELIVERED_PROMPTS_KEPT - 1));
+
+        domain.record_delivered_prompt(&format!("forge_prompt_{DELIVERED_PROMPTS_KEPT}"), "words");
+        if let Some(newest) = domain.delivered_prompts.back_mut() {
+            newest.at_ms = 7;
+        }
+        let rolled = domain.delivered_stamp();
+
+        assert_eq!(rolled.len, full.len, "the push and the pop left the length alone");
+        assert_eq!(rolled.since_ms, full.since_ms, "and the run start");
+        assert_eq!(rolled.last_at_ms, full.last_at_ms, "and the newest stamp's time");
+        assert_eq!(rolled.last_uuid, format!("forge_prompt_{DELIVERED_PROMPTS_KEPT}"));
+        assert_ne!(full, rolled, "the newest id alone is what tells the two states apart");
     }
 
     /// The level the spawn asked the CLI to run at, so a session whose
