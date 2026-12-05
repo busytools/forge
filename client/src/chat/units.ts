@@ -2205,10 +2205,11 @@ function statedByCall(
  * The harness writes its own sentence for a command that finished and only the
  * task's description for one that was stopped, so the wire's status word is
  * drawn beside the summary exactly when the summary does not already say it.
- * The tone follows `taskLevel`, the same rule the ending row's glyph takes:
- * green for a task that finished, amber for one that was stopped, red for one
- * that failed or was killed, and no tone for a word this page does not know,
- * because an unknown word is not a failure.
+ * The tone follows `taskLevel`: red for a failure or a kill and amber for a
+ * stop, the readings the ending row's glyph shares. **A clean completion is
+ * green on this tail only** - the ending reads the same word through
+ * `endingSeverity`, which draws the info circle - and an unknown word takes no
+ * tone here and the info circle there, because it is not a failure.
  */
 export function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
   // **Trimmed inside itself, so the live ending and the read carrier's own
