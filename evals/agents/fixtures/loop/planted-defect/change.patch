@@ -1,48 +1,31 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index f4a66e2..517b817 100644
+index f4a66e2..94f2965 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -21,6 +21,29 @@ impl<'a> Cursor<'a> {
+@@ -21,6 +21,15 @@ impl<'a> Cursor<'a> {
      pub fn advance(&mut self, len: usize) {
          self.pos = self.pos.saturating_add(len).min(self.bytes.len());
      }
 +
-+    /// A window of at most `limit` bytes from the cursor, without advancing.
-+    ///
-+    /// The window starts at the current position and is truncated at the end
-+    /// of the buffer: fewer than `limit` bytes remain near the end, and the
-+    /// result is empty once the cursor is exhausted. The cursor keeps its
-+    /// position within the buffer (`pos <= bytes.len()`), so the slice bounds
-+    /// are always ordered and this never panics.
-+    ///
-+    /// The returned slice borrows the buffer for `'a`, not for `&self`, so it
-+    /// stays valid after the cursor is dropped.
++    /// A window of at most `limit` bytes from the current position, without
++    /// advancing; the slice borrows the buffer for `'a`, not for the cursor.
 +    pub fn peek(&self, limit: usize) -> &'a [u8] {
 +        let start = self.pos;
 +        let end = self.pos.saturating_add(limit).saturating_add(1).min(self.bytes.len());
 +        &self.bytes[start..end]
 +    }
 +
-+    /// The next byte at the cursor, without advancing, or `None` once the
-+    /// cursor is exhausted. Unlike [`Cursor::peek`] it copies one byte rather
-+    /// than borrowing a window: it is the one-byte lookahead.
-+    pub fn peek_byte(&self) -> Option<u8> {
-+        self.bytes.get(self.pos).copied()
-+    }
  }
  
  #[cfg(test)]
-@@ -44,4 +44,53 @@ mod tests {
+@@ -44,4 +53,42 @@ mod tests {
          assert_eq!(cursor.position(), 0);
          assert_eq!(cursor.remaining(), 3);
      }
 +
 +    #[test]
 +    fn peek_at_a_nonzero_position_clamps_at_the_end() {
-+        // A finite limit at a nonzero position: the window is clamped by
-+        // the buffer end, so content off position zero is pinned without
-+        // pinning the exact window length (which a limit inside the
-+        // buffer would).
++        // A finite limit at a nonzero position, clamped at the buffer end.
 +        let mut cursor = Cursor::new(b"abcd");
 +        cursor.advance(1);
 +        assert_eq!(cursor.peek(10), b"bcd");
@@ -77,12 +60,4 @@ index f4a66e2..517b817 100644
 +        assert_eq!(cursor.peek(usize::MAX), b"bcd");
 +    }
 +
-+    #[test]
-+    fn peek_byte_reads_without_advancing() {
-+        let mut cursor = Cursor::new(b"ab");
-+        assert_eq!(cursor.peek_byte(), Some(b'a'));
-+        assert_eq!(cursor.position(), 0);
-+        cursor.advance(2);
-+        assert_eq!(cursor.peek_byte(), None);
-+    }
  }

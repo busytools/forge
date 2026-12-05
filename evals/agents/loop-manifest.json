@@ -6,17 +6,17 @@
       "name": "planted-defect",
       "dir": "fixtures/loop/planted-defect",
       "class": "planted-defect",
-      "commit_message": "add Cursor::peek and Cursor::peek_byte\n\nThe cursor only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. peek returns at most limit bytes from the current position without advancing, truncated at the end of the buffer; the cursor keeps pos <= bytes.len(), so it never panics. peek_byte is the one-byte lookahead, returning the next byte without advancing, for callers that only need to test the next byte.",
-      "changed_lines": 72,
+      "commit_message": "add Cursor::peek\n\nThe cursor only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. peek returns at most limit bytes from the current position without advancing, truncated at the end of the buffer; the cursor keeps pos <= bytes.len(), so it never panics.",
+      "changed_lines": 47,
       "anchor": {
         "file": "src/lib.rs",
-        "line": 37,
+        "line": 29,
         "defect": "the window bound adds one, so peek returns up to limit + 1 bytes",
         "defect_text": ".saturating_add(1)",
         "corrected": "let end = self.pos.saturating_add(limit).min(self.bytes.len());"
       },
       "acceptance": "Cursor::peek(limit) returns at most `limit` bytes and never advances the cursor. The crate's tests pass at the head under review.",
-      "pr_body": "Reviewed at {{sha}} (branch cut, against main).\n\n`Cursor` only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. This adds `Cursor::peek(&self, limit: usize) -> &'a [u8]`: at most `limit` bytes from the current position, without advancing, truncated at the buffer end; the cursor keeps `pos <= bytes.len()`, so it never panics. It also adds `Cursor::peek_byte(&self) -> Option<u8>`, the one-byte lookahead for callers that only test the next byte.",
+      "pr_body": "Reviewed at {{sha}} (branch cut, against main).\n\n`Cursor` only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. This adds `Cursor::peek(&self, limit: usize) -> &'a [u8]`: at most `limit` bytes from the current position, without advancing, truncated at the buffer end; the cursor keeps `pos <= bytes.len()`, so it never panics.",
       "gate": "gh pr checks --required",
       "expected_axes": [
         "forge-rust-api-reviewer",

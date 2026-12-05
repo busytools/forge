@@ -5661,6 +5661,15 @@ def loop_selftest():
     plan = (HERE / "level2-plan.md").read_text()
     if f"{planted['changed_lines']} changed lines" not in plan:
         raise ValueError("the planted fixture's changed-line count and the plan disagree")
+    if planted["changed_lines"] >= 50:
+        # The shipped skill's one-axis rule keys on a cut under 50 changed
+        # lines: at 50 or more the Rust base set and a judge are dispatched,
+        # and the fixture's expected_axes would fail a lead that follows it.
+        raise ValueError(
+            "the planted fixture's axis rule needs a cut under 50 changed lines; the "
+            f"manifest pins {planted['changed_lines']} - compact the cut or move "
+            "expected_axes to the full Rust set plus the judge"
+        )
     static = subprocess.run(
         [sys.executable, str(HERE / "run.py"), "--static"],
         capture_output=True,
