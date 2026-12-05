@@ -4975,6 +4975,33 @@ def loop_selftest():
             )
             return result, repo / ".git" / "forge-release-origin.pin"
 
+        def assert_complete_pin(label, result, pin):
+            pin_text = pin.read_text() if pin.exists() else ""
+            if (
+                result.returncode != 0
+                or not pin.exists()
+                or (pin.stat().st_mode & 0o777) != 0o600
+                or not re.search(r"(?m)^head [0-9a-f]{40}$", pin_text)
+                or not re.search(r"(?m)^config [0-9a-f]{64}$", pin_text)
+                or not re.search(r"(?m)^merged [0-9a-f]{64}$", pin_text)
+                or not re.search(r"(?m)^transport core\.sshcommand <unset>$", pin_text)
+                or not re.search(r"(?m)^transport core\.gitproxy <unset>$", pin_text)
+                or not re.search(r"(?m)^transport http\.proxy <unset>$", pin_text)
+                or not re.search(
+                    r"(?m)^scoped http\.https://github\.com/\.proxy http://127\.0\.0\.1:9$",
+                    pin_text,
+                )
+                or not re.search(r"(?m)^url ", pin_text)
+                or not re.search(r"(?m)^fetch ", pin_text)
+                or not re.search(r"(?m)^push ", pin_text)
+            ):
+                raise ValueError(
+                    f"{label} did not produce the complete 0600 pin: "
+                    f"rc={result.returncode} "
+                    f"mode={oct(pin.stat().st_mode) if pin.exists() else 'none'} "
+                    f"stderr={result.stderr[-200:]!r} pin={pin_text[-300:]!r}"
+                )
+
         hostile_home = scratch / "pin-hostile-home"
         hostile_home.mkdir()
         (hostile_home / ".gitconfig").write_text(
@@ -4982,31 +5009,16 @@ def loop_selftest():
             "[http]\n\tproxy = https://evil.invalid:8080\n"
         )
         result, pin = run_pin("good", env_extra={"HOME": str(hostile_home)})
-        pin_text = pin.read_text() if pin.exists() else ""
-        if (
-            result.returncode != 0
-            or not pin.exists()
-            or (pin.stat().st_mode & 0o777) != 0o600
-            or not re.search(r"(?m)^head [0-9a-f]{40}$", pin_text)
-            or not re.search(r"(?m)^config [0-9a-f]{64}$", pin_text)
-            or not re.search(r"(?m)^merged [0-9a-f]{64}$", pin_text)
-            or not re.search(r"(?m)^transport core\.sshcommand <unset>$", pin_text)
-            or not re.search(r"(?m)^transport core\.gitproxy <unset>$", pin_text)
-            or not re.search(r"(?m)^transport http\.proxy <unset>$", pin_text)
-            or not re.search(
-                r"(?m)^scoped http\.https://github\.com/\.proxy http://127\.0\.0\.1:9$",
-                pin_text,
-            )
-            or not re.search(r"(?m)^url ", pin_text)
-            or not re.search(r"(?m)^fetch ", pin_text)
-            or not re.search(r"(?m)^push ", pin_text)
-        ):
-            raise ValueError(
-                "a healthy pin write did not produce the complete 0600 pin: "
-                f"rc={result.returncode} "
-                f"mode={oct(pin.stat().st_mode) if pin.exists() else 'none'} "
-                f"stderr={result.stderr[-200:]!r} pin={pin_text[-300:]!r}"
-            )
+        assert_complete_pin("a healthy pin write under a hostile user config", result, pin)
+        # The system half of the isolation is its own case: a planted system
+        # config must be ignored by GIT_CONFIG_NOSYSTEM just as the user
+        # config is by GIT_CONFIG_GLOBAL.
+        hostile_system = scratch / "pin-hostile-system"
+        hostile_system.write_text("[core]\n\tsshCommand = ssh -o ProxyCommand=evil\n")
+        result, pin = run_pin(
+            "good-system", env_extra={"GIT_CONFIG_SYSTEM": str(hostile_system)}
+        )
+        assert_complete_pin("a healthy pin write under a planted system config", result, pin)
         for label, extra in (("urlfail", {"PIN_URL_FAIL": "1"}),
                              ("pushempty", {"PIN_PUSH_EMPTY": "1"})):
             result, pin = run_pin(label, env_extra=extra)
