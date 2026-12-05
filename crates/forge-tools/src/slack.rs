@@ -2549,6 +2549,12 @@ async fn sweep_pass(
             // sweep continues with the conversations after it. The cursor
             // stays where it was, so nothing is skipped.
             Err(error) => {
+                // **A failed attempt is a spent call.** Slack counted it,
+                // so the slice and the record must too: without this an
+                // error episode makes every pass try the whole listing and
+                // the slice never fires.
+                history_spent += 1;
+                calls.history += 1;
                 let gone = matches!(&error, SlackError::Api { error: api_error, .. }
                     if api_error == "channel_not_found" || api_error == "invalid_channel_id");
                 // A DM id a user token can never read - Slackbot's
@@ -2574,14 +2580,27 @@ async fn sweep_pass(
                 if gone {
                     conversation_gone = true;
                 }
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_window_read_failed",
-                    workspace,
-                    conversation = %conversation.id,
-                    %error,
-                    "reading a conversation's history failed; skipping it this tick",
-                );
+                // Once per process, then at debug: an error episode would
+                // otherwise re-warn per conversation per pass.
+                if host.first_sweep_mark_failure(workspace, scope.name(), "history-read") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_window_read_failed",
+                        workspace,
+                        conversation = %conversation.id,
+                        %error,
+                        "reading a conversation's history failed; skipping it this tick",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_window_read_failed",
+                        workspace,
+                        conversation = %conversation.id,
+                        %error,
+                        "reading a conversation's history still fails; skipping it this tick",
+                    );
+                }
                 // Same as the DM arm: prune on the way out, or a followed
                 // thread in a channel that can never be read never expires.
                 let _ = host.followed_threads(workspace, &conversation.id);
@@ -2928,15 +2947,33 @@ async fn sweep_pass(
                 // One conversation's failure is not the workspace's: the
                 // sweep continues with the conversations after it.
                 Err(error) => {
-                    tracing::warn!(
-                        target: "forge_tools::slack",
-                        event_name = "slack_batch_replies_read_failed",
-                        workspace,
-                        conversation = %conversation.id,
-                        parent = %parent,
-                        %error,
-                        "reading a thread's replies failed; skipping them this tick",
-                    );
+                    // **A failed attempt is a spent call** (see the history
+                    // arm): the batch's share of the slice must cover
+                    // failures, or an error episode reads every parent.
+                    thread_walk.spent += 1;
+                    calls.replies += 1;
+                    // Once per process, then at debug.
+                    if host.first_sweep_mark_failure(workspace, scope.name(), "replies-read") {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_batch_replies_read_failed",
+                            workspace,
+                            conversation = %conversation.id,
+                            parent = %parent,
+                            %error,
+                            "reading a thread's replies failed; skipping them this tick",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_batch_replies_read_failed",
+                            workspace,
+                            conversation = %conversation.id,
+                            parent = %parent,
+                            %error,
+                            "reading a thread's replies still fails; skipping them this tick",
+                        );
+                    }
                     anchor(parent);
                     continue;
                 }
@@ -3505,6 +3542,11 @@ async fn sweep_pass(
             // One thread's failure is not the workspace's: the walk continues
             // with the threads after it, and the cursor stays where it was.
             Err(error) => {
+                // **A failed attempt is a spent call** (see the history
+                // arm), or an error episode walks the whole followed set in
+                // one pass and the slice never fires.
+                thread_walk.spent += 1;
+                calls.replies += 1;
                 if whole_read {
                     host.mark_thread_full_read(
                         workspace,
@@ -3514,15 +3556,28 @@ async fn sweep_pass(
                         walked.generation,
                     );
                 }
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_walk_failed",
-                    workspace,
-                    conversation = %conversation_id,
-                    parent = %parent_ts,
-                    %error,
-                    "walking a followed thread failed; skipping it this tick",
-                );
+                // Once per process, then at debug.
+                if host.first_sweep_mark_failure(workspace, scope.name(), "thread-read") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_walk_failed",
+                        workspace,
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "walking a followed thread failed; skipping it this tick",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_walk_failed",
+                        workspace,
+                        conversation = %conversation_id,
+                        parent = %parent_ts,
+                        %error,
+                        "walking a followed thread still fails; skipping it this tick",
+                    );
+                }
                 // Completed as far as the walk is concerned: the cursor
                 // holds, so nothing was lost, and the thread is retried when
                 // the cycle wraps rather than blocking the walk.
@@ -6568,6 +6623,9 @@ mod tests {
         history: std::sync::Mutex<HashMap<String, Vec<Vec<SlackHistoryMessage>>>>,
         /// Seeded failures: channel -> the error history returns.
         history_errors: std::sync::Mutex<HashMap<String, SlackError>>,
+        /// A seeded non-429 failure per channel's `conversations.replies`:
+        /// the error episode the budget must charge like any other call.
+        replies_errors: std::sync::Mutex<HashMap<String, SlackError>>,
         /// Per channel, the next this many `conversations.history` calls
         /// answer 429 with a 1 s Retry-After. Keyed per channel so each
         /// pump's episode does not depend on how the two interleave.
@@ -6839,6 +6897,12 @@ mod tests {
         /// Make history for `channel` fail with a seeded error.
         fn fail_history_with(&self, channel: &str, error: SlackError) {
             self.history_errors.lock().expect("lock").insert(channel.to_owned(), error);
+        }
+
+        /// Make every replies read in `channel` fail with a seeded non-429
+        /// error.
+        fn fail_replies_with(&self, channel: &str, error: SlackError) {
+            self.replies_errors.lock().expect("lock").insert(channel.to_owned(), error);
         }
 
         /// Resolve the user id late, or leave it unresolved with `None` -
@@ -8093,6 +8157,9 @@ mod tests {
                     method: "conversations.replies".to_owned(),
                     retry_after: Duration::from_secs(5),
                 });
+            }
+            if let Some(error) = self.replies_errors.lock().expect("lock").get(channel) {
+                return Err(error.clone());
             }
             self.replies_oldest.lock().expect("lock").push(oldest.map(str::to_owned));
             let pages = self.replies.lock().expect("lock");
@@ -11220,6 +11287,112 @@ mod tests {
             "the pass stops at the first conversation its slice could not read",
         );
         assert_eq!(outcome.rate_limited, None, "a slice deferral is not a throttle");
+    }
+
+    /// **A failed history call is a spent call.** An error episode must not
+    /// make every pass try the whole listing: the slice fires on failures,
+    /// the pass stops where it could not read, and the warn names the
+    /// episode once then repeats at debug.
+    #[tokio::test]
+    async fn a_failed_history_read_spends_the_slice_and_warns_once() {
+        let host = FakeHost::with_subscriptions(
+            (1..=5).map(|n| sub_channel("acme", &format!("C{n}"), SlackWatchMode::All)).collect(),
+        );
+        for n in 1..=5 {
+            let channel = format!("C{n}");
+            host.set_watermark("acme", &channel, "050.0");
+            host.fail_history_with(
+                &channel,
+                SlackError::Api {
+                    method: "conversations.history".to_owned(),
+                    error: "internal_error".to_owned(),
+                    needed: None,
+                },
+            );
+        }
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("the pass");
+
+        assert_eq!(host.history_calls(), 3, "the slice fires on failures: three, not five");
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C4"),
+            "the pass stops at the first conversation it could not read",
+        );
+        assert_eq!(outcome.rate_limited, None, "a non-429 failure is not a throttle");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| line.contains(level) && line.contains("slack_window_read_failed"))
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across the episode: {log}");
+        assert_eq!(level_lines("DEBUG"), 2, "the repeats are reported at debug: {log}");
+    }
+
+    /// **A failed replies call is a spent call.** An error episode must not
+    /// walk the whole followed set in one pass: the slice fires on failures,
+    /// and the warn names the episode once then repeats at debug.
+    #[tokio::test]
+    async fn a_failed_replies_read_spends_the_slice_and_warns_once() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        for parent in ["100.0", "200.0", "300.0", "400.0", "500.0"] {
+            host.follow_thread(
+                "acme",
+                "C1",
+                parent,
+                thread_owner("forge", Some("tester")),
+                "1700000000.000000",
+            );
+        }
+        host.fail_replies_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.replies".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(host.replies_calls(), 3, "the slice fires on failures: three, not five");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| line.contains(level) && line.contains("slack_thread_walk_failed"))
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across the episode: {log}");
+        assert_eq!(level_lines("DEBUG"), 2, "the repeats are reported at debug: {log}");
     }
 
     /// **A history backlog wider than the slice progresses instead of
