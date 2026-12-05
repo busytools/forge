@@ -3722,6 +3722,12 @@ def loop_selftest():
     # pinned URL once, pass, and leave no pin behind.
     with tempfile.TemporaryDirectory(prefix="evals-pin-") as scratch:
         scratch = Path(scratch)
+        # The real git is resolved once from the host, not assumed to be
+        # /usr/bin/git: NixOS, a nix dev shell or a minimal container keeps
+        # it elsewhere, and the shim must forward to the real binary.
+        real_git = shutil.which("git")
+        if not real_git:
+            raise SystemExit("FAIL: the loop self-test's release pin control needs git on PATH")
         shim_dir = scratch / "bin"
         shim_dir.mkdir()
         shim = shim_dir / "git"
@@ -3734,7 +3740,7 @@ def loop_selftest():
             "    exit 0\n"
             "  fi\n"
             "done\n"
-            "exec /usr/bin/git \"$@\"\n"
+            f"exec {shlex.quote(real_git)} \"$@\"\n"
         )
         shim.chmod(0o755)
         shim_env = dict(
