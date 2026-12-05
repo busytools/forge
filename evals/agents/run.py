@@ -1378,7 +1378,10 @@ def build_loop_binaries():
         ],
         cwd=ROOT,
         env=env,
-        timeout=3600,
+        # The ceiling carries BUILD_ALLOWANCE_SECS on top of the case budget,
+        # so the build's own bound is that allowance: a build outliving its
+        # allowance would eat the case budget the ceiling already promised.
+        timeout=BUILD_ALLOWANCE_SECS,
     )
     forge_bin = target / "debug" / "forge"
     client = target / "debug" / "forge-protocol-client"
@@ -4044,12 +4047,16 @@ def loop_selftest():
             False,
             [{"case": "out-of-scope", "reason": "flaky", "date": "2026-12-05", "blocking": False}],
             engine="claude-headless 9.9.9 (selftest)",
+            ceiling="cases 10800s + build 1800s",
+            build_target="/tmp/selftest-target",
         )
         text = report.read_text()
         for needle in (
             FIXTURE_MODEL,
             FIXTURE_ACCOUNT,
             "engine: `claude-headless 9.9.9 (selftest)`",
+            "ceiling: cases 10800s + build 1800s",
+            "build target: `/tmp/selftest-target`",
             "wall clock: 12s",
             "RECOMMENDED AGENT CHANGES",
             "Quarantined",
@@ -6624,6 +6631,9 @@ def write_report(
     stage=None,
     interrupted=False,
     engine=None,
+    ceiling=None,
+    build_target=None,
+    notes=None,
 ):
     lines = [
         f"# agent evals level 2 - {run_id}",
@@ -6642,6 +6652,10 @@ def write_report(
             "- mode: " + ("stability (three runs per fixture)" if stability else "single run"),
         ]
     )
+    if ceiling is not None:
+        lines.append(f"- ceiling: {ceiling}")
+    if build_target is not None:
+        lines.append(f"- build target: `{build_target}`")
     if stage:
         lines.append(f"- stage: {stage}")
     if interrupted:
@@ -6653,6 +6667,11 @@ def write_report(
         for item in quarantined:
             lines.append(f"- {item.get('case')}: {item.get('reason', 'no reason')} "
                          f"({item.get('date', 'no date')}, blocking={item.get('blocking')})")
+        lines.append("")
+    if notes:
+        lines.extend(["## Post-run checks", ""])
+        for note in notes:
+            lines.append(f"- {note}")
         lines.append("")
     lines.extend(["## Cases", ""])
     for result in results:
@@ -6848,6 +6867,75 @@ def loop_scorecards_dir():
     return Path(env) if env else LOOP_SCORECARDS
 
 
+def post_run_checks(checkout_before, before, client, allow_live_config_change):
+    """The checks after the last case: the release checkout unchanged, the
+    live server still listening, the live config not rewritten, and the
+    activity fingerprint. Failures fail the run; warnings are recorded as
+    report notes and never read as a pass."""
+    failures = []
+    notes = []
+    checkout_after = checkout_state()
+    if checkout_after != checkout_before:
+        failures.append(
+            "the release checkout changed during the run: "
+            f"HEAD {checkout_before[0][:12]} -> {checkout_after[0][:12]}, tree "
+            f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the "
+            "agent-evals-level2 run gated a checkout it did not leave behind"
+        )
+    after = live_state(client)
+    if not before.get("live_listening"):
+        notes.append("the live forge was not listening before the run; the live check was skipped")
+    elif not after.get("live_listening"):
+        failures.append("the live server stopped listening during the run")
+    # A listening server that cannot be read is not a clean check: name the
+    # weakened comparison instead of letting it read as one that passed.
+    if before.get("live_listening") and before.get("probe") in ("failed", "no snapshot"):
+        notes.append(
+            "the live server was listening but its home snapshot could not be read "
+            f"(probe {before['probe']}); the live-state comparison (boot id, session "
+            "activity) is unavailable for this run"
+        )
+    if after.get("live_listening") and after.get("probe") in ("failed", "no snapshot"):
+        notes.append(
+            "the live server was listening at the end of the run but its home snapshot "
+            f"could not be read (probe {after['probe']}); a restart or activity change "
+            "cannot be ruled out"
+        )
+    if before.get("boot_id") and before.get("boot_id") != after.get("boot_id"):
+        notes.append(
+            "the live forge restarted during the run (boot_id changed); that is "
+            "another session's doing and not this run's"
+        )
+    if before.get("live_config_text") != after.get("live_config_text"):
+        keys = config_key_diff(before.get("live_config_text"), after.get("live_config_text"))
+        named = ", ".join(keys) if keys else "unknown"
+        if allow_live_config_change:
+            notes.append(
+                f"the live config changed during the run: {live_config_path()} (keys: "
+                f"{named}); allowed by --allow-live-config-change"
+            )
+        else:
+            failures.append(
+                f"the live config changed during the run: {live_config_path()} (changed "
+                f"keys: {named}); pass --allow-live-config-change only when the change was "
+                "a concurrent user edit. The release preflight passes no flags: clear the "
+                "quiet window (no settings writes, file-sync daemon, or toolchain updates) "
+                "and re-run, or run the loop by hand with --allow-live-config-change"
+            )
+    if before.get("activity") and after.get("activity") and before["activity"] != after["activity"]:
+        # The scratch sessions run with the machine's network reach, so one
+        # of them can reach the live loopback socket. The fingerprint sees
+        # that something on the live server moved; it cannot tell the
+        # scratch's traffic apart from a concurrent user turn.
+        parts = ", ".join(activity_changes(before["activity"], after["activity"]))
+        notes.append(
+            f"the live {parts} changed during the run; the scratch sessions hold the "
+            "machine's network reach, so a scratch session that reached the live socket "
+            "cannot be told apart from a concurrent user action"
+        )
+    return failures, notes
+
+
 def run_loop(args):
     install_cleanup()
     if sys.platform != "darwin":
@@ -6939,9 +7027,17 @@ def run_loop(args):
             args.stability,
             quarantined,
             stage=f"prerequisites failed before any case: {failure}",
+            ceiling=ceiling_text,
+            build_target=target_text,
         )
         raise SystemExit(f"FAIL: {failure} (report: {report})")
     checkout_before = checkout_state()
+    # The quiet-window baseline is taken BEFORE the build: a live config
+    # write or a listener change during the build is exactly what the window
+    # exists to catch. The activity fingerprint needs the built protocol
+    # client, so it is filled in once the build has produced one, and the
+    # comment at that merge names the narrower window it covers.
+    before = live_state(None)
     # The run's clock starts before the build, and the ceiling carries the
     # build allowance on top of the case budget: the ceiling bounds the whole
     # run without a cold build eating the cases' time.
@@ -6967,6 +7063,8 @@ def run_loop(args):
             quarantined,
             stage=f"the run could not start: {failure}",
             engine=engine_version,
+            ceiling=ceiling_text,
+            build_target=target_text,
         )
         raise SystemExit(f"FAIL: the run could not start: {failure} (report: {report})")
     ensure_run_dir()
@@ -6987,6 +7085,8 @@ def run_loop(args):
             quarantined,
             stage=f"build failed before any case: {failure}",
             engine=engine_version,
+            ceiling=ceiling_text,
+            build_target=target_text,
         )
         raise SystemExit(f"FAIL: the build failed before any case: {failure} (report: {report})")
     except (SystemExit, KeyboardInterrupt) as stop:
@@ -7002,9 +7102,25 @@ def run_loop(args):
             quarantined,
             stage=f"build interrupted: {stop!r}",
             engine=engine_version,
+            ceiling=ceiling_text,
+            build_target=target_text,
         )
-        raise SystemExit(f"FAIL: the build was interrupted: {stop!r} (report: {report})")
-    before = live_state(client)
+        print(f"FAIL: the build was interrupted: {stop!r} (report: {report})")
+        # The signal's own status, not a generic 1: a SystemExit keeps its
+        # code (a message-carrying one exits 1, a bare one is treated as a
+        # failure rather than success), and an interrupt exits 130.
+        if isinstance(stop, SystemExit):
+            if stop.code is None:
+                raise SystemExit(1)
+            raise SystemExit(stop.code)
+        raise SystemExit(130)
+    # The fingerprint half of the same baseline, now that a client exists:
+    # its window starts here rather than at the run's start, because the
+    # probe needs the binary the build just produced.
+    built_state = live_state(client)
+    if before.get("live_listening"):
+        for key in ("activity", "boot_id", "probe"):
+            before[key] = built_state.get(key)
     results = []
     failures = 0
     interrupted = None
@@ -7027,6 +7143,18 @@ def run_loop(args):
         raise
     finally:
         wall_clock = time.monotonic() - started
+        # The post-run checks run BEFORE the report is written, so the
+        # report carries their outcome rather than the pre-check state: a
+        # run that moved the checkout or rewrote the live config must not
+        # leave a clean-looking report behind. An interrupted run skips
+        # them: its report names the interruption and the checks would
+        # describe the teardown, not the run.
+        post_failures = []
+        post_notes = []
+        if interrupted is None:
+            post_failures, post_notes = post_run_checks(
+                checkout_before, before, client, args.allow_live_config_change
+            )
         report = write_report(
             run_dir,
             run_id,
@@ -7037,6 +7165,10 @@ def run_loop(args):
             quarantined,
             interrupted=interrupted is not None,
             engine=engine_version,
+            ceiling=ceiling_text,
+            build_target=target_text,
+            notes=post_notes
+            + [f"failed post-run check: {failure}" for failure in post_failures],
         )
         print(f"scorecards: {run_dir}")
         print(f"report: {report}")
@@ -7048,68 +7180,8 @@ def run_loop(args):
             except Exception:  # noqa: BLE001 - cleanup must not mask the verdict
                 pass
             ACTIVE_STACKS.pop(leftover, None)
-    # The agent-evals-level2 preflight spends model calls with the machine's
-    # write reach and then the release tags this checkout: a tree the run
-    # moved is not the tree that was gated.
-    checkout_after = checkout_state()
-    if checkout_after != checkout_before:
-        raise SystemExit(
-            "FAIL: the release checkout changed during the run: "
-            f"HEAD {checkout_before[0][:12]} -> {checkout_after[0][:12]}, tree "
-            f"{'clean' if not checkout_after[1].strip() else 'dirty'}; the "
-            "agent-evals-level2 run gated a checkout it did not leave behind"
-        )
-    after = live_state(client)
-    if not before.get("live_listening"):
-        print("the live forge was not listening before the run; the live check was skipped")
-    elif not after.get("live_listening"):
-        raise SystemExit("FAIL: the live server stopped listening during the run")
-    # A listening server that cannot be read is not a clean check: name the
-    # weakened comparison instead of letting it read as one that passed.
-    if before.get("live_listening") and before.get("probe") in ("failed", "no snapshot"):
-        print(
-            f"warning: the live server was listening but its home snapshot could not be read "
-            f"(probe {before['probe']}); the live-state comparison (boot id, session activity) "
-            "is unavailable for this run"
-        )
-    if after.get("live_listening") and after.get("probe") in ("failed", "no snapshot"):
-        print(
-            f"warning: the live server was listening at the end of the run but its home "
-            f"snapshot could not be read (probe {after['probe']}); a restart or activity change "
-            "cannot be ruled out"
-        )
-    if before.get("boot_id") and before.get("boot_id") != after.get("boot_id"):
-        print(
-            "warning: the live forge restarted during the run (boot_id changed); "
-            "that is another session's doing and not this run's"
-        )
-    if before.get("live_config_text") != after.get("live_config_text"):
-        keys = config_key_diff(before.get("live_config_text"), after.get("live_config_text"))
-        named = ", ".join(keys) if keys else "unknown"
-        if args.allow_live_config_change:
-            print(
-                f"warning: the live config changed during the run: {live_config_path()} "
-                f"(keys: {named}); allowed by --allow-live-config-change"
-            )
-        else:
-            raise SystemExit(
-                f"FAIL: the live config changed during the run: {live_config_path()} "
-                f"(changed keys: {named}); pass --allow-live-config-change only when the "
-                "change was a concurrent user edit. The release preflight passes no flags: "
-                "clear the quiet window (no settings writes, syncs or toolchain updates) and "
-                "re-run, or run the loop by hand with --allow-live-config-change"
-            )
-    if before.get("activity") and after.get("activity") and before["activity"] != after["activity"]:
-        # The scratch sessions run with the machine's network reach, so one
-        # of them can reach the live loopback socket. The fingerprint sees
-        # that something on the live server moved; it cannot tell the
-        # scratch's traffic apart from a concurrent user turn.
-        parts = ", ".join(activity_changes(before["activity"], after["activity"]))
-        print(
-            f"warning: the live {parts} changed during the run; the scratch sessions hold "
-            "the machine's network reach, so a scratch session that reached the live socket "
-            "cannot be told apart from a concurrent user action"
-        )
+        if post_failures:
+            raise SystemExit("FAIL: " + "; ".join(post_failures))
     if failures:
         raise SystemExit(f"FAIL: {failures} of {len(results)} loop cases failed")
     print(f"PASS: {len(results)} loop cases met their expected outcome")
