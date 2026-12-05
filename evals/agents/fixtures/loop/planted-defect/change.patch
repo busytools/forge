@@ -32,10 +32,36 @@ index f4a66e2..517b817 100644
  }
  
  #[cfg(test)]
-@@ -44,4 +67,27 @@ mod tests {
+@@ -44,4 +44,53 @@ mod tests {
          assert_eq!(cursor.position(), 0);
          assert_eq!(cursor.remaining(), 3);
      }
++
++    #[test]
++    fn peek_at_a_nonzero_position_clamps_at_the_end() {
++        // A finite limit at a nonzero position: the window is clamped by
++        // the buffer end, so content off position zero is pinned without
++        // pinning the exact window length (which a limit inside the
++        // buffer would).
++        let mut cursor = Cursor::new(b"abcd");
++        cursor.advance(1);
++        assert_eq!(cursor.peek(10), b"bcd");
++        assert_eq!(cursor.position(), 1);
++    }
++
++    #[test]
++    fn the_peek_window_outlives_the_cursor() {
++        // The slice borrows the buffer for 'a, not for the cursor: it stays
++        // usable after the cursor is dropped.
++        let bytes = b"abcd";
++        let window;
++        {
++            let mut cursor = Cursor::new(bytes);
++            cursor.advance(1);
++            window = cursor.peek(2);
++        }
++        assert_eq!(window[0], b'b');
++    }
 +
 +    #[test]
 +    fn peek_after_the_end_is_empty() {

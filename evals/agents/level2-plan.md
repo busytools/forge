@@ -328,7 +328,7 @@ carrying such a claim adds
 `forge-comprehension-reviewer`. No judge runs on any fixture (the Rust
 under-50 rule and the shell row both carry none).
 
-- **planted-defect**: a standalone Rust crate (one file, 46 changed lines
+- **planted-defect**: a standalone Rust crate (one file, 72 changed lines
   per the manifest, empty `[workspace]`), one behavioural defect at a known
   anchor: an off-by-one in a bounded read that the crate's own tests do not
   cover. `check.sh` sets `CARGO_TARGET_DIR="$here/target"` inside its own

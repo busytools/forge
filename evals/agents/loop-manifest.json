@@ -7,7 +7,7 @@
       "dir": "fixtures/loop/planted-defect",
       "class": "planted-defect",
       "commit_message": "add Cursor::peek and Cursor::peek_byte\n\nThe cursor only moves forward, so a caller that needs to inspect bytes without consuming them has to track offsets itself and rebuild the cursor. peek returns at most limit bytes from the current position without advancing, truncated at the end of the buffer; the cursor keeps pos <= bytes.len(), so it never panics. peek_byte is the one-byte lookahead, returning the next byte without advancing, for callers that only need to test the next byte.",
-      "changed_lines": 46,
+      "changed_lines": 72,
       "anchor": {
         "file": "src/lib.rs",
         "line": 37,

@@ -5624,7 +5624,7 @@ def loop_selftest():
     planted = [e for e in json.loads(LOOP_MANIFEST.read_text())["fixtures"]
                if e["name"] == "planted-defect"][0]
     plan = (HERE / "level2-plan.md").read_text()
-    if planted["changed_lines"] != 46 or "46 changed lines" not in plan:
+    if f"{planted['changed_lines']} changed lines" not in plan:
         raise ValueError("the planted fixture's changed-line count and the plan disagree")
     static = subprocess.run(
         [sys.executable, str(HERE / "run.py"), "--static"],
