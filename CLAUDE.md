@@ -1223,9 +1223,10 @@ that cannot complete aborts the recipe with the tag cut and no OK line,
 and each half re-runs alone with the tree still at the tag (`just
 install`, `just client-release <version>`,
 `just client-android-release <version>`, `just client-web-release
-<version>`); a release that failed after its tag was cut finishes with
-`just release-push-guard <version>` - the destination-anchored push, never
-a raw `git push` - and `just publish <version>`, while a
+<version>`); a release whose tag was cut but not yet pushed finishes with
+`just release-push-guard <version>` (the destination-anchored push, never
+a raw `git push`) and then `just publish <version>`, while one whose tag
+was already pushed finishes with `just publish <version>` alone; a
 fresh `just release` refuses on the existing tag. The push and the publish
 come last, because they are the only irreversible steps.
 

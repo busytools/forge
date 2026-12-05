@@ -1480,10 +1480,11 @@ remove-cert:
 # and no OK line, so the server cannot be left behind silently. Each half
 # re-runs alone (`just install`, `just client-release <version>`,
 # `just client-android-release <version>`, `just client-web-release
-# <version>`), a release that failed after its tag was cut finishes with
-# `just release-push-guard <version>` - the anchor-checked push, never a raw
-# `git push` - and `just publish <version>`, and re-running `just release`
-# refuses on the existing tag.
+# <version>`), a release whose tag was cut but not yet pushed finishes with
+# `just release-push-guard <version>` (the anchor-checked push, never a raw
+# `git push`) and then `just publish <version>`; one whose tag was already
+# pushed finishes with `just publish <version>` alone, and re-running
+# `just release` refuses on the existing tag.
 #
 # The release's preconditions, as a dependency so they run BEFORE the
 # model-spending preflights: a dirty tree, an off-main checkout, a stale
