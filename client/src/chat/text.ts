@@ -253,7 +253,12 @@ function markOff(line: string): string {
 function codeSpan(text: string): string {
   const runs = [...text.matchAll(/`+/g)].map((hit) => (hit[0] ?? '').length);
   const ticks = '`'.repeat(Math.max(0, ...runs) + 1);
-  return `${ticks}${text}${ticks}`;
+  // **A backtick at either edge merges with the delimiter.** The closing run
+  // then parses as longer than the opener, the span fails, and the raw
+  // backticks draw as themselves; CommonMark's pad keeps the two apart, and
+  // the renderer takes one space back off each edge.
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${ticks}${pad}${text}${pad}${ticks}`;
 }
 
 /**

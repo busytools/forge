@@ -522,6 +522,33 @@ describe('the queue pile', () => {
     expect(line, 'and no code-span wrapper reaches the page').not.toContain('`');
   });
 
+  it('keeps a fenced word ending in a backtick from merging with its wrapper', () => {
+    // The content's own trailing backtick merges with the code-span
+    // delimiter: the closing run parses as longer than the opener, the span
+    // fails, and the wrapper's ticks reach the line. The pad keeps the span
+    // parseable; the one backtick the content wrote is the only one left.
+    const { connection } = recording();
+    mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'before\n```\nends in a tick`\n```\nafter',
+          state: 'not_sent',
+          reason: 'the CLI refused it before it ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+
+    const line = host.querySelector('.ended')?.textContent ?? '';
+    expect(line, 'the words and their tick survive').toContain('ends in a tick`');
+    expect(line, 'and no wrapper run reaches the page').not.toMatch(/``/);
+  });
+
   it('draws a peer ending with its body, not the envelope head', () => {
     const { connection } = recording();
     mount(Queue, {
