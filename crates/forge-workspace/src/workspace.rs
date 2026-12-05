@@ -18198,6 +18198,43 @@ provider = "anthropic"
         );
     }
 
+    /// **A workspace with no store at all still warns for its forge
+    /// project, and reads the missing store as empty rather than
+    /// unreadable.** The boot warning maps an unresolved app-support store
+    /// to no rows; turning that into a failed read would put a false
+    /// `engine_seats_unreadable` WARN beside a healthy config on a boot
+    /// with no store.
+    #[test]
+    fn a_workspace_with_no_store_still_warns_for_a_forge_project() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempdir().expect("tempdir");
+        engine_warning_config(dir.path());
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
+        assert!(workspace.db.lock().is_some(), "precondition: the test workspace opens a store");
+        *workspace.db.lock() = None;
+
+        let capture = EngineLog::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let bin = tempdir().expect("bin dir");
+        let path = bin.path().to_string_lossy().into_owned();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_engine_binary_absent(&workspace, Some(std::ffi::OsStr::new(&path)));
+        });
+
+        let events = capture.0.lock().expect("capture").clone();
+        let (level, fields) = events
+            .iter()
+            .find(|(_, fields)| fields.contains("event_name=\"engine_binary_absent\""))
+            .unwrap_or_else(|| panic!("no engine_binary_absent event; saw {events:?}"));
+        assert_eq!(*level, tracing::Level::WARN, "the missing port reads at WARN: {fields}");
+        assert!(fields.contains("resolving=Default/forge"), "the project seat is named: {fields}");
+        assert!(
+            !events.iter().any(|(_, fields)| fields.contains("engine_seats_unreadable")),
+            "an absent store is empty, not a failed read: {events:?}",
+        );
+    }
+
     /// The ordinary case the merge exists for: `sessions` already holds a
     /// row - every lead spawn writes one - while a worker's spawn args
     /// live only in the retired table, because the release before this one
