@@ -20,8 +20,8 @@ transport forge has not shipped yet would need it.
 3. Install the app to the workspace, as the account forge should act as. Make
    sure that account is a member of every channel the connector should see:
    the conversation listing covers only the conversations that user belongs
-   to. A conversation a session subscribes to by id is still read when the
-   user never joined it, and a followed thread stays swept after the user
+   to. A public conversation a session subscribes to by id is still read when
+   the user never joined it, and a followed thread stays swept after the user
    leaves its conversation.
 4. Open the app's **OAuth & Permissions** page and copy the **User OAuth
    Token**. It starts with `xoxp-`. That is the token forge reads, not a bot
@@ -99,7 +99,7 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 | `files:read` | `files.info`, the authenticated GET of a private file's bytes | resolving and fetching a file for `slack__attachment` |
 | `files:write` | `files.getUploadURLExternal`, `files.completeUploadExternal` | uploading a file with `slack__attachment` |
 | `search:read` | `search.messages` | the mention search, the thread probe (a periodic search for threads the user started) and `slack__search` |
-| `search:read.public` | `search.messages` | the public-channel half of the same search |
+| `search:read.public` | `search.messages` | the public-channel portion of the three searches above |
 | `users:read` | `users.info`, `users.list` | author names, `slack__user`, `slack__users` |
 | `pins:read` | `pins.list` | `slack__pins` |
 | `identify` | `auth.test` | the boot identity proof behind `slack__me` |
@@ -156,11 +156,16 @@ accounts = ["Work"]
 A project's binding wins over its org's. The binding keys and every entry key
 are documented in the [forge.toml reference](./configuration.md#slack). A
 binding that names no `[[slack]]` entry fails the load with `no [[slack]]
-workspace named '<label>'; configured: ...`, listing the labels that exist. A project with no binding, and an org with
-none, still gets all 15 `slack__*` tools: every call answers the refusal naming
-the keys to add, `no Slack workspace is bound to <org>/<project>; add
-[orgs.slack] workspace = "<label>" to the org, or [orgs.projects.slack]
-workspace = "<label>" to the project in forge.toml`.
+workspace named '<label>'; configured: ...`, listing the labels that exist.
+Removing an entry that an org or project still binds is refused the same way,
+so repoint or remove the binding first. A project with no binding, and an org
+with none, still gets all 15 `slack__*` tools: every call that resolves a
+workspace answers the refusal naming the keys to add, `no Slack workspace is
+bound to <org>/<project>; add [orgs.slack] workspace = "<label>" to the org, or
+[orgs.projects.slack] workspace = "<label>" to the project in forge.toml`.
+`slack__unsubscribe` is the one tool that never resolves a workspace: it acts
+on a subscription id and answers `no subscription with id <id> in this
+project` when the project has none.
 
 An entry's `workspace` and `token`, and its `poll_seconds` and
 `dm_poll_seconds`, are read once at start. Adding, renaming or removing an
@@ -170,19 +175,29 @@ apply live. Restart by stopping the running forge process and starting it
 again with `forge`. Until then, a binding to a newly added entry answers `the
 [[slack]] workspace '<label>' is bound but not live; a [[slack]] entry added
 or renamed since boot needs a forge restart`; when the entry you added is the
-file's first, there is no loaded workspace to name, and every call answers `no
-Slack workspace configured in forge.toml [[slack]]`.
+file's first, there is no loaded workspace to name, and every call that
+resolves a workspace answers `no Slack workspace configured in forge.toml
+[[slack]]`.
 
 ## What starts delivery
 
-Only `slack__subscribe` starts delivery. It subscribes the calling session to
-the whole DM class (`direct_messages: true`), to mentions anywhere in the
-workspace (`mentions: true`), or to named conversations with a mode
-(`conversations`, each `all` or `mentions`). The DM class is every DM in the
-workspace, group DMs included. `slack__list` shows the subscriptions you hold
-and `slack__unsubscribe` removes one.
+Two things start delivery.
 
-Once a workspace has a subscription, forge starts a pump for it:
+A subscription does. `slack__subscribe` covers the whole DM class
+(`direct_messages: true`), mentions (`mentions: true`), or named conversations
+with a mode (`conversations`, each `all` or `mentions`). A mention subscription
+sees mentions anywhere the user can see - public channels they are not in and
+every conversation they are in, but not private channels they are not in -
+though search lag means a mention is not instantaneous. The DM class is every
+DM in the workspace, group DMs included. `slack__list` shows the subscriptions
+you hold; `slack__unsubscribe` removes one by its subscription id.
+
+A post into a thread does too: posting or uploading into a thread joins the
+session as a participant, so the session keeps receiving that thread's replies
+with no subscription.
+
+Once a workspace has a subscription or a followed thread, forge starts a pump
+for it:
 
 - a named conversation is swept on `poll_seconds`;
 - with a DM target subscribed, every other DM in the workspace is swept on
@@ -190,8 +205,23 @@ Once a workspace has a subscription, forge starts a pump for it:
   `poll_seconds`;
 - with a mention target subscribed, the mention search runs: a periodic
   `search.messages` for messages that name the user;
+- with a mention target subscribed, the thread probe also runs every 60
+  seconds, searching for threads the user started and following them;
 - a followed thread keeps its conversation swept after the subscription that
   anchored it is removed.
+
+A followed thread is one forge keeps reading after the message that anchored
+it: a thread with replies in a swept conversation, one a mention or the thread
+probe found, or one a session posted into. One with nothing new for
+`thread_idle_days` is dropped; a thread the user is in gets four times that
+window.
+
+When a mention is delivered, forge subscribes its conversation in `all` mode
+for the mention's subscriber and follows the thread the mention landed in, so
+`slack__list` gains that conversation and its following messages are delivered
+too.
+
+Subscriptions and followed threads are durable, so they survive a restart.
 
 Every write is held for the person's approval before it is sent, because the
 token is theirs: a post, edit, delete, reaction or upload appears as a card in
