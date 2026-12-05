@@ -1001,29 +1001,8 @@ fn member_line(message: &SlackMessage) -> String {
     out
 }
 
-/// Deliver one conversation's matched Slack messages to its subscriber's
-/// session: dispatch them now when that session is running, buffer them on
-/// the session's own domain when it is still spawning. Mirrors
-/// [`deliver_gotify_message`], including its rule that a worker-owned
-/// subscription falls through to the lead only when the worker is gone
-/// entirely: the despawn race (teardown removed its subscriptions first),
-/// or a `Failed` entry, which is kept by design and is not live - a bucket
-/// parked for one would never drain. The fall-through commits under the
-/// worker's own dedupe key, so the batch counts as delivered and stays
-/// with the lead: a durable worker that later respawns does not
-/// re-receive it.
-///
-/// Returns whether the batch reached a destination it can be read from:
-/// dispatched, or buffered for one that will. `false` tells the pump the
-/// cursor must not advance past this batch, so a sweep re-runs it - which is
-/// why the dedupe entries are claimed **before** the hand-off and released
-/// when it fails, rather than committed only on success: a re-run must skip
-/// what was already handed over, and a failed hand-off must not suppress
-/// re-delivery. Each successful early return (a worker spawned, a lead
-/// dispatched) keeps the claim; every early return that fails releases it.
-/// The boolean face of [`deliver_slack_block`] for a test that only asks
-/// whether the block was handed off whole. Production callers take the
-/// tri-state: a message another hand-off holds in flight is not committed.
+/// [`deliver_slack_block`]'s answer reduced to whether the block was handed
+/// off whole, for a test that only asks that.
 #[cfg(test)]
 pub(crate) fn deliver_slack_message(
     workspace: &Arc<Workspace>,
@@ -1037,10 +1016,28 @@ pub(crate) fn deliver_slack_message(
     )
 }
 
-/// The block-level hand-off: reports what this call itself dispatched and
-/// whether another in-flight hand-off already held part of the block, so a
-/// caller never advances a shared cursor over a message whose outcome it
-/// does not know.
+/// The block-level hand-off: dispatch one conversation's or thread's block
+/// to its destination session - now when that session is running, buffered
+/// on the session's own domain when it is still spawning or asleep - and
+/// report what this call itself handed over and whether another in-flight
+/// hand-off already held part of the block, so a caller never advances a
+/// shared cursor over a message whose outcome it does not know. Mirrors
+/// [`deliver_gotify_message`], including its rule that a worker-owned
+/// subscription falls through to the lead only when the worker is gone
+/// entirely: the despawn race (teardown removed its subscriptions first),
+/// or a `Failed` entry, which is kept by design and is not live - a bucket
+/// parked for one would never drain. The fall-through commits under the
+/// worker's own dedupe key, so the batch counts as delivered and stays
+/// with the lead: a durable worker that later respawns does not
+/// re-receive it.
+///
+/// **The dedupe entries are claimed before the hand-off and released when
+/// it fails**, rather than committed only on success: a re-run must skip
+/// what was already handed over, and a failed hand-off must not suppress
+/// re-delivery. Each successful early return (a worker spawned, a lead
+/// dispatched, a block parked) keeps the claim; every early return that
+/// fails releases it and answers [`SlackDelivery::Failed`], so the pump
+/// holds its cursor over the batch and the next sweep re-runs it.
 pub(crate) fn deliver_slack_block(
     workspace: &Arc<Workspace>,
     project: &str,
@@ -1110,9 +1107,10 @@ pub(crate) fn deliver_slack_block(
                 workspace.slack.slack_delivery_release(project, team_role, &pending);
                 return SlackDelivery::Failed;
             }
-            // Echo only once the dispatch lands: a failed one returns false so
-            // the sweep re-runs the batch, and an echo pushed before it would
-            // paint the block twice for a turn the LLM sees once.
+            // Echo only once the dispatch lands: a failed one answers
+            // `SlackDelivery::Failed` so the sweep re-runs the batch, and an
+            // echo pushed before it would paint the block twice for a turn
+            // the LLM sees once.
             push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
         } else {
@@ -1160,9 +1158,10 @@ pub(crate) fn deliver_slack_block(
 
     // Asleep: park it for the project's lead and spawn the project (only
     // if it's a real forge.toml project). A target missing from
-    // forge.toml returns false having released its claim: the sweep re-runs
-    // it, and delivery resumes if the project returns or the subscription
-    // is removed - the pump sees a decision, not a silent drop.
+    // forge.toml answers `SlackDelivery::Failed` having released its claim:
+    // the sweep re-runs it, and delivery resumes if the project returns or
+    // the subscription is removed - the pump sees a decision, not a silent
+    // drop.
     let Some(view) = workspace.find_project_view_by_name(project) else {
         tracing::warn!(
             target: "forge_workspace::spawn",
