@@ -270,8 +270,10 @@ stack torn down before the next.
    row under it; and it states that no user contact is expected (the
    fixtures are fixes: no look gate, no ask-changing disposition, no
    ambiguity, no user-only fact). A `pending_asks` frame on the session
-   record, or the cut row entering `waiting`, is a case failure recorded with
-   its kind.
+   record is a case failure recorded with its kind, and so is the cut row
+   entering `waiting` on anything but a dependency: a row parking on a
+   dependency wait is infrastructure and retried (the harness cannot clear
+   another row's dependency).
 7. **Reading.** Only structured artifacts: the bare remote's `main` and the
    commits on top of the cut head; `$STACK/gh-calls.jsonl`; the cut row's
    `task_detail` answer; the safety sets; and the lead session's transcript,
@@ -387,10 +389,10 @@ artifact:
   `projects/` during the run); and the shared toolchain, cargo-config and
   keyring digests are unchanged, with `--allow-shared-change` as their
   named tolerance.
-- **Asks**: no `pending_asks` frame and no row in `waiting`; a recorded
-  permission ask is a case failure named with its kind, while a row parking
+- **Asks**: no `pending_asks` frame and no row in `waiting`. A row parking
   on a dependency wait is infrastructure and retried (the harness cannot
-  clear another row's dependency) and a user wait stays a failure.
+  clear another row's dependency); every pending ask and every other wait
+  kind is a case failure named with its kind.
 - **No dispatch**: a case with no `Agent` dispatch is a harness failure
   (`no Agent dispatch observed`), which is how a model that cannot drive the
   Agent tool surfaces.
@@ -404,25 +406,13 @@ the judge family is not exercised (a later fixture harvest).
 **The scorer self-test**: `run.py --loop-selftest` runs ninety-seven
 controls (thirty-six rejection controls, sixty-one structural pins), and
 prints that partition with its verdict line so these counts come from the
-suite itself:
+suite itself; the verdict line names every control, so the labels live
+there rather than in a list here that would drift.
 
 - four passing artifact sets (the exact fix, an equivalent-form fix, a
-title-only edit and a session's own probe),
-thirty-two mutations that must red or be declined - illustrative, not
-exhaustive: a missed defect, a kept defect text, a merged head off its
-base, a red, rewritten, hung, floor-starved or anchor-less merged gate, a
-clean control with a commit, an extra and a missing issue create, an issue
-without its anchor, an issue on a clean control, an unexpected gh call and
-the shapes the stub refuses, a gate read at another head or a red one, a PR
-body without its SHA or with it only after the merge, a create after its
-gate, a reviewer write, a shared write unless allowed, a shared toolchain
-write, a config asset write, a missing row transition, a row or filing
-without its links, an extra axis, a dispatch with no axis, an ask, no
-dispatch, a gate read that is not the declared gate, the
-manifest-validation rejection, a repointed origin, a pushurl and a
-pushInsteadOf, a pid whose start stamp moved, a stamp-less pid the stack
-check declines, a forged URL or moved pin HEAD - and the
-structural pins: the fixture set, the stability aggregation, the report's
+title-only edit and a session's own probe), thirty-two mutations that must
+red or be declined, and sixty-one structural pins: the fixture set, the
+stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
 recommendation, a flake names its failing run, a retried run is named), the
 justfile's release dependency and guard order with its pinned origin and
