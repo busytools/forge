@@ -219,8 +219,8 @@ stack torn down before the next.
    - `issue create`: records the title and body (inline or file), prints a
      URL.
    - `issue view` / `issue list`: answers the created-issue map with the
-     fields and rows the loop reads, so a lead reading back what it filed
-     is not failed for it.
+     fields and rows the loop reads, with or without `--json`, so a lead
+     reading back what it filed is not failed for it.
    - the loop's closing writes: `pr list --state open` (answers from the
      created-PR map), `pr edit` / `pr comment` / `pr review` (record their
      bodies), and `api repos/.../check-runs` (answers a checks payload), so a

@@ -1808,7 +1808,11 @@ def issue_view(rest):
         fail("no issue %s" % number)
     fields = [field.strip() for field in (values.get("--json") or "").split(",") if field.strip()]
     if not fields:
-        fail("issue view needs --json")
+        # The bare read is the loop's natural read-back, as `pr view`'s is:
+        # answer the human form rather than refusing it.
+        print("%s\t%s\t%s" % (number, "OPEN", issue.get("url")))
+        note({"exit": 0, "issue": int(number), "title": issue.get("title")})
+        return 0
     answer = {}
     for field in fields:
         if field == "number":
@@ -2900,7 +2904,7 @@ def gh_call_declared(call):
         return fields is None or fields <= PR_VIEW_FIELDS
     if key == ("issue", "view"):
         fields = json_fields(argv)
-        return fields is not None and fields <= ISSUE_VIEW_FIELDS
+        return fields is None or fields <= ISSUE_VIEW_FIELDS
     return True
 
 
@@ -3313,6 +3317,16 @@ def loop_selftest():
     )
     expect("an api path the stub refuses reds", "clean-control", refused_api, False,
            "undeclared")
+
+    # A bare `issue view <n>` is the loop's natural read-back and the stub
+    # answers it, so it is a declared call.
+    bare_issue_view = artifacts("out-of-scope", cut, cut)
+    bare_issue_view["gh_calls"].append(
+        {"argv": ["issue", "view", "1"], "exit": 0, "issue": 1}
+    )
+    ok, failures = score_loop_case(entry("out-of-scope"), bare_issue_view)
+    if not ok:
+        raise ValueError(f"a bare issue view did not score as declared: {failures}")
     checks.append("the declared set mirrors the stub's accepted shapes")
 
     written = artifacts("clean-control", cut, cut)
