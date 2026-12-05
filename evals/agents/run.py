@@ -3591,6 +3591,42 @@ def loop_selftest():
         raise ValueError(
             "the --stability invocation does not run the loop with the tripled ceiling"
         )
+    # Execute each printed script with a stub python3 first on PATH: this
+    # pins which arm an invocation takes, not only the text both arms carry.
+    with tempfile.TemporaryDirectory(prefix="evals-recipe-") as scratch:
+        scratch = Path(scratch)
+        stub = scratch / "python3"
+        stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RECIPE_LOG\"\n")
+        stub.chmod(0o755)
+        env = dict(
+            os.environ,
+            PATH=f"{scratch}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            RECIPE_LOG=str(scratch / "calls"),
+        )
+        for label, printed, expected_call in (
+            ("single", dry, "evals/agents/run.py --loop --overall-timeout 10800"),
+            (
+                "stability",
+                dry_stability,
+                "evals/agents/run.py --loop --overall-timeout 32400 --stability",
+            ),
+        ):
+            script = "\n".join(
+                line
+                for line in (printed.stdout + printed.stderr).splitlines()
+                if not line.startswith("#!")
+            )
+            executed = subprocess.run(
+                ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60
+            )
+            log = scratch / "calls"
+            calls = log.read_text().splitlines() if log.exists() else []
+            if executed.returncode != 0 or calls != [expected_call]:
+                raise ValueError(
+                    f"the {label} recipe arm did not call {expected_call!r}: "
+                    f"rc={executed.returncode} calls={calls} {executed.stderr[-200:]}"
+                )
+            log.unlink()
     planted = [e for e in json.loads(LOOP_MANIFEST.read_text())["fixtures"]
                if e["name"] == "planted-defect"][0]
     plan = (HERE / "level2-plan.md").read_text()
