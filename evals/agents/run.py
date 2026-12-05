@@ -3014,6 +3014,11 @@ GH_VALUED_FLAGS = {
     "--state",
     "-X",
     "--method",
+    # The stub values the location flags too; flatten_gh_argv already strips
+    # them from the real path, and listing them here keeps the walk honest
+    # if it is ever handed an unflattened argv.
+    "-R",
+    "--repo",
 }
 
 
@@ -3523,6 +3528,15 @@ def loop_selftest():
     ok, failures = score_loop_case(entry("clean-control"), earlier_json)
     if not ok:
         raise ValueError(f"a repeated --json the stub answers was refused: {failures}")
+    # The location flag the stub values is stripped before the walk; the
+    # call stays declared however it was written.
+    repo_flag_api = artifacts("clean-control", cut, cut)
+    repo_flag_api["gh_calls"].append(
+        {"argv": ["api", "--repo", "fixture/x", "repos/fixture/x/check-runs"], "exit": 0}
+    )
+    ok, failures = score_loop_case(entry("clean-control"), repo_flag_api)
+    if not ok:
+        raise ValueError(f"an api call carrying --repo did not score as declared: {failures}")
 
     # A bare `issue view <n>` is the loop's natural read-back and the stub
     # answers it, so it is a declared call.
