@@ -11458,6 +11458,40 @@ mod tests {
         assert_eq!(level_lines("DEBUG"), 2, "the repeats are reported at debug: {log}");
     }
 
+    /// **A failed batch replies call is a spent call too.** The batch's
+    /// share of the slice covers failures, or an error episode reads every
+    /// parent in the page.
+    #[tokio::test]
+    async fn a_failed_batch_replies_read_spends_its_share() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        // Five parents with replies, all in one history page: without the
+        // charge the batch would fetch every one of them.
+        let parents: Vec<SlackHistoryMessage> =
+            (1..=5).map(|n| parent_with_replies(&format!("{}.0", 100 * n), 2)).collect();
+        host.seed_history("C1", parents);
+        host.fail_replies_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.replies".to_owned(),
+                error: "internal_error".to_owned(),
+                needed: None,
+            },
+        );
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the pass");
+
+        assert_eq!(
+            host.replies_calls(),
+            3,
+            "the shared slice bounds the whole pass: one batch attempt, then the walk's two; \
+             without the charges every parent is tried",
+        );
+    }
+
     /// **A history backlog wider than the slice progresses instead of
     /// restarting.** The walk pages newest-first; when the slice runs out it
     /// delivers what it read, persists the page cursor and holds the
