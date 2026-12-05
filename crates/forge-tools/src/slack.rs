@@ -2905,6 +2905,9 @@ async fn sweep_pass(
                 );
             }
         };
+        // The parents whose replies this block read through, so their
+        // newest delivered reply may be recorded as the owner's high-water.
+        let mut read_whole: HashSet<String> = HashSet::new();
         for (index, parent) in parents.iter().enumerate() {
             // The batch path's replies reads share the pass's allowance with
             // the followed-thread walk, but only up to its own limit: the
@@ -2996,6 +2999,10 @@ async fn sweep_pass(
             if !dm_class && !participating(&replies, &user_id) {
                 continue;
             }
+            // **The thread was read through**: this block carries every
+            // reply the batch can reach, so recording its newest delivered
+            // reply as the owner's high-water filters nothing still owed.
+            read_whole.insert(parent.clone());
             for reply in replies {
                 if is_news(&reply, watermark.as_deref()) && seen.insert(reply.ts.clone()) {
                     batch.push(reply);
@@ -3171,6 +3178,16 @@ async fn sweep_pass(
                 }
             }
             for (parent_ts, delivered) in thread_delivered {
+                // **Only a thread the block read through may be recorded.**
+                // A reply carried from the history page alone leaves the
+                // replies between the row's cursor and it undelivered, and
+                // a high-water at the carried reply would filter them out
+                // of every later walk. The anchor path reads a parent's
+                // replies whole, so that block carried everything up to its
+                // newest reply.
+                if !read_whole.contains(&parent_ts) {
+                    continue;
+                }
                 // The batch is not the thread walk: bind to the row it
                 // writes by reading its generation now. `Ok(None)` means no
                 // row and nothing to protect - the walk owns that thread -
@@ -3206,11 +3223,10 @@ async fn sweep_pass(
                             continue;
                         }
                     };
-                // **The record stops below a reply another hand-off holds**
-                // (the walk's own rule), and **never above the row's
-                // cursor**: a row the walk has not read through still owes
-                // the replies between its cursor and this one, and a
-                // high-water above them would filter them out for good.
+                // **The record also stops below a reply another hand-off
+                // holds** (the walk's own rule): that reply's outcome is
+                // unknown, and a high-water above it would hide it from the
+                // holder's retry.
                 let held_floor = held_replies
                     .get(&parent_ts)
                     .and_then(|held| held.iter().map(String::as_str).min());
@@ -3222,38 +3238,6 @@ async fn sweep_pass(
                 else {
                     continue;
                 };
-                let cursor = match host.thread_watermark(workspace, &conversation.id, &parent_ts) {
-                    Ok(cursor) => cursor,
-                    Err(error) => {
-                        if host.first_sweep_mark_failure(workspace, "thread-cursor", "read") {
-                            tracing::warn!(
-                                target: "forge_tools::slack",
-                                event_name = "slack_thread_cursor_read_failed",
-                                workspace,
-                                conversation = %conversation.id,
-                                parent = %parent_ts,
-                                %error,
-                                "reading a Slack thread cursor failed; its delivery high-water is \
-                                 not advanced",
-                            );
-                        } else {
-                            tracing::debug!(
-                                target: "forge_tools::slack",
-                                event_name = "slack_thread_cursor_read_failed",
-                                workspace,
-                                conversation = %conversation.id,
-                                parent = %parent_ts,
-                                %error,
-                                "reading a Slack thread cursor still fails; its delivery high-water \
-                                 is not advanced",
-                            );
-                        }
-                        continue;
-                    }
-                };
-                if cursor.is_none_or(|cursor| cursor.as_str() < newest) {
-                    continue;
-                }
                 host.set_thread_delivery(
                     workspace,
                     &conversation.id,
@@ -15948,43 +15932,38 @@ mod tests {
     }
 
     /// **A held reply caps the block's thread high-water below it.** The
-    /// block dispatches replies on both sides of one another hand-off holds;
-    /// the record may only claim through the newest reply below the hold, so
-    /// a failed holder's retry still finds the held one above it.
+    /// block reads the thread through and dispatches replies on both sides
+    /// of one another hand-off holds; the record may only claim through the
+    /// newest reply below the hold, so a failed holder's retry still finds
+    /// the held one above it.
     #[tokio::test]
     async fn a_held_batch_reply_caps_the_thread_high_water_below_it() {
         let host =
             FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
         host.set_watermark("acme", "C1", "050.0");
-        host.seed_history(
-            "C1",
-            vec![
-                reply("250.0", "100.0", "U8", "dispatched below"),
-                reply("260.0", "100.0", "U8", "held elsewhere"),
-                reply("280.0", "100.0", "U8", "dispatched above"),
-            ],
-        );
+        // The parent is in the page, so the batch reads its replies whole.
+        let parent = parent_with_replies("100.0", 4);
+        host.seed_history("C1", vec![parent.clone()]);
         host.seed_replies(
             "C1",
             "100.0",
             vec![
-                history_message("150.0", "U1", "the user's own reply"),
-                reply("250.0", "100.0", "U8", "dispatched below"),
-                reply("260.0", "100.0", "U8", "held elsewhere"),
-                reply("280.0", "100.0", "U8", "dispatched above"),
+                parent,
+                // The user's own reply only proves participation; the block
+                // never carries it.
+                history_message("110.0", "U1", "the user's own reply"),
+                reply("120.0", "100.0", "U8", "dispatched below"),
+                reply("200.0", "100.0", "U8", "held elsewhere"),
+                reply("300.0", "100.0", "U8", "dispatched above"),
             ],
         );
-        // The row has read past all three, so the cursor rule permits a
-        // write; only the hold decides which reply the record stops at.
-        host.follow_thread("acme", "C1", "100.0", thread_owner("forge", None), "300.000000");
-        host.mark_thread_participating("acme", "C1", "100.0");
-        *host.held_ts.lock().expect("lock") = Some("260.0".to_owned());
+        host.held_ts.lock().expect("lock").replace("200.0".to_owned());
 
         sweep(&host, &host, "acme").await.expect("the partially held pass");
 
         assert_eq!(
             host.thread_delivery("acme", "C1", "100.0", &thread_owner("forge", None)),
-            Some("250.0".to_owned()),
+            Some("120.0".to_owned()),
             "the record stops below the held reply, not at the dispatched one above it",
         );
     }
