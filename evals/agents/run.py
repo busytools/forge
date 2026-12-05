@@ -2442,7 +2442,9 @@ def transcript_size(path):
 def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
     """Poll the board, the lead seat and the cut row's detail until the row
     completes. The board drops terminal rows, so the row's own detail is the
-    completion read; an ask or a waiting row ends the case as a failure.
+    completion read; an ask, or a waiting row on anything but a dependency,
+    ends the case as a failure (a dependency wait is the harness's and is
+    retried as infrastructure).
 
     **A watch with no liveness reports a dead session as a slow one.** The
     transcript's growth and the seat's `turn_in_flight` are the progress
@@ -4845,7 +4847,17 @@ def loop_selftest():
                 ],
                 env=shim_env,
             )
-            env = dict(shim_env, PATH=f"{pin_shim_dir}:{shim_env['PATH']}")
+            # The control asserts the transport lines are `<unset>`, so the
+            # host's merged config must not leak in: a maintainer with a
+            # global core.sshCommand would otherwise false-fail the healthy
+            # pin write here. The pin recipe pins a pre-existing override by
+            # design; the control isolates it instead of assuming absence.
+            env = dict(
+                shim_env,
+                PATH=f"{pin_shim_dir}:{shim_env['PATH']}",
+                GIT_CONFIG_GLOBAL="/dev/null",
+                GIT_CONFIG_NOSYSTEM="1",
+            )
             if env_extra:
                 env.update(env_extra)
             result = subprocess.run(
@@ -6977,6 +6989,8 @@ def post_run_checks(checkout_before, before, client, allow_live_config_change):
             "agent-evals-level2 run gated a checkout it did not leave behind"
         )
     after = live_state(client)
+    if before.get("baseline_lost"):
+        notes.append(before["baseline_lost"])
     if not before.get("live_listening"):
         notes.append("the live forge was not listening before the run; the live check was skipped")
     elif not after.get("live_listening"):
@@ -7218,6 +7232,16 @@ def run_loop(args):
     # probe needs the binary the build just produced.
     built_state = live_state(client)
     if before.get("live_listening"):
+        if not built_state.get("live_listening"):
+            # The pre-build baseline saw the server; the read that carries
+            # the activity fingerprint did not. The comparison has lost its
+            # baseline, most likely to a restart during the build, and that
+            # must be said rather than read as a clean check.
+            before["baseline_lost"] = (
+                "the live server was listening before the build but not after it; the "
+                "live-state comparison lost its baseline, most likely a restart during "
+                "the build"
+            )
         for key in ("activity", "boot_id", "probe"):
             before[key] = built_state.get(key)
     results = []
