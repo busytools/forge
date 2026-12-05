@@ -23,10 +23,12 @@
    * leave the retry reason or a failure's next steps unreadable. A plain
    * notice therefore is not a disclosure at all: it is the closed row,
    * static, with no chevron to promise a body. **A body-carrying notice is
-   * the one exception**: a task ending's line clamps - the agent's name where
-   * a label or a held dispatch proves one, the ending's own bounded preview
-   * where nothing does (`endingNotice`'s subagent flag) - its status word
-   * rides the row as a chip, and the report it carries is the body.
+   * the one exception**: a task ending's line clamps - the transcript's
+   * label, the card the agents strip reads, a bare "Agent finished" where a
+   * held dispatch proves an agent but neither names it, or the ending's own
+   * bounded preview where nothing proves one (`endingNotice`'s subagent
+   * flag) - its status word rides the row as a chip, and the report it
+   * carries is the body.
    *
    * **A provisional notice opens onto the frame's own facts.** A frame this
    * build has no face for yet draws as itself, marked with its own type, and
