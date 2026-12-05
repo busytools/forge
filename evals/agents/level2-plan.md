@@ -86,10 +86,10 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
 
 - **Scope: the end-to-end loop on fixtures.** Run the real review-loop skill
   against fixture cuts: a planted defect the loop must catch and fix, a clean
-  control it must pass, an out-of-scope change it must file. The per-agent
-  Level-2 cases (portfolio report 16.3) share the schema this cut builds and
-  join the manifest as they are harvested; this cut authors none of the 78
-  (26 agents, three case types each).
+  control it must pass, an out-of-scope change it must file. The harvested
+  per-agent cases (portfolio report 16.3) share the schema this cut builds
+  and join the manifest as they are harvested; this cut authors none of the
+  78 (26 agents, three case types each).
 - **Cadence: every release.** The loop fixtures are a release gate; the
   static half stays in CI on every PR.
 
