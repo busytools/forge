@@ -227,9 +227,10 @@ subscription in the workspace, forge adds a conversation subscription in `all`
 mode unless that owner already names the conversation in some mode; an
 existing `mentions`-mode watch is left as it is. For every mention
 subscription, it also follows the thread the mention belongs to, when the hit
-has one. So `slack__list` can gain that conversation for the first mention
-subscriber, and the thread's later replies reach the mention subscribers who
-followed it.
+has one. So for the first mention subscriber the conversation, when it is one
+of the user's own conversations, shows in `slack__list` as subscribed; a public
+channel the user never joined has no row there, though the sweep reads it and
+the followed thread's replies reach the subscribers who followed it.
 
 Subscriptions from the lead and from durable workers are stored and survive a
 restart; one created by an ad-hoc worker with no persisted row lives in memory
