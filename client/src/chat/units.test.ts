@@ -2845,9 +2845,9 @@ describe('one turn folded into the units a view draws', () => {
     expect(rows.length, 'the turn keeps its marker').toBe(1);
     expect(rows[0]?.body, 'and the marker is the folded report').toBe(a_report());
     // The dispatch proves an agent finished, but neither a label nor a card
-    // names it: this is the bare fallback, and it is pinned so a reword cannot
-    // slip through the units, Notice and Notice.mount suites that never say
-    // it.
+    // names it: this is the only place the fold's own bare-fallback wording
+    // is produced and asserted - the Notice suites feed the literal rather
+    // than derive it.
     expect(rows[0]?.text, 'the bare agent line').toBe('Agent finished');
   });
 

@@ -69,12 +69,13 @@ describe("a report table's door", () => {
 });
 
 /**
- * **A closed row's ordinal must not outlive it.** The duplicate numbering is
- * page order, so folding one of two ending rows away once left the survivor
+ * **A detached row's ordinal must not outlive it.** The duplicate numbering
+ * is page order, so unmounting one of two ending rows once left the survivor
  * announced "Findings table 2" with no first door anywhere. The cleanup
- * renumbers a microtask after the node leaves the document.
+ * renumbers synchronously: Svelte detaches the effect's own DOM before the
+ * teardown runs (5.57.1), so the pass already sees the page without the row.
  */
-describe('two doors, one folded away', () => {
+describe('two doors, one unmounted', () => {
   it('renumbers the survivor to the base name', async () => {
     const first = document.createElement('div');
     const second = document.createElement('div');
@@ -94,12 +95,15 @@ describe('two doors, one folded away', () => {
       'Findings table 2',
     );
 
-    await unmount(one);
+    // **The assertion runs before any await.** The renumber is synchronous in
+    // the teardown, so this passes today; a regression back to a deferred
+    // pass would leave the second door numbered when this line runs.
+    const done = unmount(one);
     first.remove();
-    await Promise.resolve();
     expect(doorIn(second)?.getAttribute('aria-label'), 'the survivor takes the base back').toBe(
       'Findings table',
     );
+    await done;
 
     await unmount(two);
     second.remove();

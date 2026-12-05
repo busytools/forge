@@ -369,6 +369,10 @@ describe('the text a command produced, as a page draws it', () => {
     // edge strips it.
     expect(withoutMarks('` \n `'), 'a newline at both edges reads as spaces').toBe(' \n ');
     expect(withoutMarks('`\nx `'), 'a newline edge beside a word comes off').toBe('x');
+    // **A CRLF edge is two raw units and one normalised space**, so the strip
+    // takes both units - one alone leaves half a line ending on the line.
+    expect(withoutMarks('`\r\nx `'), 'a leading CRLF comes off whole').toBe('x');
+    expect(withoutMarks('` x\r\n`'), 'and a trailing one').toBe('x');
   });
 
   it('names a call the way its row draws it', () => {

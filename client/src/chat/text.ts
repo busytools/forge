@@ -642,8 +642,13 @@ export function withoutMarks(text: string): string {
       const to = span.close;
       const content = text.slice(from, to).replace(/\r\n?/g, '\n').replace(/\n/g, ' ');
       if (content.startsWith(' ') && content.endsWith(' ') && /[^ ]/.test(content)) {
-        units[from] = '';
-        units[to - 1] = '';
+        // **A raw CRLF edge is one normalised space in two units.** Clear the
+        // whole pair, or half a line ending survives where the renderer
+        // stripped the space it became.
+        const leading = text[from] === '\r' && text[from + 1] === '\n' ? 2 : 1;
+        const trailing = text[to - 1] === '\n' && text[to - 2] === '\r' ? 2 : 1;
+        for (let at = from; at < from + leading; at += 1) units[at] = '';
+        for (let at = to - trailing; at < to; at += 1) units[at] = '';
       }
     }
   }
