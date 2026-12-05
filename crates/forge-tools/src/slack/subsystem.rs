@@ -5415,6 +5415,94 @@ mod tests {
         assert!(log.contains("error="), "the line carries the cause: {log}");
     }
 
+    /// **A waiter on a held listing lock times out instead of wedging.** The
+    /// production path normally sees the walk's own timeout drop the guard
+    /// first; this drives the wait arm directly by holding the lock.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_walk_waiting_on_a_held_lock_times_out() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+
+        let stalled = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        assert!(stalled.is_err(), "the waiter times out on the held lock");
+
+        drop(held);
+        let after = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the lock was released and the next walk succeeds");
+        assert_eq!(after.pages, 1, "the next walk is a real walk");
+    }
+
+    /// **A thread cursor write never creates a row and never lands on a
+    /// re-created one.** The walk writes only the row it listed, and a
+    /// freshly followed row carries a clock-seeded generation.
+    #[test]
+    fn a_thread_cursor_write_is_bound_to_the_row_the_walk_listed() {
+        let h = harness();
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "5.0", 1);
+        assert!(h.store.thread("acme", "C1", "100.0").is_none(), "no row is created");
+
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        let generation = h.store.thread("acme", "C1", "100.0").expect("the row").generation;
+        assert!(generation > 0, "a freshly followed row's generation is nonzero");
+
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation + 1);
+        assert_eq!(
+            h.store.thread("acme", "C1", "100.0").expect("the row").cursor,
+            since,
+            "a stale generation is refused",
+        );
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation);
+        assert_eq!(
+            h.store.thread("acme", "C1", "100.0").expect("the row").cursor,
+            "7.0",
+            "the row's own generation writes",
+        );
+    }
+
+    /// **The class write reports once per process, then at debug.**
+    #[test]
+    fn a_failing_class_write_warns_once_and_repeats_at_debug() {
+        let h = harness();
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.store.fail_thread_writes.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
+        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_thread_class_write_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
+        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+    }
+
     /// **An update that changes nothing is not written.** The probe
     /// re-follows its newest page every minute; each of those is a redb
     /// commit and an fsync on the async executor unless an unchanged row is
