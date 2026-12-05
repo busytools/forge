@@ -3551,11 +3551,13 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   /**
-   * **One tone rule, and one bound.** The tail and the ending row read the
-   * status word the same way, and the tail's cut is `previewText`'s - it
-   * marks the cut and never lets a long report draw as one unbounded line.
+   * **One tone rule, and one bound.** Red and amber are the readings the
+   * ending row's glyph shares; a clean completion is green on this tail only
+   * (the ending reads it as the info circle). The tail's cut is
+   * `previewText`'s - it marks the cut and never lets a long report draw as
+   * one unbounded line.
    */
-  it('bounds a long task note and shares its tone rule with the ending', () => {
+  it('bounds a long task note, with the red and amber the ending shares', () => {
     expect(taskLine('done', 'completed')?.tone, 'clean is green').toBe('sum');
     expect(taskLine('stop', 'stopped')?.tone, 'a stop is amber').toBe('warn');
     expect(taskLine('bad', 'failed')?.tone, 'a failure is red').toBe('fail');
