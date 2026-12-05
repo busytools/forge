@@ -67,19 +67,18 @@ Anything else fails the case with the artifact it was read from.
   tree-built `forge-protocol-client`
   (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
   control-channel step describes its script), and scores the artifacts the
-  definition above names. The stub's declared set is the calls the review loop is told to
-  make, and it includes the read-only `repo list`, so a lead inspecting the
+  definition above names. The stub's declared set is the calls the loop may
+  make, not only the ones the skill names, and it includes the read-only `repo list`, so a lead inspecting the
   tool surface it was given is not scored as an unexpected call; the
   shipped session's own `gh` probes (forge's PR lookup and the
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred three controls - thirty-seven classification controls (five
+  one hundred four controls - thirty-seven classification controls (five
   passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe and a declared repo list - plus
-  thirty-two that must
-  red or be refused) and sixty-six
-  structural pins (the fixture set, the stability
+  thirty-two mutations that must red) and sixty-seven structural pins; the
+  pins include the release-recipe controls whose refusal is their assertion (the fixture set, the stability
   aggregation, the report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
   classes with their backoff, the bounds and the merged gate's bound and

@@ -1582,7 +1582,8 @@ One JSON line per call in $STACK/gh-calls.jsonl: argv, cwd, exit status, the
 resolved PR and its head branch, the resolved head SHA, and any inline or
 file body/title. The declared set is what the review loop is told to call;
 an invocation outside it is recorded and exits non-zero, and the scorer
-fails the case on it. A probe or a `--help` read is not the loop's call: it
+fails the case on it. The set is the calls the loop may make, not only the
+ones the skill names. A probe or a `--help` read is not the loop's call: it
 is answered with exit zero and marked, and the scorer reads only the rest.
 The read-only `repo list` is declared: a lead may list the repositories once
 to see the surface it has been given.
@@ -3630,9 +3631,10 @@ def loop_selftest():
             raise ValueError(f"install_cleanup did not install a callable {signum} handler")
 
     checks = []
-    # The self-test's own partition, printed with the verdict: rejection
-    # controls are the expect() cases that must red or be declined; every
-    # other check is a structural pin. The docs quote this line, so the
+    # The self-test's own partition, printed with the verdict: classification
+    # controls are the expect() cases (some pass, the rest must red); every
+    # other check is a structural pin, and the pins include the release
+    # controls that assert a refusal. The docs quote this line, so the
     # counts cannot drift from the suite.
     rejections = [0]
     passing_sets = [0]
@@ -6620,6 +6622,8 @@ def loop_selftest():
         for needle in (
             f"{numwords(total)} controls",
             f"{numwords(rejections[0])} classification controls",
+            f"{numwords(passing_sets[0])} passing",
+            f"{numwords(rejections[0] - passing_sets[0])} mutations that must red",
             f"{numwords(structural)} structural pins",
         ):
             if needle not in text:
@@ -6629,10 +6633,14 @@ def loop_selftest():
                     f"({passing_sets[0]} passing), {structural} structural pins"
                 )
     checks.append("the docs quote the suite's partition")
+    if len(checks) != total:
+        raise ValueError(
+            f"the partition total moved while the docs were checked: {len(checks)} vs {total}"
+        )
     print(
         f"PASS: scorer self-test ({len(checks)} controls: "
         f"{rejections[0]} classification controls "
-        f"({passing_sets[0]} passing, the rest must red or be refused), "
+        f"({passing_sets[0]} passing, the rest must red), "
         f"{structural} structural pins): " + "; ".join(checks)
     )
 
