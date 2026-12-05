@@ -6079,6 +6079,18 @@ impl Workspace {
             .unwrap_or_default()
     }
 
+    /// [`Self::delivered_log`] as a few numbers, for a caller that only needs
+    /// to tell one delivery state from another: the bodies are not cloned, so
+    /// a cache key costs a lock and four reads rather than up to 256 prompts.
+    pub fn delivered_stamp(
+        &self,
+        slot: &SessionSlot,
+    ) -> forge_primitives::messages::DeliveredStamp {
+        self.domain_session_for(slot)
+            .map(|domain| domain.lock().delivered_stamp())
+            .unwrap_or_default()
+    }
+
     /// The slash commands the CLI last advertised for the session at
     /// `slot`. Empty for a slot whose session has not connected yet, or
     /// whose CLI advertised none.
