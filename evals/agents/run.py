@@ -5978,15 +5978,17 @@ def loop_selftest():
                 cwd=str(ROOT),
                 env=nested_env,
             )
-            if quarantined_run.returncode != 0:
+            combined = quarantined_run.stdout + quarantined_run.stderr
+            if quarantined_run.returncode == 0:
                 raise ValueError(
-                    f"the all-quarantined run failed: {quarantined_run.stderr[-400:]}"
+                    "an all-quarantined run exited zero, so the gate cleared on a set "
+                    "that ran nothing"
                 )
-            if "no loop fixtures selected" not in quarantined_run.stdout:
-                raise ValueError("the all-quarantined run did not say it skipped the set")
-            if "report:" not in quarantined_run.stdout:
+            if "no loop fixtures selected" not in combined or "gated nothing" not in combined:
+                raise ValueError("the all-quarantined run did not name the zero-case failure")
+            if "report:" not in combined:
                 raise ValueError("the all-quarantined run wrote no report")
-        checks.append("an all-quarantined run skips the set and writes a report")
+        checks.append("an all-quarantined run fails the gate and writes its report")
 
         # A blocking quarantine entry refuses the run rather than skipping it.
         with tempfile.TemporaryDirectory(prefix="evals-quarantine-block-") as scratch:
@@ -6892,14 +6894,33 @@ def run_loop(args):
     tree_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
     ).stdout.strip()
+    ceiling_text = (
+        f"cases {args.overall_timeout}s + build {BUILD_ALLOWANCE_SECS}s"
+        if args.overall_timeout
+        else "none"
+    )
+    target_text = str(build_target(ROOT))
     if not entries:
         # Nothing to build or probe: the quarantine took the whole set. The
-        # report still records the skip, and no live check runs without a
-        # client to read the boot id.
+        # report records the refusal with its stage, and the run FAILS: a
+        # gate that cleared on a set which ran nothing would let an
+        # all-quarantined manifest pass the release.
         ensure_run_dir()
-        report = write_report(run_dir, run_id, tree_head, [], 0.0, args.stability, quarantined)
-        print(f"PASS: no loop fixtures selected (report: {report})")
-        return
+        report = write_report(
+            run_dir,
+            run_id,
+            tree_head,
+            [],
+            0.0,
+            args.stability,
+            quarantined,
+            stage="no loop fixtures selected: the quarantine took the whole set",
+            ceiling=ceiling_text,
+            build_target=target_text,
+        )
+        raise SystemExit(
+            f"FAIL: no loop fixtures selected - the run gated nothing (report: {report})"
+        )
 
     # The machine prerequisites are checked before the build spends its
     # time: a missing tool, signer or account fails in seconds, with a
