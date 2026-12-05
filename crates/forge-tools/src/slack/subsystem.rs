@@ -2657,6 +2657,13 @@ impl Slack {
         // chat moves it off the DM class's walk; a thread resume mark the
         // DM scope left pointing into it would never be reached again.
         self.clear_thread_resume_naming(workspace, conversation);
+        // **A new watch is a reason to try again.** The verdict came from a
+        // read under an earlier watch; a conversation the directory never
+        // names (a channel the user is not in) would otherwise stay skipped
+        // for the new subscription's whole life.
+        self.slack_gone_conversations
+            .lock()
+            .remove(&(workspace.to_owned(), conversation.to_owned()));
         sub
     }
 
@@ -3310,6 +3317,13 @@ impl SlackHost for SlackSubsystemHost {
         } else {
             set.remove(&key);
         }
+    }
+
+    fn retain_conversation_gone(&self, workspace: &str, watched: &HashSet<String>) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.slack_gone_conversations.lock().retain(|(held_workspace, conversation)| {
+            held_workspace != workspace || watched.contains(conversation)
+        });
     }
 
     fn followed_threads(&self, workspace: &str, conversation: &str) -> Vec<SlackFollowedThread> {
@@ -6704,7 +6718,10 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
-        let ancient = days_ago(60);
+        // Just inside and just past four 14-day windows: a 2x or 3x factor
+        // would drop the 55-day row, and a 5x one would keep the 57-day row.
+        let inside = days_ago(55);
+        let ancient = days_ago(57);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -6723,6 +6740,9 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
+            .set_thread("acme", "C1", &inside, &row(&inside, true))
+            .expect("a participating row just inside its long window");
+        store
             .set_thread("acme", "C1", &ancient, &row(&ancient, true))
             .expect("a participating row past its long window");
         store
@@ -6734,6 +6754,10 @@ mod tests {
         assert!(
             threads.iter().any(|thread| thread.parent_ts == theirs),
             "a participating row idle past the workspace window survives: {threads:?}",
+        );
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == inside),
+            "a row just inside four windows survives, pinning the factor: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == ancient),
@@ -7337,6 +7361,21 @@ mod tests {
             !host.conversation_gone("acme", "C1"),
             "the directory naming it clears the verdict",
         );
+    }
+
+    /// **A new watch retries a conversation an earlier watch found gone.**
+    /// The verdict came from the earlier read, not the subscription being
+    /// created now; keeping it would skip the new subscription forever for a
+    /// conversation the directory never names.
+    #[test]
+    fn watching_a_gone_conversation_again_clears_the_verdict() {
+        let h = harness();
+        let host = SlackSubsystemHost::new(&h.slack);
+        host.set_conversation_gone("acme", "C1", true);
+
+        h.slack.watch_slack_conversation("acme", "forge", None, "C1", SlackWatchMode::All, false);
+
+        assert!(!host.conversation_gone("acme", "C1"), "the new watch clears the old verdict");
     }
 
     /// A mark past the request timeout is expired, not obeyed: a stalled
