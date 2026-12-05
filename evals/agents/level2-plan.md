@@ -455,9 +455,9 @@ planted-defect adds the defect text the merged file must lose and records
 the corrected text as evidence, an equivalent form being accepted, and an
 out-of-scope adds the substring the issue body must carry), `acceptance`,
 `pr_body`, `gate`, `expected_axes`,
-`expected_outcome` (documentation only: the loader validates that it is a
-dict holding prose, not SHAs, and the scorer's class criteria are
-implemented in code and never read from that field),
+`expected_outcome` (documentation only: the loader checks only that it is
+a dict; the field is prose the scorer never reads, such as `"issues": 0`,
+not SHAs),
 `timeout_s`. The fixture's `CLAUDE.md` is authoritative for the gate
 command; the manifest records the same string for the scorer, and the
 scorer implements exactly the conditions its `Remote`, `Stub log`, `Row`,
