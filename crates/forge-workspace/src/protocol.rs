@@ -3133,6 +3133,11 @@ pub enum DispatchError {
     UnknownSession(SessionSlot),
     #[error("session task for key {} has closed its command channel", .0.display())]
     SessionClosed(SessionSlot),
+    /// A replacement is already in flight on the seat: the command is
+    /// refused rather than starting a second successor for one seat. Its own
+    /// word so the caller can say why nothing started.
+    #[error("a replacement is already in flight on {}; this command was not started", .0.display())]
+    ReplacementInFlight(SessionSlot),
     #[error(
         "no prompt of that kind is waiting on {tool_id} for key {}: it has been answered, or it asked something else",
         .key.display()

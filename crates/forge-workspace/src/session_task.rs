@@ -574,13 +574,11 @@ impl SessionTask {
                     // the brief itself is not taken by it - and what waited
                     // during the swap follows the brief, in arrival order.
                     //
-                    // **Only the session the window names closes it.** A
-                    // login or logout can land mid-swap, and its connect is
-                    // not the successor the holds are waiting for.
-                    let closed = self
-                        .workspace
-                        .upgrade()
-                        .map(|workspace| workspace.end_swap_for(&key, &session_id));
+                    // **Only the session the window names closes it**, and
+                    // only the attempt this task is the closer of: a login or
+                    // logout can land mid-swap, and its connect is not the
+                    // successor the holds are waiting for.
+                    let closed = self.close_adopted_window(&key, Some(&session_id));
                     if awaited_successor {
                         self.deliver_pending_brief(&key, &session_id);
                     }
@@ -609,10 +607,8 @@ impl SessionTask {
                     // (#3190). They come before what the window held: they
                     // were accepted first.
                     self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &mut replayed);
-                    if let (Some(workspace), Some((_window, held))) =
-                        (self.workspace.upgrade(), closed)
-                    {
-                        self.deliver_held_prompts(&workspace, &key, held);
+                    if let (Some(workspace), Some(closed)) = (self.workspace.upgrade(), closed) {
+                        self.deliver_held_prompts(&workspace, &key, closed.held);
                     }
                 } else {
                     // **A git worker whose worktree is gone is failed BEFORE
@@ -691,11 +687,8 @@ impl SessionTask {
                     // being held behind the window's own holds. The window's
                     // holds were accepted after the parked ones and follow.
                     let held = self
-                        .workspace
-                        .upgrade()
-                        .map(|workspace| workspace.end_swap_for(&key, &session_id))
-                        .map(|(_, held)| held)
-                        .unwrap_or_default();
+                        .close_adopted_window(&key, Some(&session_id))
+                        .map_or_else(Vec::new, |closed| closed.held);
                     self.drain_parked();
                     if let Some(workspace) = self.workspace.upgrade()
                         && !held.is_empty()
@@ -849,7 +842,10 @@ impl SessionTask {
                     // told it did not run rather than vanishing with the
                     // swap.
                     workspace.clear_pending_brief(&self.key);
-                    let (window, held) = workspace.end_swap(&self.key);
+                    let (window, held) = match self.close_adopted_window(&self.key, None) {
+                        Some(closed) => (Some(closed.kind), closed.held),
+                        None => (None, Vec::new()),
+                    };
                     // **The window that failed words its settle.** A plain
                     // `/new` or `/resume` is no handoff, and a reader told it
                     // was one goes looking for a brief that never existed.
@@ -1980,7 +1976,6 @@ impl SessionTask {
                 if let Some(successor) = respawn_id.as_deref()
                     && let Some(workspace) = self.workspace.upgrade()
                 {
-                    workspace.record_seat_state(&self.key, crate::store::sessions::SeatState::Idle);
                     // **A respawn opens the swap window too.** `/new` and
                     // `/resume` replace the process under the seat with no
                     // handoff to open its gate, and a delivery arriving
@@ -1991,13 +1986,38 @@ impl SessionTask {
                     // successor id is the one this command minted or named:
                     // the window closes on that occupant's connect, not on a
                     // login or logout that lands first.
+                    //
+                    // **One replacement at a time.** A window already open
+                    // means a successor is in flight: a second `/new` or
+                    // `/resume` is refused with a named notice and starts no
+                    // second spawn, rather than overwriting the id the first
+                    // connect will match (#3225, C1).
                     if self.connected_once {
-                        workspace.begin_respawn_owned(
-                            &self.key,
-                            successor,
-                            Some(self.task_owner()),
-                        );
+                        let adopted = self.domain.lock().adopted_attempt;
+                        match workspace.begin_respawn(&self.key, successor) {
+                            Ok(attempt) => {
+                                self.domain.lock().adopted_attempt = Some(attempt);
+                            }
+                            // **The handoff build's own successor dispatch.**
+                            // Its window is already open and names this very
+                            // id, so the command is the in-flight replacement
+                            // rather than a second one.
+                            Err(_)
+                                if adopted.is_some_and(|attempt| {
+                                    workspace.successor_is(&self.key, attempt, successor)
+                                }) => {}
+                            Err(_) => {
+                                self.notice_to(
+                                    &self.key,
+                                    NoticeSeverity::Error,
+                                    "a replacement is already in flight on this seat; this \
+                                     /new or /resume was not started",
+                                );
+                                return;
+                            }
+                        }
                     }
+                    workspace.record_seat_state(&self.key, crate::store::sessions::SeatState::Idle);
                 }
                 // A worker's mission lives in its conversation, so a
                 // `/new` that emptied it would leave the worker running
@@ -2128,14 +2148,27 @@ impl SessionTask {
         lost
     }
 
-    /// This task's identity for the seat's replacement window: the domain it
-    /// holds, which no later task on the same seat shares.
+    /// Close the replacement window this task adopted: the one it opened for
+    /// its own `/new`/`/resume`/handoff, or the one its spawn adopted.
     ///
-    /// **A task's teardown closes only a window it opened.** A superseded
-    /// task may drop after a later spawn has opened its own window in the
-    /// gap, and a seat-keyed take would close that one.
-    fn task_owner(&self) -> usize {
-        Arc::as_ptr(&self.domain) as usize
+    /// `session_id` is the connecting occupant for a successor's close; a
+    /// connect under any other id takes nothing. The close is by attempt, so
+    /// a superseded task's teardown can never take a later spawn's window.
+    fn close_adopted_window(
+        &self,
+        key: &SessionSlot,
+        session_id: Option<&str>,
+    ) -> Option<crate::handoff::ClosedWindow> {
+        let attempt = self.domain.lock().adopted_attempt?;
+        let workspace = self.workspace.upgrade()?;
+        let closed = match session_id {
+            Some(session_id) => workspace.close_successor(key, attempt, session_id),
+            None => workspace.close_window(key, attempt),
+        };
+        if closed.is_some() {
+            self.domain.lock().adopted_attempt = None;
+        }
+        closed
     }
 
     /// Snapshot the session id stamped on `DomainSession`, formatted
@@ -2355,10 +2388,12 @@ impl SessionTask {
                 return;
             }
         }
-        // The check above and this take are not one lock; `begin_swap`
-        // refuses a seat another window took in between, which is the answer
-        // that must not spawn a successor.
-        let Some(token) = workspace.begin_swap_owned(&self.key, Some(self.task_owner())) else {
+        // The check above and this open are not one lock; a second open is
+        // refused rather than taking a seat another window owns in between,
+        // which is the answer that must not spawn a second successor.
+        let Ok(attempt) =
+            workspace.open_replacement(&self.key, crate::handoff::WindowKind::Handoff)
+        else {
             tracing::debug!(
                 target: "forge_workspace::session_task",
                 event_name = "handoff_begin_lost_the_seat",
@@ -2367,7 +2402,11 @@ impl SessionTask {
             );
             return;
         };
-        self.domain.lock().handoff.swap_token = Some(token);
+        {
+            let mut domain = self.domain.lock();
+            domain.handoff.swap_token = Some(attempt);
+            domain.adopted_attempt = Some(attempt);
+        }
         // **The procedure's own marker.** The judgment prompt is the handoff
         // turn's opener, so a view draws it as the procedure rather than as an
         // ordinary machinery nudge; the longer prefix is that marker and still
@@ -2389,11 +2428,15 @@ impl SessionTask {
         let text = handoff::judgment_prompt();
         let deadline_uuid = uuid.clone();
         if let Err(error) = workspace.dispatch_handoff_prompt(&self.key, text, uuid) {
-            self.domain.lock().handoff = crate::domain_session::HandoffState::default();
+            {
+                let mut domain = self.domain.lock();
+                domain.handoff = crate::domain_session::HandoffState::default();
+                domain.adopted_attempt = None;
+            }
             self.emit(SessionUpdate::MachineTurn { key: self.key.clone(), machine: None });
             // Nothing is coming to hand over to, so the gate must not keep
             // holding prompts for it.
-            let (_, held) = workspace.end_swap_token(&self.key, token);
+            let held = workspace.close_window(&self.key, attempt).map_or_else(Vec::new, |c| c.held);
             if !held.is_empty() {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -2748,6 +2791,9 @@ impl SessionTask {
             // is this abort's to close.
             let swap_token = guard.handoff.swap_token;
             guard.handoff = crate::domain_session::HandoffState::default();
+            if guard.adopted_attempt == swap_token {
+                guard.adopted_attempt = None;
+            }
             // **The judgment prompt's committed turn settles here.** The
             // prompt was routed at `begin_handoff`, so its commit is open;
             // these paths end the handoff without the Result that would
@@ -2792,12 +2838,11 @@ impl SessionTask {
         let _ = update_tx.send(SessionUpdate::MachineTurn { key: key.clone(), machine: None });
         // **Only the window this handoff opened is closed here.** A later
         // spawn may own the seat's window by now, and its holds are not this
-        // abort's to settle; a handoff that recorded no token closes under
-        // its own task identity instead.
-        let (_, held) = match swap_token {
-            Some(token) => workspace.end_swap_token(key, token),
-            None => workspace.end_swap_owned(key, Arc::as_ptr(domain) as usize),
-        };
+        // abort's to settle: the close names the attempt, so another window
+        // is untouched. A handoff that opened none has nothing to close.
+        let held = swap_token
+            .and_then(|attempt| workspace.close_window(key, attempt))
+            .map_or_else(Vec::new, |closed| closed.held);
         if !update_tx.send(SessionUpdate::Notice {
             key: key.clone(),
             id: crate::protocol::new_notice_id(),
@@ -3051,10 +3096,12 @@ impl SessionTask {
             // the machine turn ends here as well - no successor arrives whose
             // record would clear it.
             self.emit(SessionUpdate::MachineTurn { key: self.key.clone(), machine: None });
-            let (_, held) = match token {
-                Some(token) => workspace.end_swap_token(&self.key, token),
-                None => workspace.end_swap_owned(&self.key, self.task_owner()),
-            };
+            let held = token
+                .and_then(|attempt| workspace.close_window(&self.key, attempt))
+                .map_or_else(Vec::new, |closed| closed.held);
+            if self.domain.lock().adopted_attempt == token {
+                self.domain.lock().adopted_attempt = None;
+            }
             for prompt in held {
                 // Nothing held here will run: a Slack delivery it carried
                 // goes back to its sweep rather than reading as delivered.
@@ -3113,8 +3160,15 @@ impl SessionTask {
         // **The window closes on this occupant alone.** A login or logout
         // can connect mid-swap, and its id must not take the brief or the
         // holds the build is about to start a successor for.
-        if let Some(token) = token {
-            workspace.set_window_successor(&self.key, token, &to);
+        if let Some(token) = token
+            && !workspace.set_successor(&self.key, token, &to)
+        {
+            tracing::warn!(
+                target: "forge_workspace::session_task",
+                event_name = "handoff_successor_name_refused",
+                slot = %self.key.display(),
+                "the swap window refused its successor name; the successor watches for any connect",
+            );
         }
         // The base settings alone: the NewSession arm re-delivers the
         // charter, rebuilds the lead's blocks and stamps the new occupant's
@@ -3343,11 +3397,14 @@ impl Drop for SessionTask {
         let caller = self.domain.lock().key.clone();
         self.drain_review_activity_for(&caller);
         if let Some(workspace) = self.workspace.upgrade() {
-            // A task that ends mid-swap closes the window it opened; a
+            // A task that ends mid-swap closes the window it adopted; a
             // superseded task closing by seat alone would take the window a
             // later spawn opened in the gap between its release and this
             // drop.
-            let (window, held) = workspace.end_swap_owned(&self.key, self.task_owner());
+            let (window, held) = match self.close_adopted_window(&self.key, None) {
+                Some(closed) => (Some(closed.kind), closed.held),
+                None => (None, Vec::new()),
+            };
             // **The parked bucket is the seat's, not this task's.** When a
             // later spawn already opened its own window, what it parked is
             // that spawn's to drain - expiring it here would acknowledge
@@ -5448,7 +5505,8 @@ mod tests {
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let _ = workspace.begin_swap_owned(&slot, None);
+        let handoff = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(handoff);
 
         task.execute_command(Command::Prompt {
             key: slot.clone(),
@@ -5658,7 +5716,8 @@ mod tests {
         );
         assert_eq!(claimed.len(), 1, "premise: the delivery owns the message");
         assert!(held.is_empty(), "premise: nobody else holds it");
-        workspace.begin_respawn(&slot, "new-session-id");
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
         let disposition = workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
@@ -5715,7 +5774,8 @@ mod tests {
             Some("claim-release"),
             vec![message.clone()],
         );
-        workspace.begin_respawn(&slot, "new-session-id");
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
         workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
@@ -5758,6 +5818,120 @@ mod tests {
         assert!(held.is_empty(), "and it is not left in flight");
     }
 
+    /// **A task that dies before its first connect closes the window it
+    /// adopted.** The task-less `/new`/`/resume` opens the window
+    /// workspace-side and the spawn adopts it; without the adoption an
+    /// owner-less window had no closer, and every delivery stayed held for a
+    /// successor that never came (#3225).
+    #[tokio::test]
+    async fn a_task_dying_before_its_first_connect_closes_the_adopted_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "adopted-close");
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("adopted-close"),
+            vec![message.clone()],
+        );
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("adopted-close".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // The spawn adopts the window, as `get_agent_handle_at_key` does.
+        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot);
+        assert_eq!(task.domain.lock().adopted_attempt, Some(attempt));
+
+        // The task dies before any connect.
+        drop(task);
+
+        assert!(!workspace.window_in_progress(&slot), "the adopted window closes with the task");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("adopted-close"), vec![message]);
+        assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+        let mut settled = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                settled.push((uuid, state));
+            }
+        }
+        assert!(
+            settled.iter().any(|(uuid, state)| uuid == "slack-1"
+                && matches!(state, crate::protocol::PromptState::NotSent { .. })),
+            "and the press ends rather than vanishing: {settled:?}",
+        );
+    }
+
+    /// **A second `/new` while a respawn is in flight is refused.** The first
+    /// window and its successor survive, the seat is told why, and no second
+    /// spawn reaches the handle (#3225, C1).
+    #[tokio::test]
+    async fn a_second_new_while_a_respawn_is_in_flight_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "double-new");
+        let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("first-id".to_owned()),
+        });
+        assert!(
+            matches!(
+                agent_rx.try_recv().ok(),
+                Some(forge_primitives::AgentCommand::NewSession { .. })
+            ),
+            "premise: the first replacement reaches the handle",
+        );
+        assert!(workspace.window_in_progress(&slot), "premise: its window is open");
+        while update_rx.try_recv().is_ok() {}
+
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("second-id".to_owned()),
+        });
+
+        assert!(
+            agent_rx.try_recv().is_err(),
+            "no second spawn reaches the handle for the one seat",
+        );
+        assert!(workspace.window_in_progress(&slot), "the first window survives");
+        let mut notices = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::Notice { text, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                notices.push(text);
+            }
+        }
+        assert!(
+            notices.iter().any(|text| text.contains("already in flight on this seat")),
+            "the refusal is named to the seat: {notices:?}",
+        );
+    }
+
     /// **A window's Slack claim goes back when the task dies with it.**
     /// Teardown settles the holds unsent, so the claim must be released -
     /// left in flight, the sweep would hold its cursor for the message
@@ -5775,7 +5949,8 @@ mod tests {
             Some("claim-teardown"),
             vec![message.clone()],
         );
-        workspace.begin_respawn_owned(&slot, "new-session-id", Some(task.task_owner()));
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
         workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
@@ -5859,10 +6034,11 @@ mod tests {
         );
     }
 
-    /// **A superseded task's teardown closes nothing.** A task-less
-    /// `/resume` can open the seat's window in the gap between an old task's
-    /// release and its drop; the old task dying there must leave that window
-    /// and its holds for the successor it names (#3190).
+    /// **A superseded task's teardown closes nothing.** The old task's window
+    /// closed on its successor's connect, and a later task-less `/resume`
+    /// opened the seat's next one; the old task dying after that must leave
+    /// the new window and its holds for the successor it names (#3190,
+    /// #3225).
     #[tokio::test]
     async fn a_superseded_tasks_drop_leaves_the_new_window() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5870,21 +6046,25 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         let slot = SessionSlot::worker("TestOrg", "forge", "stale-drop");
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        // The old task opened its own window first.
-        workspace.begin_respawn_owned(&slot, "old-successor", Some(task.task_owner()));
-        // A task-less resume supersedes it in the gap before the drop.
-        workspace.begin_respawn(&slot, "new-successor");
+        // The old task opened its own window, and its successor connected, so
+        // that window closed.
+        let old = workspace.begin_respawn(&slot, "old-successor").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(old);
+        let closed = workspace.close_successor(&slot, old, "old-successor").expect("the connect");
+        assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn);
+        // A task-less resume opens the seat's next window before the drop.
+        let new = workspace.begin_respawn(&slot, "new-successor").expect("the seat is free");
 
         drop(task);
 
         assert!(
-            workspace.window_in_progress(&slot),
+            workspace.attempt_is_current(&slot, new),
             "the new spawn's window survives the stale task's drop",
         );
-        let (window, _) = workspace.end_swap_for(&slot, "new-successor");
+        let closed = workspace.close_successor(&slot, new, "new-successor").expect("the connect");
         assert_eq!(
-            window,
-            Some(crate::handoff::WindowKind::Respawn),
+            closed.kind,
+            crate::handoff::WindowKind::Respawn,
             "closing on its own successor"
         );
     }
@@ -5902,9 +6082,9 @@ mod tests {
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let token =
-            workspace.begin_swap_owned(&slot, Some(task.task_owner())).expect("the seat is free");
-        workspace.set_window_successor(&slot, token, "new-session-id");
+        let token = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(token);
+        workspace.set_successor(&slot, token, "new-session-id");
         task.execute_command(Command::Prompt {
             key: slot.clone(),
             text: "sent during the handoff".to_owned(),
@@ -5948,7 +6128,8 @@ mod tests {
         task.connected_once = true;
         task.domain.lock().auto_continue_queued =
             Some(("cont-1".to_owned(), Some(forge_primitives::SessionId::new("old-session-id"))));
-        workspace.begin_respawn_owned(&slot, "new-session-id", Some(task.task_owner()));
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
 
         let disposition = workspace
             .dispatch_workspace_prompt_under(
@@ -6065,7 +6246,7 @@ mod tests {
         workspace.enable_test_dispatch_intercept();
         let slot = SessionSlot::worker("TestOrg", "forge", "resumed-window");
         // The task-less `/resume` opened this before any task existed.
-        workspace.begin_respawn(&slot, "resumed-id");
+        let attempt = workspace.begin_respawn(&slot, "resumed-id").expect("the seat is free");
         let message = slack_message("100.000001", "hello");
         let (claimed, _) = workspace.slack.slack_delivery_claim(
             "forge",
@@ -6088,6 +6269,9 @@ mod tests {
         assert_eq!(disposition, crate::workspace::PromptDisposition::Held);
 
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // The spawn adopts the window, as `get_agent_handle_at_key` does.
+        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot);
+        assert_eq!(task.domain.lock().adopted_attempt, Some(attempt), "premise: adopted");
         task.translate_event(connected_event("resumed-id", "/tmp/forge"));
 
         assert!(!workspace.window_in_progress(&slot), "the first connect closes the window");
@@ -6594,7 +6778,7 @@ mod tests {
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let _ = workspace.begin_swap_owned(&slot, None);
+        let _handoff = open_handoff(&workspace, &slot);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -6659,7 +6843,8 @@ mod tests {
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
-        let _ = workspace.begin_swap_owned(&slot, Some(task.task_owner()));
+        let handoff = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(handoff);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -6728,7 +6913,9 @@ mod tests {
         });
         assert!(agent_rx.try_recv().is_ok(), "premise: the old occupant took it");
 
-        let _ = workspace.begin_swap_owned(&slot, None);
+        let handoff = open_handoff(&workspace, &slot);
+        workspace.set_successor(&slot, handoff, "new-session-id");
+        task.domain.lock().adopted_attempt = Some(handoff);
         // The handoff build starts its successor through the same command a
         // person's `/new` sends.
         task.execute_command(Command::NewSession {
@@ -6865,9 +7052,12 @@ mod tests {
         workspace.enable_test_dispatch_intercept();
         let key = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &key);
-        let token =
-            workspace.begin_swap_owned(&key, Some(task.task_owner())).expect("the seat is free");
-        task.domain.lock().handoff.swap_token = Some(token);
+        let token = open_handoff(&workspace, &key);
+        {
+            let mut domain = task.domain.lock();
+            domain.handoff.swap_token = Some(token);
+            domain.adopted_attempt = Some(token);
+        }
         workspace.hold_prompt(
             &key,
             crate::handoff::HeldPrompt {
@@ -6921,7 +7111,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let _ = workspace.begin_swap_owned(&task.key, None);
+        let _handoff = open_handoff(&workspace, &task.key);
 
         task.begin_handoff();
 
@@ -6942,7 +7132,8 @@ mod tests {
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
         let sender = SessionSlot::from_str_for_test("sender-proj");
-        let _ = workspace.begin_swap_owned(&task.key, None);
+        let handoff = open_handoff(&workspace, &task.key);
+        task.domain.lock().adopted_attempt = Some(handoff);
         workspace.hold_prompt(
             &task.key,
             crate::handoff::HeldPrompt {
@@ -7206,9 +7397,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let token = workspace
-            .begin_swap_owned(&task.key, Some(task.task_owner()))
-            .expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.lifecycle_frames = Some(true);
@@ -7341,9 +7530,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let token = workspace
-            .begin_swap_owned(&task.key, Some(task.task_owner()))
-            .expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.lifecycle_frames = Some(true);
@@ -7456,9 +7643,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let token = workspace
-            .begin_swap_owned(&task.key, Some(task.task_owner()))
-            .expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.lifecycle_frames = Some(true);
@@ -7498,9 +7683,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let token = workspace
-            .begin_swap_owned(&task.key, Some(task.task_owner()))
-            .expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.lifecycle_frames = Some(true);
@@ -7545,7 +7728,8 @@ mod tests {
             domain.handoff.judgment_uuid = Some("judgment-id".to_owned());
             domain.handoff.judgment_started = true;
         }
-        let _ = workspace.begin_swap_owned(&task.key, None);
+        let handoff = open_handoff(&workspace, &task.key);
+        task.domain.lock().adopted_attempt = Some(handoff);
         workspace.hold_prompt(
             &task.key,
             crate::handoff::HeldPrompt {
@@ -8266,7 +8450,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         let slot = SessionSlot::worker("TestOrg", "forge", "held-frame");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
-        let _ = workspace.begin_swap_owned(&slot, None);
+        let handoff = open_handoff(&workspace, &slot);
         assert!(workspace.swap_in_progress(&slot), "premise: the swap gate holds prompts");
 
         task.execute_command(Command::PromptUnder {
@@ -8289,7 +8473,7 @@ mod tests {
             agent_rx.try_recv().is_err(),
             "and nothing was handed to the agent: the swap is holding it",
         );
-        let (_, held) = workspace.end_swap(&slot);
+        let held = workspace.close_window(&slot, handoff).expect("the window").held;
         assert_eq!(held.len(), 1, "the prompt waits for the successor");
         assert_eq!(held[0].uuid, "held-frame-uuid", "under the id its row will carry");
     }
@@ -8460,7 +8644,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -8577,7 +8761,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -8649,7 +8833,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -8699,7 +8883,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -8755,7 +8939,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -8837,7 +9021,7 @@ mod tests {
         let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.handoff.awaiting = true;
@@ -9181,7 +9365,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, _agent_rx) = trigger_task(&workspace, 0);
-        let token = workspace.begin_swap_owned(&task.key, None).expect("the seat is free");
+        let token = open_handoff(&workspace, &task.key);
         {
             let mut domain = task.domain.lock();
             domain.lifecycle_frames = Some(true);
@@ -9260,7 +9444,7 @@ mod tests {
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
         let (mut task, mut agent_rx) = trigger_task(&workspace, 0);
-        let _ = workspace.begin_swap_owned(&task.key, None);
+        let _handoff = open_handoff(&workspace, &task.key);
 
         task.maybe_trigger_handoff();
 
@@ -10344,6 +10528,17 @@ mod tests {
 
         let domain = task.domain.lock();
         assert!(!domain.auto_continue_spent, "a completed turn ends the episode");
+    }
+
+    /// A handoff window opened on `slot`, for a test that stands in for the
+    /// build's begin.
+    fn open_handoff(
+        workspace: &Arc<crate::Workspace>,
+        slot: &SessionSlot,
+    ) -> crate::handoff::Attempt {
+        workspace
+            .open_replacement(slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free")
     }
 
     /// A task whose domain IS the workspace's own for the slot - the
@@ -16234,7 +16429,8 @@ provider = "anthropic"
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         let slot = SessionSlot::worker("TestOrg", "forge", "held-settles");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        let _ = workspace.begin_swap_owned(&slot, None);
+        let handoff = open_handoff(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(handoff);
         task.execute_command(Command::PromptUnder {
             key: slot.clone(),
             text: "held words".to_owned(),

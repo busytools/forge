@@ -4120,7 +4120,7 @@ provider = "anthropic"
         ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
-        ws.begin_respawn(&worker_key, "worker-successor");
+        let attempt = ws.begin_respawn(&worker_key, "worker-successor").expect("the seat is free");
 
         match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
             SlackDelivery::Held { dispatched, held } => {
@@ -4129,8 +4129,9 @@ provider = "anthropic"
             }
             _ => panic!("a window-held delivery answers Held, not Committed"),
         }
-        let (window, held) = ws.end_swap(&worker_key);
-        assert_eq!(window, Some(crate::handoff::WindowKind::Respawn), "the respawn closed");
+        let closed = ws.close_window(&worker_key, attempt).expect("the window");
+        assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn, "the respawn closed");
+        let held = closed.held;
         assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
         assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
         assert!(held[0].text.contains("hello"), "and its words: {held:?}");

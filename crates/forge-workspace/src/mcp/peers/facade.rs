@@ -676,7 +676,9 @@ mod lead_resolution_tests {
         ws.enable_test_dispatch_intercept();
         let facade = ProdWorkspaceFacade::from_arc(&ws);
         let slot = SessionSlot::worker("Busytools", "forge", "handoff-cut");
-        let _ = ws.begin_swap_owned(&slot, None);
+        let _handoff = ws
+            .open_replacement(&slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
 
         facade.handoff(&slot, "Now: the cut is in.".to_owned()).expect("accepted");
 
