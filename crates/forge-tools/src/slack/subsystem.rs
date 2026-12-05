@@ -2130,12 +2130,15 @@ impl Slack {
                 // between the gate's read and the block's write breaks the
                 // gate's premise - the block records a high-water above the
                 // watermark for replies it never carried, and the walk's
-                // filter hides them unless a later edit re-offers them (an
-                // unedited reply is lost). It also costs the next walk a
-                // re-read of replies an earlier walk carried, and that
-                // re-read is a duplicate for any destination whose durable
-                // high-water does not cover them: below them, or never
-                // written while the row trailed the conversation watermark.
+                // filter hides them unless an edit stamp newer than the
+                // thread's edit watermark re-offers them (an unedited reply
+                // is lost). It also costs the next walk a re-read of replies
+                // an earlier pass already carried - the block when the row
+                // trailed the watermark, an earlier walk when below the
+                // high-water - and that re-read is a duplicate for any
+                // destination whose durable high-water does not cover them:
+                // below them, or never written while the row trailed the
+                // conversation watermark.
                 && ts > record.cursor.as_str()
             {
                 ts.clone_into(&mut record.cursor);
@@ -7038,12 +7041,9 @@ mod tests {
         );
     }
 
-    /// **The thread cursor only moves forward.** A stale backwards write
-    /// landing between the block's cursor gate and its high-water write
-    /// would record a high-water for replies the block never carried,
-    /// hiding them for good, and it costs the next walk a re-read. The
-    /// production comment on [`super::Slack::set_slack_thread_watermark`]
-    /// carries the full rule.
+    /// **The thread cursor only moves forward.** The production comment on
+    /// [`super::Slack::set_slack_thread_watermark`] carries the full rule:
+    /// the gate race, the loss for unedited replies, and the re-read cost.
     #[test]
     fn a_thread_cursor_never_moves_backwards() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", Some("tester"));
