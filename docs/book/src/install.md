@@ -22,7 +22,9 @@
   repository's certification record, which names the certified build's
   commit (`404493f2` at the time of writing). A reader without access to
   that record sets `engine = "cli"` on every org and every project that
-  names one, until they have the certified port. Never install the port as `claude`:
+  names one, until they have the certified port; a stored worker row that
+  records `forge` outranks those keys, so resume that worker with
+  `engine = "cli"` or despawn it. Never install the port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
   CLI session running the port. It takes the same arguments, stdin and
   environment as `claude -p`, and needs no config or side file; it must
@@ -32,8 +34,8 @@
   the minimum and what chose it. Without it, a spawn on the built-in
   engine - or on an `engine` key or `agents__spawn` argument that names
   `forge` - fails with an error naming the binary and what chose it rather
-  than falling back to `claude`; a session explicitly set to `cli` runs
-  without it.
+  than falling back to `claude`; a session whose resolved engine is `cli`
+  runs without it.
 - **`cargo-nextest`**, for the test suite. `just check` uses it rather
   than `cargo test`.
 - **`mdbook`**, for the book. CI pins `0.5.4`; rule 11's workflow
