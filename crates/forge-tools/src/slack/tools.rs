@@ -749,7 +749,9 @@ impl Tool for Post {
          root - one you are starting, on a new topic, not an answer to something that came \
          in. This is HELD FOR \
          APPROVAL: the call does not return until the user decides in the dock prompt, with no \
-         timeout of its own, and a rejected draft posts nothing. The user may instead send the \
+         timeout of its own, and a rejected draft posts nothing. The card - the dock \
+         prompt - approves the whole draft, recipient, thread and body, so never pre-ask the \
+         same decision in chat first. The user may instead send the \
          draft back with feedback: the call fails with their words and nothing is posted, so \
          revise the draft and call again, keeping its conversation and `thread_ts` unless the \
          change is meant to move it. Text past 4000 characters is split into numbered parts \
@@ -838,7 +840,8 @@ impl Tool for Edit {
          replacement puts new words in front of people as you, and a deletion changes what they \
          see on a message attributed to you and cannot be undone by editing again. The call does \
          not return until the user decides, with no timeout of its own, and a rejected draft \
-         leaves the message untouched. The user may instead send the draft back with feedback: \
+         leaves the message untouched. The card is the approval for this call, so never pre-ask \
+         the same decision in chat first. The user may instead send the draft back with feedback: \
          the call fails with their words and the message is untouched, so revise the change and \
          call again. Slack refuses a message you did not post - including an edit of \
          your own thread reply, which a channel-history lookup cannot see. Any session in \
@@ -916,7 +919,8 @@ impl Tool for React {
         "Add a reaction to a Slack message, or remove one with `remove: true`. `name` is Slack's \
          shortcode without colons, e.g. `white_check_mark`. Removing requires being the original \
          reaction's author. HELD FOR APPROVAL like slack__post: a reaction is authored content \
-         in the user's name. The user may instead send the draft back with feedback: the call \
+         in the user's name. The card is the approval for this call, so never pre-ask the same \
+         decision in chat first. The user may instead send the draft back with feedback: the call \
          fails with their words and nothing is added or removed, so revise the reaction and \
          call again. Any session in the project may call this."
     }
@@ -1015,7 +1019,8 @@ impl Tool for Attachment {
          cannot escape the directory); the returned path is where it landed. Pass `path` with \
          `conversation` to upload a local file into that conversation, optionally into a thread \
          with `thread_ts`. An upload is HELD FOR APPROVAL like slack__post, because it posts new \
-         content; fetching is not. The user may instead send the draft back with feedback: the \
+         content; fetching is not. The card is the approval for an upload, so never pre-ask the \
+         same decision in chat first. The user may instead send the draft back with feedback: the \
          call fails with their words and nothing is uploaded, so revise the file or the message \
          and call again. Any session in the project may call this."
     }
@@ -2360,6 +2365,36 @@ mod tests {
             post.contains("any other reason"),
             "the post's stop-and-report tail is qualified for a send-back: {post}",
         );
+    }
+
+    /// **A held card is the approval, so the same decision is never pre-asked
+    /// in chat.** All four gated tools carry the rule where a caller reads
+    /// it at the moment it reaches for the tool; the conduct block states
+    /// the class rule for a session that never opens one.
+    #[test]
+    fn the_gated_slack_descriptions_say_the_card_is_the_approval() {
+        let facade: Arc<dyn SlackFacade> = Arc::new(MockSlackFacade::new());
+        let post = Post { facade: facade.clone(), slot: caller_slot() }.description().to_owned();
+        let edit = Edit { facade: facade.clone(), slot: caller_slot() }.description().to_owned();
+        let react = React { facade: facade.clone(), slot: caller_slot() }.description().to_owned();
+        let attachment = Attachment { facade, slot: caller_slot() }.description().to_owned();
+        for (name, description, premise) in [
+            ("slack__post", &post, "The card - the dock prompt - approves the whole draft"),
+            ("slack__edit", &edit, "The card is the approval for this call"),
+            ("slack__react", &react, "The card is the approval for this call"),
+            ("slack__attachment", &attachment, "The card is the approval for an upload"),
+        ] {
+            assert!(
+                description.contains("never pre-ask the same decision in chat first"),
+                "{name} must say the card is the approval, not a formality after a chat ask: \
+                 {description}",
+            );
+            assert!(
+                description.contains(premise),
+                "{name} must state what the card approves before the ban, so the ban cannot \
+                 survive a trim that drops the premise: {description}",
+            );
+        }
     }
 
     /// The agent picks the target with `slack__post` in hand, so the

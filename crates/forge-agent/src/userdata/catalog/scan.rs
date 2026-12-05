@@ -1264,8 +1264,9 @@ fn answers_dispatch(row: &SessionMessage, dispatch: &str) -> bool {
 /// How many bytes of sidecar frames one resume reads in total. A session can
 /// hold hundreds of sidecars and most of them are older than the window the
 /// conversation is cut to, so the read is bounded rather than whole
-/// (#1763).
-const SIDECAR_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
+/// (#1763). Public so a caller charging a held transcript read can state
+/// the budget it caps at.
+pub const SIDECAR_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A sidecar's own meta: the dispatch its agent ran as, and the agent whose
 /// sidecar fired that dispatch.
@@ -1334,7 +1335,12 @@ fn subagent_sidecars_with_budget(session_id: &str, transcript: &Path, budget: u6
         })
         .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.ends_with(".meta.json")))
         .filter_map(|entry| {
-            let modified = match entry.metadata().and_then(|meta| meta.modified()) {
+            // **Through the path, following a symlink.** The revision that
+            // keys a cached read sizes these entries with `fs::metadata`; a
+            // link's own timestamp here would order the sidecars by one
+            // clock and key them by another, so a retargeted link could
+            // change the read's order without moving the revision.
+            let modified = match fs::metadata(entry.path()).and_then(|meta| meta.modified()) {
                 Ok(modified) => modified,
                 Err(error) => {
                     tracing::debug!(
@@ -1354,6 +1360,8 @@ fn subagent_sidecars_with_budget(session_id: &str, transcript: &Path, budget: u6
     let mut budget = budget;
     let mut sidecars = Vec::new();
     let mut links = HashMap::new();
+    let mut budget_skipped = 0_usize;
+    let mut first_budget_skipped: Option<PathBuf> = None;
     for (meta, _) in metas {
         let Ok(body) = fs::read(&meta) else {
             tracing::debug!(
@@ -1416,12 +1424,14 @@ fn subagent_sidecars_with_budget(session_id: &str, transcript: &Path, budget: u6
             continue;
         };
         if size > budget {
-            tracing::debug!(
-                event_name = "subagent_sidecar_budget_skipped",
-                session = %session_id,
-                sidecar = %sidecar.display(),
-                "subagent sidecar skipped: the resume read's budget is spent",
-            );
+            // **Counted, not logged per sidecar.** A spent budget skips every
+            // remaining sidecar, so one read of a session holding thirty of
+            // them wrote thirty lines for one fact - and a caller repeating
+            // the read wrote them again on every pass (measured 2026-12-04:
+            // 45,420 lines over 2 min 13 s). The read says it once, with the
+            // count, and the first skipped sidecar standing for the rest.
+            budget_skipped = budget_skipped.saturating_add(1);
+            first_budget_skipped.get_or_insert(sidecar);
             continue;
         }
         budget -= size;
@@ -1438,6 +1448,15 @@ fn subagent_sidecars_with_budget(session_id: &str, transcript: &Path, budget: u6
         // wire's own value alone.
         let rows = parse_session_messages(file).messages;
         sidecars.push((dispatch.to_owned(), rows));
+    }
+    if budget_skipped > 0 {
+        tracing::debug!(
+            event_name = "subagent_sidecar_budget_skipped",
+            session = %session_id,
+            skipped = budget_skipped,
+            sidecar = %first_budget_skipped.as_deref().unwrap_or(Path::new("")).display(),
+            "subagent sidecars skipped: the resume read's budget is spent",
+        );
     }
     (sidecars, links)
 }
@@ -1512,6 +1531,103 @@ fn session_transcript(
         .flatten()
         .map(|entry| entry.path().join(&file_name))
         .find(|path| path.is_file())
+}
+
+/// The on-disk state a whole-transcript read is a function of.
+///
+/// **A read repeated under an equal revision returns the same rows**, which
+/// is what lets a caller answer a burst of repairs from one parse instead of
+/// one per ask. The revision covers every file the read opens: the
+/// transcript's own bytes and each sub-agent sidecar's meta and body. A file
+/// this does not see cannot change what the read returns.
+///
+/// A file that cannot be stat'd is left out rather than failing the
+/// revision: a read that meets it will report its own skip, and a caller
+/// that cannot key a cached answer simply reads fresh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRevision {
+    transcript_len: u64,
+    transcript_modified: Option<std::time::SystemTime>,
+    sidecars: Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>,
+    /// **An upper bound on** the sidecar body bytes a read at this revision
+    /// can parse: every `.jsonl` in the directory, capped at the budget the
+    /// read itself spends. The read opens only bodies whose meta parses and
+    /// names a dispatch, so the actual parse can be smaller; a caller that
+    /// charges this overestimates, never under.
+    sidecar_body_bytes: u64,
+}
+
+impl TranscriptRevision {
+    /// **An upper bound on** the wire bytes the read behind this revision
+    /// parses: the transcript's own file plus every sidecar body the budget
+    /// could admit. The read may parse fewer sidecar bodies than this counts
+    /// (a meta that does not parse is not opened), so a charge built on it is
+    /// a ceiling.
+    ///
+    /// **A caller holding the read as a cache charges this**, so a held copy
+    /// is bounded like the conversation windows are. It is the wire size, not
+    /// the heap: a held message costs its JSON plus its structs, so a caller
+    /// wanting the heap figure has to allow for that overhead.
+    pub fn parsed_bytes(&self) -> u64 {
+        self.transcript_len.saturating_add(self.sidecar_body_bytes.min(SIDECAR_BUDGET_BYTES))
+    }
+}
+
+/// The revision [`session_history`](crate::session_history)'s read was taken
+/// at for `(session_id, directory)`, or `None` when there is no file to read.
+///
+/// **One directory listing and one stat per file**, which is what the
+/// sidecar scan itself does before parsing: the revision is cheap beside the
+/// read it stands for, and a caller comparing it pays almost nothing for a
+/// hit.
+pub fn transcript_revision(
+    config_dir: &Path,
+    session_id: &str,
+    directory: Option<&str>,
+) -> Option<TranscriptRevision> {
+    // **The id names the file**, so anything but a uuid is a path this
+    // refuses rather than resolves: the same rule the paging read states. A
+    // non-uuid id would stat a file name with `..` in it and return a
+    // revision for a read `session_history` itself answers empty.
+    if !is_valid_uuid(session_id) {
+        return None;
+    }
+    let path = session_transcript(config_dir, session_id, directory)?;
+    let info = fs::metadata(&path).ok()?;
+    let mut sidecars = Vec::new();
+    let mut sidecar_body_bytes = 0_u64;
+    // The layout the sidecar read walks: `<project>/<session>/subagents/`.
+    let sidecar_dir = path.parent()?.join(session_id).join("subagents");
+    if let Ok(entries) = fs::read_dir(&sidecar_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            let is_body = Path::new(name_str)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"));
+            if !(name_str.ends_with(".meta.json") || is_body) {
+                continue;
+            }
+            // **Sized through the path, not the entry.** The sidecar read
+            // sizes and opens a body with `fs::metadata`, which follows a
+            // symlink; `DirEntry::metadata` does not, so a symlinked body
+            // would be counted at the link's length and parsed at the
+            // target's - charging the held read under what it holds.
+            let Ok(meta) = fs::metadata(entry.path()) else { continue };
+            if is_body {
+                sidecar_body_bytes = sidecar_body_bytes.saturating_add(meta.len());
+            }
+            sidecars.push((name, meta.len(), meta.modified().ok()));
+        }
+    }
+    // `read_dir` promises no order, and equality is the whole point.
+    sidecars.sort_by(|left, right| left.0.cmp(&right.0));
+    Some(TranscriptRevision {
+        transcript_len: info.len(),
+        transcript_modified: info.modified().ok(),
+        sidecars,
+        sidecar_body_bytes,
+    })
 }
 
 /// How many bytes of a transcript one paging pass reads before growing, and
@@ -2516,6 +2632,20 @@ mod tests {
     fn capture_logs(f: impl FnOnce()) -> String {
         let capture = LogCapture::default();
         let subscriber = tracing_subscriber::fmt().with_writer(capture.clone()).finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = capture.0.lock().clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The same capture over DEBUG, for the records that are information
+    /// about a session's own work rather than a warning about forge (rule 20).
+    fn capture_debug_logs(f: impl FnOnce()) -> String {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(capture.clone())
+            .finish();
         tracing::subscriber::with_default(subscriber, f);
         let bytes = capture.0.lock().clone();
         String::from_utf8_lossy(&bytes).into_owned()
@@ -4369,6 +4499,354 @@ mod tests {
         );
     }
 
+    /// **One line per scan, not one per sidecar.** A spent budget skips every
+    /// remaining sidecar, and the old read wrote a line for each - so one
+    /// read of a session holding thirty sidecars wrote thirty lines for one
+    /// fact, and a caller repeating the read wrote the set again on every
+    /// pass (measured 2026-12-04: 45,420 `subagent_sidecar_budget_skipped`
+    /// lines over 2 min 13 s). The read says it once, with the count.
+    #[test]
+    fn a_spent_sidecar_budget_is_logged_once_per_scan() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let session_id = "550e8400-e29b-41d4-a716-446655440005";
+        let directory = "/Users/me/Projects/playground";
+        let dir = project_dir_for(config_dir.path(), directory);
+        fs::create_dir_all(&dir).unwrap();
+        write_session_jsonl(&dir, session_id, "");
+        let transcript = dir.join(format!("{session_id}.jsonl"));
+        let sidecars = dir.join(session_id).join("subagents");
+        fs::create_dir_all(&sidecars).unwrap();
+        for at in 0..3 {
+            fs::write(
+                sidecars.join(format!("agent-{at}.meta.json")),
+                "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_a\"}",
+            )
+            .unwrap();
+            fs::write(
+                sidecars.join(format!("agent-{at}.jsonl")),
+                format!(
+                    "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"x\"}}]}},\"uuid\":\"s{at}\"}}\n{}",
+                    " ".repeat(400)
+                ),
+            )
+            .unwrap();
+        }
+
+        let log = capture_debug_logs(|| {
+            let (sidecars, _) = subagent_sidecars_with_budget(session_id, &transcript, 200);
+            assert!(sidecars.is_empty(), "every sidecar is past the budget");
+        });
+        let lines: Vec<&str> = log.lines().filter(|line| line.contains("budget_skipped")).collect();
+
+        assert_eq!(lines.len(), 1, "the whole scan writes one record: {log}");
+        assert!(lines[0].contains("DEBUG"), "at a level the scan's default filter keeps: {log}");
+        assert!(lines[0].contains("skipped=3"), "and it carries the count: {log}");
+
+        // One skip is still one record, and still names the count.
+        let one = capture_debug_logs(|| {
+            let _ = subagent_sidecars_with_budget(session_id, &transcript, 1200);
+        });
+        let one_skip: Vec<&str> =
+            one.lines().filter(|line| line.contains("budget_skipped")).collect();
+        assert_eq!(one_skip.len(), 1, "a scan that skips one sidecar writes one record: {one}");
+        assert!(one_skip[0].contains("skipped=1"), "with its count: {one}");
+
+        // **The negative control**: a budget that admits everything has
+        // nothing to report, so the guard is what keeps the record off.
+        let fits = capture_debug_logs(|| {
+            let _ = subagent_sidecars_with_budget(session_id, &transcript, u64::MAX);
+        });
+        assert!(
+            !fits.contains("budget_skipped"),
+            "a scan whose budget fits every sidecar logs no skip: {fits}",
+        );
+    }
+
+    /// **A revision sees every file the read opens.** The transcript's own
+    /// stamp and each sidecar's meta and body; a read reused under an equal
+    /// revision has to be the same bytes, or a repair would serve rows the
+    /// file no longer holds. The sidecar cases are the ones a transcript-only
+    /// stamp would miss: a sub-agent appends to its body, or its meta is
+    /// rewritten, while the session's own transcript stands still.
+    #[test]
+    fn a_transcript_revision_moves_when_any_read_file_moves() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let session_id = "550e8400-e29b-41d4-a716-446655440006";
+        let directory = "/Users/me/Projects/playground";
+        let dir = project_dir_for(config_dir.path(), directory);
+        fs::create_dir_all(&dir).unwrap();
+        write_session_jsonl(&dir, session_id, "");
+        let sidecars = dir.join(session_id).join("subagents");
+        fs::create_dir_all(&sidecars).unwrap();
+        let write_sidecar = |stem: &str| {
+            fs::write(
+                sidecars.join(format!("{stem}.meta.json")),
+                "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_a\"}",
+            )
+            .unwrap();
+            fs::write(sidecars.join(format!("{stem}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
+        };
+        write_sidecar("agent-one");
+        write_sidecar("agent-two");
+
+        // **The traversal target exists**, so `None` can only come from the
+        // uuid guard: a pre-guard lookup would resolve `../escape` to this
+        // file and find it.
+        fs::write(config_dir.path().join("projects").join("escape.jsonl"), "{}").unwrap();
+        assert!(
+            transcript_revision(config_dir.path(), "../escape", Some(directory)).is_none(),
+            "a non-uuid id is refused rather than resolved into a path that exists",
+        );
+        let first = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        // **The listing is ordered**, because two listings of the same
+        // directory must compare equal whatever order `read_dir` returns.
+        let names: Vec<String> =
+            first.sidecars.iter().map(|(name, ..)| name.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "agent-one.jsonl",
+                "agent-one.meta.json",
+                "agent-two.jsonl",
+                "agent-two.meta.json",
+            ],
+            "the sidecar listing is sorted by name",
+        );
+        assert_eq!(
+            first,
+            transcript_revision(config_dir.path(), session_id, Some(directory))
+                .expect("the transcript is there"),
+            "an unchanged set of files is one revision",
+        );
+
+        let mut transcript = fs::read_to_string(dir.join(format!("{session_id}.jsonl"))).unwrap();
+        transcript.push_str("{\"type\":\"user\"}\n");
+        fs::write(dir.join(format!("{session_id}.jsonl")), transcript).unwrap();
+        let transcript_moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(first, transcript_moved, "a transcript append is a new revision");
+
+        let mut body = fs::read_to_string(sidecars.join("agent-one.jsonl")).unwrap();
+        body.push_str("{\"type\":\"user\"}\n");
+        fs::write(sidecars.join("agent-one.jsonl"), body).unwrap();
+        let body_moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(
+            transcript_moved, body_moved,
+            "a sidecar body append is a new revision even though the transcript stood still",
+        );
+
+        fs::write(
+            sidecars.join("agent-two.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_b\",\"note\":\"rewritten\"}",
+        )
+        .unwrap();
+        let meta_moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(
+            body_moved, meta_moved,
+            "a sidecar meta rewrite is a new revision even though every other file stood still",
+        );
+
+        // **A rewrite of the same length.** Only the mtime moves, which is the
+        // half a size-only stamp would miss; the content differs by one byte.
+        // The mtime is set explicitly, so the assertion does not lean on the
+        // clock stepping between two writes a few hundred microseconds apart.
+        let prior = fs::read_to_string(sidecars.join("agent-two.meta.json")).unwrap();
+        let rewritten = prior.replace("toolu_b", "toolu_c");
+        assert_eq!(rewritten.len(), prior.len(), "the rewrite keeps the file's length");
+        fs::write(sidecars.join("agent-two.meta.json"), rewritten).unwrap();
+        set_age(&sidecars.join("agent-two.meta.json"), 120);
+        let mtime_moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(meta_moved, mtime_moved, "a same-length rewrite is still a new revision");
+
+        // **The transcript's own mtime half**, which the sidecar case above
+        // does not reach: a same-length rewrite of the transcript itself
+        // moves only its timestamp.
+        let transcript_path = dir.join(format!("{session_id}.jsonl"));
+        let before = fs::read_to_string(&transcript_path).unwrap();
+        let rewritten_transcript = before.replace("\"user\"", "\"xxer\"");
+        assert_eq!(rewritten_transcript.len(), before.len(), "the rewrite keeps the length");
+        assert_ne!(rewritten_transcript, before, "and changes a byte");
+        fs::write(&transcript_path, rewritten_transcript).unwrap();
+        set_age(&transcript_path, 90);
+        let transcript_mtime_moved =
+            transcript_revision(config_dir.path(), session_id, Some(directory))
+                .expect("the transcript is there");
+        assert_ne!(
+            mtime_moved, transcript_mtime_moved,
+            "a same-length transcript rewrite moves the revision through its mtime",
+        );
+    }
+
+    /// **A symlinked sidecar is sized and keyed by its target.** The read
+    /// opens and sizes a body through `fs::metadata`, which follows the
+    /// link; a revision that stat'd the link itself would count the target
+    /// path's length and miss an append to the target.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_sidecar_is_sized_and_keyed_by_its_target() {
+        use std::io::Write as _;
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let session_id = "550e8400-e29b-41d4-a716-446655440007";
+        let directory = "/Users/me/Projects/playground";
+        let dir = project_dir_for(config_dir.path(), directory);
+        fs::create_dir_all(&dir).unwrap();
+        write_session_jsonl(&dir, session_id, "");
+        let sidecars = dir.join(session_id).join("subagents");
+        fs::create_dir_all(&sidecars).unwrap();
+        let targets = config_dir.path().join("targets");
+        fs::create_dir_all(&targets).unwrap();
+        let target = targets.join("agent-body.jsonl");
+        fs::write(&target, vec![b'x'; 1000]).unwrap();
+        std::os::unix::fs::symlink(&target, sidecars.join("agent-body.jsonl")).unwrap();
+
+        let transcript_len = fs::metadata(dir.join(format!("{session_id}.jsonl"))).unwrap().len();
+        let first = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_eq!(
+            first.parsed_bytes(),
+            transcript_len + 1000,
+            "the target's bytes are counted, not the link's own length",
+        );
+
+        fs::OpenOptions::new().append(true).open(&target).unwrap().write_all(b"y").unwrap();
+        let moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(first, moved, "an append to the target moves the revision");
+
+        // **The mtime half, alone.** The append above is dominated by the
+        // length; a revision that counted the target's bytes but keyed them
+        // by the link's own stamp would pass it. A same-length rewrite of
+        // the target, with its stamp set explicitly, must move the revision
+        // even though nothing changed size.
+        let before = fs::read(&target).unwrap();
+        let rewritten: Vec<u8> =
+            before.iter().map(|byte| if *byte == b'x' { b'z' } else { *byte }).collect();
+        assert_eq!(rewritten.len(), before.len(), "the rewrite keeps the length");
+        assert_ne!(rewritten, before, "and changes bytes");
+        fs::write(&target, rewritten).unwrap();
+        let when = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(120))
+            .expect("the test clock has two minutes to give");
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .expect("open for its mtime")
+            .set_modified(when)
+            .expect("set its mtime");
+        let mtime_moved = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_ne!(
+            moved, mtime_moved,
+            "a same-length target rewrite moves the revision through its mtime",
+        );
+    }
+
+    /// **The sidecar sort follows the link, as the revision does.** A
+    /// symlinked meta whose target has an old stamp must not sort ahead of a
+    /// newer real meta on the link's own creation time; and retargeting the
+    /// link, which moves only the link's stamp, must change neither the
+    /// revision nor the read's order.
+    #[cfg(unix)]
+    #[test]
+    fn the_sidecar_meta_sort_follows_the_link_like_the_revision() {
+        const META_BODY: &str = "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_link\"}";
+        let config_dir = tempfile::tempdir().unwrap();
+        let session_id = "550e8400-e29b-41d4-a716-446655440008";
+        let directory = "/Users/me/Projects/playground";
+        let dir = project_dir_for(config_dir.path(), directory);
+        fs::create_dir_all(&dir).unwrap();
+        write_session_jsonl(&dir, session_id, "");
+        let transcript = dir.join(format!("{session_id}.jsonl"));
+        let sidecars = dir.join(session_id).join("subagents");
+        fs::create_dir_all(&sidecars).unwrap();
+        let targets = config_dir.path().join("targets");
+        fs::create_dir_all(&targets).unwrap();
+
+        let real_meta = sidecars.join("agent-real.meta.json");
+        fs::write(&real_meta, "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_real\"}").unwrap();
+        fs::write(
+            sidecars.join("agent-real.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]},\"uuid\":\"r1\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-link.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}]},\"uuid\":\"l1\"}\n",
+        )
+        .unwrap();
+
+        // The linked meta's target is the older stamp; the link itself is
+        // created now. Both targets share one fingerprint for the retarget.
+        let target_meta = targets.join("link-target.meta.json");
+        let other_meta = targets.join("other-target.meta.json");
+        for path in [&target_meta, &other_meta] {
+            fs::write(path, META_BODY).unwrap();
+        }
+        let when = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(600))
+            .expect("the test clock has ten minutes to give");
+        for path in [&target_meta, &other_meta] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open for its mtime")
+                .set_modified(when)
+                .expect("set its mtime");
+        }
+        set_age(&real_meta, 300);
+        let link = sidecars.join("agent-link.meta.json");
+        std::os::unix::fs::symlink(&target_meta, &link).unwrap();
+
+        // The revision records the target's stamp for the linked meta: older
+        // than the real meta's.
+        let first = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        let stamp_of = |name: &str| {
+            first
+                .sidecars
+                .iter()
+                .find(|(held, ..)| held.to_string_lossy() == name)
+                .and_then(|(.., modified)| *modified)
+        };
+        let real_stamp = stamp_of("agent-real.meta.json").expect("the real meta is listed");
+        let link_stamp = stamp_of("agent-link.meta.json").expect("the linked meta is listed");
+        assert!(
+            link_stamp < real_stamp,
+            "the linked meta carries its target's older stamp, not the link's creation time",
+        );
+
+        // One body fits the budget: the read must take the newer real meta's.
+        let budget = fs::metadata(sidecars.join("agent-real.jsonl")).unwrap().len();
+        let uuids = || {
+            let (sidecars, _) = subagent_sidecars_with_budget(session_id, &transcript, budget);
+            sidecars
+                .iter()
+                .flat_map(|(_, rows)| rows.iter().map(|row| row.uuid.clone()))
+                .collect::<Vec<_>>()
+        };
+        let before = uuids();
+        assert!(before.iter().any(|uuid| uuid == "r1"), "the real meta sorts first: {before:?}");
+        assert!(
+            !before.iter().any(|uuid| uuid == "l1"),
+            "the linked meta is behind it: {before:?}"
+        );
+
+        // **A retarget moves only the link.** Both targets share length and
+        // stamp, so the followed key does not move and the read orders the
+        // same, even though the link was recreated now.
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other_meta, &link).unwrap();
+        let retargeted = transcript_revision(config_dir.path(), session_id, Some(directory))
+            .expect("the transcript is there");
+        assert_eq!(first, retargeted, "a retarget with an equal target fingerprint keeps the key");
+        assert_eq!(uuids(), before, "and the read orders the same");
+    }
+
     /// **The budget spends on the newest sidecars first.** A sidecar past
     /// the budget keeps its dispatch alone, and the sidecars beyond the
     /// conversation window are the oldest ones - so a read that kept the
@@ -5046,6 +5524,10 @@ mod tests {
             read_rows(config.path(), session, Some(cwd), None, 100).is_none(),
             "and an empty file is none either",
         );
+        // **The traversal target exists**, so `None` can only come from the
+        // uuid guard: a pre-guard lookup would resolve `../escape` to this
+        // file and find it.
+        fs::write(config.path().join("projects").join("escape.jsonl"), "{}").unwrap();
         assert!(
             read_rows(config.path(), "../escape", Some(cwd), None, 100).is_none(),
             "and an id that is not a uuid names a path this refuses rather than resolves",

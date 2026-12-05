@@ -932,6 +932,26 @@ pub struct DeliveredLog {
     pub since_ms: u64,
 }
 
+/// The fields of a [`DeliveredLog`] that change what a transcript re-key
+/// produces, read off the live ring without cloning its prompt bodies.
+///
+/// **A ring's length and newest stamp alone do not identify its content.**
+/// The log keeps a bounded number of the newest records, so a push and a pop
+/// in one millisecond leave both the length and the newest `at_ms` unchanged;
+/// the newest id rides along to make a stamp a caller can key a cached read
+/// by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeliveredStamp {
+    /// How many records wait, oldest first.
+    pub len: usize,
+    /// When this occupant started, in Unix milliseconds.
+    pub since_ms: u64,
+    /// The newest record's own stamp, or 0 when the ring is empty.
+    pub last_at_ms: u64,
+    /// The newest record's id, empty when the ring is empty.
+    pub last_uuid: String,
+}
+
 /// The Anthropic-API-shaped envelope inside an `Assistant` message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssistantEnvelope {

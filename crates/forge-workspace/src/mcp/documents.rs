@@ -84,7 +84,8 @@ is the one signal to proceed, and neither may be read as the other; the \
 one feedback box reaches you with either \
 answer, though approve may leave it empty and send feedback may not. \
 The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now.";
+it answers when they approve, send feedback or say not now. The card is where \
+the reader decides this call, so never pre-ask the same decision in chat first.";
 
 /// What a session spawned without `review` reads instead, before it calls:
 /// the hand-off works and the reader may still review, but the review is
@@ -112,7 +113,8 @@ is the one signal to proceed, and neither may be read as the other; the \
 one feedback box reaches you with either \
 answer, though approve may leave it empty and send feedback may not. \
 The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now.";
+it answers when they approve, send feedback or say not now. The card is where \
+the reader decides this call, so never pre-ask the same decision in chat first.";
 
 /// The one tool: the hand-off itself.
 pub(crate) struct HandOffTool {
@@ -530,6 +532,28 @@ mod tests {
                 ),
                 "the description carries the delivery rule (review_available: {review_available}): \
                  {}",
+                tool.description(),
+            );
+        }
+    }
+
+    /// **The hand-off's card is where the reader decides, in both
+    /// descriptions.** The call already waits on the reader's answer, so a
+    /// chat ask for the same decision is a second ask for one hand-off.
+    #[test]
+    fn both_descriptions_say_the_card_is_where_the_reader_decides() {
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            assert!(
+                tool.description().contains("never pre-ask the same decision in chat first"),
+                "the description must say the card is where the reader decides \
+                 (review_available: {review_available}): {}",
+                tool.description(),
+            );
+            assert!(
+                tool.description().contains("The card is where the reader decides this call"),
+                "the premise survives a trim that drops the ban \
+                 (review_available: {review_available}): {}",
                 tool.description(),
             );
         }

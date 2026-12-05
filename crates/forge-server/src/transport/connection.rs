@@ -4160,8 +4160,11 @@ async fn transcript_frames(
     let cwd = cwd.to_owned();
     // A whole-file read, because the call is the cold path: the seat's window
     // is what answers a repair until it has shed the frames, and this is what
-    // is left when it has.
-    let Ok(read) = tokio::task::spawn_blocking(move || surface.conversation(&seat, &cwd)).await
+    // is left when it has. **One parse answers the burst**: a return asks
+    // range after range and an unchanged transcript is served from the read
+    // the first ask took (`conversation_shared`), not from disk again.
+    let Ok(Some(read)) =
+        tokio::task::spawn_blocking(move || surface.conversation_shared(&seat, &cwd)).await
     else {
         return Vec::new();
     };

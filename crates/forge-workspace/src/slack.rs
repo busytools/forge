@@ -162,24 +162,32 @@ impl SlackStore for SlackPorts {
         conversation: &str,
         parent_ts: &str,
         update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
-    ) -> Result<Option<SlackThreadRecord>, String> {
+    ) -> Result<(Option<SlackThreadRecord>, bool), String> {
         // **The guard spans the read and the write.** The subsystem's other
         // store calls lock per call; a thread's read-modify-write must not,
         // or a prune can read before a delivery's write and drop the owner it
         // added.
         let db = self.db.lock();
-        let Some(db) = db.as_ref() else { return Ok(None) };
-        let mut record = crate::store::slack::thread(db, workspace, conversation, parent_ts)
+        let Some(db) = db.as_ref() else { return Ok((None, false)) };
+        let before = crate::store::slack::thread(db, workspace, conversation, parent_ts)
             .map_err(|error| error.to_string())?;
+        let mut record = before.clone();
         update(&mut record);
+        // **An unchanged row is not written.** Every write is a redb commit
+        // and an fsync on the async executor; the probe re-follows its
+        // newest page every minute, and without this each of those paid a
+        // commit for a row that already held the owner.
+        if record == before {
+            return Ok((record, false));
+        }
         if let Some(record) = record {
             crate::store::slack::set_thread(db, workspace, conversation, parent_ts, &record)
                 .map_err(|error| error.to_string())?;
-            Ok(Some(record))
+            Ok((Some(record), true))
         } else {
             crate::store::slack::remove_thread(db, workspace, conversation, parent_ts)
                 .map_err(|error| error.to_string())?;
-            Ok(None)
+            Ok((None, true))
         }
     }
 
@@ -213,6 +221,177 @@ impl SlackStore for SlackPorts {
         let Some(db) = db.as_ref() else { return Ok(false) };
         crate::store::slack::remove_thread(db, workspace, conversation, parent_ts)
             .map_err(|error| error.to_string())
+    }
+
+    fn thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::thread_delivery(db, workspace, conversation, parent_ts, owner)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_thread_delivery(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_thread_delivery(
+            db,
+            workspace,
+            conversation,
+            parent_ts,
+            owner,
+            ts,
+            generation,
+        )
+        .map(|_wrote| ())
+        .map_err(|error| error.to_string())
+    }
+
+    fn mention_delivered(&self, workspace: &str) -> Result<Vec<(String, String)>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(Vec::new()) };
+        crate::store::slack::mention_delivered(db, workspace).map_err(|error| error.to_string())
+    }
+
+    fn mark_mentions_delivered(
+        &self,
+        workspace: &str,
+        hits: &[(String, String)],
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::mark_mentions_delivered(db, workspace, hits)
+            .map_err(|error| error.to_string())
+    }
+
+    fn sweep_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::sweep_resume(db, workspace, scope).map_err(|error| error.to_string())
+    }
+
+    fn set_sweep_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_sweep_resume(db, workspace, scope, conversation)
+            .map_err(|error| error.to_string())
+    }
+
+    fn thread_resume(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::thread_resume(db, workspace, scope).map_err(|error| error.to_string())
+    }
+
+    fn set_thread_resume(
+        &self,
+        workspace: &str,
+        scope: &str,
+        position: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_thread_resume(db, workspace, scope, position)
+            .map_err(|error| error.to_string())
+    }
+
+    fn clear_thread_resume_if_names(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: &str,
+    ) -> Result<bool, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(false) };
+        crate::store::slack::clear_thread_resume_if_names(db, workspace, scope, conversation)
+            .map_err(|error| error.to_string())
+    }
+
+    fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::sweep_instant(db, workspace, scope).map_err(|error| error.to_string())
+    }
+
+    fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_sweep_instant(db, workspace, scope, instant)
+            .map_err(|error| error.to_string())
+    }
+
+    fn history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::history_resume(db, workspace, conversation)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_history_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_history_resume(db, workspace, conversation, cursor)
+            .map_err(|error| error.to_string())
+    }
+
+    fn reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Result<Option<String>, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(None) };
+        crate::store::slack::reply_resume(db, workspace, conversation, parent_ts)
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_reply_resume(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        cursor: Option<&str>,
+        generation: u64,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        crate::store::slack::set_reply_resume(
+            db,
+            workspace,
+            conversation,
+            parent_ts,
+            cursor,
+            generation,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn own_post_by(
@@ -280,7 +459,12 @@ impl SlackEmit for SlackPorts {
         workspace.announce_connector_subscriptions_changed(project);
     }
 
-    fn deliver(&self, project: &str, team_role: Option<&str>, messages: &[SlackMessage]) -> bool {
+    fn deliver(
+        &self,
+        project: &str,
+        team_role: Option<&str>,
+        messages: &[SlackMessage],
+    ) -> forge_tools::slack::SlackDelivery {
         let Some(workspace) = self.host() else {
             tracing::debug!(
                 target: "forge_workspace::slack",
@@ -289,13 +473,13 @@ impl SlackEmit for SlackPorts {
                 messages = messages.len(),
                 "no workspace is bound yet; a delivered batch was refused",
             );
-            return false;
+            return forge_tools::slack::SlackDelivery::Failed;
         };
         // Direct, not via the command bus: the pump needs the delivery's
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        crate::spawn::deliver_slack_message(&workspace, project, team_role, messages.to_vec())
+        crate::spawn::deliver_slack_block(&workspace, project, team_role, messages.to_vec())
     }
 }
 
@@ -743,6 +927,8 @@ mod tests {
         let ports = Arc::clone(&ws.slack_ports);
         let record = forge_primitives::slack::SlackThreadRecord {
             cursor: "100.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: Vec::new(),
             participants: vec![forge_primitives::slack::SlackThreadOwner {
@@ -884,6 +1070,8 @@ mod tests {
         let ports = Arc::clone(&ws.slack_ports);
         let record = forge_primitives::slack::SlackThreadRecord {
             cursor: "100.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: vec![forge_primitives::slack::SlackThreadOwner {
                 project: "forge".to_owned(),
@@ -931,6 +1119,7 @@ mod tests {
                 .join()
                 .expect("the updater finishes")
                 .expect("the guarded update succeeds")
+                .0
                 .is_some(),
             "the row the update read is written back",
         );
@@ -954,6 +1143,9 @@ mod tests {
         );
         ws.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
         ws.slack.set_slack_watermark("acme", "C1", "100.0");
+        ws.slack_ports
+            .set_history_resume("acme", "C1", Some("3"))
+            .expect("seed a history page cursor");
 
         let id = ws.slack.slack_subscriptions_for_project("forge")[0].id;
         assert!(ws.slack.remove_slack_subscription_owned_by("forge", id, None).is_some());
@@ -964,6 +1156,13 @@ mod tests {
                 .expect("read"),
             None,
             "a cursor with no watcher is a stale backlog waiting to replay",
+        );
+        assert_eq!(
+            crate::store::slack::history_resume(db.as_ref().expect("db installed"), "acme", "C1")
+                .expect("read"),
+            None,
+            "and the history page cursor goes with it: a re-subscriber must not resume at a \
+             page of the old backlog",
         );
     }
 
@@ -1233,6 +1432,8 @@ mod tests {
         assert_eq!(ports.thread("acme", "C1", "100.0").expect("default"), None);
         let record = SlackThreadRecord {
             cursor: "1.0".to_owned(),
+            generation: 0,
+            dm_class: None,
             edit_watermark: None,
             owners: Vec::new(),
             participants: Vec::new(),
@@ -1241,7 +1442,7 @@ mod tests {
         assert!(ports.set_thread("acme", "C1", "100.0", &record).is_ok());
         assert_eq!(
             ports.update_thread("acme", "C1", "100.0", &mut nothing).expect("default"),
-            None
+            (None, false)
         );
         assert!(ports.threads_for("acme", "C1").expect("default").is_empty());
         assert!(ports.threads_for_workspace("acme").expect("default").is_empty());
@@ -1258,6 +1459,45 @@ mod tests {
             !ports
                 .update_subscription(Uuid::new_v4(), &mut |_: &mut SlackSubscription| {})
                 .expect("default"),
+        );
+    }
+
+    /// **The two sweep marks round-trip through the port by kind and
+    /// scope.** A store that swapped them would degrade to "no mark" and
+    /// re-serve the listing head every pass.
+    #[test]
+    fn the_sweep_marks_round_trip_through_the_port_by_kind_and_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        let ports = SlackPorts::new(
+            Arc::new(Mutex::new(Some(db))),
+            UpdateFanout::default(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+
+        ports.set_sweep_resume("acme", "conversations", Some("C1")).expect("set");
+        ports.set_thread_resume("acme", "conversations", Some("C1\u{0}400.0")).expect("set");
+        ports.set_sweep_resume("acme", "dms", Some("D1")).expect("set");
+
+        assert_eq!(
+            ports.sweep_resume("acme", "conversations").expect("read").as_deref(),
+            Some("C1"),
+        );
+        assert_eq!(
+            ports.thread_resume("acme", "conversations").expect("read").as_deref(),
+            Some("C1\u{0}400.0"),
+            "the thread mark is its own kind, not the conversation's",
+        );
+        assert_eq!(ports.sweep_resume("acme", "dms").expect("read").as_deref(), Some("D1"));
+        assert_eq!(
+            ports.thread_resume("acme", "dms").expect("read"),
+            None,
+            "one scope's thread mark is not another scope's",
+        );
+        assert_eq!(
+            ports.sweep_resume("beta", "conversations").expect("read"),
+            None,
+            "another workspace is not this one's",
         );
     }
 
@@ -1342,7 +1582,13 @@ stale_after_hours = {hours}
             message_saying("C1", "101.0", "second"),
             message_saying("C1", "102.0", "third"),
         ];
-        assert!(ws.slack_ports.deliver("glead", None, &messages), "a running lead takes the batch");
+        assert!(
+            matches!(
+                ws.slack_ports.deliver("glead", None, &messages),
+                forge_tools::slack::SlackDelivery::Committed { .. }
+            ),
+            "a running lead takes the batch",
+        );
 
         let mut prose = None;
         while let Ok(frame) = rx.try_recv() {
@@ -1409,6 +1655,7 @@ stale_after_hours = {hours}
             .list_conversations()
             .await
             .expect("the bot reads its own channels")
+            .0
             .into_iter()
             .find(|conversation| {
                 conversation.id == channel_name

@@ -24,6 +24,8 @@ In a forge session, open the page with the browser tools and check it live. Outs
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Render evidence

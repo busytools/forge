@@ -27,6 +27,8 @@ Checked against: OWASP ASVS 5.0 requirements and CWE identifiers, cited per find
 
 ## Output
 
+Every report names the repo it read, the head SHA it read and the commands it ran; a no-findings return without them is UNRUN and does not count as a review.
+
 Return exactly these sections:
 
 ## Findings

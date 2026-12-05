@@ -193,7 +193,10 @@ impl Tool for Set {
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
          key and its current and proposed value, applies through the same validated config \
-         writer only when they approve, and this call returns which happened. There is no unparked write path, for your own project or any other. \
+         writer only when they approve, and this call returns which happened. The card - that \
+         dock prompt - is the approval for this call, so never pre-ask the same decision in chat \
+         first. There is no unparked write \
+         path, for your own project or any other. \
          forge's configuration is read and edited through these settings tools, not by \
          opening or editing a file: a direct filesystem read or edit of the config is the \
          wrong door even when it works."
@@ -298,7 +301,8 @@ impl Tool for Unset {
          name before anything is asked. Like settings__set the edit is ALWAYS held for the \
          reader's approval: it parks in the dock with the key, its current value and the \
          cleared state, applies through the same validated config writer only when they \
-         approve, and this call returns which happened. forge's configuration is \
+         approve, and this call returns which happened. The card - that dock - is the approval for \
+         this call, so never pre-ask the same decision in chat first. forge's configuration is \
          read and edited through these settings tools, not by opening or editing a file: a \
          direct filesystem read or edit of the config is the wrong door even when it works."
     }
@@ -404,8 +408,31 @@ mod tests {
         let set = Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
         assert!(set.description().contains("ALWAYS held for the reader's approval"));
         assert!(set.description().contains("no unparked write path"));
+        assert!(
+            set.description().contains("never pre-ask the same decision in chat first"),
+            "the card is the approval, not a formality after a chat ask: {}",
+            set.description(),
+        );
+        assert!(
+            set.description().contains(
+                "The card - that dock prompt - is the approval for this \
+                                        call"
+            ),
+            "the premise survives a trim that drops the ban: {}",
+            set.description(),
+        );
         let unset = Unset { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
         assert!(unset.description().contains("ALWAYS held for the reader's approval"));
+        assert!(
+            unset.description().contains("never pre-ask the same decision in chat first"),
+            "the card is the approval, not a formality after a chat ask: {}",
+            unset.description(),
+        );
+        assert!(
+            unset.description().contains("The card - that dock - is the approval for this call"),
+            "the premise survives a trim that drops the ban: {}",
+            unset.description(),
+        );
     }
 
     /// The cross-project read rule is stated where a reader reaches for it.
