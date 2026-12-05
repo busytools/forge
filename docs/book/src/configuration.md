@@ -160,8 +160,8 @@ a per-machine artifact, installed on `PATH` like the `claude` CLI (see
 built-in default - and the machine's `PATH` has no `claude-headless`, that
 spawn **fails rather than falling back to `claude`**, and the failure names
 the binary and what chose it: an org or project key with its setting path,
-the built-in engine, or the `agents__spawn` argument a worker's recorded
-engine is carried as.
+the built-in engine, or a row whose engine was set by an `agents__spawn`
+argument.
 
 ```
 engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'cli'.
@@ -177,10 +177,12 @@ despawn deletes the row, so spawning the label again after one states the
 engine anew or takes the project's key. Rollback to the CLI is setting the
 key to `cli`, or despawning the worker and spawning it again with
 `engine = "cli"` - a live label cannot be spawned twice. A binary older
-than the one this page documents cannot read this engine vocabulary:
-before it runs, put each `engine` key back to `forge` - the project or org
-then launches the port, so that machine needs `claude-headless` - or
-remove the key, which leaves that binary's own default, the `claude` CLI.
+than this vocabulary does not know `cli`: a config that still sets it at
+any level fails that binary's load. Before it runs, put each `engine` key
+back to `forge` - the project or org then launches the port, so that
+machine needs `claude-headless` - or remove the key, which leaves the
+enclosing level's key when that level names an engine, and otherwise that
+binary's own default, the `claude` CLI.
 Any stored worker row recording `cli` - from a spawn argument under this
 vocabulary, or rewritten at boot from the old `default` spelling - is
 equally unreadable to it: the older binary skips that row with a warning
