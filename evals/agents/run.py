@@ -2599,7 +2599,15 @@ def descendant_pids(pid):
 
 
 def teardown_stack(
-    stack, keep, pids, kill=None, alive=None, stamp=None, touches=None, match=None
+    stack,
+    keep,
+    pids,
+    kill=None,
+    alive=None,
+    stamp=None,
+    touches=None,
+    match=None,
+    descendants=None,
 ):
     """Kill only the PIDs this run started (the boot pid file's pid), escalate
     after a grace, and say what is left if a port is still bound: a listener
@@ -2613,6 +2621,7 @@ def teardown_stack(
     stamp = stamp or pid_start_stamp
     touches = touches or pid_touches_stack
     match = match or pid_stack_match
+    descendants = descendants or descendant_pids
     owned = []
     for pid in sorted(set(pids or [])):
         if not alive(pid):
@@ -2632,7 +2641,7 @@ def teardown_stack(
     # been recycled in the grace period.
     kill_set = {pid: stamp(pid) for pid in owned}
     for pid in owned:
-        kill_set.update(descendant_pids(pid))
+        kill_set.update(descendants(pid))
     targets = sorted(kill_set)
     for pid in targets:
         try:
@@ -4227,7 +4236,10 @@ def loop_selftest():
         alive=fake_alive,
         stamp=changing_stamp,
         touches=lambda pid, s: True,
+        descendants=lambda pid: {},
     )
+    # Exactly the first TERM and nothing else: no SIGKILL and no second
+    # TERM reached the pid.
     if sent != [(4242, signal.SIGTERM)]:
         raise ValueError(f"teardown signalled a pid whose start stamp moved: {sent}")
     checks.append("teardown declines a pid whose start stamp moved")
@@ -4251,6 +4263,7 @@ def loop_selftest():
             stamp=lambda pid: None,
             touches=lambda pid, s: True,
             match=lambda pid, s: match_result,
+            descendants=lambda pid: {},
         )
         return sent
 
