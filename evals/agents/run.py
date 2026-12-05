@@ -5460,14 +5460,30 @@ def loop_selftest():
         "the live server was listening before the build but not after it; the "
         "live-state comparison lost its baseline"
     )
-    probe_failures, probe_notes = post_run_checks(
-        checkout_state(), probe_before, None, True
-    )
-    if probe_failures:
-        raise ValueError(f"the lost-baseline check invented a failure: {probe_failures}")
-    if not any("lost its baseline" in note for note in probe_notes):
-        raise ValueError("post_run_checks dropped the lost-baseline note")
-    checks.append("a lost live baseline is reported as a note")
+    try:
+        probe_failures, probe_notes = post_run_checks(
+            checkout_state(), probe_before, None, True
+        )
+    except HarnessError as error:
+        # The control only needs a `before` dict; post_run_checks still
+        # reads ROOT's git state for its own checkout compare, and an
+        # archive copy of the tree has no repository. The behaviour under
+        # test needs none, so a non-repository ROOT records the skip rather
+        # than failing the suite.
+        if "not a git repository" not in str(error):
+            raise
+        checks.append(
+            "a lost live baseline is reported as a note "
+            "(skipped: ROOT is not a git checkout)"
+        )
+    else:
+        if probe_failures:
+            raise ValueError(
+                f"the lost-baseline check invented a failure: {probe_failures}"
+            )
+        if not any("lost its baseline" in note for note in probe_notes):
+            raise ValueError("post_run_checks dropped the lost-baseline note")
+        checks.append("a lost live baseline is reported as a note")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
