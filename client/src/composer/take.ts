@@ -93,6 +93,16 @@ interface TakeWiring {
   onLine: (line: string) => void;
   /** The take is over on this side, whatever the server last said. */
   onEnded: () => void;
+  /**
+   * The take's own start frame arrived, carrying the generation the core
+   * gave it.
+   *
+   * **This is the one source that does not depend on the seat's record.** A
+   * surface that keeps a landing arm records it here, so the arm can prove a
+   * carried re-hand its own take's even when the record never drew the take
+   * (a busy seat whose first whole read has not landed yet).
+   */
+  onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
 }
 
 /** One live take. */
@@ -200,6 +210,7 @@ export class LocalTake {
       surface: wiring.surface,
       onLine: wiring.onLine,
       onEnded: wiring.onEnded,
+      onStarted: wiring.onStarted,
     });
   }
 
@@ -333,10 +344,26 @@ export class LocalTake {
     this.mic.stop();
   }
 
-  /** The seat's own updates: the server's end closes this side's take. */
+  /** The seat's own updates: the server's word starts and ends this take. */
   private messageArrived(message: ServerMessage): void {
     if (this.ended || message.kind !== 'update') return;
     const [name, payload] = variantOf(message.update);
+    // **The start frame names the take's generation before the record may
+    // draw the take at all**, so the arm is fed from here as well as from
+    // the record.
+    if (name === 'dictate_started') {
+      const generation = payload['generation'];
+      if (typeof generation !== 'number' || !Number.isFinite(generation)) return;
+      const startedAt = slotOf(message.update);
+      if (
+        startedAt === null ||
+        subjectKey({ session: this.seat }) !== subjectKey({ session: startedAt })
+      ) {
+        return;
+      }
+      this.wiring.onStarted?.(this.seat, generation);
+      return;
+    }
     if (name !== 'dictate_ended') return;
     const at = slotOf(message.update);
     if (at === null) return;

@@ -69,11 +69,19 @@ function record(
 
 let app: Record<string, unknown> | null = null;
 
-/** A socket that records the commands the sheet sends. */
-function fakeConnection(): { sent: Record<string, unknown>[]; connection: Connection } {
+/** A socket that records the commands the sheet sends, and pushes frames on demand. */
+function fakeConnection(): {
+  sent: Record<string, unknown>[];
+  connection: Connection;
+  emit: (message: unknown) => void;
+} {
   const sent: Record<string, unknown>[] = [];
+  const listeners = new Set<(message: unknown) => void>();
   return {
     sent,
+    emit: (message: unknown) => {
+      for (const fn of [...listeners]) fn(message);
+    },
     connection: {
       settings: () => null,
       dispatch(command: unknown): null {
@@ -82,7 +90,12 @@ function fakeConnection(): { sent: Record<string, unknown>[]; connection: Connec
       },
       status: () => 'open',
       onStatus: () => () => {},
-      onMessage: () => () => {},
+      onMessage: (fn: (message: unknown) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
       frame: () => true,
     } as unknown as Connection,
   };
@@ -274,6 +287,101 @@ describe('the share take', () => {
     push(record(notice));
     flushSync();
     expect(box().value, 'the re-hand appended the words again').toBe('hello there');
+  });
+
+  /**
+   * **The take's own start frame feeds the arm its generation** (#3193
+   * review, U2): on a busy seat whose first whole read has not landed the
+   * record drops every take frame, so a landing carried after the take still
+   * has to be proved this sheet's - by the generation the started frame
+   * named.
+   */
+  it('places its carried landing from the start frame alone, with no take drawn', async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    // The record never draws the take; only its own start frame arrives.
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    flushSync();
+
+    const finish = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (finish === null) throw new Error('no mic to finish with');
+    pressMic(finish);
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'from the frame',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'the arm missed the started generation').toBe('from the frame');
+  });
+
+  /**
+   * **The core's own cancelled end drops the arm** (#3193 review, L1/U3): a
+   * mid-take composer patch is not an end, so the drop must come from the
+   * take's frame, not from the record's take vanishing.
+   */
+  it("drops the arm on the core's cancelled end, not on a composer patch", async () => {
+    const fake = fakeConnection();
+    mountSheet(fake.connection, true);
+
+    const start = document.querySelector<HTMLButtonElement>('.acts .mic');
+    if (start === null) throw new Error('the idle box drew no mic');
+    pressMic(start);
+    await vi.waitUntil(() => document.querySelector('.tc') !== null, { timeout: 2_000 });
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    flushSync();
+
+    // A composer patch dropping the take mid-flight is not a cancellation:
+    // the record goes empty while this side is still recording.
+    push(record(null));
+    flushSync();
+    expect(document.querySelector('.tc'), 'the local take is still live').not.toBeNull();
+
+    fake.emit({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SLOT,
+          outcome: 'cancelled',
+          generation: 7,
+          surface: 'share',
+        },
+      },
+    });
+    await vi.waitUntil(() => document.querySelector('textarea') !== null, { timeout: 2_000 });
+    flushSync();
+
+    push(
+      record({
+        kind: 'landed',
+        text: 'never produced',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, 'a cancelled take placed words it never produced').toBe('');
   });
 
   /**

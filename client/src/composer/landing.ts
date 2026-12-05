@@ -152,18 +152,21 @@ export class Landing {
   }
 
   /**
-   * The record shows this page's take at `generation`: the arm keeps it, so a
-   * carried re-hand can be proved this take's own even after the composer
-   * patch that drops the take itself (#3193).
+   * The take's own start frame named its `generation`: the arm keeps it, so a
+   * carried re-hand can be proved this take's own even when the seat's record
+   * never drew the take - a busy seat whose first whole read has not landed
+   * drops the take frames, and a fresh install has no stored generation to
+   * fall back on (#3193 review).
    *
-   * **Only this page's arming seat is recorded**, and only once: a take the
-   * record shows on another seat is not the arm's, and a later generation on
-   * the same seat is a take this arm does not belong to.
+   * **The record's own draws feed the same field** (`place`), so a surface
+   * calls this only when the take's frame is the earliest source it has.
    */
-  noteTake(seat: string, generation: number | null): void {
-    if (generation === null) return;
+  noteTake(seat: string, generation: number): void {
     if (this.#armed === null || this.#armed.seat !== seat) return;
-    if (this.#armed.generation === null) this.#armed.generation = generation;
+    // **The take's own frame wins over a record draw**: the record may still
+    // be showing the previous take when the arm is set, and the frame that
+    // answers this page's own start is the current number.
+    this.#armed.generation = generation;
   }
 
   /**
@@ -226,6 +229,19 @@ export class Landing {
     if (seat !== this.#seat) {
       this.#seat = seat;
       this.#placed = null;
+    }
+    // **The record's own draw of the take feeds the arm its generation.**
+    // Every surface passes the in-flight take's number here, so the pairing
+    // that proves a carried re-hand this take's own is kept wherever the take
+    // is drawn - rather than each surface having to call a second method
+    // (#3193 review). Only the arming seat and the first number count.
+    if (
+      this.#armed !== null &&
+      this.#armed.seat === seat &&
+      this.#armed.generation === null &&
+      inFlight !== null
+    ) {
+      this.#armed.generation = inFlight;
     }
     if (notice === null) {
       // **The placed memory survives the take's start** (#1360). The words it

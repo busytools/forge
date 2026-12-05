@@ -238,13 +238,34 @@ describe('a landing', () => {
     };
     const landing = new Landing('share');
     landing.arm(SEAT, null);
-    landing.noteTake(SEAT, 7);
+    // The record draws the take with no notice: the shared layer keeps the
+    // generation from the draw itself, which is how every surface's arm is
+    // fed (the review's shared-layer fix).
+    landing.place(SEAT, null, 7);
     expect(
       landing.place(SEAT, own, null),
-      'the arm and its take generation prove the words are the take this page began',
+      'the arm and the drawn take generation prove the words are its own',
     ).toBe('spoken on the share sheet');
     landing.placed(own);
     expect(landing.place(SEAT, own, null), 'and the record re-hand places once').toBeNull();
+  });
+
+  /// **The take's own start frame is the other source of the generation**:
+  /// a busy seat's record may never draw the take, so the frame's number
+  /// feeds the arm directly.
+  it('keeps a generation the take frame named before the record drew it', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'from the frame',
+      truncated: false,
+      generation: 9,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.noteTake(SEAT, 9);
+    expect(landing.place(SEAT, own, null)).toBe('from the frame');
   });
 
   /// **Another surface's carried record is not this arm's**: the arm stands

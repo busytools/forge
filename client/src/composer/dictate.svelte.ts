@@ -432,6 +432,12 @@ interface DictationWiring {
    * draws no counts of its own leaves this out.
    */
   onEnded?: (counts: { seat: string; frames: number; bytes: number; elapsedMs: number }) => void;
+  /**
+   * The take's own start frame named its generation: a surface that keeps a
+   * landing arm records it, so the arm can prove a carried re-hand its own
+   * take's even when the seat's record has not drawn the take.
+   */
+  onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
 }
 
 export class Dictation {
@@ -549,6 +555,7 @@ export class Dictation {
         options: this.#wiring.options(),
         device: picked,
         capture: this.#wiring.capture,
+        onStarted: this.#wiring.onStarted,
         onLine: (text) => this.#wiring.onLine({ tone: 'bad', text }),
         onEnded: () => {
           const finished = this.take;

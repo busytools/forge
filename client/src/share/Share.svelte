@@ -33,6 +33,7 @@
   import TakeCard from '../composer/TakeCard.svelte';
   import { joined, noticeLine } from '../composer/view';
   import { composerFrom } from '../composer/wire';
+  import { variantOf } from '../session/apply';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { Connection } from '../socket';
@@ -190,6 +191,9 @@
       dictateLine = null;
       if (picked !== null) landing.arm(seatId, composer.notice);
     },
+    // **The take's own start frame feeds the arm its generation**, even on a
+    // seat whose record has not drawn the take yet.
+    onStarted: (seat, generation) => landing.noteTake(seatKey(seat), generation),
     onLine: (line) => {
       dictateLine = line;
       landing.drop();
@@ -223,10 +227,6 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
-    // **The take the record shows while this sheet's arm stands is the arm's
-    // own**: its generation is kept, so a carried record re-hand can be
-    // proved this take's even after the patch that drops it (#3193).
-    landing.noteTake(seatId, composer.take?.generation ?? null);
     // **Whether this sheet is the one that began the take**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this sheet has no claim on.
@@ -248,21 +248,31 @@
     field?.focus();
   });
 
-  // **A take the record shows, then ends with no notice at all, was
-  // cancelled**, and the arm goes with it: nothing landed for that take, so
-  // an arm left standing would ride whatever carried notice arrives next -
-  // words this sheet's own take never produced (the review's finding, #3193).
-  // The transition is what counts, so a press still waiting on its take's
-  // start is not mistaken for one that ended.
-  let takeShown = false;
+  // **The core's cancelled end is the take's own signal**, and the arm goes
+  // with it: nothing landed for that take, so an arm left standing would ride
+  // whatever carried notice arrives next. Read from the take's own frame
+  // rather than inferred from the record: a whole-composer patch drops the
+  // take mid-flight for reasons that are not an end (a handoff, a compaction,
+  // another client sending the seat's words), and the record cannot tell the
+  // two apart (#3193 review).
   $effect(() => {
-    if (composer.take !== null) {
-      takeShown = true;
-      return;
-    }
-    if (!takeShown) return;
-    takeShown = false;
-    if (composer.notice === null && landing.armed) landing.drop();
+    const seat = picked;
+    if (seat === null) return;
+    const key = seatId;
+    return connection.onMessage((message) => {
+      if (message.kind !== 'update') return;
+      const [name, payload] = variantOf(message.update);
+      if (name !== 'dictate_ended') return;
+      const at = payload['key'];
+      if (typeof at !== 'object' || at === null || seatKey(at as SessionSlot) !== key) return;
+      const surface = payload['surface'];
+      if (surface !== undefined && surface !== 'share') return;
+      const outcome = payload['outcome'];
+      const cancelled =
+        outcome === 'cancelled' ||
+        (typeof outcome === 'object' && outcome !== null && 'cancelled' in outcome);
+      if (cancelled) landing.drop();
+    });
   });
 
   /** Abandon this sheet's take: the arm goes with it, as it does everywhere. */
