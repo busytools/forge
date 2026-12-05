@@ -1505,26 +1505,39 @@ release-guards version:
         echo "[ERROR] tag v{{version}} already exists" >&2; \
         exit 1; \
     fi
+    # Pin the origin URL(s) this checkout carried before the eval touches
+    # anything: the post-eval compare reads main from here, not from the
+    # writable .git/config the eval could repoint.
+    @git config --get-all remote.origin.url > /tmp/forge-release-origin.url
 
 # The eval fixtures run the model with the machine's write reach and then
-# the release tags this checkout: after the preflights, fetch main afresh
-# and re-assert the branch, the clean tree and HEAD==origin/main that
-# `release-guards` checked before the multi-hour eval. It is the last
-# dependency, so a checkout the eval moved stops the release before the
-# bump rather than after the tag.
+# the release tags this checkout: after the preflights, re-assert the
+# branch, the clean tree and HEAD==origin/main that `release-guards` checked
+# before the multi-hour eval. The main read targets the URL release-guards
+# pinned and runs before the comparison. It is the last dependency, so a
+# checkout the eval moved stops the release before the bump rather than
+# after the tag.
 release-post-eval:
-    @git fetch --quiet origin main
-    @if [ -n "$(git status --porcelain)" ]; then \
-        echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2; \
-        exit 1; \
+    #!/usr/bin/env bash
+    set -euo pipefail
+    marker=/tmp/forge-release-origin.url
+    if [ ! -s "$marker" ]; then
+        echo "[ERROR] no pinned origin URL from release-guards - run the guard stage first" >&2
+        exit 1
     fi
-    @if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then \
-        echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2; \
-        exit 1; \
+    url=$(head -n 1 "$marker")
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
+        exit 1
     fi
-    @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
-        echo "[ERROR] HEAD moved off origin/main during the preflight evals (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
-        exit 1; \
+    if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
+        echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
+        exit 1
+    fi
+    remote_main=$(git ls-remote "$url" refs/heads/main | cut -f1)
+    if [ "$(git rev-parse HEAD)" != "$remote_main" ]; then
+        echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $(git rev-parse HEAD)) - fast-forward before releasing" >&2
+        exit 1
     fi
 
 # Cut a release: bump, commit, tag, install, stage, push, publish.

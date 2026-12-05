@@ -3507,16 +3507,27 @@ def loop_selftest():
             f"{release_line.group(1) if release_line else 'no release line'}"
         )
     guards = re.search(r"(?ms)^release-guards version:\n(.*?)(?=\n\S|\Z)", justfile)
-    if not guards or "tag v{{version}} already exists" not in guards.group(1):
-        raise ValueError("release-guards no longer refuses an existing tag")
-    post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
-    if not post_eval or "working tree changed during the preflight evals" not in post_eval.group(1) \
-            or "HEAD moved off origin/main" not in post_eval.group(1) \
-            or "git fetch --quiet origin main" not in post_eval.group(1) \
-            or "abbrev-ref HEAD" not in post_eval.group(1):
+    if not guards or "tag v{{version}} already exists" not in guards.group(1) \
+            or "remote.origin.url" not in guards.group(1):
         raise ValueError(
-            "release-post-eval no longer refreshes and re-asserts the checkout after the evals"
+            "release-guards no longer refuses an existing tag or pins the origin URL"
         )
+    post_eval = re.search(r"(?ms)^release-post-eval:\n(.*?)(?=\n\S|\Z)", justfile)
+    if not post_eval:
+        raise ValueError("release-post-eval is gone")
+    post_body = post_eval.group(1)
+    for needle in (
+        "working tree changed during the preflight evals",
+        "abbrev-ref HEAD",
+        "git ls-remote",
+        "origin/main is not HEAD",
+    ):
+        if needle not in post_body:
+            raise ValueError(f"release-post-eval no longer carries {needle!r}")
+    # The freshness read runs against the URL release-guards pinned, not the
+    # writable .git/config the eval could have repointed.
+    if "$(head -n 1 \"$marker\")" not in post_body:
+        raise ValueError("release-post-eval no longer reads the pinned origin URL")
     dry = subprocess.run(
         ["just", "--dry-run", "agent-evals-level2"],
         cwd=ROOT,
