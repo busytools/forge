@@ -763,7 +763,8 @@ recent chunks and the current file are kept.
 ## `[[slack]]`
 
 Optional, and repeatable: one entry per Slack workspace. Absent or empty
-means the Slack connector stays dormant.
+means the Slack connector stays dormant. Creating the Slack app and minting
+the user token it needs is covered in [Slack setup](./slack-setup.md).
 
 | Key                | Type    | Default | Notes                                                                                                                                                                                                                       |
 | ------------------ | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

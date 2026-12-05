@@ -4,6 +4,7 @@
 
 - [Install and build](./install.md)
 - [forge.toml reference](./configuration.md)
+- [Slack setup](./slack-setup.md)
 - [Architecture](./architecture.md)
 - [The socket](./socket.md)
 - [API reference](./api-reference.md)
