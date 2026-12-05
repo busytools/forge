@@ -24,6 +24,8 @@ interface Rule {
   body: string;
   /** Whether an at-rule encloses the rule, where a wide read cannot see it. */
   nested: boolean;
+  /** The heads of every at-rule that encloses it, outermost first. */
+  at: string[];
 }
 
 /**
@@ -64,16 +66,16 @@ function selectorMembers(head: string): string[] {
 function rulesIn(sheet: string): Rule[] {
   const code = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
   const found: Rule[] = [];
-  const walk = (from: number, to: number, nested: boolean): void => {
-    let at = from;
-    while (at < to) {
-      const open = code.indexOf('{', at);
+  const walk = (from: number, to: number, at: string[]): void => {
+    let cursor = from;
+    while (cursor < to) {
+      const open = code.indexOf('{', cursor);
       if (open === -1 || open >= to) return;
-      const head = code.slice(at, open).trim();
+      const head = code.slice(cursor, open).trim();
       if (head.startsWith('@')) {
-        const statement = code.indexOf(';', at);
+        const statement = code.indexOf(';', cursor);
         if (statement !== -1 && statement < open) {
-          at = statement + 1;
+          cursor = statement + 1;
           continue;
         }
       }
@@ -86,18 +88,23 @@ function rulesIn(sheet: string): Rule[] {
         end += 1;
       }
       if (head.startsWith('@')) {
-        walk(open + 1, end - 1, true);
+        // **The head is carried down**, so a pin can say the rule sits under
+        // the breakpoint it means and not merely inside SOME at-rule: moving
+        // a phone block to `min-width: 900px` reads identical by nesting
+        // alone (#3206 round 3).
+        walk(open + 1, end - 1, [...at, head.replace(/\s+/g, ' ')]);
       } else {
         found.push({
           selectors: selectorMembers(head),
           body: code.slice(open + 1, end - 1),
-          nested,
+          nested: at.length > 0,
+          at: [...at],
         });
       }
-      at = end;
+      cursor = end;
     }
   };
-  walk(0, code.length, false);
+  walk(0, code.length, []);
   return found;
 }
 
@@ -538,11 +545,13 @@ describe('the chat notice row', () => {
 
       // **The phone wrap is a rule too, and it must survive in both sheets.**
       // A dropped media block restores the elided name with every other
-      // assertion here green (#3206 round 2), so the breakpoint's own rules
-      // are read out of the at-rules rather than the wide cascade: the
-      // summary wraps, the lead takes a zero basis (a wrapped line breaks on
-      // base sizes) so the chip keeps its line, and the figures are ordered
-      // after the chevron onto a line of their own.
+      // assertion here green, and so does a block moved to another query: the
+      // rule must sit under the phone breakpoint itself, not merely inside
+      // SOME at-rule (#3206 rounds 2 and 3). The summary wraps, the lead
+      // takes a zero basis (a wrapped line breaks on base sizes) so the chip
+      // keeps its line, and the figures are ordered after the chevron onto a
+      // line of their own.
+      const phone = '@media (max-width: 560px)';
       const inAtRule = rulesIn(sheet).filter((rule) => rule.nested);
       const wrap = inAtRule.find(
         (rule) =>
@@ -550,12 +559,14 @@ describe('the chat notice row', () => {
           /flex-wrap:\s*wrap/.test(rule.body),
       );
       expect(wrap, `${what}: the phone breakpoint wraps the ending row`).toBeDefined();
+      expect(wrap?.at, `${what}: and the rule sits under the phone query`).toContain(phone);
       const phoneLead = inAtRule.find(
         (rule) =>
           rule.selectors.includes('details.leaf.ending > summary .lead') &&
           /flex:\s*1 1 0(?:;|\s|$)/.test(rule.body),
       );
       expect(phoneLead, `${what}: with a zero-basis lead at that breakpoint`).toBeDefined();
+      expect(phoneLead?.at, `${what}: under the phone query too`).toContain(phone);
       const phoneFigures = inAtRule.find(
         (rule) =>
           rule.selectors.includes('details.leaf.ending > summary .sub2') &&
@@ -563,6 +574,7 @@ describe('the chat notice row', () => {
           /flex:\s*1 1 100%/.test(rule.body),
       );
       expect(phoneFigures, `${what}: and the figures on their own line`).toBeDefined();
+      expect(phoneFigures?.at, `${what}: under the phone query as well`).toContain(phone);
 
       // **A clamp moved into an at-rule escapes the top-level read.** The
       // `.nrow` title scan is extended to the ending's, so an override hidden
