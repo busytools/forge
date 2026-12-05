@@ -469,12 +469,18 @@ pub struct SlackSeams {
 /// workspace may configure. At the 5 s default the conversation slice is
 /// three calls and the followed walk's floor is two, so the measured
 /// 725-thread set cycles in 725 / (2 * 12) = about 30 minutes; the memory
-/// takes that as its span. **This map is now the second line of defense**:
+/// takes two hours as its span - several cycles' margin - because the
+/// block's high-water is skipped while the thread row trails the
+/// conversation watermark, so a reply it delivered above the watermark has
+/// no durable record and the next walk re-offers it. **Duplication over
+/// loss is the ratified trade**, and the memory is what bounds it: two
+/// hours covers the worst measured cycle (about thirty minutes) with room
+/// for a busy batch's floor. **This map is the second line of defense**:
 /// thread replies are deduped against a durable per-destination high-water
 /// on the thread row, and mention hits against a durable seen set, so a
 /// revisit at any interval is safe even after a restart empties this map.
 /// The memory still absorbs the common re-run without a store read.
-const DELIVERY_REMEMBER: Duration = Duration::from_secs(30 * 60);
+const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
