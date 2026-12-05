@@ -3321,7 +3321,14 @@ def loop_selftest():
             "asks": [],
         }
 
+    # install_cleanup is what a TERM relies on to leave a result behind: a
+    # dropped handler would kill the interpreter before any finally runs.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(signum) is signal.SIG_DFL:
+            raise ValueError(f"install_cleanup did not install the {signum} handler")
+
     checks = []
+    checks.append("the signal handlers are installed")
 
     def expect(label, klass, mutated, passed, keyword, only=None):
         ok, failures = score_loop_case(entry(klass), mutated)
@@ -4987,6 +4994,9 @@ def main():
     args = parser.parse_args()
 
     if args.loop_selftest:
+        # The self-test asserts the handlers exist, so it installs them the
+        # way the loop does before asserting.
+        install_cleanup()
         loop_selftest()
         return
 
