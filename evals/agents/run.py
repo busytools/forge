@@ -4614,6 +4614,16 @@ def loop_selftest():
     if build_body.group(1).index(marker) > build_body.group(1).index("run_checked("):
         raise ValueError("the checkout-root marker is written after the build, not before it")
     checks.append("the checkout-root marker lands before the build")
+    # The signing probe's form is pinned: a listing proves a key exists, not
+    # that it signs without a prompt, so a revert to any non-signing command
+    # (or a dropped batch/pinentry/clear-sign flag) reds here.
+    prereqs_body = re.search(r"(?ms)^def check_loop_prereqs\(\):\n(.*?)(?=^def |\Z)", source)
+    if not prereqs_body:
+        raise ValueError("check_loop_prereqs is gone")
+    for needle in ("--pinentry-mode", '"error"', "--clearsign", "not output.exists()"):
+        if needle not in prereqs_body.group(1):
+            raise ValueError(f"the signing probe no longer carries {needle!r}")
+    checks.append("the signing probe pins its batch prompt-error clear-sign form")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
@@ -5449,6 +5459,71 @@ def loop_selftest():
             ):
                 raise ValueError("a blocking quarantine entry did not refuse the run")
         checks.append("a blocking quarantine entry refuses the run")
+
+        # A missing engine prerequisite refuses before any case, with the
+        # stage named in a report that lands under the run's own scorecards
+        # root: a run the prerequisites refuse must not touch the checkout's
+        # scorecards, and it must still leave its stage report exactly once.
+        checkout_scorecards = HERE / "scorecards" / "loop"
+        checkout_before = (
+            sorted(entry.name for entry in checkout_scorecards.iterdir())
+            if checkout_scorecards.exists()
+            else []
+        )
+        engine_scorecards = tempfile.mkdtemp(prefix="evals-no-engine-")
+        filtered_bin = Path(tempfile.mkdtemp(prefix="evals-path-"))
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            if not directory:
+                continue
+            try:
+                entries = list(Path(directory).iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                destination = filtered_bin / entry.name
+                if entry.name == "claude-headless" or destination.exists():
+                    continue
+                if entry.is_file() and os.access(entry, os.X_OK):
+                    try:
+                        destination.symlink_to(entry)
+                    except OSError:
+                        continue
+        no_engine = subprocess.run(
+            [sys.executable, str(HERE / "run.py"), "--loop", "--fixture", "planted-defect"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            cwd=str(ROOT),
+            env=dict(
+                nested_env,
+                AGENT_EVALS_SCORECARDS=engine_scorecards,
+                PATH=str(filtered_bin),
+            ),
+        )
+        combined = no_engine.stdout + no_engine.stderr
+        if no_engine.returncode == 0 or "claude-headless" not in combined:
+            raise ValueError(
+                "a run without claude-headless did not refuse on the engine "
+                f"prerequisite: rc={no_engine.returncode} output={combined[-300:]!r}"
+            )
+        engine_reports = list(Path(engine_scorecards).glob("*/report.md"))
+        if len(engine_reports) != 1:
+            raise ValueError(
+                "the refused run did not leave exactly one stage-named report: "
+                f"{[str(report) for report in engine_reports]}"
+            )
+        if "prerequisites failed before any case" not in engine_reports[0].read_text():
+            raise ValueError("the refused run's report does not name the prerequisites stage")
+        checkout_after = (
+            sorted(entry.name for entry in checkout_scorecards.iterdir())
+            if checkout_scorecards.exists()
+            else []
+        )
+        if checkout_after != checkout_before:
+            raise ValueError("the refused run wrote into the checkout's scorecards")
+        shutil.rmtree(engine_scorecards, ignore_errors=True)
+        shutil.rmtree(filtered_bin, ignore_errors=True)
+        checks.append("a missing engine refuses before any case, only in its own scorecards root")
 
     shutil.rmtree(nested_scorecards, ignore_errors=True)
 
