@@ -5860,9 +5860,26 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
-        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
-        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
-        assert!(log.contains("parent=100.0"), "and the thread: {log}");
+        // The identity is asserted on the level's own line: a whole-log
+        // match would be satisfied by the other level's line.
+        let warn_line = log
+            .lines()
+            .find(|line| line.contains("WARN") && line.contains("slack_thread_class_write_failed"))
+            .unwrap_or_else(|| panic!("the warn line: {log}"));
+        assert!(
+            warn_line.contains("workspace=\"acme\""),
+            "the warn names the workspace: {warn_line}",
+        );
+        assert!(warn_line.contains("conversation=\"C1\""), "the conversation: {warn_line}");
+        assert!(warn_line.contains("parent=100.0"), "and the thread: {warn_line}");
+        let repeat_line = log
+            .lines()
+            .find(|line| line.contains("DEBUG") && line.contains("slack_thread_class_write_failed"))
+            .unwrap_or_else(|| panic!("the repeat line: {log}"));
+        assert!(
+            repeat_line.contains("conversation=\"C1\""),
+            "the repeat names the conversation too: {repeat_line}",
+        );
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
@@ -5999,9 +6016,28 @@ mod tests {
         };
         assert_eq!(level_lines("WARN"), 1, "one warn across three failing reads: {log}");
         assert_eq!(level_lines("DEBUG"), 2, "the two repeats are reported at debug: {log}");
-        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
-        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
-        assert!(log.contains(&format!("parent={parent}")), "and the thread: {log}");
+        let warn_line = log
+            .lines()
+            .find(|line| {
+                line.contains("WARN") && line.contains("slack_thread_clock_row_read_failed")
+            })
+            .unwrap_or_else(|| panic!("the warn line: {log}"));
+        assert!(
+            warn_line.contains("workspace=\"acme\""),
+            "the warn names the workspace: {warn_line}",
+        );
+        assert!(warn_line.contains("conversation=\"C1\""), "the conversation: {warn_line}");
+        assert!(warn_line.contains(&format!("parent={parent}")), "and the thread: {warn_line}");
+        let repeat_line = log
+            .lines()
+            .find(|line| {
+                line.contains("DEBUG") && line.contains("slack_thread_clock_row_read_failed")
+            })
+            .unwrap_or_else(|| panic!("the repeat line: {log}"));
+        assert!(
+            repeat_line.contains(&format!("parent={parent}")),
+            "the repeat names the thread too: {repeat_line}",
+        );
     }
     #[test]
     fn a_participating_thread_drop_names_itself_at_info() {

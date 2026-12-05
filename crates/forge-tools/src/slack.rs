@@ -6707,10 +6707,11 @@ mod tests {
         /// Reports the whole block held from the next deliveries, so the
         /// walk's claimed-elsewhere hold can be pinned.
         delivery_held: std::sync::atomic::AtomicBool,
-        /// Reports `Held` for the messages at or above this ts while
-        /// dispatching the rest: the shape of a block another hand-off
-        /// partially holds.
-        held_from: std::sync::Mutex<Option<String>>,
+        /// Reports `Held` for the one message at this ts while dispatching
+        /// the rest: the shape of a block another hand-off partially holds.
+        /// One named reply rather than a floor, because the claim it models
+        /// can sit anywhere in the block, below a reply this call dispatched.
+        held_ts: std::sync::Mutex<Option<String>>,
     }
 
     fn conversation_for(id: &str) -> SlackConversation {
@@ -7246,20 +7247,20 @@ mod tests {
                 team_role: team_role.map(str::to_owned),
             };
             // What this attempt hands over: everything, unless a hold is
-            // armed. A hold covers the whole block or, with `held_from`, the
-            // messages at or above that ts; a held message is not recorded
-            // as delivered, because another hand-off owns it.
+            // armed. A hold covers the whole block or, with `held_ts`, the
+            // one message at that ts; a held message is not recorded as
+            // delivered, because another hand-off owns it.
             let (send, hold): (Vec<SlackMessage>, Vec<SlackMessage>) =
                 if self.delivery_held.load(std::sync::atomic::Ordering::SeqCst) {
                     (Vec::new(), messages.to_vec())
-                } else if let Some(floor) = self.held_from.lock().expect("lock").as_ref().cloned() {
+                } else if let Some(held) = self.held_ts.lock().expect("lock").as_ref().cloned() {
                     let mut send = Vec::new();
                     let mut hold = Vec::new();
                     for message in messages {
-                        if message.ts.as_str() < floor.as_str() {
-                            send.push(message.clone());
-                        } else {
+                        if message.ts == held {
                             hold.push(message.clone());
+                        } else {
+                            send.push(message.clone());
                         }
                     }
                     (send, hold)
@@ -13665,7 +13666,9 @@ mod tests {
             "1700000050.0",
         );
         host.mark_thread_participating("acme", "C1", "1700000200.0");
-        *host.held_from.lock().expect("lock") = Some("1700000260.0".to_owned());
+        // The claim sits in the middle of the block: the newest dispatched
+        // reply is above it, which is the shape a floor cannot express.
+        *host.held_ts.lock().expect("lock") = Some("1700000260.0".to_owned());
 
         sweep(&host, &host, "acme").await.expect("the partially held pass");
 
@@ -13687,8 +13690,8 @@ mod tests {
         );
 
         // The holding hand-off failed and its retry is gone: the next walk
-        // is the only path left to the held replies.
-        *host.held_from.lock().expect("lock") = None;
+        // is the only path left to the held reply.
+        *host.held_ts.lock().expect("lock") = None;
         sweep(&host, &host, "acme").await.expect("the released pass");
 
         for ts in ["1700000260.0", "1700000270.0"] {
@@ -15599,7 +15602,7 @@ mod tests {
                 history_message("200.0", "U9", "held elsewhere"),
             ],
         );
-        *host.held_from.lock().expect("lock") = Some("200.0".to_owned());
+        *host.held_ts.lock().expect("lock") = Some("200.0".to_owned());
 
         sweep(&host, &host, "acme").await.expect("the partially held pass");
 
@@ -15619,7 +15622,7 @@ mod tests {
             "the cursor holds over the claim",
         );
 
-        *host.held_from.lock().expect("lock") = None;
+        *host.held_ts.lock().expect("lock") = None;
         sweep(&host, &host, "acme").await.expect("the released pass");
         assert!(
             host.delivered().iter().any(|message| message.ts == "200.0"),
