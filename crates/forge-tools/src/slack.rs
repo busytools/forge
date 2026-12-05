@@ -3625,6 +3625,16 @@ async fn sweep_pass(
         {
             continue;
         }
+        // **A gone conversation's threads are not walked either.** Slack
+        // answers `channel_not_found` for the conversation, so every
+        // `conversations.replies` call here would spend its slice on the
+        // same failure; the verdict is per conversation and covers both read
+        // paths. The list still runs so a row idle past the window expires.
+        if !listed.contains(&conversation.id) && host.conversation_gone(workspace, &conversation.id)
+        {
+            let _ = host.followed_threads(workspace, &conversation.id);
+            continue;
+        }
         for thread in host.followed_threads(workspace, &conversation.id) {
             followed_walk.push(WalkThread {
                 conversation: conversation.id.clone(),
@@ -16324,6 +16334,17 @@ mod tests {
                 needed: None,
             },
         );
+        // A participant keeps a followed thread alive in the gone
+        // conversation: its replies read would spend a call on the same
+        // failure, so the verdict covers the thread walk too.
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "150.0",
+            Vec::new(),
+            vec![thread_owner("forge", None)],
+        );
 
         sweep(&host, &host, "acme").await.expect("the first pass marks the conversation gone");
         assert_eq!(host.history_calls(), 1, "the first pass read it once");
@@ -16334,6 +16355,12 @@ mod tests {
             1,
             "the gone conversation is not read again: {:?}",
             host.history_order(),
+        );
+        assert_eq!(
+            host.replies_calls(),
+            0,
+            "and its followed thread is not walked: {:?}",
+            host.replies_oldest(),
         );
 
         // The directory names it again: the verdict clears and its news is
