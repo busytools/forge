@@ -72,10 +72,10 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  ninety-seven controls - thirty-six rejection controls (four passing
+  ninety-nine controls - thirty-six rejection controls (four passing
   artifact sets - the exact fix, an equivalent-form fix, a title-only edit
   and a session's own probe - plus thirty-two mutations that must red or
-  be declined) and sixty-one
+  be declined) and sixty-three
   structural pins (the fixture set, the stability
   aggregation, the report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
