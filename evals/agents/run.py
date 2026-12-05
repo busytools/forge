@@ -2526,11 +2526,27 @@ def pid_touches_stack(pid, stack):
     return str(stack / "forge.log") in command or str(stack / "boot.sh") in command
 
 
+def pid_start_stamp(pid):
+    """The pid's start time, an identity a recycled pid cannot copy: the
+    re-check before a kill on a pid collected earlier."""
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() or None
+
+
 def descendant_pids(pid):
-    """Every live descendant of a verified pid, collected while the parent is
-    alive: the forge's CLI children carry the account credential, and a
-    SIGKILLed forge reparents them out of reach."""
-    found = set()
+    """Every live descendant of a verified pid, mapped to its start stamp,
+    collected while the parent is alive: the forge's CLI children carry the
+    account credential, and a SIGKILLed forge reparents them out of reach.
+    A subtree that cannot be read is named rather than silently skipped."""
+    found = {}
     pending = [pid]
     while pending:
         parent = pending.pop()
@@ -2541,13 +2557,14 @@ def descendant_pids(pid):
                 text=True,
                 timeout=10,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"teardown: could not read the children of pid {parent}: {exc}")
             continue
         for line in result.stdout.split():
             if line.isdigit():
                 child = int(line)
                 if child != pid and child not in found:
-                    found.add(child)
+                    found[child] = pid_start_stamp(child)
                     pending.append(child)
     return found
 
@@ -2572,9 +2589,12 @@ def teardown_stack(stack, keep, pids):
     # Collect the trees' descendants while the forge is alive: a child that
     # survives a SIGKILLed server is reparented and out of this reach, and
     # the CLI children are the processes holding the account credential.
-    kill_set = set(owned)
+    # Every target carries the start stamp it had when collected, so the
+    # escalation re-checks identity rather than trusting a pid that may have
+    # been recycled in the grace period.
+    kill_set = {pid: pid_start_stamp(pid) for pid in owned}
     for pid in owned:
-        kill_set |= descendant_pids(pid)
+        kill_set.update(descendant_pids(pid))
     targets = sorted(kill_set)
     for pid in targets:
         try:
@@ -2585,11 +2605,16 @@ def teardown_stack(stack, keep, pids):
     while time.monotonic() < deadline and any(pid_alive(pid) for pid in targets):
         time.sleep(0.2)
     for pid in targets:
-        if pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if not pid_alive(pid):
+            continue
+        stamp = kill_set.get(pid)
+        if stamp is not None and pid_start_stamp(pid) != stamp:
+            print(f"teardown: pid {pid} changed identity (a recycled pid); not signalling it")
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and any(listener_pids(port) for port in SCRATCH_PORTS):
         time.sleep(0.2)
@@ -3782,6 +3807,31 @@ def loop_selftest():
     if json.loads(live_activity(same_vault)).get("vault") is None:
         raise ValueError("the activity fingerprint dropped the vault record")
     checks.append("the vault's lock flag is outside the activity fingerprint")
+
+    # The descendant sweep finds a child and a grandchild, each with a start
+    # stamp the escalation can re-check before it signals.
+    found = {}
+    tree = subprocess.Popen(
+        ["/bin/sh", "-c", "sh -c 'sh -c \"sleep 30\" & wait' & wait"]
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and len(found) < 2:
+            found = descendant_pids(tree.pid)
+            if len(found) < 2:
+                time.sleep(0.1)
+        if len(found) < 2 or any(stamp is None for stamp in found.values()):
+            raise ValueError(
+                f"the descendant sweep did not find two stamped descendants: {found}"
+            )
+    finally:
+        for pid in sorted(found) + [tree.pid]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        tree.wait()
+    checks.append("the descendant sweep finds a child and a grandchild")
 
     # Stability: three attempts, and a flake's failing run is named.
     with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
