@@ -2582,17 +2582,23 @@ def descendant_pids(pid):
     return found
 
 
-def teardown_stack(stack, keep, pids):
+def teardown_stack(stack, keep, pids, kill=None, alive=None, stamp=None, touches=None):
     """Kill only the PIDs this run started (the boot pid file's pid), escalate
     after a grace, and say what is left if a port is still bound: a listener
     nobody here started is never killed, and a pid that no longer carries
-    this stack's ports or paths is not signalled at all."""
+    this stack's ports or paths is not signalled at all. The four primitives
+    are injected so the self-test can drive the identity re-checks without
+    touching a real process."""
     guard_stack_path(stack)
+    kill = kill or os.kill
+    alive = alive or pid_alive
+    stamp = stamp or pid_start_stamp
+    touches = touches or pid_touches_stack
     owned = []
     for pid in sorted(set(pids or [])):
-        if not pid_alive(pid):
+        if not alive(pid):
             continue
-        if pid_touches_stack(pid, stack):
+        if touches(pid, stack):
             owned.append(pid)
         else:
             print(
@@ -2605,26 +2611,26 @@ def teardown_stack(stack, keep, pids):
     # Every target carries the start stamp it had when collected, so the
     # escalation re-checks identity rather than trusting a pid that may have
     # been recycled in the grace period.
-    kill_set = {pid: pid_start_stamp(pid) for pid in owned}
+    kill_set = {pid: stamp(pid) for pid in owned}
     for pid in owned:
         kill_set.update(descendant_pids(pid))
     targets = sorted(kill_set)
     for pid in targets:
         try:
-            os.kill(pid, signal.SIGTERM)
+            kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and any(pid_alive(pid) for pid in targets):
+    while time.monotonic() < deadline and any(alive(pid) for pid in targets):
         time.sleep(0.2)
     for pid in targets:
-        if not pid_alive(pid):
+        if not alive(pid):
             continue
-        stamp = kill_set.get(pid)
-        if stamp is not None and pid_start_stamp(pid) != stamp:
+        collected = kill_set.get(pid)
+        if collected is not None and stamp(pid) != collected:
             print(f"teardown: pid {pid} changed identity (a recycled pid); not signalling it")
             continue
-        if stamp is None:
+        if collected is None:
             # No start stamp (the process exited between pgrep and ps, or ps
             # could not be read): fall back to the stack check. A pid that
             # demonstrably does not hold this stack is declined; a check that
@@ -2638,7 +2644,7 @@ def teardown_stack(stack, keep, pids):
                 )
                 continue
         try:
-            os.kill(pid, signal.SIGKILL)
+            kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 5
@@ -3912,6 +3918,35 @@ def loop_selftest():
                 pass
         tree.wait()
     checks.append("the descendant sweep finds a child and a grandchild")
+
+    # The escalation re-checks a target's identity before SIGKILL: with the
+    # primitives injected, a stamp that moved during the grace period is
+    # declined and only the first TERM is ever sent.
+    sent = []
+    alive_calls = []
+
+    def fake_alive(pid):
+        alive_calls.append(pid)
+        return len(alive_calls) in (1, 3)
+
+    stamp_calls = {"n": 0}
+
+    def changing_stamp(pid):
+        stamp_calls["n"] += 1
+        return "t0" if stamp_calls["n"] == 1 else "t1"
+
+    teardown_stack(
+        Path(f"/tmp/agent-evals-selftest-{os.getpid()}"),
+        True,
+        [4242],
+        kill=lambda pid, sig: sent.append((pid, sig)),
+        alive=fake_alive,
+        stamp=changing_stamp,
+        touches=lambda pid, s: True,
+    )
+    if sent != [(4242, signal.SIGTERM)]:
+        raise ValueError(f"teardown signalled a pid whose start stamp moved: {sent}")
+    checks.append("teardown declines a pid whose start stamp moved")
 
     # Stability: three attempts, and a flake's failing run is named.
     with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
