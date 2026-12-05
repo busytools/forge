@@ -3967,6 +3967,56 @@ provider = "anthropic"
         );
     }
 
+    /// **The lead path reports a partial hold too.** With a pooled lead as
+    /// the destination, a block whose first ts another hand-off holds still
+    /// dispatches the free message and answers Held with both sets.
+    #[test]
+    fn a_partially_held_block_for_a_running_lead_answers_held() {
+        let (workspace, _updates) = Workspace::testing_stub();
+        workspace.seed_test_project("forge", "/tmp/forge-held-lead");
+        let lead = SessionSlot::lead("TestOrg", "forge");
+        // The pooled handle is what the running-lead branch resolves on.
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            lead.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "lead-session".to_owned(),
+            },
+        );
+        workspace.enable_test_dispatch_intercept();
+
+        let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
+        let free = slack_msg_at("100.000002", "U9", "free");
+        // Another hand-off already holds the first ts.
+        let (claimed, _) = workspace.slack.slack_delivery_claim("forge", None, vec![taken.clone()]);
+        assert_eq!(claimed.len(), 1, "the claim is taken");
+
+        match deliver_slack_block(&workspace, "forge", None, vec![taken.clone(), free.clone()]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert_eq!(
+                    dispatched,
+                    vec![free.ts.clone()],
+                    "only the free message is this call's"
+                );
+                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+            }
+            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Failed => panic!("a partial hold is not a failure"),
+        }
+        let dispatched = workspace.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == lead && text.contains("free")
+            )),
+            "the free message still reached the lead: {dispatched:?}",
+        );
+    }
+
     /// A live delivery to a connected team worker dispatches the prose AND
     /// echoes the block into that worker's chat. The CLI never echoes a
     /// stdin-injected prompt back, so without the echo the agent works the
