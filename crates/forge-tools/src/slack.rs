@@ -3080,6 +3080,16 @@ async fn sweep_pass(
                                     "reading a Slack thread row's generation failed; its delivery \
                                      high-water is not advanced",
                                 );
+                            } else {
+                                tracing::debug!(
+                                    target: "forge_tools::slack",
+                                    event_name = "slack_thread_generation_read_failed",
+                                    workspace,
+                                    conversation = %conversation.id,
+                                    parent = %parent_ts,
+                                    %error,
+                                    "reading a Slack thread row's generation still fails",
+                                );
                             }
                             continue;
                         }
@@ -3122,6 +3132,16 @@ async fn sweep_pass(
                                 %error,
                                 "reading a Slack thread row's generation failed; its edit stamp is \
                                  not advanced",
+                            );
+                        } else {
+                            tracing::debug!(
+                                target: "forge_tools::slack",
+                                event_name = "slack_thread_generation_read_failed",
+                                workspace,
+                                conversation = %conversation.id,
+                                parent = %parent_ts,
+                                %error,
+                                "reading a Slack thread row's generation still fails",
                             );
                         }
                         continue;
@@ -6585,6 +6605,9 @@ mod tests {
         /// When the fake first saw each thread's conversation unclassified,
         /// keyed `workspace/conversation/parent`.
         unclassified: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+        /// Fails the thread-generation read, so the batch path's error arm
+        /// can be pinned.
+        fail_thread_generation: std::sync::atomic::AtomicBool,
     }
 
     fn conversation_for(id: &str) -> SlackConversation {
@@ -6604,6 +6627,29 @@ mod tests {
     }
 
     impl FakeHost {
+        /// Fixture helper: stamp a full read regardless of generation. The
+        /// host method is generation-guarded for the walk.
+        fn mark_thread_full_read(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            at: std::time::Instant,
+        ) {
+            self.thread_full_reads
+                .lock()
+                .expect("lock")
+                .insert(format!("{workspace}/{conversation}/{parent_ts}"), at);
+        }
+
+        /// Fixture helper: clear a first-walk mark regardless of generation.
+        fn clear_thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+            self.thread_first_walks
+                .lock()
+                .expect("lock")
+                .remove(&format!("{workspace}/{conversation}/{parent_ts}"));
+        }
+
         /// Fixture helper: mark a row participating regardless of
         /// generation. The host method is generation-guarded for the walk.
         fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
@@ -13269,6 +13315,64 @@ mod tests {
             "the walk progresses past the thread and reaches the one behind it: {:?}",
             host.delivered(),
         );
+        assert!(
+            host.thread_cursor("acme", "D9", "1700000200.0")
+                .is_some_and(|cursor| cursor.as_str() > "1700000200.0"),
+            "past the TTL the shared cursor advances, so the idle prune sees the thread as live: \
+             {:?}",
+            host.thread_cursor("acme", "D9", "1700000200.0"),
+        );
+    }
+
+    /// **A failed thread-generation read names its cause and repeats at
+    /// debug.** The batch's high-water and edit writes bind to the row
+    /// through that read, and a store error must not read as "no row".
+    #[tokio::test]
+    async fn a_failed_generation_read_warns_once_and_repeats_at_debug() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        let root =
+            SlackHistoryMessage { text: "root".to_owned(), ..parent_with_replies("100.0", 2) };
+        host.seed_history("C1", vec![root.clone()]);
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![
+                root,
+                // The user's own reply makes the thread theirs, which is what
+                // lets the batch carry its replies to the subscription.
+                history_message("150.0", "U1", "the user's own reply"),
+                reply("200.1", "100.0", "U8", "a reply"),
+            ],
+        );
+        host.fail_thread_generation.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep(&host, &host, "acme").await.expect("the first pass");
+        // Reset the window so the batch path runs again and the repeat shows.
+        host.set_watermark("acme", "C1", "050.0");
+        sweep(&host, &host, "acme").await.expect("the second pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_thread_generation_read_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn across two failing passes: {log}");
+        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        assert!(log.contains("conversation=C1"), "the line names the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "and the thread: {log}");
     }
 
     /// **The unnamed-class wait is named once per thread, on the target the
