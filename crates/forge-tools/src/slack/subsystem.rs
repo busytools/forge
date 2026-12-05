@@ -5575,6 +5575,96 @@ mod tests {
         assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
     }
 
+    /// **A thread's unnamed-class clock is cleared when the row is forgotten
+    /// or classified.** A stale first sight would read as an expired hold
+    /// for a re-created row and let its first partial read persist a page
+    /// cursor ahead of undelivered replies.
+    #[test]
+    fn forgetting_or_classifying_a_thread_clears_its_unclassified_clock() {
+        let h = harness();
+        assert!(h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(), "first sight");
+        assert!(
+            h.slack.unclassified_thread_age("acme", "C1", "100.0").is_some(),
+            "the clock is running",
+        );
+        h.slack.forget_thread_clocks("acme", "C1", "100.0");
+        assert!(
+            h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(),
+            "forgetting the thread clears its first sight",
+        );
+
+        assert!(h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(), "first sight");
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &owner("forge", None), &since);
+        h.slack.mark_slack_thread_dm_class("acme", "C1", "200.0", true);
+        assert!(
+            h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(),
+            "a classified thread's first sight is cleared",
+        );
+    }
+
+    /// **The cursor-write warn names its cause and repeats at debug.**
+    #[test]
+    fn a_failing_cursor_write_warns_once_and_repeats_at_debug() {
+        let h = harness();
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        let generation =
+            h.store.thread("acme", "C1", "100.0").expect("the row the follow created").generation;
+        h.store.fail_thread_writes.store(true, Ordering::SeqCst);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation);
+        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation);
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let level_lines = |level: &str| {
+            log.lines()
+                .filter(|line| {
+                    line.contains(level) && line.contains("slack_thread_cursor_write_failed")
+                })
+                .count()
+        };
+        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
+        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
+        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "and the thread: {log}");
+    }
+
+    /// **The edit-stamp and participation writes refuse a replaced row.**
+    /// Both are bound to the generation the walk listed, like the cursor.
+    #[test]
+    fn the_edit_and_participation_writes_refuse_a_replaced_row() {
+        let h = harness();
+        let since = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        let generation =
+            h.store.thread("acme", "C1", "100.0").expect("the row the follow created").generation;
+
+        h.slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "999.0", generation + 1);
+        h.slack.mark_slack_thread_participating("acme", "C1", "100.0", generation + 1);
+        let row = h.store.thread("acme", "C1", "100.0").expect("the row");
+        assert_eq!(
+            row.edit_watermark.as_deref(),
+            Some(since.as_str()),
+            "a stale generation takes no edit stamp",
+        );
+        assert!(!row.participating, "and no participation mark");
+
+        h.slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "999.0", generation);
+        h.slack.mark_slack_thread_participating("acme", "C1", "100.0", generation);
+        let row = h.store.thread("acme", "C1", "100.0").expect("the row");
+        assert_eq!(row.edit_watermark.as_deref(), Some("999.0"), "the row's own generation writes");
+        assert!(row.participating, "and its participation mark");
+    }
+
     /// **An update that changes nothing is not written.** The probe
     /// re-follows its newest page every minute; each of those is a redb
     /// commit and an fsync on the async executor unless an unchanged row is
