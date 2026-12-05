@@ -12244,6 +12244,53 @@ mod tests {
         );
     }
 
+    /// **The trait doc and the production cursor write state the same
+    /// relation.** The trait doc's parenthetical on the capped-high-water
+    /// case inverted its own antecedent once, against `subsystem.rs`'s
+    /// comment on the production write; the drift survived because nothing
+    /// read the two sentences together. The sentence both carry is the
+    /// relation a reword has to move in both files, so this test reddens on
+    /// the drift instead of the review round.
+    #[test]
+    fn the_thread_watermark_doc_states_the_production_relation() {
+        const RELATION: &str = "an earlier walk when its record is below them";
+        // The window is the doc block above each declaration, not the whole
+        // file: the literal above would otherwise satisfy the search from
+        // this test's own text.
+        let doc_source = include_str!("slack.rs");
+        let at = doc_source
+            .find("fn set_thread_watermark(")
+            .unwrap_or_else(|| panic!("the trait declaration is present"));
+        let doc = &doc_source[at.saturating_sub(2_000)..at];
+        let production_source = include_str!("slack/subsystem.rs");
+        let at = production_source
+            .find("pub fn set_slack_thread_watermark(")
+            .unwrap_or_else(|| panic!("the production write is present"));
+        // The production counterpart sits inside the write, below its
+        // declaration, so its window runs forward from there.
+        let production =
+            &production_source[at..at.saturating_add(6_000).min(production_source.len())];
+        // The sentence is wrapped across source lines, so the comment
+        // markers and the wrapping are stripped before the comparison.
+        let sentence = |source: &str| {
+            source
+                .replace("///", " ")
+                .replace("//", " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(
+            sentence(doc).contains(RELATION),
+            "the trait doc's capped-high-water parenthetical states the relation to the earlier \
+             walk",
+        );
+        assert!(
+            sentence(production).contains(RELATION),
+            "the production cursor write states the same relation, or the two have drifted",
+        );
+    }
+
     /// **The batch replies warn names its episode once.** Two failing
     /// parents inside the batch's share must produce one warn and one debug
     /// repeat, not a line per parent.
