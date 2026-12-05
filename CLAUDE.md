@@ -471,7 +471,7 @@ share.
   library's job, not the caller's.
 - **The `claude` CLI's behaviour is still source of truth.** forge
   spawns an engine binary - the certified port by default, the CLI when
-  the config names it (an org or project `engine` key, a worker's recorded
+  something names it (an org or project `engine` key, a worker's recorded
   engine, or a spawn argument) - and speaks stream-json to it; it never
   re-implements the agentic loop or hits the Anthropic API directly.
 
