@@ -3554,6 +3554,8 @@ def loop_selftest():
         section = text.split("## RECOMMENDED AGENT CHANGES", 1)[-1]
         if "None warranted" not in section:
             raise ValueError("a passing run's recommendation section did not say none was warranted")
+        if "every case that ran" not in section or "every fixture" in section:
+            raise ValueError("a passing subset run's line does not speak for the cases that ran")
     checks.append("the report carries identity, quarantine and recommendations")
 
     # The release wiring and the static self-test are pinned: a justfile
