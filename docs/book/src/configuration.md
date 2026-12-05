@@ -160,8 +160,8 @@ a per-machine artifact, installed on `PATH` like the `claude` CLI (see
 built-in default - and the machine's `PATH` has no `claude-headless`, that
 spawn **fails rather than falling back to `claude`**, and the failure names
 the binary and what chose it: an org or project key with its setting path,
-the built-in engine, or a row whose engine was set by an `agents__spawn`
-argument.
+the built-in engine, or the `agents__spawn` argument that set a stored
+worker row's engine.
 
 ```
 engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'cli'.
