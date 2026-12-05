@@ -4229,7 +4229,8 @@ def loop_selftest():
         (stack / "gh-state.json").write_text(json.dumps({
             "prs": {"1": {"headRefName": "cut", "headRefOid": "x", "baseRefOid": "y",
                           "state": "open", "url": "https://x/pull/1"}},
-            "issues": {}, "next_pr": 2, "next_issue": 1,
+            "issues": {"1": {"url": "https://x/issues/1", "title": "filed", "body": "body"}},
+            "next_pr": 2, "next_issue": 2,
         }))
         bin_dir = stack / "bin"
         bin_dir.mkdir()
@@ -4277,7 +4278,20 @@ def loop_selftest():
             )
         if not all(call.get("timeout") for call in gate_calls):
             raise ValueError("the stub did not record both gate timeouts")
-    checks.append("the stub accepts both gate forms and bounds its gate run")
+        # The bare read-back the loop makes is answered, not refused.
+        bare_issue = subprocess.run(
+            [str(stub), "issue", "view", "1"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if bare_issue.returncode != 0 or "https://x/issues/1" not in bare_issue.stdout:
+            raise ValueError(
+                "the stub refuses a bare issue view: "
+                f"rc={bare_issue.returncode} {bare_issue.stderr[-200:]}"
+            )
+    checks.append("the stub answers the bare issue view and both gate forms")
 
     print(f"PASS: scorer self-test ({len(checks)} controls): " + "; ".join(checks))
 
