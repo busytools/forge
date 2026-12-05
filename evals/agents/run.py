@@ -5071,6 +5071,13 @@ def loop_selftest():
                 )
             if rc == "2" and "just release-push-guard 9.9.9" not in published.stderr:
                 raise ValueError("the missing-tag message no longer names the anchored push")
+            read_log = (scratch / f"publish-ls-{rc}.log").read_text().strip()
+            read_lines = [line for line in read_log.splitlines() if line.startswith("tag-read ")]
+            if not read_lines or read_lines[-1].split()[-1] != "refs/tags/v9.9.9":
+                raise ValueError(
+                    f"publish's existence read (exit {rc}) did not end with the exact "
+                    f"refspec: {read_log[-200:]!r}"
+                )
         # The guards' remote tag read and publish's peeled compare, executed
         # against the shim: absence passes, presence refuses as released, a
         # transport failure is named as itself, and a lightweight tag falls
