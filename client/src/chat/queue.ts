@@ -1,6 +1,6 @@
 import type { QueueEnding, QueuedPromptRow } from '../session/wire';
 import type { PendingSend } from './echoes.svelte';
-import { joinedLine } from './text';
+import { joinedLine, withoutMarks } from './text';
 
 /**
  * The one vocabulary a card's own status draws: the client's word for a press
@@ -116,7 +116,10 @@ export function retryable(source: string): boolean {
  */
 export function endingLine(
   ended: QueueEnding | null,
-  wordsOf: (text: string) => string = (text) => joinedLine(text),
+  // **Plain words, not markdown.** The line draws as text, so the code-span
+  // wrapper `joinedLine` puts around a fence would reach the page as visible
+  // backticks; the marks come off the same way a call row's tail takes them.
+  wordsOf: (text: string) => string = (text) => withoutMarks(joinedLine(text)),
 ): string | null {
   if (ended === null) return null;
   const words = wordsOf(ended.text);

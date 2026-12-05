@@ -22,7 +22,7 @@
     walk,
     type DrawnRow,
   } from './queue';
-  import { firstLine, joinedLine } from './text';
+  import { firstLine, joinedLine, withoutMarks } from './text';
   import { inbound } from './units';
 
   /**
@@ -97,11 +97,16 @@
    *
    * **A peer envelope draws its body alone**, the same rule the card uses -
    * the `[Message id=...]` head is plumbing - and the line is rendered as
-   * text rather than markup, so it takes the body's prose unrendered.
+   * text rather than markup, so it takes the body's prose unrendered. The
+   * marks come off after the join: `joinedLine` wraps a fence in a code span
+   * for an inline surface, and drawn as text those backticks are the only
+   * thing the reader would see of it.
    */
   function endingWords(text: string): string {
     const envelope = inbound(text, null);
-    return joinedLine(envelope?.kind === 'peer' ? firstLine(envelope.card.body) : text);
+    return withoutMarks(
+      joinedLine(envelope?.kind === 'peer' ? firstLine(envelope.card.body) : text),
+    );
   }
 
   /** The step between one arc and the next. */

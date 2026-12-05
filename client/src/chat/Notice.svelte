@@ -1,6 +1,9 @@
 <script lang="ts">
   import Chevron from '../components/Chevron.svelte';
   import Icon from '../components/Icon.svelte';
+  import { duration, tokens } from './numbers';
+  import Prose from './Prose.svelte';
+  import { subagents } from './subagents.svelte';
   import type { Notice } from './units';
 
   /**
@@ -14,11 +17,18 @@
    * shapes differ, so the level is not carried by colour alone, and the
    * glyph's own name says it to a screen reader.
    *
-   * **The words wrap rather than clamp.** A call's title may ellipsize because
-   * the call still opens onto its input; a notice's text IS the message, and a
-   * narrow row that clipped it would leave the retry reason or a failure's
-   * next steps unreadable. A plain notice therefore is not a disclosure at
-   * all: it is the closed row, static, with no chevron to promise a body.
+   * **The words wrap rather than clamp, except where the row carries a body.**
+   * A call's title may ellipsize because the call still opens onto its input;
+   * a notice's text IS the message, and a narrow row that clipped it would
+   * leave the retry reason or a failure's next steps unreadable. A plain
+   * notice therefore is not a disclosure at all: it is the closed row,
+   * static, with no chevron to promise a body. **A body-carrying notice is
+   * the one exception**: a task ending's line clamps - the transcript's
+   * label, the card the agents strip reads, a bare "Agent finished" where a
+   * held dispatch proves an agent but neither names it, or the ending's own
+   * bounded preview where nothing proves one (`endingNotice`'s subagent
+   * flag) - its status word rides the row as a chip, and the report it
+   * carries is the body.
    *
    * **A provisional notice opens onto the frame's own facts.** A frame this
    * build has no face for yet draws as itself, marked with its own type, and
@@ -35,12 +45,42 @@
   const tone = $derived(
     notice.severity === 'warning' ? ' warn' : notice.severity === 'error' ? ' err' : '',
   );
-  /** Only a row with a raw payload (a provisional or marker row) has a body,
-   * so only it is a disclosure. */
+  /** Whether the row's provisional/marker arm opens: only a row with a raw
+   * payload. The folded ending is a second disclosure through its own branch. */
   const opens = $derived(notice.raw !== undefined);
+
+  /** Whether the row is open; a closed row carries its preview and nothing else. */
+  let opened = $state(false);
 
   /** The raw frame is only rendered once its own control is open. */
   let rawOpen = $state(false);
+
+  /**
+   * The sub-agent card the ending's dispatch id joins.
+   *
+   * **The same card the agents strip reads**, so the ending row and the strip
+   * can never disagree about which agent finished, whether it failed, or what
+   * it spent. A page read off disk also has the transcript's generated label,
+   * which names the agent without the card; the card fills the live path,
+   * where the wire's summary is the report and carries no label.
+   */
+  const card = $derived(notice.agent == null ? undefined : subagents.by(notice.agent));
+
+  /** The folded row's line: the transcript label, the card's name, a bare fallback. */
+  const line = $derived(
+    notice.label != null && notice.label !== ''
+      ? notice.label
+      : card !== undefined && card.name !== ''
+        ? `Agent "${card.name}" finished`
+        : notice.text,
+  );
+
+  /** The figures the agents strip shows for the same instance: tokens and time. */
+  const figures = $derived(
+    card === undefined || card.usage === null
+      ? null
+      : `${tokens(card.usage.total_tokens)} tokens \u{b7} ${duration(card.usage.duration_ms)}`,
+  );
 </script>
 
 {#snippet head()}
@@ -62,7 +102,39 @@
   {/if}
 {/snippet}
 
-{#if opens}
+{#if notice.body !== undefined}
+  <!-- **A folded ending draws as one row that names its ending.** A
+       sub-agent's ending states which agent finished - the transcript's
+       label, or the card the agents strip reads - with its status word as a
+       chip and the card's tokens and duration after it; an ending nothing
+       proves is an agent's draws its own bounded preview instead, and a
+       proven one that neither the label nor the card names is the bare
+       "Agent finished" (the module comment above). The report itself is the
+       body behind the fold; drawn
+       as the row's line it was pages of raw markdown mid-conversation, and a
+       preview built out of it hid the one fact the row exists to state
+       (#3206). -->
+  <details class="leaf ending" bind:open={opened}>
+    <summary>
+      <span class="lead">
+        <Icon name={glyph} class={`gl${tone}`} label={notice.severity} />
+        <span class="tn">{line}</span>
+      </span>
+      {#if notice.status != null && notice.status !== ''}
+        <span class="chip">{notice.status}</span>
+      {/if}
+      {#if figures !== null}
+        <span class="sub2">{figures}</span>
+      {/if}
+      <Chevron />
+    </summary>
+    {#if opened}
+      <div class="body">
+        <Prose text={notice.body} report />
+      </div>
+    {/if}
+  </details>
+{:else if opens}
   <details class="leaf nrow">
     <summary>
       {@render head()}
