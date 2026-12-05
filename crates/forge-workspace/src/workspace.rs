@@ -18133,9 +18133,11 @@ provider = "anthropic"
         let warnings = engine_binary_warnings(&forge_workspace, bin.path());
         let (_, fields) =
             warnings.first().unwrap_or_else(|| panic!("no engine_binary_absent event"));
-        for needed in ["resolving=Default/forge, Default/forge/port-hand (a stored worker row)"] {
-            assert!(fields.contains(needed), "the overlap names both: {fields}");
-        }
+        assert!(
+            fields
+                .contains("resolving=Default/forge, Default/forge/port-hand (a stored worker row)"),
+            "the overlap names both: {fields}",
+        );
     }
 
     /// **An all-cli config emits nothing**, even with the binary absent:
