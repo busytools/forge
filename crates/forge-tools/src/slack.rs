@@ -14496,6 +14496,11 @@ mod tests {
             "a thread row keeps a left conversation swept: {:?}",
             host.delivered(),
         );
+        assert_eq!(
+            host.thread_cursor("acme", "C9", "100.0").as_deref(),
+            Some("105.0"),
+            "participation delivers, but the unnamed class still holds the cursor",
+        );
     }
 
     /// A thread row in a conversation whose history the sweep cannot read
