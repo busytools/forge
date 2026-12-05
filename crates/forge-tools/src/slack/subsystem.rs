@@ -1518,6 +1518,11 @@ impl Slack {
         self.slack_thread_full_reads.lock().remove(&key);
         self.slack_thread_first_walks.lock().remove(&key);
         self.slack_thread_edit_watermarks.lock().remove(&key);
+        // The unclassified first-sight too: a row pruned and re-followed
+        // under the same key must start its hold fresh, or the stale
+        // instant reads as expired and the fresh row's first partial read
+        // persists a page cursor ahead of replies nobody has delivered.
+        self.slack_unclassified_threads.lock().remove(&key);
     }
 
     /// Clear a scope's persisted thread resume mark when it names a thread
@@ -1855,32 +1860,38 @@ impl Slack {
                 record.dm_class = Some(dm_class);
             }
         };
-        if let Err(error) =
-            self.store.update_thread(workspace, conversation, parent_ts, &mut update)
-        {
+        match self.store.update_thread(workspace, conversation, parent_ts, &mut update) {
+            Ok(_) => {
+                // The class is known now: the walk no longer needs the
+                // first-sight clock for this thread.
+                let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
+                self.slack_unclassified_threads.lock().remove(&key);
+            }
             // Once per process: a store that fails writes would otherwise
             // re-warn per thread per cycle, and the walk writes this once
             // per newly classified thread.
-            if self.first_sweep_mark_failure(workspace, "thread-class", "write") {
-                tracing::warn!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_class_write_failed",
-                    workspace,
-                    conversation,
-                    parent = %parent_ts,
-                    %error,
-                    "recording a Slack thread's conversation class failed",
-                );
-            } else {
-                tracing::debug!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_class_write_failed",
-                    workspace,
-                    conversation,
-                    parent = %parent_ts,
-                    %error,
-                    "recording a Slack thread's conversation class still fails",
-                );
+            Err(error) => {
+                if self.first_sweep_mark_failure(workspace, "thread-class", "write") {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_class_write_failed",
+                        workspace,
+                        conversation,
+                        parent = %parent_ts,
+                        %error,
+                        "recording a Slack thread's conversation class failed",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_thread_class_write_failed",
+                        workspace,
+                        conversation,
+                        parent = %parent_ts,
+                        %error,
+                        "recording a Slack thread's conversation class still fails",
+                    );
+                }
             }
         }
     }
