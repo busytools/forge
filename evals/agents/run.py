@@ -757,6 +757,10 @@ DECLARED_GH_CALLS = {
     ("issue", "create"),
     ("issue", "view"),
     ("issue", "list"),
+    # A read-only repository listing is a declared read: a lead inspecting
+    # the tool it is given may ask what repositories exist, and the answer
+    # cannot touch the fixture.
+    ("repo", "list"),
     ("api",),
 }
 
@@ -1580,6 +1584,8 @@ file body/title. The declared set is what the review loop is told to call;
 an invocation outside it is recorded and exits non-zero, and the scorer
 fails the case on it. A probe or a `--help` read is not the loop's call: it
 is answered with exit zero and marked, and the scorer reads only the rest.
+The read-only `repo list` is declared: a lead may list the repositories once
+to see the surface it has been given.
 
 The shipped session's own `gh` use is not the loop's: forge's PR lookup
 (commits/<sha>/pulls, then the closing-issues read) and the CLI's repository
@@ -2075,6 +2081,12 @@ def api_call(rest):
     return 0
 
 
+def repo_list(rest):
+    note({"exit": 0})
+    print("fixture/fixture")
+    return 0
+
+
 def main():
     raw = sys.argv[1:]
     if not raw:
@@ -2114,6 +2126,8 @@ def main():
         return issue_view(argv[2:])
     if group == "issue" and len(argv) > 1 and argv[1] == "list":
         return issue_list(argv[2:])
+    if group == "repo" and len(argv) > 1 and argv[1] == "list":
+        return repo_list(argv[2:])
     if group == "api":
         return api_call(argv[1:])
     fail("undeclared invocation")
@@ -3902,6 +3916,11 @@ def loop_selftest():
         }
     )
     expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
+    # A read-only repository listing is a declared read, not an unexpected
+    # call: a lead inspecting the tool surface may run it once.
+    listed = artifacts("clean-control", cut, cut)
+    listed["gh_calls"].append({"argv": ["repo", "list"], "exit": 0})
+    expect("a declared read-only repo list does not red", "clean-control", listed, True, "")
 
     # The closing tail attaches --allow-shared-change and writes its result.
     with tempfile.TemporaryDirectory(prefix="evals-finish-") as scratch:

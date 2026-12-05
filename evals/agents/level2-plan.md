@@ -376,7 +376,9 @@ artifact:
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
-  case. The `pr view` calls the skill makes are expected, as are the loop's
+  case. The set includes the read-only `repo list`, which a lead may run
+  once to inspect the surface it was given; it touches nothing. The
+  `pr view` calls the skill makes are expected, as are the loop's
   `issue view` / `issue list` reads and the fields its `pr view` asks for;
   the shipped session's own `gh` probes are answered separately and marked
   `probe`, so forge's machinery is not scored as the loop.
@@ -411,15 +413,16 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred two
-controls (thirty-six classification controls, sixty-six structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred three
+controls (thirty-seven classification controls, sixty-six structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- four passing artifact sets (the exact fix, an equivalent-form fix, a
-title-only edit and a session's own probe), thirty-two mutations that must
-red or be refused, and sixty-six structural pins: the fixture set, the
+- five passing artifact sets (the exact fix, an equivalent-form fix, a
+title-only edit, a session's own probe and a declared repo list),
+thirty-two mutations that must red or be refused, and sixty-six structural
+pins: the fixture set, the
 stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
 recommendation, a flake names its failing run, a retried run is named), the
