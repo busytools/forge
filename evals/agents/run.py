@@ -2598,18 +2598,21 @@ def descendant_pids(pid):
     return found
 
 
-def teardown_stack(stack, keep, pids, kill=None, alive=None, stamp=None, touches=None):
+def teardown_stack(
+    stack, keep, pids, kill=None, alive=None, stamp=None, touches=None, match=None
+):
     """Kill only the PIDs this run started (the boot pid file's pid), escalate
     after a grace, and say what is left if a port is still bound: a listener
     nobody here started is never killed, and a pid that no longer carries
-    this stack's ports or paths is not signalled at all. The four primitives
-    are injected so the self-test can drive the identity re-checks without
+    this stack's ports or paths is not signalled at all. The primitives are
+    injected so the self-test can drive the identity re-checks without
     touching a real process."""
     guard_stack_path(stack)
     kill = kill or os.kill
     alive = alive or pid_alive
     stamp = stamp or pid_start_stamp
     touches = touches or pid_touches_stack
+    match = match or pid_stack_match
     owned = []
     for pid in sorted(set(pids or [])):
         if not alive(pid):
@@ -2652,8 +2655,8 @@ def teardown_stack(stack, keep, pids, kill=None, alive=None, stamp=None, touches
             # demonstrably does not hold this stack is declined; a check that
             # cannot read at all keeps the kill, since the pid was collected
             # from this tree moments ago.
-            match = pid_stack_match(pid, stack)
-            if match is False:
+            match_result = match(pid, stack)
+            if match_result is False:
                 print(
                     f"teardown: pid {pid} has no start stamp and does not hold this stack "
                     "(a recycled pid); not signalling it"
@@ -4228,6 +4231,36 @@ def loop_selftest():
     if sent != [(4242, signal.SIGTERM)]:
         raise ValueError(f"teardown signalled a pid whose start stamp moved: {sent}")
     checks.append("teardown declines a pid whose start stamp moved")
+
+    # A stamp-less target is declined only when the stack check positively
+    # says it is not this stack's; a check that cannot read keeps the kill.
+    def drive_teardown(match_result):
+        sent = []
+        alive_calls = []
+
+        def alive(pid):
+            alive_calls.append(pid)
+            return len(alive_calls) in (1, 3)
+
+        teardown_stack(
+            Path(f"/tmp/agent-evals-selftest-{os.getpid()}"),
+            False,
+            [4343],
+            kill=lambda pid, sig: sent.append((pid, sig)),
+            alive=alive,
+            stamp=lambda pid: None,
+            touches=lambda pid, s: True,
+            match=lambda pid, s: match_result,
+        )
+        return sent
+
+    declined = drive_teardown(False)
+    if declined != [(4343, signal.SIGTERM)]:
+        raise ValueError(f"a stamp-less pid the stack check declines was signalled: {declined}")
+    kept = drive_teardown(None)
+    if kept != [(4343, signal.SIGTERM), (4343, signal.SIGKILL)]:
+        raise ValueError(f"a stamp-less pid with an unreadable stack check was not killed: {kept}")
+    checks.append("a stamp-less pid follows the stack check")
 
     # Stability: three attempts, and a flake's failing run is named.
     with tempfile.TemporaryDirectory(prefix="evals-report-flake-") as scratch:
