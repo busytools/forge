@@ -203,8 +203,8 @@ of its own.
   that instance. **An ending draws folded when it carries a line break or
   runs past 400 characters**, and the report's tables stack like every prose
   table below the 760px container; anything that does neither - a short
-  single-line ending, an orphan or not - stays the plain one-line notice it
-  always was. **A folded ending is a disclosure**: its glyph
+  single-line ending, including one whose call the page does not hold - stays
+  the plain one-line notice it always was. **A folded ending is a disclosure**: its glyph
   is the level its status word names - red for failed, killed or error, amber
   for a stopped task, the info circle for a clean completion, and the info
   circle for any other word as well, since an unknown word is drawn as
