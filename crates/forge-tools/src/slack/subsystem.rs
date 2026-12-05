@@ -1752,6 +1752,7 @@ impl Slack {
             let mut kept = None;
             let mut expired = false;
             let mut idle = false;
+            let mut idle_facts: Option<(String, u64, bool)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let empty;
                 let stale;
@@ -1775,6 +1776,10 @@ impl Slack {
                         idle_days
                     };
                     stale = !empty && thread_idle_days(&existing.cursor) >= window;
+                    if stale {
+                        idle_facts =
+                            Some((existing.cursor.clone(), window, existing.participating));
+                    }
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -1810,13 +1815,32 @@ impl Slack {
                 self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
                 if idle {
-                    tracing::debug!(
-                        target: "forge_tools::slack",
-                        workspace,
-                        conversation,
-                        parent = %parent_ts,
-                        "dropping an idle Slack thread",
-                    );
+                    // **A participating row's drop is nameable.** Losing a
+                    // thread the user is in stops its replies for good (the
+                    // parent is outside the newest page, so nothing
+                    // re-anchors it), and the default filter drops debug.
+                    if let Some((cursor, window, true)) = &idle_facts {
+                        tracing::info!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_participating_thread_dropped",
+                            workspace,
+                            conversation,
+                            parent = %parent_ts,
+                            cursor = %cursor,
+                            idle_window_days = window,
+                            "dropping a participating Slack thread past its idle window; its \
+                             cursor is the newest reply delivered, so the row saw no news for \
+                             the whole window",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_tools::slack",
+                            workspace,
+                            conversation,
+                            parent = %parent_ts,
+                            "dropping an idle Slack thread",
+                        );
+                    }
                 }
                 continue;
             }
@@ -2611,6 +2635,7 @@ impl Slack {
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
             let mut dropped = false;
+            let mut dropped_facts: Option<(String, u64, bool)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
                 existing.owners.retain(|owner| {
@@ -2623,6 +2648,7 @@ impl Slack {
                     idle_days
                 };
                 if empty || thread_idle_days(&existing.cursor) >= window {
+                    dropped_facts = Some((existing.cursor.clone(), window, existing.participating));
                     *record = None;
                     dropped = true;
                 }
@@ -2642,6 +2668,20 @@ impl Slack {
                 continue;
             }
             if dropped {
+                if let Some((cursor, window, true)) = &dropped_facts {
+                    tracing::info!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_participating_thread_dropped",
+                        workspace,
+                        conversation = %conversation,
+                        parent = %parent_ts,
+                        cursor = %cursor,
+                        idle_window_days = window,
+                        "dropping a participating Slack thread past its idle window; its cursor \
+                         is the newest reply delivered, so the row saw no news for the whole \
+                         window",
+                    );
+                }
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts);
                 self.clear_thread_resume_naming(workspace, &conversation);
             }

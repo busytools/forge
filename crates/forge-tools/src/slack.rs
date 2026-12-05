@@ -3591,9 +3591,14 @@ async fn sweep_pass(
                 calls.deferred = true;
                 break;
             }
-            if dm_class.is_some()
-                && let Some(newest) = next_cursor
-            {
+            // **The cursor advances once the class hold expires.** The idle
+            // prune measures a thread's idleness from this cursor, so a
+            // cursor frozen by a conversation the directory never names
+            // would age a live participating thread out at four idle
+            // windows while its replies keep arriving. Past the TTL the
+            // hold declares the DM risk over, so the walk advances as a
+            // channel does.
+            if !holding && let Some(newest) = next_cursor {
                 host.set_thread_watermark(
                     workspace,
                     conversation_id,
@@ -3808,9 +3813,13 @@ async fn sweep_pass(
                     walked.generation,
                 );
             }
+            // The shared cursor advances once the class hold expires, for
+            // the same reason the non-delivering arm does: the idle prune
+            // reads this cursor as the thread's last activity, and a frozen
+            // one ages a live participating row out.
             if !hold_cursor
                 && !late_follower
-                && dm_class.is_some()
+                && !holding
                 && let Some(newest) = next_cursor
             {
                 host.set_thread_watermark(
