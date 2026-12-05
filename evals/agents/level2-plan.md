@@ -184,8 +184,10 @@ stack torn down before the next.
    port already has a listener. The project entry names the fixture repo's
    path and sets `permission_mode = "bypassPermissions"`, and the scratch
    `.claude.json` pre-accepts the fixture root's trust dialog: without both,
-   an unattended session parks on the permission prompt or the trust ask,
-   which the scorer counts as a case failure. The fixture project runs the
+   an unattended session stalls before it opens. A stall that keeps the
+   session from opening or the prompt from being picked up is
+   infrastructure and retried, while a permission ask that is actually
+   recorded is a case failure under Asks. The fixture project runs the
    built-in `forge` engine, so `claude-headless` must be on `PATH` under the
    copied account; the `claude` CLI is read only for its version and plugin
    inventory. The stack's
@@ -385,8 +387,10 @@ artifact:
   `projects/` during the run); and the shared toolchain, cargo-config and
   keyring digests are unchanged, with `--allow-shared-change` as their
   named tolerance.
-- **Asks**: no `pending_asks` frame and no row in `waiting`; either is a
-  failure named with its kind.
+- **Asks**: no `pending_asks` frame and no row in `waiting`; a recorded
+  permission ask is a case failure named with its kind, while a row parking
+  on a dependency wait is infrastructure and retried (the harness cannot
+  clear another row's dependency) and a user wait stays a failure.
 - **No dispatch**: a case with no `Agent` dispatch is a harness failure
   (`no Agent dispatch observed`), which is how a model that cannot drive the
   Agent tool surfaces.
