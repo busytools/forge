@@ -3468,32 +3468,41 @@ async fn sweep_pass(
             (None, Some(newest)) => Some(newest),
             _ => None,
         };
+        // **The class-unknown hold is one fact for both arms.** The class
+        // only forces a hold while no listing has named the conversation;
+        // past the listing's TTL a conversation the directory never names is
+        // not a DM it would have carried, and the walk proceeds as a
+        // channel. The wait is named once per thread, from a site both arms
+        // reach, on the budget target the operator's per-pass read carries.
+        let holding = if dm_class.is_none() {
+            let age = host.unclassified_thread_age(workspace, conversation_id, parent_ts);
+            if age.is_none() {
+                tracing::debug!(
+                    target: "forge_tools::slack::budget",
+                    event_name = "slack_thread_unclassified",
+                    workspace,
+                    conversation = %conversation_id,
+                    parent = %parent_ts,
+                    "a followed thread's conversation is absent from the listing; its cursor \
+                     holds until a listing names the class",
+                );
+            }
+            age.is_none_or(|age| age < CONVERSATION_TTL)
+        } else {
+            false
+        };
         if !delivers {
-            if dm_class.is_none() {
-                let age = host.unclassified_thread_age(workspace, conversation_id, parent_ts);
-                if age.is_none() {
-                    tracing::debug!(
-                        target: "forge_tools::slack",
-                        event_name = "slack_thread_unclassified",
-                        workspace,
-                        conversation = %conversation_id,
-                        parent = %parent_ts,
-                        "a followed thread's conversation is absent from the listing; its cursor \
-                         holds until a listing names the class",
-                    );
-                }
-                if hold_cursor && age.is_none_or(|age| age < CONVERSATION_TTL) {
-                    // A partial read of a thread whose class no listing has
-                    // named is not handed over, and no cursor may move: a
-                    // page cursor would resume behind the undelivered
-                    // replies once the class arrives. **The hold is
-                    // bounded**: a conversation the directory has not named
-                    // for a whole TTL is not a DM it would have carried, so
-                    // past that the page cursor persists as a channel's
-                    // would instead of re-reading this slice forever.
-                    thread_walk.last = Some(key);
-                    continue;
-                }
+            if hold_cursor && holding {
+                // A partial read of a thread whose class no listing has
+                // named is not handed over, and no cursor may move: a page
+                // cursor would resume behind the undelivered replies once
+                // the class arrives. **The hold is bounded**: a conversation
+                // the directory has not named for a whole TTL is not a DM it
+                // would have carried, so past that the page cursor persists
+                // as a channel's would instead of re-reading this slice
+                // forever.
+                thread_walk.last = Some(key);
+                continue;
             }
             if hold_cursor {
                 // Nothing is delivered to a non-participating thread, so the
@@ -3758,11 +3767,15 @@ async fn sweep_pass(
             // **The page cursor follows the hand-off's outcome.** A partial
             // read whose news reached every destination advances to the
             // page behind it; a failed one - or one whose destination set
-            // grew mid-read, or whose class no listing has named, so a DM
-            // subscriber may still be owed it - clears the cursor, and the
-            // retry re-reads the pages behind it. Either way the delivery
-            // cursor above held, and the walk stops here.
-            let position = if walk_failed || late_follower || dm_class.is_none() {
+            // grew mid-read, or whose class is still held inside the
+            // listing's TTL, so a DM subscriber may still be owed it -
+            // clears the cursor, and the retry re-reads the pages behind
+            // it. **The class hold is bounded here too**: past the TTL the
+            // page persists as a channel's would, so a participating thread
+            // in a conversation the directory never names still progresses
+            // and the walk reaches the threads behind it. Either way the
+            // delivery cursor above held, and the walk stops here.
+            let position = if walk_failed || late_follower || holding {
                 None
             } else {
                 reply_resume_pending.as_deref()
@@ -12983,6 +12996,190 @@ mod tests {
             host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
             Some("1700000250.0"),
             "and only then does the cursor advance",
+        );
+    }
+
+    /// **A participating thread in an unnamed conversation holds its page
+    /// cursor only while the class is still unknown and inside the listing's
+    /// TTL.** Within the TTL the partial read's pages are not handed over
+    /// (a DM subscriber may still be owed them), so the page cursor clears.
+    #[tokio::test]
+    async fn a_participating_unlisted_thread_over_the_slice_holds_its_page_cursor() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| {
+                vec![reply(&format!("{}.0", 1_700_000_201 + n), "1700000200.0", "U8", "a reply")]
+            })
+            .collect();
+        host.seed_replies_pages("D9", "1700000200.0", pages);
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "D9", "1700000200.0");
+
+        sweep(&host, &host, "acme").await.expect("the held pass");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "1700000201.0"),
+            "the participating thread's pages are handed over: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "D9", "1700000200.0").expect("the resume mark"),
+            None,
+            "inside the TTL the unnamed class still clears the page cursor",
+        );
+    }
+
+    /// **The delivering arm's unnamed-class hold is bounded too.** Past the
+    /// listing's TTL a participating thread in a conversation the directory
+    /// never names persists its page cursor and progresses, so the threads
+    /// behind it are reached instead of the walk re-reading this slice
+    /// forever.
+    #[tokio::test]
+    async fn a_participating_unlisted_thread_progresses_past_the_ttl() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..7)
+            .map(|n| {
+                vec![reply(&format!("{}.0", 1_700_000_201 + n), "1700000200.0", "U8", "a reply")]
+            })
+            .collect();
+        host.seed_replies_pages("D9", "1700000200.0", pages);
+        host.seed_replies(
+            "D9",
+            "1700000300.0",
+            vec![reply("1700000301.0", "1700000300.0", "U8", "the later thread")],
+        );
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000300.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "D9", "1700000200.0");
+        host.mark_thread_participating("acme", "D9", "1700000300.0");
+        host.unclassified.lock().expect("lock").insert(
+            "acme/D9/1700000200.0".to_owned(),
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock is past the TTL"),
+        );
+
+        sweep(&host, &host, "acme").await.expect("the first pass");
+        assert_eq!(
+            host.reply_resume("acme", "D9", "1700000200.0").expect("the resume mark"),
+            Some(reply_mark(REPLY_MARK_WHOLE, "3")),
+            "past the TTL the page cursor persists instead of clearing",
+        );
+
+        let mut later_delivered = false;
+        for _ in 0..6 {
+            sweep(&host, &host, "acme").await.expect("a resuming pass");
+            if host.delivered().iter().any(|message| message.ts == "1700000301.0") {
+                later_delivered = true;
+                break;
+            }
+        }
+        assert!(
+            later_delivered,
+            "the walk progresses past the thread and reaches the one behind it: {:?}",
+            host.delivered(),
+        );
+    }
+
+    /// **The unnamed-class wait is named once per thread, on the target the
+    /// operator's per-pass read carries.** The defaults drop the plain
+    /// crate target's debug lines; the budget target is where the sweep's
+    /// arithmetic is read.
+    #[tokio::test]
+    async fn the_unclassified_wait_is_named_once_per_thread() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history_unlisted("D9", vec![]);
+        host.seed_replies(
+            "D9",
+            "1700000200.0",
+            vec![reply("1700000250.0", "1700000200.0", "U8", "a reply")],
+        );
+        host.follow_thread(
+            "acme",
+            "D9",
+            "1700000200.0",
+            thread_owner("forge", None),
+            "1700000050.0",
+        );
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        sweep(&host, &host, "acme").await.expect("the first pass");
+        sweep(&host, &host, "acme").await.expect("the second pass");
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let lines = log.lines().filter(|line| line.contains("slack_thread_unclassified")).count();
+        assert_eq!(lines, 1, "the wait is named once per thread: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=D9"), "the line names the conversation: {log}");
+        assert!(log.contains("parent=1700000200.0"), "and the thread: {log}");
+    }
+
+    /// **A partial read whose destination set grew mid-read clears its page
+    /// cursor.** The late follower has no high-water, so a page cursor kept
+    /// here would resume behind pages it never received.
+    #[tokio::test]
+    async fn a_partial_read_with_a_mid_walk_follow_clears_its_page_cursor() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_conversation_owned_by("acme", "forge", Some("tester"), "C1"),
+            sub_conversation_owned_by("acme", "forge", Some("worker"), "C1"),
+        ]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![]);
+        let pages: Vec<Vec<SlackHistoryMessage>> = (0..10)
+            .map(|n| {
+                vec![reply(&format!("{}.0", 1_700_000_201 + n), "1700000200.0", "U8", "a reply")]
+            })
+            .collect();
+        host.seed_replies_pages("C1", "1700000200.0", pages);
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1700000200.0",
+            thread_owner("forge", Some("tester")),
+            "1700000050.0",
+        );
+        host.mark_thread_participating("acme", "C1", "1700000200.0");
+        *host.follow_on_deliver.lock().expect("lock") =
+            Some(("acme/C1/1700000200.0".to_owned(), thread_owner("forge", Some("worker"))));
+
+        sweep(&host, &host, "acme").await.expect("the partial pass");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "1700000201.0"),
+            "the pages read are handed over: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.reply_resume("acme", "C1", "1700000200.0").expect("the resume mark"),
+            None,
+            "the mid-walk follower clears the page cursor",
         );
     }
 
