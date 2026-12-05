@@ -718,6 +718,12 @@ pub struct Slack {
     /// been reported, so a persistent failure says so once rather than on
     /// every park.
     slack_thread_failures: Mutex<HashSet<(String, String, String)>>,
+    /// Conversations that answered `channel_not_found` and that the
+    /// directory has not named since, keyed `(workspace, conversation)`.
+    /// In memory: a restart retries each once, which is the cheap direction,
+    /// and the mark only decides whether the read is attempted - the
+    /// subscription and the user's own records are untouched.
+    slack_gone_conversations: Mutex<HashSet<(String, String)>>,
     /// When each followed thread was last read whole, keyed
     /// `(workspace, conversation, parent ts)`. In memory: a restart costs one
     /// extra whole read per thread, which is cheaper than a schema.
@@ -797,6 +803,7 @@ impl Slack {
             slack_draft_user_failures: Mutex::new(HashSet::new()),
             slack_sweep_mark_failures: Mutex::new(HashSet::new()),
             slack_thread_failures: Mutex::new(HashSet::new()),
+            slack_gone_conversations: Mutex::new(HashSet::new()),
             slack_thread_full_reads: Mutex::new(HashMap::new()),
             slack_thread_first_walks: Mutex::new(HashMap::new()),
             slack_unclassified_threads: Mutex::new(HashMap::new()),
@@ -3284,6 +3291,25 @@ impl SlackHost for SlackSubsystemHost {
     fn clear_watermark(&self, workspace: &str, conversation: &str) {
         let Some(slack) = self.0.upgrade() else { return };
         slack.clear_slack_watermark(workspace, conversation);
+    }
+
+    fn conversation_gone(&self, workspace: &str, conversation: &str) -> bool {
+        let Some(slack) = self.0.upgrade() else { return false };
+        slack
+            .slack_gone_conversations
+            .lock()
+            .contains(&(workspace.to_owned(), conversation.to_owned()))
+    }
+
+    fn set_conversation_gone(&self, workspace: &str, conversation: &str, gone: bool) {
+        let Some(slack) = self.0.upgrade() else { return };
+        let key = (workspace.to_owned(), conversation.to_owned());
+        let mut set = slack.slack_gone_conversations.lock();
+        if gone {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
     }
 
     fn followed_threads(&self, workspace: &str, conversation: &str) -> Vec<SlackFollowedThread> {
