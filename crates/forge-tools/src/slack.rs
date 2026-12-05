@@ -15651,7 +15651,10 @@ mod tests {
         let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            if host.connected().is_some() {
+            // **The failing DM spends the whole one-call DM slice**, so the
+            // readable one lands on a later tick: wait on the delivery
+            // itself, not the first glyph the deferred pass writes.
+            if !host.delivered().is_empty() && host.connected().is_some() {
                 break;
             }
         }
