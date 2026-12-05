@@ -363,6 +363,12 @@ describe('the text a command produced, as a page draws it', () => {
     // treat the all-space span the same as a content span).
     expect(withoutMarks('` \t `'), 'a tab is content, so the edges go').toBe('\t');
     expect(withoutMarks('`  `'), 'an all-space span keeps both').toBe('  ');
+    // **A line break is a space to the renderer.** markdown-it normalises a
+    // newline before its edge test, so a newline at both edges reads as an
+    // all-space span (the raw newline stays), and a word beside a newline
+    // edge strips it.
+    expect(withoutMarks('` \n `'), 'a newline at both edges reads as spaces').toBe(' \n ');
+    expect(withoutMarks('`\nx `'), 'a newline edge beside a word comes off').toBe('x');
   });
 
   it('names a call the way its row draws it', () => {

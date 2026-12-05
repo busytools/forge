@@ -2391,10 +2391,11 @@ function endingSeverity(status: string | null): NoticeSeverity {
  * page holds. Anything else keeps its own words as a bounded preview, with
  * the whole text behind the fold.
  *
- * **The fold knows two of the three proofs the drawn row has.** The card is
- * resolved where the row draws (`Notice.svelte`'s `line`), ahead of this
- * text, so a live ending the card names needs nothing here; the label and a
- * held dispatch are what prove the shape when no card is there to name it.
+ * **The fold knows two of the three proofs the drawn row has.** The card
+ * comes before the fold's own text in `Notice.svelte`'s `line` fallback
+ * (label, then card, then `notice.text`), so a live ending the card names
+ * needs nothing here; the label and a held dispatch are what prove the shape
+ * when no card is there to name it.
  */
 const ENDING_LINE_MAX = 400;
 

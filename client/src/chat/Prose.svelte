@@ -44,16 +44,15 @@
       if (typeof document !== 'undefined') nameDoorRegions(document);
     };
     /**
-     * **A closing row must not leave a lone "2" behind.**
-     * `nameDoorRegions` numbers duplicates in page order, so folding one of
-     * two ending rows away leaves the survivor announced "Findings table 2"
-     * with no first door anywhere. The cleanup runs while the node is still
-     * in the document, so the pass waits a microtask for Svelte to detach it.
+     * **A detached row must not leave a lone "2" behind.**
+     * `nameDoorRegions` numbers duplicates in page order, so unmounting one
+     * of two ending rows leaves the survivor announced "Findings table 2"
+     * with no first door anywhere. Svelte detaches the effect's own DOM
+     * before the teardown runs (measured on 5.57.1), so the cleanup's pass
+     * already sees the page without the row.
      */
     const renumber = (): void => {
-      queueMicrotask(() => {
-        if (typeof document !== 'undefined') nameDoorRegions(document);
-      });
+      if (typeof document !== 'undefined') nameDoorRegions(document);
     };
     sync();
     if (typeof ResizeObserver === 'undefined') return renumber;
