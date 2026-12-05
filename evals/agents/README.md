@@ -84,9 +84,11 @@ Anything else fails the case with the artifact it was read from.
   already running is bounded by it). The recipe is a preflight
   of `just release`, so a red blocks the tag; `--fixture <name>` runs a
   subset while debugging. The runner fingerprints the live server's session
-  activity (the roster, every seat's pending asks and last activity, plus
-  the home's vault lock state and enrolment list) before and after the run
-  and warns when it moved: the scratch sessions hold the
+  activity before and after the run and warns when it moved: the roster,
+  every seat's pending asks and last activity, and the two fields the live
+  server's `home` snapshot frame carries beside them, its vault record
+  (presence and idle bound) and its enrolment list. The scratch sessions
+  hold the
   machine's network reach and can reach the live loopback socket on 8790,
   so a change is visible but its author is not (a concurrent user turn
   leaves the same trace), and a live seat's header change (SetMode,

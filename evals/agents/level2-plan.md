@@ -529,10 +529,12 @@ nothing: this cut adds no `forge.toml` key and changes no default.
   scratch sessions rather than a concurrent user turn; containing the
   scratch process tree's egress to 8790 with a seatbelt profile is not
   implemented, and the warning is the boundary that exists. The fingerprint
-  also carries the home's vault lock state and enrolment list, so an
-  enrolment or a revoke shows where the home reflects it; a live seat's
-  header change, such as `SetMode` or `SetModel`, is not in it, so those
-  commands' effects on a seat are outside the comparison.
+  also carries the two fields the live server's home snapshot frame (the
+  `subscribe-mirror home` read) holds beside them, its vault record
+  (presence and idle bound) and its enrolment list, so an enrolment or a
+  revoke shows where the home reflects it; a live seat's header change,
+  such as `SetMode` or `SetModel`, is not in it, so those commands' effects
+  on a seat are outside the comparison.
 - **The GPG precondition**: the smoke proves signing bounded; a cold agent
   that cannot sign fails the run as `signing unavailable` rather than
   producing an unsigned commit.
