@@ -30,6 +30,20 @@ internal data class SharedFile(
   val mime: String?,
 )
 
+/**
+ * What one share answers, before it is rendered onto the page's object.
+ *
+ * **A pure value on purpose**: `answer()` and `copy()` choose one of these
+ * and `payload()` renders it, so a JVM test can pin what a words-only or a
+ * captioned share answers without an Android runtime.
+ */
+internal data class ShareAnswer(
+  val files: List<SharedFile> = emptyList(),
+  val error: String? = null,
+  val empty: Boolean = false,
+  val text: String? = null,
+)
+
 /** The delivery the page acknowledges: the sequence number it was handed. */
 @InvokeArg
 // Field for field with `AckShare` in the shell's `share` module.
@@ -111,10 +125,10 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     }
     val intent = MainActivity.newest
     val streams = streamsOf(intent)
-    val text = textOf(intent)
+    val text = wordsIn(intent)
     val token = shareToken(MainActivity.launches, intent?.action, intent?.type, streams, text)
     if (token == null || !shouldAnswer(token, answered)) {
-      invoke.resolveObject(payload(emptyList(), null))
+      invoke.resolveObject(payload(ShareAnswer()))
       return
     }
     answer(streams, text) { answerPayload ->
@@ -176,7 +190,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     val streams = streamsOf(intent)
-    val text = textOf(intent)
+    val text = wordsIn(intent)
     val token = shareToken(MainActivity.launches, intent.action, intent.type, streams, text) ?: return
     val seq = nextSeq()
     answer(streams, text) { answerPayload ->
@@ -200,14 +214,11 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       // nothing, not a failure: the payload says so with its own flag, so the
       // sheet draws its neutral "carried no files" rather than an error it
       // did not meet.
-      done(
-        if (SharePlugin.emptyShare(streams, text)) payload(emptyList(), null, empty = true)
-        else payload(emptyList(), null, text = text),
-      )
+      done(payload(SharePlugin.wordsOnlyAnswer(text)))
       return
     }
     if (streams.size > MAX_FILES) {
-      done(payload(emptyList(), "one share carries at most $MAX_FILES files"))
+      done(payload(SharePlugin.refusedAnswer("one share carries at most $MAX_FILES files")))
       return
     }
     copy(streams, text, done)
@@ -227,7 +238,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         // **The door that asked marks the delivery, not this copy**: an ask
         // resolves it to the page, an event buffers and triggers it, and only
         // the page's acknowledgement proves the pushed one arrived.
-        activity.runOnUiThread { done(payload(files, error, text = text)) }
+        activity.runOnUiThread { done(payload(SharePlugin.copiedAnswer(files, error, text))) }
       }
     }
     val running = AtomicReference<Future<*>?>(null)
@@ -431,6 +442,28 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile private var answered: String? = null
 
     /**
+     * The answer a share carries words alone: the share's own facts decide
+     * whether there is a prompt or the neutral line.
+     *
+     * **The decision is pure so a JVM test pins it**: `answer()` renders this
+     * and nothing else, so a words-only share answered as empty reds the
+     * test rather than shipping a neutral line over the words it carried.
+     */
+    internal fun wordsOnlyAnswer(text: String?): ShareAnswer =
+      if (emptyShare(emptyList(), text)) ShareAnswer(empty = true) else ShareAnswer(text = text)
+
+    /** The answer a share's copy produced, or the reason it could not. */
+    internal fun copiedAnswer(
+      files: List<SharedFile>,
+      error: String?,
+      text: String?,
+    ): ShareAnswer = ShareAnswer(files = files, error = error, text = text)
+
+    /** The answer a share that names too many files carries, in its own words. */
+    internal fun refusedAnswer(message: String): ShareAnswer =
+      ShareAnswer(error = message)
+
+    /**
      * The payload both doors answer with: the files and the words, or why
      * there are none.
      *
@@ -440,14 +473,9 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
      * reason. **`text` is the share's words**, which the sheet sends as an
      * ordinary prompt when no file rides with them.
      */
-    internal fun payload(
-      files: List<SharedFile>,
-      error: String?,
-      empty: Boolean = false,
-      text: String? = null,
-    ): JSObject {
+    internal fun payload(answer: ShareAnswer): JSObject {
       val rows = JSArray()
-      for (file in files) {
+      for (file in answer.files) {
         val row = JSObject()
         row.put("path", file.path)
         row.put("name", file.name)
@@ -457,9 +485,9 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       }
       val payload = JSObject()
       payload.put("files", rows)
-      payload.put("error", error)
-      payload.put("empty", empty)
-      payload.put("text", text)
+      payload.put("error", answer.error)
+      payload.put("empty", answer.empty)
+      payload.put("text", answer.text)
       return payload
     }
 
@@ -531,6 +559,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       val trimmed = text?.trim()
       return if (trimmed.isNullOrEmpty()) null else trimmed
     }
+
+    /**
+     * The action gate `textOf` applies, pure so a JVM test can pin it: a
+     * regression back to `ACTION_SEND`-only ignores a SEND_MULTIPLE's words
+     * with every other test green (#3193 review).
+     */
+    internal fun textOf(action: String?, extraText: String?): String? = words(action, extraText)
 
     /**
      * Whether a share that carried no files is a share of nothing.
@@ -648,8 +683,8 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
    * **Both `ACTION_SEND` and `ACTION_SEND_MULTIPLE` carry `EXTRA_TEXT`**: a
    * photo with a caption keeps it, and a sender's empty extra is no words.
    */
-  private fun textOf(intent: Intent?): String? {
+  private fun wordsIn(intent: Intent?): String? {
     if (intent == null) return null
-    return SharePlugin.words(intent.action, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+    return SharePlugin.textOf(intent.action, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
   }
 }

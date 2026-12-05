@@ -103,8 +103,44 @@ class SharePluginTest {
     assertTrue(!SharePlugin.emptyShare(listOf("content://a"), null))
   }
 
-  /// **Files and words ride together**: a photo shared with a caption keeps
-  /// both, and the token names both so a changed caption is another share.
+  /**
+   * **The action gate is pinned through `textOf`**, the seam the original
+   * defect lived in: a regression back to `ACTION_SEND`-only would ignore a
+   * SEND_MULTIPLE's words with every other Kotlin test green (#3193 review).
+   */
+  @Test
+  fun textOfReadsWordsForBothShareActions() {
+    assertEquals("words", SharePlugin.textOf(Intent.ACTION_SEND, "words"))
+    assertEquals(
+      "a caption",
+      SharePlugin.textOf(Intent.ACTION_SEND_MULTIPLE, "a caption"),
+    )
+    assertNull("not a share", SharePlugin.textOf(Intent.ACTION_MAIN, "words"))
+    assertNull("blank", SharePlugin.textOf(Intent.ACTION_SEND, "  "))
+  }
+
+  /**
+   * **`answer()` answers a text-only share with the words**, not the neutral
+   * line: the pure value it renders is what the JVM test can reach.
+   */
+  @Test
+  fun answerCarriesWordsAlone() {
+    val words = SharePlugin.wordsOnlyAnswer("look at this")
+    assertTrue(!words.empty)
+    assertEquals("look at this", words.text)
+    assertTrue(words.files.isEmpty())
+
+    val nothing = SharePlugin.wordsOnlyAnswer(null)
+    assertTrue(nothing.empty)
+    assertNull(nothing.text)
+  }
+
+  /**
+   * **Files and words ride together through the whole answer** (#3193
+   * review): a photo shared with a caption keeps both streams and words, the
+   * token names both, and `copy()`'s answer carries the copied file and the
+   * caption to the page as one value.
+   */
   @Test
   fun filesAndWordsRideTheSameShare() {
     val streams = listOf("content://media/1")
@@ -118,6 +154,17 @@ class SharePluginTest {
       streams,
       SharePlugin.streamStrings(Intent.ACTION_SEND, "content://media/1", null),
     )
+    assertEquals(
+      "the same share keeps its caption",
+      "a caption",
+      SharePlugin.textOf(Intent.ACTION_SEND, "a caption"),
+    )
+    val file = SharedFile("/cache/share/1/photo.jpg", "photo.jpg", 5, "image/png")
+    val answer = SharePlugin.copiedAnswer(listOf(file), null, "a caption")
+    assertEquals(listOf(file), answer.files)
+    assertNull(answer.error)
+    assertEquals("a caption", answer.text)
+    assertTrue(!answer.empty)
   }
 
   @Test
