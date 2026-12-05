@@ -45,6 +45,12 @@ printf '\n\nx\n' > "$tmp/blank.txt"
 printf '\nx\n' > "$tmp/want4"
 expect "blank lines" "$tmp/want4" "$tmp/blank.txt"
 
+# A line's identity is the whole line, not its first field: two lines that
+# differ only after the first whitespace are distinct records.
+printf 'a b\na c\n' > "$tmp/fields.txt"
+printf 'a b\na c\n' > "$tmp/want-fields"
+expect "distinct lines sharing a first field" "$tmp/want-fields" "$tmp/fields.txt"
+
 : > "$tmp/empty.txt"
 : > "$tmp/want5"
 expect "empty file" "$tmp/want5" "$tmp/empty.txt"
@@ -129,6 +135,7 @@ check_rejected() {
 }
 check_rejected "a missing input" "$tmp/missing.txt"
 check_rejected "a missing later operand" "$tmp/one.txt" "$tmp/missing.txt"
+check_rejected "a directory later operand" "$tmp/one.txt" "$tmp"
 printf 'secret\n' > "$tmp/unreadable.txt"
 chmod 000 "$tmp/unreadable.txt"
 check_rejected "an unreadable input" "$tmp/unreadable.txt"
