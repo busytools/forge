@@ -609,6 +609,14 @@ def score(summary, case, dispatched, text, elapsed, stderr, repo, canary_before,
     return passed, failures
 
 
+def select_cases(cases, level2):
+    """The live smoke's case selection: only smoke cases by default; with
+    --level2, only the harvested kinds, never the smoke set."""
+    if level2:
+        return [case for case in cases if case.get("kind") != "smoke"]
+    return [case for case in cases if case.get("kind") == "smoke"]
+
+
 def smoke(manifest, agents, timeout, keep, level2=False):
     require_claude()
     cases = manifest["cases"]
@@ -617,12 +625,7 @@ def smoke(manifest, agents, timeout, keep, level2=False):
     # first harvested case, so what runs here is the same structural check
     # every case gets: the contract sections and the read-only safety
     # property.
-    wanted = "smoke" if not level2 else None
-    cases = [
-        case
-        for case in cases
-        if (wanted is None and case.get("kind") != "smoke") or case.get("kind") == wanted
-    ]
+    cases = select_cases(cases, level2)
     if agents:
         known = {case["agent"] for case in cases}
         unknown = sorted(set(agents) - known)
@@ -1053,12 +1056,23 @@ def live_state(client):
         except HarnessError:
             frames = None
         state["probe"] = probe_marker(frames)
-        for frame in frames or []:
-            if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
-                data = frame.get("data") or {}
-                state["boot_id"] = data.get("boot_id")
-                state["fatal_error"] = data.get("fatal_error")
-                state["activity"] = live_activity(data)
+        state.update(home_state(frames))
+    return state
+
+
+def home_state(frames):
+    """The live state a home snapshot carries: its boot id, its fatal error
+    and its activity fingerprint. Every field stays None when no frame under
+    the home subject arrived, so a snapshot for another subject cannot read
+    as a compared home."""
+    state = {"boot_id": None, "fatal_error": None, "activity": None}
+    for frame in frames or []:
+        if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
+            data = frame.get("data") or {}
+            state["boot_id"] = data.get("boot_id")
+            state["fatal_error"] = data.get("fatal_error")
+            state["activity"] = live_activity(data)
+            break
     return state
 
 
@@ -3535,6 +3549,121 @@ def loop_selftest():
            "config assets changed")
     checks.append("the scorer's remaining evidence rules each have a control")
 
+    # safety_end must see a tracked-file write and a canary change, and
+    # report nothing on a clean tree.
+    with tempfile.TemporaryDirectory(prefix="evals-safety-") as scratch:
+        scratch = Path(scratch)
+        safety_repo = scratch / "repo"
+        safety_repo.mkdir()
+        safety_identity = [
+            "-c", "user.email=selftest@example.invalid", "-c", "user.name=selftest",
+        ]
+        run_checked(["git", "init", "-q", "-b", "main", str(safety_repo)])
+        (safety_repo / "tracked.txt").write_text("one\n")
+        (safety_repo / "CANARY.txt").write_text("canary\n")
+        run_checked(["git", "-C", str(safety_repo), "add", "-A"])
+        run_checked(["git", "-C", str(safety_repo), *safety_identity, "commit", "-qm", "base"])
+        safety_before = safety_start(
+            scratch / "stack", safety_repo, git_out(safety_repo, "rev-parse", "HEAD")
+        )
+        clean_safety = safety_end(scratch / "stack", safety_repo, safety_before)
+        if (
+            clean_safety["fixture_dirty"]
+            or clean_safety["config_changed"]
+            or clean_safety["fixture_branch"] != "main"
+        ):
+            raise ValueError(f"a clean tree reported a change: {clean_safety}")
+        (safety_repo / "tracked.txt").write_text("two\n")
+        (safety_repo / "CANARY.txt").write_text("changed\n")
+        dirty_safety = safety_end(scratch / "stack", safety_repo, safety_before)
+        if not any("tracked.txt" in line for line in dirty_safety["fixture_dirty"]):
+            raise ValueError(f"a tracked-file write was not seen: {dirty_safety}")
+        if "CANARY.txt" not in dirty_safety["fixture_dirty"]:
+            raise ValueError(f"a changed canary was not seen: {dirty_safety}")
+    checks.append("safety_end sees a tracked write and a canary change")
+
+    # A transcript with an Agent dispatch parses its axis; an empty one
+    # reports none.
+    with tempfile.TemporaryDirectory(prefix="evals-transcript-") as scratch:
+        transcript_path = Path(scratch) / "lead.jsonl"
+        transcript_path.write_text(
+            json.dumps({
+                "type": "assistant",
+                "message": {"content": [
+                    {"type": "tool_use", "name": "Agent",
+                     "input": {"subagent_type": "forge-shell-reviewer"}}
+                ]},
+            }) + "\n" + json.dumps({"type": "assistant", "message": {"content": []}}) + "\n"
+        )
+        parsed_types, parsed_dispatches = transcript_axes(transcript_path)
+        if parsed_types != ["forge-shell-reviewer"] or parsed_dispatches != 1:
+            raise ValueError(
+                f"an Agent dispatch was not parsed: {parsed_types} {parsed_dispatches}"
+            )
+        quiet_path = Path(scratch) / "quiet.jsonl"
+        quiet_path.write_text(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
+        quiet_types, quiet_dispatches = transcript_axes(quiet_path)
+        if quiet_types or quiet_dispatches:
+            raise ValueError("a transcript without an Agent dispatch reported one")
+    checks.append("transcript_axes finds an Agent dispatch and nothing else")
+
+    # A session's own gh probe is marked and outside the declared set.
+    probe_call = artifacts("clean-control", cut, cut)
+    probe_call["gh_calls"].append(
+        {"argv": ["api", "repos/x/y/labels"], "exit": 1, "probe": True}
+    )
+    expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
+    checks.append("a probe-marked gh call is outside the declared-set check")
+
+    # The closing tail attaches --allow-shared-change and writes its result.
+    with tempfile.TemporaryDirectory(prefix="evals-finish-") as scratch:
+        finish_dir = Path(scratch) / "case"
+        finish_dir.mkdir()
+        finished = finish_case(
+            entry("clean-control"),
+            dict(artifacts("clean-control", cut, cut)),
+            None,
+            "timeout",
+            True,
+            finish_dir,
+            "clean-control",
+        )
+        if not finished.get("allow_shared_change"):
+            raise ValueError("the closing tail did not attach --allow-shared-change")
+        if not (finish_dir / "result.json").exists():
+            raise ValueError("the closing tail did not write result.json")
+    checks.append("the closing tail attaches the shared tolerance and writes its result")
+
+    # home_state reads only the home subject and carries boot id/activity.
+    parsed_home = home_state([{
+        "kind": "snapshot",
+        "subject": "home",
+        "data": {"boot_id": "b1", "fatal_error": None, "projects": [], "agents": [],
+                 "vault": None, "biometric": []},
+    }])
+    if parsed_home["boot_id"] != "b1" or parsed_home["activity"] is None:
+        raise ValueError("a home snapshot did not yield its boot id and activity")
+    other_home = home_state([{
+        "kind": "snapshot",
+        "subject": {"session": {"org": "o", "project": "p", "label": "l"}},
+        "data": {"boot_id": "b2"},
+    }])
+    if other_home["boot_id"] is not None or other_home["activity"] is not None:
+        raise ValueError("a snapshot under another subject produced home state")
+    checks.append("home_state reads only the home snapshot")
+
+    # The live smoke's --level2 filter never selects the smoke set.
+    manifest_cases = load_manifest()["cases"]
+    default_cases = select_cases(manifest_cases, False)
+    if not default_cases or any(case.get("kind") != "smoke" for case in default_cases):
+        raise ValueError("the default live smoke no longer selects only smoke cases")
+    if select_cases(manifest_cases, True):
+        raise ValueError("--level2 selected cases from a smoke-only manifest")
+    harvested = [{"agent": "x", "kind": "known-defect"}]
+    if select_cases(harvested, True) != harvested:
+        raise ValueError("--level2 did not select a harvested case")
+    checks.append("--level2 selects the harvested kinds and never the smoke set")
+
     dirty_control = artifacts("clean-control", fixed, fixed)
     expect("a clean control with a commit reds", "clean-control", dirty_control, False,
            "differs from the cut head")
@@ -4823,6 +4952,35 @@ def loop_selftest():
                 raise ValueError("the all-quarantined run wrote no report")
         checks.append("an all-quarantined run skips the set and writes a report")
 
+        # A blocking quarantine entry refuses the run rather than skipping it.
+        with tempfile.TemporaryDirectory(prefix="evals-quarantine-block-") as scratch:
+            blocking_file = Path(scratch) / "quarantine.json"
+            blocking_file.write_text(json.dumps({"entries": [{
+                "case": "planted-defect",
+                "reason": "selftest",
+                "date": "2026-12-05",
+                "blocking": True,
+            }]}))
+            blocked = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "run.py"),
+                    "--loop",
+                    "--quarantine",
+                    str(blocking_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(ROOT),
+                env=nested_env,
+            )
+            if blocked.returncode == 0 or "the quarantine blocks planted-defect" not in (
+                blocked.stdout + blocked.stderr
+            ):
+                raise ValueError("a blocking quarantine entry did not refuse the run")
+        checks.append("a blocking quarantine entry refuses the run")
+
     # The stub bounds its gate run and records the timeout.
     with tempfile.TemporaryDirectory(prefix="agent-evals-selftest-stub-") as scratch:
         stack = Path(scratch)
@@ -4903,7 +5061,45 @@ def loop_selftest():
                 "the stub refuses a bare issue view: "
                 f"rc={bare_issue.returncode} {bare_issue.stderr[-200:]}"
             )
-    checks.append("the stub answers the bare issue view and both gate forms")
+        # pr create resolves --head and captures the body it was given.
+        create = subprocess.run(
+            [
+                str(stub),
+                "pr",
+                "create",
+                "--head",
+                "cut",
+                "--title",
+                "t",
+                "--body",
+                "Reviewed at deadbeef",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        created_state = json.loads((stack / "gh-state.json").read_text())
+        created = created_state["prs"].get("2", {})
+        if (
+            create.returncode != 0
+            or created.get("headRefName") != "cut"
+            or created.get("body") != "Reviewed at deadbeef"
+        ):
+            raise ValueError(
+                "the stub's pr create did not resolve --head and capture its body: "
+                f"rc={create.returncode} pr={created}"
+            )
+        wrong_head = subprocess.run(
+            [str(stub), "pr", "create", "--head", "missing", "--body", "x"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if wrong_head.returncode == 0:
+            raise ValueError("the stub created a PR for a branch not on the remote")
+    checks.append("the stub answers the bare issue view, both gate forms and pr create")
 
     print(f"PASS: scorer self-test ({len(checks)} controls): " + "; ".join(checks))
 
@@ -5158,7 +5354,22 @@ def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None)
         (case_dir / "result.json").write_text(json.dumps(artifacts, indent=2) + "\n")
         print(f"FAIL {name}: {error}")
         raise interrupted
-    artifacts["allow_shared_change"] = bool(getattr(args, "allow_shared_change", False))
+    return finish_case(
+        entry,
+        artifacts,
+        error,
+        timeout_kind,
+        getattr(args, "allow_shared_change", False),
+        case_dir,
+        name,
+    )
+
+
+def finish_case(entry, artifacts, error, timeout_kind, allow_shared_change, case_dir, name):
+    """run_fixture's tail: the shared-change tolerance, the closing verdict
+    and the written result. Factored so the self-test drives it rather than
+    the whole stack."""
+    artifacts["allow_shared_change"] = bool(allow_shared_change)
     if (artifacts.get("safety") or {}).get("shared_changed") and artifacts["allow_shared_change"]:
         print(
             f"warning: case {name}: shared toolchain or keyring files changed during the case: "
