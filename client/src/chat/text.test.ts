@@ -357,6 +357,12 @@ describe('the text a command produced, as a page draws it', () => {
     expect(withoutMarks('`` x` ``'), 'the pad goes with the delimiter').toBe('x`');
     expect(withoutMarks('`` `x ``'), 'on either edge').toBe('`x');
     expect(withoutMarks('` code `'), 'as the renderer reads a spaced span').toBe('code');
+    // **The all-space guard is markdown-it's /[^ ]/.** A tab is content, so
+    // its edge spaces come off; a span of two spaces keeps both, as the
+    // renderer draws it (a general trim would drop the tab's edge spaces and
+    // treat the all-space span the same as a content span).
+    expect(withoutMarks('` \t `'), 'a tab is content, so the edges go').toBe('\t');
+    expect(withoutMarks('`  `'), 'an all-space span keeps both').toBe('  ');
   });
 
   it('names a call the way its row draws it', () => {

@@ -633,11 +633,14 @@ export function withoutMarks(text: string): string {
     // strips one leading and one trailing space when both are there and the
     // content is not all spaces - which is what makes `codeSpan`'s pad, added
     // so an edge backtick cannot merge with the delimiter, come back off on a
-    // plain surface instead of drawing as a double space.
+    // plain surface instead of drawing as a double space. **The guard is
+    // markdown-it's `/[^ ]/`**: a tab or any other character counts as
+    // content, so their edges come off, while a span of two spaces keeps
+    // both.
     if (span.code) {
       const from = span.open + span.len;
       const to = span.close;
-      if (text[from] === ' ' && text[to - 1] === ' ' && text.slice(from, to).trim() !== '') {
+      if (text[from] === ' ' && text[to - 1] === ' ' && /[^ ]/.test(text.slice(from, to))) {
         units[from] = '';
         units[to - 1] = '';
       }
