@@ -4142,6 +4142,7 @@ def loop_selftest():
         still finds it after the line is deleted."""
         return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
 
+    justfile_code = code_of(justfile)
     release_line = re.search(r"(?m)^release version: (.*)$", justfile)
     expected_order = (
         "(release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval"
@@ -4161,6 +4162,7 @@ def loop_selftest():
         "StrictHostKeyChecking=yes",
         "http.lowSpeedTime=30 fetch",
         "ls-remote --exit-code --tags origin",
+        'refs/tags/v{{version}}"',
         "is already on origin",
     ):
         if needle not in guard_code:
@@ -4322,27 +4324,42 @@ def loop_selftest():
         "not reachable from origin/main",
         "remote_tag=$(GIT_TERMINAL_PROMPT=0",
         "refs/tags/v{{version}}^{}",
+        "the tag ref read failed",
     ):
-        if needle not in justfile:
+        if needle not in justfile_code:
             raise ValueError(f"publish no longer carries {needle!r}")
-    # Each invocation is a command line of the release's own shape, not a
-    # comment and not an echo: commenting one out or replacing it with
-    # `@echo "release-pin"` leaves the recipe inert while a bare substring
-    # search still matched.
-    invocation = re.compile(
-        r'^\s*@?"\{\{just_executable\(\)\}\}" --justfile "\{\{justfile\(\)\}\}" '
-    )
+    # Each invocation is the WHOLE command line, not a comment, not an echo
+    # and not a swallowed or wrapped form: `... release-push-guard {{version}}
+    # || true` or a redirect leaves the recipe inert while a line-prefix
+    # match still passed.
     for recipe, body, command in (
-        ("release-guards", guard_code, "release-pin"),
-        ("release-post-eval", code_of(post_eval.group(1)), "release-anchor preflight"),
-        ("release-push-guard", code_of(push_body), "release-anchor push"),
-        ("release", release_code, "release-push-guard {{version}}"),
+        (
+            "release-guards",
+            guard_code,
+            '@"{{just_executable()}}" --justfile "{{justfile()}}" release-pin',
+        ),
+        (
+            "release-post-eval",
+            code_of(post_eval.group(1)),
+            '"{{just_executable()}}" --justfile "{{justfile()}}" release-anchor preflight ""',
+        ),
+        (
+            "release-push-guard",
+            code_of(push_body),
+            '"{{just_executable()}}" --justfile "{{justfile()}}" release-anchor push {{version}}',
+        ),
+        (
+            "release",
+            release_code,
+            '"{{just_executable()}}" --justfile "{{justfile()}}" release-push-guard {{version}}',
+        ),
     ):
-        if not any(
-            invocation.match(line) and command in line for line in body.splitlines()
-        ):
-            raise ValueError(f"{recipe} no longer runs {command!r} as a command")
-    checks.append("the release invocations carry the release's command shape")
+        pattern = re.compile(r"^\s*@?" + re.escape(command.lstrip("@")) + r"\s*$")
+        if not any(pattern.match(line) for line in body.splitlines()):
+            raise ValueError(
+                f"{recipe} no longer runs {command!r} as a whole command line"
+            )
+    checks.append("the release invocations are whole command lines")
     checks.append("the push re-runs the anchor, and publish's tag read is bounded and classified")
 
     # The stage contract, executed: the post-eval body runs against scratch
@@ -4388,8 +4405,10 @@ def loop_selftest():
             "  case \"${LSTAG:-absent}\" in\n"
             "    absent) exit 2 ;;\n"
             "    error) exit 128 ;;\n"
+            "    error-peeled) if [ -n \"$peeled\" ]; then exit 128; else printf '%s\\trefs/tags/v\\n' \"$LSTAG_SHA\"; exit 0; fi ;;\n"
+            "    fallback-error) if [ -n \"$peeled\" ]; then exit 0; else exit 128; fi ;;\n"
             "    present) printf '%s\\trefs/tags/v\\n' \"$LSSHA\"; exit 0 ;;\n"
-            "    peeled) if [ -n \"$peeled\" ]; then printf '%s\\trefs/tags/v^{}\\n' \"$LSPEELED\"; else printf '%s\\trefs/tags/v\\n' \"$LSPEELED\"; fi; exit 0 ;;\n"
+            "    peeled) if [ -n \"$peeled\" ]; then printf '%s\\trefs/tags/v^{}\\n' \"$LSPEELED\"; else printf '%s\\trefs/tags/v\\n' \"${LSTAG_OBJECT:-$LSPEELED}\"; fi; exit 0 ;;\n"
             "    lightweight) if [ -n \"$peeled\" ]; then exit 0; else printf '%s\\trefs/tags/v\\n' \"$LSTAG_SHA\"; exit 0; fi ;;\n"
             "    *) exit 2 ;;\n"
             "  esac\n"
@@ -5005,9 +5024,16 @@ def loop_selftest():
                     f"the guards' remote tag read mishandled {lstag}: "
                     f"rc={guarded.returncode} stderr={guarded.stderr[-200:]!r}"
                 )
+        guard_argv = (scratch / "guards-tag-absent.log").read_text()
+        if 'refs/tags/v9.9.9' not in guard_argv or '"v9.9.9"' in guard_argv:
+            raise ValueError(
+                "the guards' tag read did not carry the exact refs/tags refspec: "
+                f"{guard_argv[-200:]!r}"
+            )
         checks.append("release-guards classifies tag absence, presence and read failure")
+        checks.append("release-guards' tag read carries the exact refs/tags refspec")
 
-        publish_lines = publish.group(1).splitlines()
+        publish_lines = code_of(publish.group(1)).splitlines()
         peeled_start = next(
             i
             for i, line in enumerate(publish_lines)
@@ -5047,11 +5073,31 @@ def loop_selftest():
             text=True,
             env=shim_env,
         ).stdout.strip()
-        for lstag, extra, expected_rc, needle in (
-            ("peeled", {"LSPEELED": tag_head}, 0, ""),
-            ("peeled", {"LSPEELED": "e" * 40}, 1, "publish refuses"),
-            ("lightweight", {"LSTAG_SHA": tag_head}, 0, ""),
-            ("error", {}, 1, "the remote tag read failed"),
+        for lstag, extra, expected_rc, needle, forbidden in (
+            ("peeled", {"LSPEELED": tag_head, "LSTAG_OBJECT": "a" * 40}, 0, "", ""),
+            (
+                "peeled",
+                {"LSPEELED": "e" * 40, "LSTAG_OBJECT": "a" * 40},
+                1,
+                "publish refuses",
+                "",
+            ),
+            ("lightweight", {"LSTAG_SHA": tag_head}, 0, "", ""),
+            ("error", {}, 1, "the remote tag read failed", "not this checkout's"),
+            (
+                "error-peeled",
+                {"LSTAG_SHA": tag_head},
+                1,
+                "the remote tag read failed",
+                "publish refuses",
+            ),
+            (
+                "fallback-error",
+                {"LSTAG_SHA": tag_head},
+                1,
+                "the tag ref read failed",
+                "not this checkout's",
+            ),
         ):
             compared = subprocess.run(
                 ["bash", "-c", peeled_script],
@@ -5066,8 +5112,10 @@ def loop_selftest():
                     **extra,
                 ),
             )
-            if compared.returncode != expected_rc or (
-                needle and needle not in compared.stderr
+            if (
+                compared.returncode != expected_rc
+                or (needle and needle not in compared.stderr)
+                or (forbidden and forbidden in compared.stderr)
             ):
                 raise ValueError(
                     f"publish's peeled compare mishandled {lstag}: "
@@ -5351,6 +5399,24 @@ def loop_selftest():
             else:
                 os.environ["CLAUDE_CONFIG_DIR"] = previous
     checks.append("the live account block names its two refusals")
+
+    # The lost-baseline note is driven: a before dict carrying it must
+    # surface as a report note, and the check must not invent a failure for
+    # it. The probe reads the live host twice; a concurrent write is
+    # tolerated so the control cannot flake on someone else's edit.
+    probe_before = live_state(None)
+    probe_before["baseline_lost"] = (
+        "the live server was listening before the build but not after it; the "
+        "live-state comparison lost its baseline"
+    )
+    probe_failures, probe_notes = post_run_checks(
+        checkout_state(), probe_before, None, True
+    )
+    if probe_failures:
+        raise ValueError(f"the lost-baseline check invented a failure: {probe_failures}")
+    if not any("lost its baseline" in note for note in probe_notes):
+        raise ValueError("post_run_checks dropped the lost-baseline note")
+    checks.append("a lost live baseline is reported as a note")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
