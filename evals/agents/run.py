@@ -3662,6 +3662,7 @@ def loop_selftest():
     for needle in (
         "{ git rev-parse HEAD; git config --get-all remote.origin.url; }",
         "rev-parse --git-dir",
+        "forge-release-origin.pin",
         "umask 077",
     ):
         if needle not in guard_body:
@@ -3683,6 +3684,7 @@ def loop_selftest():
         "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null",
         "cd /tmp &&",
         "trap 'rm -f \"$pin\"' EXIT",
+        'pin="$(git rev-parse --git-dir)/forge-release-origin.pin"',
         'pinned_head=$(head -n 1 "$pin")',
         "grep -Eq '^[0-9a-f]{40}$'",
         'url=$(sed -n 2p "$pin")',
@@ -3699,6 +3701,111 @@ def loop_selftest():
         raise ValueError("release-post-eval consults the remote before the allowlist")
     if post_body.index('"$current_head" != "$pinned_head"') > post_body.index("git ls-remote"):
         raise ValueError("release-post-eval consults the remote before the pinned-head compare")
+
+    # The stage contract, executed: the post-eval body runs against scratch
+    # repos with a git shim, so a non-canonical URL and a moved HEAD must
+    # refuse before any ls-remote call, and a clean match must read the
+    # pinned URL once, pass, and leave no pin behind.
+    with tempfile.TemporaryDirectory(prefix="evals-pin-") as scratch:
+        scratch = Path(scratch)
+        shim_dir = scratch / "bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/bin/sh\n"
+            "for a in \"$@\"; do\n"
+            "  if [ \"$a\" = ls-remote ]; then\n"
+            "    echo \"$*\" >> \"$LSLOG\"\n"
+            "    printf '%s\\trefs/heads/main\\n' \"$LSSHA\"\n"
+            "    exit 0\n"
+            "  fi\n"
+            "done\n"
+            "exec /usr/bin/git \"$@\"\n"
+        )
+        shim.chmod(0o755)
+        shim_env = dict(
+            os.environ,
+            PATH=f"{shim_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        )
+        post_script = "\n".join(
+            line for line in post_body.splitlines() if not line.startswith("#!")
+        )
+
+        def run_pinned_release(label, url, head_for, ls_for):
+            repo = scratch / f"repo-{label}"
+            repo.mkdir()
+            run_checked(["git", "init", "-q", "-b", "main", str(repo)], env=shim_env)
+            run_checked(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "-c",
+                    "user.email=s@e.invalid",
+                    "-c",
+                    "user.name=s",
+                    "commit",
+                    "-qm",
+                    "x",
+                    "--allow-empty",
+                ],
+                env=shim_env,
+            )
+            head = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                env=shim_env,
+            ).stdout.strip()
+            git_dir = Path(
+                subprocess.run(
+                    ["git", "-C", str(repo), "rev-parse", "--git-dir"],
+                    capture_output=True,
+                    text=True,
+                    env=shim_env,
+                ).stdout.strip()
+            )
+            pin = (git_dir if git_dir.is_absolute() else repo / git_dir) / (
+                "forge-release-origin.pin"
+            )
+            pin.write_text(head_for(head) + "\n" + url + "\n")
+            log = scratch / f"ls-{label}.log"
+            result = subprocess.run(
+                ["bash", "-c", post_script],
+                cwd=repo,
+                env=dict(shim_env, LSLOG=str(log), LSSHA=ls_for(head)),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            calls = log.read_text().splitlines() if log.exists() else []
+            return result, calls, pin.exists()
+
+        result, calls, pin_left = run_pinned_release(
+            "evil", "https://evil.example/github.com/busytools/forge.git", lambda h: h, lambda h: h
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError(
+                f"a non-canonical pinned URL was not refused before any remote read: {calls}"
+            )
+        result, calls, pin_left = run_pinned_release(
+            "moved", "git@github.com:busytools/forge.git", lambda h: "0" * 40, lambda h: h
+        )
+        if result.returncode == 0 or calls or pin_left:
+            raise ValueError(
+                f"a moved pinned HEAD was not refused before any remote read: {calls}"
+            )
+        result, calls, pin_left = run_pinned_release(
+            "clean", "https://github.com/busytools/forge.git", lambda h: h, lambda h: h
+        )
+        if result.returncode != 0 or calls != [
+            "ls-remote https://github.com/busytools/forge.git refs/heads/main"
+        ] or pin_left:
+            raise ValueError(
+                f"a clean pinned release did not read its pinned URL once and pass: "
+                f"rc={result.returncode} calls={calls} pin_left={pin_left} {result.stderr[-160:]}"
+            )
+    checks.append("the release pin refuses a forged URL or moved HEAD before any remote read")
     try:
         dry = subprocess.run(
             ["just", "--dry-run", "agent-evals-level2"],
