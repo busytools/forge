@@ -274,10 +274,11 @@ stack torn down before the next.
    `boot_id` its home snapshot carries - the field that names the server run,
    so a restart between the two reads is visible as a changed value - and the
    live config at `<config_dir>/forge/forge.toml` are compared with the
-   values recorded before the run: a restart warns, a stopped listener
-   fails, and a changed config fails the run, naming the changed keys only
-   (an explicit `--allow-live-config-change` tolerates a concurrent user
-   edit). Remove `$STACK` unless `--keep`, which warns that the kept config
+   values recorded before the run: a restart warns, a listener that stops
+   during the run fails (a server already down before the run skips the
+   check, with a printed note), and a changed config fails the run, naming
+   the changed keys only (an explicit `--allow-live-config-change` tolerates
+   a concurrent user edit). Remove `$STACK` unless `--keep`, which warns that the kept config
    carries the copied token.
 
 ## The fixtures
