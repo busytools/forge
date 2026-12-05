@@ -108,8 +108,9 @@
        label, or the card the agents strip reads - with its status word as a
        chip and the card's tokens and duration after it; an ending nothing
        proves is an agent's draws its own bounded preview instead, and a
-       proven one neither names is the bare "Agent finished" (the module
-       comment above). The report itself is the body behind the fold; drawn
+       proven one that neither the label nor the card names is the bare
+       "Agent finished" (the module comment above). The report itself is the
+       body behind the fold; drawn
        as the row's line it was pages of raw markdown mid-conversation, and a
        preview built out of it hid the one fact the row exists to state
        (#3206). -->
