@@ -102,14 +102,14 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
     ) -> Result<Option<String>, String>;
 
-    /// Advance a thread's reply cursor. It is compared as a string, and the
-    /// per-tick read sends one microsecond below it as the walk's `oldest` -
-    /// see `just_below` - so a reply at the cursor is re-read for an edit.
     /// Advance a thread's reply cursor, but only on the row the caller
     /// listed: `generation` is the row's generation as the walk read it, and
     /// a row pruned or re-created since keeps its own position instead of
     /// inheriting the walk's. A missing row is a pruned thread, not a new
-    /// one: the write does not create it.
+    /// one: the write does not create it. The cursor is compared as a
+    /// string, and the per-tick read sends one microsecond below it as the
+    /// walk's `oldest` - see `just_below` - so a reply at the cursor is
+    /// re-read for an edit.
     fn set_thread_watermark(
         &self,
         workspace: &str,
@@ -13075,6 +13075,16 @@ mod tests {
             host.thread_cursor("acme", "C1", "1700000200.0").as_deref(),
             Some("1700000050.0"),
             "the cursor holds because a follower was added mid-walk",
+        );
+        assert_eq!(
+            host.thread_delivery(
+                "acme",
+                "C1",
+                "1700000200.0",
+                &thread_owner("forge", Some("tester")),
+            ),
+            Some("1700000250.0".to_owned()),
+            "the walk's delivery high-water landed on the row it listed",
         );
 
         host.delivered.lock().expect("lock").clear();
