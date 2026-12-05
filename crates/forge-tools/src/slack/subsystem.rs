@@ -2710,6 +2710,9 @@ impl Slack {
                 Ok(false) => {}
                 Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
+                    event_name = "slack_sweep_cursor_clear_failed",
+                    workspace = %removed.workspace,
+                    conversation,
                     %error,
                     "clearing a Slack sweep cursor failed",
                 ),
@@ -2737,6 +2740,7 @@ impl Slack {
                     Err(error) => {
                         tracing::warn!(
                             target: "forge_tools::slack",
+                            event_name = "slack_sweep_cursors_read_failed",
                             workspace = %removed.workspace,
                             %error,
                             "reading Slack cursors for cleanup failed",
