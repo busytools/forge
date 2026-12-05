@@ -107,10 +107,13 @@ Anything else fails the case with the artifact it was read from.
   machine's network reach and can reach the live loopback socket on 8790,
   so a change is visible but its author is not (a concurrent user turn
   leaves the same trace), and a live seat's header change (SetMode,
-  SetModel) is not in the fingerprint. The same before/after pair compares
-  the live server's listener, boot id and live config: a restart warns, a
-  listener that stops during the run fails (the check is skipped when the
-  server was already down before the run), and a changed live config fails
+  SetModel) is not in the fingerprint. The listener and the live config are
+  read before the scratch build; the boot id and the activity fingerprint
+  are read again once the build has produced a client, so a restart during
+  the build that settles before that read is outside this comparison, and
+  a server still down at it is reported as a lost baseline. A restart
+  warns, a listener that stops during the run fails (the check is skipped
+  when the server was already down before the run), and a changed live config fails
   by key name unless `--allow-live-config-change` names it a concurrent
   user edit. A
   concurrent toolchain or keyring write during a case is a plain FAIL by
