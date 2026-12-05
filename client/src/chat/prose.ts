@@ -162,11 +162,7 @@ const REPORT = new MarkdownIt({
  * and the URL. The inline children rendered as text - the primitive the
  * stacked-table labels already use - leave the words.
  */
-function precedingHeading(
-  module: Module,
-  tokens: readonly Token[],
-  index: number,
-): string | null {
+function precedingHeading(module: Module, tokens: readonly Token[], index: number): string | null {
   for (let at = index - 1; at >= 0; at -= 1) {
     const token = tokens[at];
     if (token?.type !== 'heading_open') continue;
