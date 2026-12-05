@@ -21,7 +21,8 @@ end to end:
 - `--loop` builds a scratch forge from the tree, stages each fixture cut in
   `fixtures/loop/<name>/` with a bare remote and a stub `gh`, prompts the
   fixture's lead through `forge-protocol-client`, and scores only structured
-  artifacts: the bare remote, the stub's call log, the cut row's answer, the
+  artifacts: the bare remote, the stub's call log, the cut row's answer and,
+  for an out-of-scope filing, the second board row that links its issue, the
   safety sets and the lead transcript's Agent dispatches. `--stability` runs
   each fixture three times; `--loop-selftest` proves the scorer on synthetic
   artifacts. Each run writes `scorecards/loop/<run>/report.md` with the
