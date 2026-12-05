@@ -170,15 +170,17 @@ pub trait SlackHost: Send + Sync {
     /// previous row already had.
     fn thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) -> bool;
 
-    /// The generation of a followed thread's row right now, or `None` when
-    /// it does not exist. A write that is not part of the thread walk - the
-    /// batch path's delivery high-water - binds to the row through this.
+    /// The generation of a followed thread's row right now. `Ok(None)` when
+    /// it does not exist; an error means the store could not be read, which
+    /// is not "no row" and must not be treated as one. A write that is not
+    /// part of the thread walk - the batch path's delivery high-water and
+    /// edit stamp - binds to the row through this.
     fn thread_generation(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
-    ) -> Option<u64>;
+    ) -> Result<Option<u64>, String>;
 
     /// How long a walk has been holding this thread because no listing names
     /// its conversation. `None` on the first sight, `Some(age)` after. The
@@ -3046,13 +3048,30 @@ async fn sweep_pass(
             }
             for (parent_ts, ts) in thread_delivered {
                 // The batch is not the thread walk: bind to the row it
-                // writes by reading its generation now. No row means nothing
-                // to protect; the walk owns that thread.
-                let Some(generation) =
-                    host.thread_generation(workspace, &conversation.id, &parent_ts)
-                else {
-                    continue;
-                };
+                // writes by reading its generation now. `Ok(None)` means no
+                // row and nothing to protect - the walk owns that thread -
+                // while a store error must not read as one.
+                let generation =
+                    match host.thread_generation(workspace, &conversation.id, &parent_ts) {
+                        Ok(Some(generation)) => generation,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            if host.first_sweep_mark_failure(workspace, "thread-generation", "read")
+                            {
+                                tracing::warn!(
+                                    target: "forge_tools::slack",
+                                    event_name = "slack_thread_generation_read_failed",
+                                    workspace,
+                                    conversation = %conversation.id,
+                                    parent = %parent_ts,
+                                    %error,
+                                    "reading a Slack thread row's generation failed; its delivery \
+                                     high-water is not advanced",
+                                );
+                            }
+                            continue;
+                        }
+                    };
                 host.set_thread_delivery(
                     workspace,
                     &conversation.id,
@@ -3073,6 +3092,29 @@ async fn sweep_pass(
         // at and below the failure. Dedupe absorbs the re-delivery.
         if all_handed {
             for (parent_ts, edited) in handed_edits {
+                let generation = match host.thread_generation(
+                    workspace,
+                    &conversation.id,
+                    &parent_ts,
+                ) {
+                    Ok(Some(generation)) => generation,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        if host.first_sweep_mark_failure(workspace, "thread-generation", "read") {
+                            tracing::warn!(
+                                target: "forge_tools::slack",
+                                event_name = "slack_thread_generation_read_failed",
+                                workspace,
+                                conversation = %conversation.id,
+                                parent = %parent_ts,
+                                %error,
+                                "reading a Slack thread row's generation failed; its edit stamp is \
+                                 not advanced",
+                            );
+                        }
+                        continue;
+                    }
+                };
                 let current = host.thread_edit_watermark(workspace, &conversation.id, &parent_ts);
                 if current.as_deref().is_none_or(|mark| is_newer(&edited, Some(mark))) {
                     host.set_thread_edit_watermark(
@@ -3080,6 +3122,7 @@ async fn sweep_pass(
                         &conversation.id,
                         &parent_ts,
                         &edited,
+                        generation,
                     );
                 }
             }
@@ -7400,12 +7443,13 @@ mod tests {
             workspace: &str,
             conversation: &str,
             parent_ts: &str,
-        ) -> Option<u64> {
-            self.threads
+        ) -> Result<Option<u64>, String> {
+            Ok(self
+                .threads
                 .lock()
                 .expect("lock")
                 .get(&format!("{workspace}/{conversation}/{parent_ts}"))
-                .map(|record| record.generation)
+                .map(|record| record.generation))
         }
 
         fn mark_thread_dm_class(

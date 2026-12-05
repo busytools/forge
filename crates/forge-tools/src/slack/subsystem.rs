@@ -2131,6 +2131,7 @@ impl Slack {
         conversation: &str,
         parent_ts: &str,
         ts: &str,
+        generation: u64,
     ) {
         let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
         if !self.store.available() {
@@ -2138,13 +2139,18 @@ impl Slack {
             return;
         }
         // No row: there is nothing durable to stamp, and a row created later
-        // seeds its own, so the mark is cached and no row is written.
+        // seeds its own, so the mark is cached and no row is written. A row
+        // re-created under the same key is a different thread: neither its
+        // stamp nor the cache moves.
         let mut cached: Option<String> = None;
         let mut update = |record: &mut Option<SlackThreadRecord>| {
             let Some(record) = record.as_mut() else {
                 cached = Some(ts.to_owned());
                 return;
             };
+            if record.generation != generation {
+                return;
+            }
             match record.edit_watermark.as_deref() {
                 // The mark only moves forward: a caller that read a stale
                 // value must not roll a newer one back.
@@ -3117,8 +3123,8 @@ impl SlackHost for SlackSubsystemHost {
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
-    ) -> Option<u64> {
-        let slack = self.0.upgrade()?;
+    ) -> Result<Option<u64>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
         slack.slack_thread_generation(workspace, conversation, parent_ts)
     }
 
