@@ -1663,7 +1663,7 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 1);
         assert_eq!(deliver.seen.lock().len(), 1);
-        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the same claim is on the lead's record",);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the same claim is on the lead's record");
         assert_eq!(deliver.seen.lock().len(), 1, "so nothing was sent again");
     }
 
