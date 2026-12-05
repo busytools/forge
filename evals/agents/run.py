@@ -5318,6 +5318,14 @@ def loop_selftest():
     )
     checks.append("the static gate still runs the manifest self-test")
 
+    # CI's static half is pinned: an edit that dropped the --static step
+    # would leave the harness unchecked on every pull request while the
+    # suite stayed green.
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    if "python3 evals/agents/run.py --static" not in ci_yml:
+        raise ValueError("CI no longer runs the agent-evals static checks")
+    checks.append("CI runs the agent-evals static checks")
+
     # The no-issue arm (saw 0), the disjoint-axis arm, and the gate rejection.
     unfiled = artifacts("out-of-scope", cut, cut)
     unfiled["gh_calls"] = [
