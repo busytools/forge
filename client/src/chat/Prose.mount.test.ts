@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import Prose from './Prose.svelte';
+import { clearObservers, installResizeObserver, resized } from './testing/viewport';
+
+/**
+ * A report's table door, as MOUNTED DOM.
+ *
+ * **The predicate is pinned in `prose.test`; this is the wiring.** A door is a
+ * tab stop only while its table overflows, and only the CLIENT can measure
+ * that: jsdom performs no layout, so the widths are stated here and the
+ * observer's callback is what the test fires. A predicate that is right while
+ * the effect that adds the attribute is missing or never runs would leave
+ * every wide table unreachable by keyboard, which no render-level test sees.
+ */
+installResizeObserver();
+
+const REPORT = '## Findings\n\n| # | Severity |\n|---|---|\n| 1 | Important |';
+
+/** The width pair the door reads, stated where jsdom has no layout. */
+function widths(el: HTMLElement, scroll: number, client: number): void {
+  Object.defineProperty(el, 'scrollWidth', { configurable: true, value: scroll });
+  Object.defineProperty(el, 'clientWidth', { configurable: true, value: client });
+}
+
+describe("a report table's door", () => {
+  let target: HTMLElement;
+  let app: ReturnType<typeof mount> | undefined;
+
+  beforeEach(() => {
+    target = document.createElement('div');
+    document.body.append(target);
+    app = mount(Prose, { target, props: { text: REPORT, report: true } });
+    flushSync();
+  });
+
+  afterEach(() => {
+    if (app !== undefined) void unmount(app);
+    target.remove();
+    clearObservers();
+  });
+
+  it('takes the tab stop when the table overflows and gives it back when it fits', () => {
+    const door = target.querySelector<HTMLElement>('.tbl');
+    expect(door, 'precondition: the report door drew').not.toBeNull();
+    if (door === null) return;
+
+    // jsdom's zero widths: nothing measured, no stop.
+    expect(door.getAttribute('tabindex'), 'no layout, no stop').toBeNull();
+
+    widths(door, 1531, 731);
+    resized();
+    flushSync();
+    expect(door.getAttribute('tabindex'), 'an overflowing table is reachable').toBe('0');
+
+    widths(door, 731, 731);
+    resized();
+    flushSync();
+    expect(door.getAttribute('tabindex'), 'a fitting table is not a dead stop').toBeNull();
+  });
+});

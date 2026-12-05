@@ -287,16 +287,23 @@ describe('the chat notice row', () => {
    */
   it('carries the notice edge and the four seam rules in both sheets', () => {
     for (const [what, sheet] of SHEETS) {
-      const notice = topLevelBody(sheet, '.work > .unit > .leaf.nrow');
-      expect(notice, `${what}: the notice takes the run's one edge`).toMatch(
-        /margin:\s*4px 0 4px 4px/,
-      );
-      expect(notice, `${what}: and adds no padding of its own`).not.toMatch(/padding/);
+      // **The folded ending is a notice row and takes the same edge** (#3206):
+      // seated as its own unit without it, it sat flush against the prose and
+      // four pixels left of every other row.
+      for (const shape of ['.work > .unit > .leaf.nrow', '.work > .unit > .leaf.ending']) {
+        const notice = topLevelBody(sheet, shape);
+        expect(notice, `${what}: ${shape} takes the run's one edge`).toMatch(
+          /margin:\s*4px 0 4px 4px/,
+        );
+        expect(notice, `${what}: ${shape} adds no padding of its own`).not.toMatch(/padding/);
+      }
       const sides: Array<[string, RegExp]> = [
         ['.turn > .work > .unit:first-child > .leaves', /margin-top:\s*0/],
         ['.turn > .work > .unit:last-child > .leaves', /margin-bottom:\s*0/],
         ['.work > .unit:first-child > .leaf.nrow', /margin-top:\s*0/],
         ['.work > .unit:last-child > .leaf.nrow', /margin-bottom:\s*0/],
+        ['.work > .unit:first-child > .leaf.ending', /margin-top:\s*0/],
+        ['.work > .unit:last-child > .leaf.ending', /margin-bottom:\s*0/],
       ];
       for (const [selector, side] of sides) {
         const rule = topLevelBody(sheet, selector);
@@ -409,6 +416,136 @@ describe('the chat notice row', () => {
     expect(html, 'the wire subtype rides the summary as a chip').toContain('api_error');
     expect(html, 'the row carries a chevron because it opens').toContain('arw');
     expect(html, 'and a value only the facts carry proves the body drew').toContain('rt_9f3c');
+  });
+
+  /**
+   * **A sub-agent's ending draws one row that names the agent** (#3206). A
+   * sub-agent's ending is its final answer, and the report must not be the
+   * row's line: drawn as a plain notice it was pages of headings, pipe tables
+   * and fences mid-conversation, and a preview built out of it hid the one
+   * fact the row exists to state. The line is which agent finished - the
+   * transcript's label, or the card the agents strip reads - with its status
+   * word as the chip; the report renders behind the fold.
+   */
+  it('draws a sub-agent ending as one row that names the agent', () => {
+    const report =
+      '## Findings\n\n| # | Severity | Defect |\n|---|---|---|\n' +
+      '| 1 | Important | a window never exercised |\n\n## Verdict\n\nFix before merge.';
+    const html = render(Notice, {
+      props: {
+        notice: {
+          severity: 'info',
+          text: 'Agent finished',
+          body: report,
+          label: 'Agent "Judge #3202 round 2" finished',
+          status: 'completed',
+          agent: 'toolu_judge',
+        },
+      },
+    }).body;
+
+    expect(html, 'the row is the folded ending shape').toContain('class="leaf ending"');
+    expect(html, 'with the info glyph').toContain('#i-info');
+    expect(html, 'and a chevron because it opens').toContain('arw');
+    expect(html, 'the row line names the agent').toContain('Agent "Judge #3202 round 2" finished');
+    expect(html, 'the status word is the chip').toContain('completed');
+    expect(html, 'a closed row carries no rendered body').not.toContain('<table');
+    expect(html, 'and no heading either').not.toContain('<h2>');
+
+    const summary = html.slice(html.indexOf('<summary'), html.indexOf('</summary>'));
+    expect(summary, 'the findings are not the row line').not.toContain('Findings');
+    expect(summary, 'the glyph names the level inside the summary').toContain('aria-label="info"');
+    expect(summary, 'no separate aria-label on the summary').not.toMatch(
+      /<summary[^>]*aria-label=/,
+    );
+  });
+
+  it('falls back to a bare agent line when neither label nor card names it', () => {
+    const report = '## Findings\n\n| # | Severity |\n|---|---|\n| 1 | Important |';
+    const html = render(Notice, {
+      props: {
+        notice: {
+          severity: 'error',
+          text: 'Agent finished',
+          body: report,
+          label: null,
+          status: 'failed',
+          agent: 'toolu_unknown',
+        },
+      },
+    }).body;
+
+    expect(html, 'the bare line draws').toContain('Agent finished');
+    expect(html, 'the failure keeps the error glyph').toContain('#i-error');
+    expect(html, 'and the status word').toContain('failed');
+  });
+
+  /**
+   * **The ending row reads as one line.** Its line clamps and its group is a
+   * flex row whose title can shrink; the status chip and the card's figures
+   * ride as fixed, unwrapped tails bounded to a share of the row, so neither
+   * can take the row's line and leave the name a vertical ribbon. The body
+   * keeps the quiet block, because a report is read once the row is opened.
+   */
+  it('clamps the ending preview, pins the chip and quiets its body, in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const lead = topLevelBody(sheet, 'details.leaf.ending > summary .lead');
+      expect(lead, `${what}: the glyph and text group shrinks`).toMatch(/min-width:\s*0/);
+      expect(lead, `${what}: and lays out as one flex row`).toMatch(/display:\s*flex/);
+      expect(lead, `${what}: and takes the row's free space`).toMatch(/flex:\s*1 1 auto/);
+      const title = topLevelBody(sheet, 'details.leaf.ending > summary .tn');
+      expect(title, `${what}: the ending row states its own clamp`).not.toBe('');
+      expect(title, `${what}: one line only`).toMatch(/white-space:\s*nowrap/);
+      expect(title, `${what}: overflowing words clip`).toMatch(/overflow:\s*hidden/);
+      expect(title, `${what}: and the cut is an ellipsis`).toMatch(/text-overflow:\s*ellipsis/);
+      expect(title, `${what}: and the title can shrink`).toMatch(/min-width:\s*0/);
+
+      const body = topLevelBody(sheet, 'details.leaf.ending > .body');
+      expect(body, `${what}: the report sits off the column`).toMatch(
+        /border-left:\s*1px solid var\(--line\)/,
+      );
+      const prose = topLevelBody(sheet, 'details.leaf.ending > .body .prose');
+      expect(prose, `${what}: in the muted tone`).toMatch(/color:\s*var\(--muted\)/);
+      const scrolls = rulesIn(sheet).filter(
+        (rule) =>
+          rule.selectors.includes('details.leaf.ending > .body .prose .tbl') &&
+          /overflow-x:\s*auto/.test(rule.body),
+      );
+      expect(scrolls.length, `${what}: the table scrolls rather than clips`).toBeGreaterThan(0);
+
+      // **The label must not take the row's line.** A shrinkable, wrapping
+      // chip absorbed the shrink against the nowrap preview: three lines at
+      // 1600 and a vertical ribbon at 800.
+      // **The one scroller that runs sideways takes the sheet's skin.**
+      const bar = topLevelBody(sheet, 'details.leaf.ending > .body .prose .tbl::-webkit-scrollbar');
+      expect(bar, `${what}: the table door takes the scrollbar skin`).toMatch(/height:\s*8px/);
+
+      const chip = topLevelBody(sheet, 'details.leaf.ending > summary .chip');
+      expect(chip, `${what}: the label keeps its size`).toMatch(/flex:\s*none/);
+      expect(chip, `${what}: on one line`).toMatch(/white-space:\s*nowrap/);
+      expect(chip, `${what}: cut with an ellipsis past its share`).toMatch(
+        /text-overflow:\s*ellipsis/,
+      );
+      expect(chip, `${what}: bounded to a share of the row`).toMatch(/max-width:\s*40%/);
+      expect(chip, `${what}: and clipped, not wrapped`).toMatch(/overflow:\s*hidden/);
+
+      const figures = topLevelBody(sheet, 'details.leaf.ending > summary .sub2');
+      expect(figures, `${what}: the card figures keep their size`).toMatch(/flex:\s*none/);
+      expect(figures, `${what}: in the quiet label tone`).toMatch(/color:\s*var\(--dim\)/);
+
+      // **A clamp moved into an at-rule escapes the top-level read.** The
+      // `.nrow` title scan is extended to the ending's, so an override hidden
+      // in a media query fails here rather than silently re-enabling a wall.
+      const hoisted = rulesIn(sheet).filter((rule) =>
+        rule.selectors.some((member) => member.includes('.ending') && member.includes('.tn')),
+      );
+      expect(hoisted.length, `${what}: the scan found the ending title rules`).toBeGreaterThan(0);
+      for (const rule of hoisted) {
+        expect(rule.nested, `${what}: ${rule.selectors.join(', ')} sits at the top level`).toBe(
+          false,
+        );
+      }
+    }
   });
 
   /** The banner went with the markup that drew it; a rule left behind is a

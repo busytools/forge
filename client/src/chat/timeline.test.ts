@@ -570,7 +570,9 @@ describe('a dispatch read into its timeline', () => {
     const first = frames.lines[0];
     expect(first?.kind === 'call' && first.leaf.title).toBe('Run slow counting loop');
     const note = first?.kind === 'call' ? first.leaf.note : null;
-    expect(note?.tone, 'a stopped task reads as the kill it is').toBe('fail');
+    expect(note?.tone, 'a stopped task reads as amber, the same level its ending row takes').toBe(
+      'warn',
+    );
     expect(note?.text, 'the status word rides beside the title').toBe(
       'Run slow counting loop \u{b7} stopped',
     );

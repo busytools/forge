@@ -54,7 +54,7 @@ import {
   type ToolLeaf,
 } from './leaves';
 import { formatRateLimitSummary, rateLimitNoticeKey } from './rate-limit';
-import { firstLine, isSlackId, stripEscapes } from './text';
+import { firstLine, isSlackId, joinedLine, previewText, stripEscapes, withoutMarks } from './text';
 
 /**
  * The facts a single turn's fold needs from the whole page it sits in.
@@ -184,8 +184,10 @@ export interface Notice {
   severity: NoticeSeverity;
   text: string;
   /**
-   * A right-floated progress tag, which only the retry line carries: which
-   * attempt of how many the CLI is on.
+   * A right-floated tag: the retry line's attempt of how many the CLI is on.
+   * A folded ending's status word ("completed", "failed", "stopped") is drawn
+   * by its own branch rather than this field, so a retry and an ending can
+   * never borrow each other's chip.
    */
   chip?: string;
   /** A quieter tail under the line, which the retry line's delay rides in. */
@@ -212,6 +214,32 @@ export interface Notice {
    * trimmed, so the marker cannot draw an empty line box.
    */
   multiline?: boolean;
+  /**
+   * **The whole of what the row reports, where the text is too big to be a
+   * line.** A sub-agent's ending carries its final answer - a report of
+   * headings, tables and fences, measured at 16KB in session 286e7797 - and
+   * drawn as a plain notice it was that many pages of raw markdown mid-
+   * conversation (#3206). The row's line says which agent finished and how;
+   * the body renders the report as markdown behind the fold, so nothing is
+   * dropped and the wall is never drawn.
+   */
+  body?: string;
+  /**
+   * The transcript's generated label for a sub-agent ending
+   * ("Agent "Judge #3202 round 2" finished"). Only the saved transcript
+   * carries it; the live frame's summary is the report itself, and the row
+   * then names the agent from its card (see `agent`).
+   */
+  label?: string | null;
+  /** The task's status word, which a folded ending draws as its chip. */
+  status?: string | null;
+  /**
+   * The dispatch's `tool_use` id, which joins the row to the sub-agent card
+   * the agents strip reads: the card names the agent and carries its tokens
+   * and duration, so the ending row and the strip can never disagree about
+   * which agent finished or what it spent.
+   */
+  agent?: string | null;
   /**
    * The frame or block exactly as it arrived, behind its own control inside
    * the open body. Set on a provisional row or a marker row, whose whole
@@ -2177,9 +2205,10 @@ function statedByCall(
  * The harness writes its own sentence for a command that finished and only the
  * task's description for one that was stopped, so the wire's status word is
  * drawn beside the summary exactly when the summary does not already say it.
- * The tone follows that word the same way - green only for a task that
- * finished, red only for one that failed or was killed, and no tone for a word
- * this page does not know, because an unknown word is not a failure.
+ * The tone follows `taskLevel`, the same rule the ending row's glyph takes:
+ * green for a task that finished, amber for one that was stopped, red for one
+ * that failed or was killed, and no tone for a word this page does not know,
+ * because an unknown word is not a failure.
  */
 export function taskLine(summary: string | null, wire: string | null): TaskFact['note'] {
   // **Trimmed inside itself, so the live ending and the read carrier's own
@@ -2189,15 +2218,28 @@ export function taskLine(summary: string | null, wire: string | null): TaskFact[
   // maintainer, 2026-12-04).
   const held = summary === null ? null : summary.trim();
   if (held === null || held === '') return null;
-  const said = wire !== null && !held.includes(wire) ? `${held} \u{b7} ${wire}` : held;
+  // **A report-shaped summary folds elsewhere.** The live frame's summary and
+  // the transcript's `<result>` are the report, which the ending's own row
+  // carries behind a fold (#3206); this tail is one line, so its leading
+  // words are what it holds - on both paths, rather than the wall live and
+  // the generated label after a reload. The cut is `previewText`'s: a mark or
+  // a code point is never left half-drawn.
+  const words = withoutMarks(held.includes('\n') ? joinedLine(held) : held);
+  const bounded = previewText(words, NOTE_MAX);
+  // **A note with no words stays empty**, so the status word does not draw a
+  // separator with nothing before it.
+  const said =
+    wire !== null && bounded !== '' && !bounded.includes(wire)
+      ? `${bounded} \u{b7} ${wire}`
+      : bounded;
+  const level = taskLevel(wire);
   const tone =
-    wire === 'completed'
-      ? 'sum'
-      : wire === 'failed' || wire === 'killed' || wire === 'stopped'
-        ? 'fail'
-        : null;
+    level === 'error' ? 'fail' : level === 'warning' ? 'warn' : level === 'ok' ? 'sum' : null;
   return { text: said, tone };
 }
+
+/** How much of a task ending the call row's tail carries: one line. */
+const NOTE_MAX = 160;
 
 /** What the hook a frame reports has printed, as the frame spells it. */
 function hookOutput(frame: Frame): string | null {
@@ -2253,26 +2295,119 @@ function hookRun(frame: Frame): HookRun {
 }
 
 /**
- * What a transcript's own completion notice says, which is the same fields the
- * `task_notification` frame carries.
+ * What a transcript's own completion notice carries, and the fields the live
+ * `task_notification` frame shares.
  *
  * A transcript holds no task frames at all - the CLI persists a background
  * task's ending as a `<task-notification>` text block - so a page read has
  * only this to end a call with, and without it the call reverts to drawing as
  * finished at launch on every reconnect.
+ *
+ * **The transcript adds `<result>`, the sub-agent's final text**, beside a
+ * generated `<summary>` label ("Agent X finished"). Only a sub-agent ending
+ * puts the same text in the live frame's own summary; a foreground Task's
+ * summary is the call's description, and a background command's notice has
+ * no result at all.
  */
 function noticeFields(words: string): {
   call: string | null;
   status: string | null;
   summary: string | null;
+  result: string | null;
 } {
-  const inside = (tag: string): string | null => {
+  const inside = (tag: string, last = false): string | null => {
     const open = words.indexOf(`<${tag}>`);
     if (open === -1) return null;
-    const close = words.indexOf(`</${tag}>`, open);
-    return close === -1 ? null : words.slice(open + tag.length + 2, close).trim();
+    // **A result may quote its own closing tag.** A report that mentions the
+    // envelope carries `</result>` as text, so the field closes on the LAST
+    // closing tag - the envelope's own.
+    const close = last ? words.lastIndexOf(`</${tag}>`) : words.indexOf(`</${tag}>`, open);
+    return close <= open ? null : words.slice(open + tag.length + 2, close).trim();
   };
-  return { call: inside('tool-use-id'), status: inside('status'), summary: inside('summary') };
+  return {
+    call: inside('tool-use-id'),
+    status: inside('status'),
+    summary: inside('summary'),
+    result: inside('result', true),
+  };
+}
+
+/**
+ * The level a task's status word names, read by both places that show it: the
+ * ending row's glyph and the call row's tail.
+ *
+ * Red is a failure or a kill and amber a stop, on both. **A clean completion
+ * is green on the call row's tail only**: the ending's glyph is the notice
+ * severity (`endingSeverity`), which reads a clean completion as information -
+ * the info circle. A word this page does not know likewise takes no tone on
+ * the tail and the info circle on the ending, because an unknown word is not a
+ * failure and is not a success.
+ */
+function taskLevel(wire: string | null): 'ok' | 'warning' | 'error' | null {
+  if (wire === 'failed' || wire === 'killed' || wire === 'error') return 'error';
+  if (wire === 'stopped') return 'warning';
+  if (wire === 'completed') return 'ok';
+  return null;
+}
+
+/** The notice level of a task ending, off the same rule as its tail. */
+function endingSeverity(status: string | null): NoticeSeverity {
+  return taskLevel(status) === 'error'
+    ? 'error'
+    : taskLevel(status) === 'warning'
+      ? 'warning'
+      : 'info';
+}
+
+/**
+ * A task ending as the row it draws.
+ *
+ * **A sub-agent's ending is its report.** For a sub-agent ending the live
+ * `task_notification`'s `summary` and the transcript's `<result>` are the same
+ * text - the 2.1.280 captures record a Task's ending carrying its final
+ * answer verbatim - and either can run to pages of headings, tables and
+ * fences. A foreground Task's summary is the call's description and a
+ * background command's notice carries no result, so only a sub-agent ending
+ * carries a report.
+ *
+ * **The row names the agent, not the report.** A folded ending's line is
+ * which agent finished, drawn from the transcript's generated label when the
+ * page came off disk, from the sub-agent card the agents strip reads when it
+ * did not, and as a bare "Agent finished" when neither knows; the status word
+ * is the row's chip, and the report is the body behind the fold. A report
+ * drawn as a line was a wall of raw marks mid-conversation (#3206), and a
+ * preview built out of it hid the one fact the row exists to state.
+ *
+ * **A body, not a line.** An ending folds when it carries a line break or
+ * runs past the few hundred characters a one-line carrier can hold; anything
+ * that does neither stays the plain notice it always was.
+ *
+ * **Only a sub-agent's ending draws an agent's line.** The fold keys the
+ * shape on the text, not the task's kind, so a background command's summary
+ * - which can run as long as a report - fell into the agent row and claimed
+ * "Agent finished" for a command. The caller passes whether the ending is
+ * provably a sub-agent's: the transcript's generated label, or a dispatch the
+ * page holds. Anything else keeps its own words as a bounded preview, with
+ * the whole text behind the fold.
+ */
+const ENDING_LINE_MAX = 400;
+
+function endingNotice(
+  text: string,
+  status: string | null,
+  label: string | null,
+  agent: string | null,
+  subagent: boolean,
+): Notice {
+  const severity = endingSeverity(status);
+  if (!text.includes('\n') && text.length <= ENDING_LINE_MAX) return { severity, text };
+  const line =
+    label !== null && label !== ''
+      ? label
+      : subagent
+        ? 'Agent finished'
+        : previewText(withoutMarks(joinedLine(text)), ENDING_LINE_MAX);
+  return { severity, text: line, label, status, agent, body: text };
 }
 
 /**
@@ -2560,7 +2695,21 @@ export function fold(
    * the finish - but a turn left with nothing at all still needs its marker,
    * so the suppressed line is kept until the fold can tell.
    */
-  const suppressed: { key: string; text: string }[] = [];
+  const suppressed: {
+    key: string;
+    text: string;
+    label: string | null;
+    status: string | null;
+    agent: string | null;
+  }[] = [];
+  /**
+   * Whether an ending is provably a sub-agent's, which is what lets it draw
+   * an agent's line (see `endingNotice`). Two claims prove it: the
+   * transcript's generated label, and a dispatch the page holds. A call id
+   * alone does not - a background command's notice names its call too.
+   */
+  const namesAnAgent = (call: string | null, label: string | null): boolean =>
+    (label !== null && label !== '') || (call !== null && page.dispatches.has(call));
   let model: string | null = null;
   let thinking: number | null = null;
   /**
@@ -3489,11 +3638,18 @@ export function fold(
         // maintainer, 2026-12-04); trimming here also lets the call-row
         // comparison below read the same words the row carries.
         const summary = str(frame, 'summary')?.trim() ?? null;
+        const status = str(frame, 'status');
         const shown = summary !== null && summary !== '';
         if (shown && call !== null && page.dispatches.has(call)) {
           // The ending's row is the dispatch row; kept only as this turn's
           // marker should the turn otherwise draw nothing (below).
-          suppressed.push({ key: keyOf(at, frame, 'notice'), text: summary });
+          suppressed.push({
+            key: keyOf(at, frame, 'notice'),
+            text: summary,
+            label: null,
+            status,
+            agent: call,
+          });
           continue;
         }
         // **An ending whose call row is in the current run is that row's own
@@ -3524,7 +3680,11 @@ export function fold(
           push({
             kind: 'notice',
             key: keyOf(at, frame, 'notice'),
-            notice: { severity: 'info', text: summary },
+            // The live frame carries no generated label: the row names the
+            // agent from the card the dispatch id joins, and a dispatch the
+            // page holds was suppressed above - so the fold itself can name
+            // an agent here only from the page's own dispatch set.
+            notice: endingNotice(summary, status, null, call, namesAnAgent(call, null)),
           });
           continue;
         }
@@ -3727,9 +3887,22 @@ export function fold(
             // carries. A call the page does not hold keeps the notice, which
             // is then the only row the fact has (rule 25).
             const said = noticeFields(stripEscapes(stripped));
+            // **The report the transcript hoisted beside its generated
+            // label.** For a sub-agent ending the live frame's summary and
+            // this `<result>` are the same text (#3206): the report is the
+            // row's body, and the label - "Agent X finished" - names the
+            // agent on the row, where the live frame has no label to draw.
+            const ended = said.result !== null && said.result !== '' ? said.result : taskEnd;
+            const label = said.result !== null && said.result !== '' ? said.summary : null;
             const key = keyOf(at, frame, blockAt);
             if (said.call !== null && page.dispatches.has(said.call)) {
-              suppressed.push({ key, text: taskEnd });
+              suppressed.push({
+                key,
+                text: ended,
+                label,
+                status: said.status,
+                agent: said.call,
+              });
               continue;
             }
             // **A foreground call's own words draw nothing again**, the claim
@@ -3740,7 +3913,13 @@ export function fold(
             push({
               kind: 'notice',
               key,
-              notice: { severity: 'info', text: taskEnd },
+              notice: endingNotice(
+                ended,
+                said.status,
+                label,
+                said.call,
+                namesAnAgent(said.call, label),
+              ),
             });
             continue;
           }
@@ -4002,9 +4181,19 @@ export function fold(
           if (said.summary !== null && said.summary !== '') {
             // The dispatch row is the finish row here too: the text and
             // queued carriers are one fact, and both read the same field.
+            // The report the transcript hoisted beside its generated label is
+            // the row's body; the label names the agent on the row (#3206).
+            const ended = said.result !== null && said.result !== '' ? said.result : said.summary;
+            const label = said.result !== null && said.result !== '' ? said.summary : null;
             const key = keyOf(at, frame, blockAt);
             if (said.call !== null && page.dispatches.has(said.call)) {
-              suppressed.push({ key, text: said.summary });
+              suppressed.push({
+                key,
+                text: ended,
+                label,
+                status: said.status,
+                agent: said.call,
+              });
               continue;
             }
             // The same claim through this carrier's fields: when the ending's
@@ -4013,7 +4202,13 @@ export function fold(
             push({
               kind: 'notice',
               key,
-              notice: { severity: 'info', text: said.summary },
+              notice: endingNotice(
+                ended,
+                said.status,
+                label,
+                said.call,
+                namesAnAgent(said.call, label),
+              ),
             });
             continue;
           }
@@ -4245,7 +4440,17 @@ export function fold(
   // its running report is its row - so only a settled fold takes markers.
   if (units.length === 0 && suppressed.length > 0 && !(live && !sawResult)) {
     for (const held of suppressed) {
-      push({ kind: 'notice', key: held.key, notice: { severity: 'info', text: held.text } });
+      push({
+        kind: 'notice',
+        key: held.key,
+        notice: endingNotice(
+          held.text,
+          held.status,
+          held.label,
+          held.agent,
+          namesAnAgent(held.agent, held.label),
+        ),
+      });
     }
   }
   // A live turn that has not settled draws its own row from what its frames

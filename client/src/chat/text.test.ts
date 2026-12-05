@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
+import { renderInlineProse } from './prose';
 import {
   firstLine,
   headline,
   joinedLine,
+  previewText,
   searchHits,
   shortPath,
   stripEscapes,
   withoutLineNumbers,
+  withoutMarks,
 } from './text';
 
 describe('the text a command produced, as a page draws it', () => {
@@ -123,6 +126,179 @@ describe('the text a command produced, as a page draws it', () => {
       'let me look at the **fold** again, see handoff.md',
     );
     expect(joinedLine('   ')).toBe('');
+  });
+
+  it('previews a table without its pipes (the wall, #3206)', () => {
+    // A report's first line is a heading and its second a pipe table. Drawn
+    // raw on a one-line row the marks were the wall: the heading's hashes and
+    // every cell's pipes. The preview keeps the words and drops the marks.
+    expect(
+      joinedLine('## Findings\n\n| # | Severity | Defect |\n|---|---|---|\n| 1 | Important | x |'),
+    ).toBe('Findings # \u{b7} Severity \u{b7} Defect 1 \u{b7} Important \u{b7} x');
+    // A cell holding an escaped pipe is text, and the escape comes off.
+    expect(joinedLine('| a | b \\| c |\n|---|---|')).toBe('a \u{b7} b | c');
+    // A horizontal rule is a mark too.
+    expect(joinedLine('above\n\n---\n\nbelow')).toBe('above below');
+  });
+
+  it('previews the table forms GFM allows beyond the outer-piped one (#3206)', () => {
+    // Outer pipes are optional, and a table read only in that form left its
+    // pipes on the row.
+    expect(joinedLine('a | b | c\n--- | --- | ---\n1 | 2 | 3')).toBe(
+      'a \u{b7} b \u{b7} c 1 \u{b7} 2 \u{b7} 3',
+    );
+    // Every quote level, not one: a nested quote left a `>` behind.
+    expect(joinedLine('> > nested quote\n> one level')).toBe('nested quote one level');
+    // A blockquoted table is still a table.
+    expect(joinedLine('> | a | b |\n> |---|---|\n> | 1 | 2 |')).toBe('a \u{b7} b 1 \u{b7} 2');
+  });
+
+  it('draws a link in a preview as its words, never as a tab stop (#3206)', () => {
+    // A link rendered by the preview is a focus stop nested inside a
+    // summary, and takes the browser's default blue. The preview is a
+    // pointer: its text is what it shows.
+    expect(joinedLine('see <https://example.com/x> now')).toBe('see https://example.com/x now');
+    expect(joinedLine('a [link](https://example.com) b')).toBe('a link b');
+    expect(joinedLine('| [a](https://x) | b |\n|---|---|')).toBe('a \u{b7} b');
+    // A CommonMark autolink's scheme is any `scheme:`, and a bare address is
+    // an autolink too - both would render a real anchor in a preview.
+    expect(joinedLine('ping <irc://example.com/x> now')).toBe('ping irc://example.com/x now');
+    expect(joinedLine('mail <a@example.com> now')).toBe('mail a@example.com now');
+    // A reference link and its definition: the words, not the plumbing.
+    expect(joinedLine('see [the PR][pr] now\n\n[pr]: https://example.com/x')).toBe(
+      'see the PR now',
+    );
+  });
+
+  it('reads a setext heading with a pipe as prose, not a table (#3206)', () => {
+    // A title with a pipe over its `-` underline is a setext heading, and the
+    // rules row it resembles has ONE cell where the title has two.
+    expect(joinedLine('Findings | verdict\n---\n\nbody words')).toBe(
+      'Findings | verdict body words',
+    );
+    // A setext underline of `=` is a mark as well.
+    expect(joinedLine('A title\n===\n\nbody')).toBe('A title body');
+  });
+
+  it('strips every block mark a one-line row cannot draw (#3206)', () => {
+    // Thematic breaks in the marks that were not covered.
+    expect(joinedLine('above\n\n***\n\nbelow')).toBe('above below');
+    expect(joinedLine('above\n\n___\n\nbelow')).toBe('above below');
+    // A task list's box, after its list marker.
+    expect(joinedLine('- [ ] one\n- [x] two')).toBe('one two');
+    // **A bracket is a box only after a list marker.** `[x](url)` is a link
+    // and `[x] prose` is prose; neither loses its `[x]`.
+    expect(joinedLine('[x](https://example.com) tail')).toBe('x tail');
+    expect(joinedLine('[x] prose stays')).toBe('[x] prose stays');
+  });
+
+  it('keeps the words of a fence that never closes (#3206)', () => {
+    // A message arriving a piece at a time ends inside its own fence; dropping
+    // the body there lost everything after the opener.
+    expect(joinedLine('before\n\n```\nconst x = 1;')).toContain('const x = 1;');
+  });
+
+  it("keeps a four-backtick fence's own backticks inside it (#3206)", () => {
+    // The opening run's length is the rule: a triple-backtick line inside a
+    // four-backtick fence is code, not the close. The content is wrapped in a
+    // longer code span, so it reaches the row as code rather than as marks.
+    const preview = joinedLine('````\n```\ninside\n````\nafter');
+    expect(preview).toMatch(/^`{3,}.*inside.*`{3,}/);
+    expect(preview, 'and the text after the fence still joins').toContain('after');
+  });
+
+  it('reads a tilde fence and an indented block as code, not marks (#3206)', () => {
+    // A `~~~` fence is a fence: a link inside it is code, not an anchor.
+    const tilde = joinedLine('~~~\n[x](https://example.com)\n~~~');
+    expect(tilde).toMatch(/^`+.*\[x\]\(https:\/\/example\.com\).*`+$/);
+    // An indented block is code too, and keeps its marks literally.
+    const indented = joinedLine('    **bold** [x](https://example.com)');
+    expect(indented).toMatch(/^`+.*\*\*bold\*\*.*`+$/);
+  });
+
+  it('ends a table at the next block, not at the next pipe (#3206)', () => {
+    // A heading right after a table is not a row of it, mark included.
+    expect(joinedLine('| a | b |\n|---|---|\n| 1 | 2 |\n## Next | section')).toBe(
+      'a \u{b7} b 1 \u{b7} 2 Next | section',
+    );
+  });
+
+  it('cuts a preview without splitting a mark or a code point (#3206)', () => {
+    // A paired mark that crosses the cut is avoided, not half-drawn.
+    const bold = `${'word '.repeat(40)}**bold words that cross the cut** more`;
+    const boldCut = previewText(bold, 210);
+    expect(boldCut, 'the words before the mark stay').toContain('word');
+    expect(boldCut, 'and no half mark is left').not.toContain('**');
+
+    // **A literal mark is not a pair, and a pair is what the renderer pairs.**
+    // An intraword `_` stays literal even where a partner exists; a single
+    // intraword `*` pairs where markdown-it pairs it (`2*3*4*5` draws
+    // `2<em>3</em>4*5`), so the bare text loses that pair and the cut inside
+    // it takes the pair out with the opener rather than leaving half a star.
+    const filler = 'x'.repeat(120);
+    expect(withoutMarks('snake_case_name'), 'intraword underscores never pair').toBe(
+      'snake_case_name',
+    );
+    expect(withoutMarks('file_path stays'), 'even a lone one').toBe('file_path stays');
+    expect(withoutMarks('2*3*4*5'), 'the star pair the renderer makes').toBe('234*5');
+    expect(previewText(`2*3*4*5 ${filler}`, 3), 'a cut inside the pair leaves no half mark').toBe(
+      '2…',
+    );
+    expect(withoutMarks('_em_ and a literal _ x'), 'a real pair goes and the literal stays').toBe(
+      'em and a literal _ x',
+    );
+
+    // A surrogate pair is never halved: the cut steps back off it.
+    const emoji = `${'x'.repeat(10)}\u{1F600}${'y'.repeat(10)}`;
+    const cut = previewText(emoji, 11);
+    expect(cut, 'the emoji is either whole or absent').toMatch(/^(?:x{10}\u{1F600}…|x{10}…)$/u);
+    expect(cut, 'never a lone surrogate').not.toMatch(/[\uD800-\uDFFF](?![\uDC00-\uDFFF])/u);
+
+    // **A mark that opens at the start cannot swallow the cap.** A fence or a
+    // code span holding the first units gives a cut of 0; the preview falls
+    // back to the plain words rather than a bare ellipsis.
+    const fenced = joinedLine('```\n' + 'y'.repeat(300) + '\n```');
+    const fencedCut = previewText(fenced, 240);
+    expect(fencedCut, 'not a bare ellipsis').not.toBe('\u{2026}');
+    expect(fencedCut, 'and the words are there').toContain('yyyy');
+
+    // A cut inside `**bold**` keeps the pair whole or takes it out with the
+    // opener - never half a mark. A complete pair renders as bold; the
+    // acceptance is the rendered line, where no literal `**` remains.
+    const inline = previewText(`${'a'.repeat(98)}**bold**x${'z'.repeat(60)}`, 105);
+    expect(renderInlineProse(inline), 'no literal mark after rendering').not.toContain('**');
+    expect(renderInlineProse(inline), 'the words stay').toContain('bold');
+    expect(inline, 'and not a bare ellipsis').not.toBe('\u{2026}');
+  });
+
+  it('keeps a code slice literal when the cap falls inside the code (#3206)', () => {
+    // The cap lands inside a leading code span, so the preview falls back to
+    // the bare words - and `withoutMarks` leaves the marks that lived INSIDE
+    // the code as themselves. They must not become live markdown: the slice is
+    // wrapped back into a code span, so `**danger**` draws as the literal text
+    // the code wrote, never as bold.
+    const quoted = '`**danger**`' + ' y'.repeat(40);
+    const cut = previewText(quoted, 10);
+    expect(renderInlineProse(cut), 'the code marks stay literal').not.toContain('<strong>');
+    expect(renderInlineProse(cut), 'the words are there').toContain('danger');
+    expect(cut, 'the slice is code again').toMatch(/^`.*`…$/);
+  });
+
+  it('keeps crossing pairs nested, the way the renderer matches them (#3206)', () => {
+    // `**a *b** c*` is fully matched by markdown-it - every star pairs, nested
+    // - though pairing by character and length alone gave two spans that
+    // crossed. A cut through a crossing set could land between a pair's halves
+    // and leave a bare `*` on the row.
+    expect(withoutMarks('**a *b** c*'), 'every star pairs, as the renderer draws it').toBe('a b c');
+    const crossing = `xx **a *b** c* ${'y'.repeat(40)}`;
+    const cut = previewText(crossing, 10);
+    expect(cut, 'no half mark at the cut').not.toContain('*');
+  });
+
+  it('takes paired marks off a plain-text surface, literals untouched (#3206)', () => {
+    expect(withoutMarks('***Verdict:*** done')).toBe('Verdict: done');
+    expect(withoutMarks('the **fold** and `code`')).toBe('the fold and code');
+    expect(withoutMarks('file_path stays')).toBe('file_path stays');
   });
 
   it('names a call the way its row draws it', () => {

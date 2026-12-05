@@ -146,10 +146,111 @@ function withStackedTables(module: Module): Module {
   return module;
 }
 
+const REPORT = new MarkdownIt({
+  html: false,
+  linkify: false,
+  typographer: false,
+});
+
+/** The token shape the door reads: the markdown-it token, narrowed. */
+interface DoorToken {
+  type?: string;
+  content?: string;
+}
+
+/** The nearest heading before the table at `index`, or null when it has none. */
+function precedingHeading(tokens: readonly DoorToken[], index: number): string | null {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const token = tokens[at];
+    if (token?.type !== 'heading_open') continue;
+    const inline = tokens[at + 1];
+    const said = inline?.type === 'inline' ? (inline.content ?? '').trim() : '';
+    return said === '' ? null : said;
+  }
+  return null;
+}
+
+/**
+ * A report's table gets a door of its own.
+ *
+ * **A six- or seven-column table is wider than the column** (#3206): it sets
+ * about a thousand pixels in the conversation's seven hundred, and the stacked
+ * guard only fires below 760. Wrapping the table in its own scroller keeps the
+ * prose around it still, and the wrapper is the row's keyboard door - a focus
+ * stop with a region name, so a keyboard-only reader can reach the columns
+ * past the edge. The door exists only on this renderer; every other prose
+ * surface keeps its own width decision.
+ *
+ * **Every door needs a name of its own, unique on the page.** The renderer
+ * names each from its table's preceding heading and keeps that base in
+ * `data-door-name`; two ending rows can both say "Findings table", and axe's
+ * landmark-unique reports it, so `nameDoorRegions` numbers the duplicates
+ * page-wide once the client mounts.
+ *
+ * **The focus stop is the client's to add.** A door is tabbed to only while its
+ * table actually overflows; the renderer cannot measure, so it leaves
+ * `tabindex` off and `Prose`'s effect adds it after mount where it is needed.
+ */
+function withTableDoor(module: Module): Module {
+  const door: RendererRule = (tokens, index, options, _env, self) => {
+    const token = tokens[index];
+    if (token === undefined) return '';
+    if (token.nesting === 1) {
+      const heading = precedingHeading(tokens, index);
+      const base = heading === null ? "the report's table" : `${heading} table`;
+      const label = module.utils.escapeHtml(base);
+      return `<div class="tbl" role="region" aria-label="${label}" data-door-name="${label}">${self.renderToken(tokens, index, options)}`;
+    }
+    return `${self.renderToken(tokens, index, options)}</div>`;
+  };
+  module.renderer.rules.table_open = door;
+  module.renderer.rules.table_close = door;
+  return module;
+}
+
+/** Whether a table's door should take a tab stop: only while it overflows. */
+export function doorTakesFocus(scrollWidth: number, clientWidth: number): boolean {
+  return scrollWidth > clientWidth;
+}
+
+/**
+ * Give every report door on the page a name no other door shares.
+ *
+ * **Two rows, one label.** Each render names its doors from their headings,
+ * and two endings each carrying a "Findings" table both say "Findings table"
+ * (#3206). The pass runs from the client after mount - `data-door-name` keeps
+ * the base untouched, so repeated runs converge - and numbers duplicates in
+ * page order.
+ */
+export function nameDoorRegions(root: ParentNode): void {
+  const seen = new Map<string, number>();
+  for (const door of root.querySelectorAll<HTMLElement>('.tbl[role="region"][data-door-name]')) {
+    const base = door.dataset['doorName'] ?? '';
+    if (base === '') continue;
+    const nth = (seen.get(base) ?? 0) + 1;
+    seen.set(base, nth);
+    door.setAttribute('aria-label', nth === 1 ? base : `${base} ${nth}`);
+  }
+}
+
 withPanels(READER);
 withPanels(PROMPT);
+withPanels(REPORT);
 withStackedTables(READER);
 withStackedTables(PROMPT);
+withStackedTables(REPORT);
+withTableDoor(REPORT);
+
+/**
+ * `text` as a report body: markdown, each table behind its own scroll door.
+ *
+ * The report renderer is a third instance rather than a flag on the shared
+ * one: the door is the report's alone (#3206), and a table in a peer message
+ * or a document must keep the surface it already has.
+ */
+export function renderReport(text: string): string {
+  return REPORT.render(text);
+}
 
 /**
  * `text` as HTML, with everything that is not markdown left as text.
@@ -167,9 +268,15 @@ export function renderProse(text: string, preserveLines = false): string {
  * For a row's own line, which is one line by the design's rule and cannot hold
  * a paragraph, a heading or a list. Same renderer and same escaping as the
  * body, so a row and its open body read the marks alike.
+ *
+ * **A link is its words.** A preview is a pointer, not a place to follow it:
+ * an anchor rendered here is a tab stop nested inside a summary, reachable
+ * only by tabbing through a control that opens something else, and it takes
+ * the browser's default blue. Every preview surface reads this function, so
+ * the rule lives here once rather than per row (#3206).
  */
 export function renderInlineProse(text: string): string {
-  return READER.renderInline(text);
+  return READER.renderInline(text).replace(/<a\b[^>]*>([\s\S]*?)<\/a>/g, '$1');
 }
 
 /** One comment target of `text`, rendered on its own. */

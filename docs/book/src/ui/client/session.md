@@ -63,6 +63,12 @@ reader. A message is a tool row and so is a thought - the same rows and
 marks a run of calls draws - which is what makes traffic and reasoning
 read as one system.
 
+**A row's one-line preview is composed, not copied.** A preview built from a
+body - a thought, a nudge, an inbound delivery, a queue row, an ending -
+joins a table's rows as words, shows a link as its words, and keeps code
+literal, so no line carries a block or table mark and none holds a tab stop
+of its own.
+
 - **A family row** carries a tool family's glyph: read, search, bash,
   web, lsp, skill, tool search, config, worktree, tool, and the one
   mutation row every edit draws whatever tool it was. An lsp call names
@@ -126,7 +132,8 @@ read as one system.
   message reads as history before the row is opened.
 - **A notice is a tool row, in the run's own inset** - a plain one a static
   row with nothing behind it, a provisional one a disclosure that opens onto
-  its facts and the frame. An info, warning or error line - a rate-limit
+  its facts and the frame, and a body-carrying one a folded row (below). An
+  info, warning or error line - a rate-limit
   window, an API retry, a turn that failed - draws like a call: a glyph
   carries the level (a circle, a triangle, a circle with an exclamation, so
   the shape says it and not only the tone) and the level word is gone, the
@@ -134,6 +141,11 @@ read as one system.
   rides a tail. Every notice row that opens onto its frame keeps the breaks
   that frame carried under `pre-line`; a plain notice is one line, its text
   the fold trims, the failure row joining its diagnostic with a separator.
+  **A notice whose text is a body draws folded instead** - one clamped
+  preview line with the whole text rendered as markdown behind it: a
+  sub-agent's ending carries its final report, pages of headings, tables and
+  fences, and drawn as a plain notice it was that many pages of raw markdown
+  mid-conversation (#3206).
   The orphan skill-body is a notice row too - a plain static row, no
   disclosure, for a body that carries no plumbing line, no command expansion
   and no heading and that no unclaimed Skill call takes by position, under
@@ -177,7 +189,28 @@ read as one system.
   sub-agent's ending is its dispatch row's own finish**: the row's mark and
   figures change when the agent actually ends, and no "Agent ... finished"
   notice draws beside it. An ending whose call the page does not hold - a
-  page opened past it - still draws as its own line. **A background command's
+  page opened past it - draws as its own row instead: one line that names the
+  agent, with the whole report rendered as markdown behind the fold, because
+  a sub-agent's ending is its final answer and the report is not a line. The
+  name is the label the CLI writes into the transcript's `<summary>` field
+  ("Agent ... finished") when the page came off disk, and the card the agents
+  strip reads when it did not - the live frame carries only the report - so
+  the row falls back to a bare "Agent finished" when neither knows; a long
+  ending that nothing proves is an agent's keeps a bounded preview of its own
+  words instead, and never claims an agent finished. The card's tokens and
+  duration ride after the status chip, the same figures the strip shows for
+  that instance. **An ending draws folded when it carries a line break or
+  runs past 400 characters**, and the report's tables stack like every prose
+  table below the 760px container; anything that does neither - a short
+  single-line ending, an orphan or not - stays the plain one-line notice it
+  always was. **A folded ending is a disclosure**: its glyph
+  is the level its status word names - red for failed, killed or error, amber
+  for a stopped task, the info circle for a clean completion, and the info
+  circle for any other word as well, since an unknown word is drawn as
+  information - and its status word is the row's chip. **When the dispatch
+  row is on the page but the turn where the ending lands would otherwise be
+  blank**, the ending draws back as that turn's marker, with its label and
+  its level, rather than leaving the 24px band. **A background command's
   completion is a turn head**, and its `Background command ...` line is the
   head's row: a reloaded conversation shows the stretch where the command
   woke the session as its own turn. The live wire carries that completion as
@@ -191,7 +224,7 @@ read as one system.
   row, not its position, so two calls sharing a description never take each
   other's ending. An ending whose call row has left the run keeps its
   notice, because the ending is then the news, and any ending - a failure's,
-  a stopped run's, a background command's - draws whenever its words say
+  a stopped task's, a background command's - draws whenever its words say
   something the row does not.
 - **A read** draws by what the file is, from the same per-format policy the
   Files reader uses: markdown renders as prose, code stays coloured with the
@@ -700,7 +733,9 @@ instead: hovering summons the peek, Cmd+Left or the palette opens it to
 stay, and Escape or Back closes it. At 430 the chat keeps its
 single column,
 the facts row folds under `more`, and nothing overflows horizontally at
-either width.
+either width - save the ending row's own table, which scrolls in its own
+door while it does not fit and stacks like any prose table below the 760px
+container.
 
 **Touch is the rule, not a fallback**, and this page is where it is held:
 the client runs on Android, so every control a finger reaches takes a 44px

@@ -30,7 +30,7 @@
      carries no label - whose words are markdown, like the work's, because the
      terminal folds a prompt as a document too),
      .attrow (what a turn attached),
-     .code, .dif, .nrow, .card (an answered question), .mon,
+     .code, .dif, .nrow, .ending, .card (an answered question), .mon,
      details.cpoint (the compaction point: the settled form of the in-flight
      line, a hairline carrying the word and the count read before the cut).
      A run of peer messages is a tool run, and a thought is one too: each is a
@@ -41,7 +41,9 @@
      it said where the summary line clamps it. The handoff's procedure is one
      with its own mark (details.leaf.procedure): the prompt forge wrote for
      the judgment turn, or the brief that opens the successor's transcript,
-     naming itself and holding the whole text. */
+     naming itself and holding the whole text. A task ending that carries a
+     sub-agent's report is one too (details.leaf.ending): a clamped preview
+     line with the whole report as markdown behind it. */
   :root {
     --bg:#04050a; --s1:#0d111a; --s2:#141926; --s3:#1b2130;
     --r: 10px;
@@ -128,6 +130,15 @@
   .pop::-webkit-scrollbar-thumb:active,
   .box textarea::-webkit-scrollbar-thumb:active,
   .dock .notes::-webkit-scrollbar-thumb:active { background: var(--muted); }
+  /* The one scroller that runs sideways: a report's table door takes the same
+     skin, with a height rather than a width. */
+  details.leaf.ending > .body .prose .tbl::-webkit-scrollbar { height: 8px; cursor: pointer; }
+  details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-track { background: transparent;
+    cursor: pointer; }
+  details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb { background: var(--s3);
+    border-radius: 99px; cursor: pointer; }
+  details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb:hover { background: var(--line); }
+  details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb:active { background: var(--muted); }
   body {
     background:
       radial-gradient(1200px 560px at 6% -14%, rgba(244,118,0,.09), transparent 58%),
@@ -677,14 +688,14 @@
      edge the runs give each other, so a notice beside a run, a notice beside
      prose and two notices together all read at one spacing (the maintainer,
      2026-12-04). */
-  .work > .unit > .leaf.nrow { margin: 4px 0 4px 4px; }
+  .work > .unit > .leaf.nrow, .work > .unit > .leaf.ending { margin: 4px 0 4px 4px; }
   /* **The turn seam pays once**, in the drawing's own shape: the first and
      last block of a turn keep their edge in the work's two-pixel cushion, not
      the cushion and the block's margin together (the maintainer, 2026-12-04). */
   .turn > .work > .unit:first-child > .leaves { margin-top: 0; }
   .turn > .work > .unit:last-child > .leaves { margin-bottom: 0; }
-  .work > .unit:first-child > .leaf.nrow { margin-top: 0; }
-  .work > .unit:last-child > .leaf.nrow { margin-bottom: 0; }
+  .work > .unit:first-child > .leaf.nrow, .work > .unit:first-child > .leaf.ending { margin-top: 0; }
+  .work > .unit:last-child > .leaf.nrow, .work > .unit:last-child > .leaf.ending { margin-bottom: 0; }
   /* The kind's glyph, leading every row: the mark the family row used to
      carry. Muted while the row runs, and the tone it settles into is the
      outcome - green came back, red failed - so a settled row carries no
@@ -717,8 +728,23 @@
   /* A thought's expansion is reasoning, not the turn's own words: it reads as a
      quiet block off the column - a hairline and the muted tone - instead of
      more prose. Both folds draw through this one row. */
-  details.leaf.think > .body, details.leaf.nudge > .body, details.leaf.procedure > .body { border-left: 1px solid var(--line); padding: 2px 0 2px 13px; }
-  details.leaf.think > .body .prose, details.leaf.nudge > .body .prose, details.leaf.procedure > .body .prose { color: var(--muted); }
+  details.leaf.think > .body, details.leaf.nudge > .body, details.leaf.procedure > .body, details.leaf.ending > .body { border-left: 1px solid var(--line); padding: 2px 0 2px 13px; }
+  details.leaf.think > .body .prose, details.leaf.nudge > .body .prose, details.leaf.procedure > .body .prose, details.leaf.ending > .body .prose { color: var(--muted); }
+  /* A report is a body, so its row preview clamps; the glyph and text group
+     takes the free space and shrinks with it. */
+  details.leaf.ending > summary .lead { display: flex; align-items: flex-start; gap: 8px;
+    flex: 1 1 auto; min-width: 0; }
+  details.leaf.ending > summary .lead .gl { flex: none; margin-top: 4px; }
+  details.leaf.ending > summary .tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The status word a folded ending carries rides the row as a chip, the one
+     tail that must not take the row's line; the card's figures follow it. */
+  details.leaf.ending > summary .chip { flex: none; max-width: 40%; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  details.leaf.ending > summary .sub2 { flex: none; color: var(--dim);
+    font-size: var(--fs-label); font-family: var(--mono); }
+  /* A report's table is wider than a column: its own wrapper scrolls, and is
+     the row's keyboard door. */
+  details.leaf.ending > .body .prose .tbl { overflow-x: auto; }
   details.leaf[open] > summary { color: var(--text); }
   details.leaf[open] > summary .arw { color: var(--accent); }
 
@@ -790,7 +816,8 @@
   /* A muted line a row draws where there is no output to show. */
   .sg-pr { color: var(--muted); font-size: var(--fs-base); padding: 3px 0;
     max-width: 72ch; }
-  /* A task that ended badly is the same line in the bad tone. */
+  /* A stopped task wears the warning tone, and one that ended badly the bad one. */
+  .term .warn, .bodytext .warn { color: var(--warn); }
   .term .fail, .bodytext .fail { color: var(--bad); }
   /* A systemone decision's block: the question it answered, the answer as a
      facts line, the options as a plain list in the order they were given, the
@@ -1023,9 +1050,11 @@
      plain notice only when it carries no plumbing line, no command
      expansion and no heading, and no unclaimed Skill call takes it by
      position; anything claimed draws no notice. A plain notice is a
-     one-line carrier (a task ending, a forge notice) whose text the fold
+     one-line carrier (a forge notice, a rate-limit line) whose text the fold
      trims, and `normal` is what keeps a stray newline from drawing an empty
-     line box inside the row (the maintainer, 2026-12-04). */
+     line box inside the row (the maintainer, 2026-12-04). A task ending that
+     carries a body folds instead - its row is the ending shape, clamped on
+     purpose. */
   details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
     white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;
@@ -2902,6 +2931,32 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 </details>
               </div>
             </div>
+          </details>
+        </div>
+
+        <div class="unit">
+          <!-- **A sub-agent's ending draws one row that names the agent.** The
+               line is which agent finished - the transcript's label, or the
+               card the agents strip reads - with its status word as a chip and
+               the card's tokens and duration after it. The report itself is the
+               body behind the fold; drawn as the row's line it was pages of
+               raw markdown mid-conversation (#3206). -->
+          <details class="leaf ending">
+            <summary><span class="lead"><svg class="ic gl"><use href="#i-info"/></svg><span class="tn">Agent &#34;Judge #3202 round 2&#34; finished</span></span><span class="chip">completed</span><span class="sub2">18.4k tokens &#183; 1m 42s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="prose">
+              <h2>Findings</h2>
+              <!-- The report renderer wraps each table in this door: the
+                   table scrolls sideways, and the client adds the tab stop
+                   only while the table overflows. -->
+              <div class="tbl" role="region" aria-label="Findings table" data-door-name="Findings table">
+                <table>
+                  <thead><tr><th>#</th><th>Severity</th><th>Location</th><th>Defect</th><th>Failure scenario</th><th>Evidence</th><th>Fix direction</th></tr></thead>
+                  <tbody><tr><td>1</td><td>Important</td><td>crates/forge-server/src/surface.rs:76</td><td>The shipped 1 s window is never exercised</td><td>A later edit or merge sets the window to zero</td><td>Read the const; the five calls</td><td>Pin the shipped value in a test</td></tr></tbody>
+                </table>
+              </div>
+              <h2>Verdict</h2>
+              <p>Fix before merge.</p>
+            </div></div>
           </details>
         </div>
 

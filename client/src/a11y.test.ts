@@ -590,6 +590,23 @@ describe('axe over the rendered pages', () => {
               },
               uuid: 'p2',
             },
+            // A sub-agent's ending that carries its report is a folded row
+            // (#3206). This walk sees it closed, which is the summary's state:
+            // the preview renders a link as its words, so no tab stop is
+            // nested inside it. The open report and its table door are walked
+            // by Notice.mount.test, which mounts and opens the row.
+            {
+              type: 'system',
+              subtype: 'task_notification',
+              task_id: 't-a11y',
+              tool_use_id: 'toolu-a11y-ending',
+              status: 'completed',
+              output_file: '',
+              summary:
+                '## Findings\n\nSee <https://example.com/x>.\n\n| # | Severity | Defect |\n|---|---|---|\n| 1 | Important | a window never exercised |\n\n## Verdict\n\nFix before merge.',
+              uuid: 'n-a11y',
+              session_id: 's-a11y',
+            },
             // A hook's own run is a disclosure as well - a summary that opens
             // onto the whole of what the hook printed - so the check runs over
             // it too.
@@ -658,6 +675,10 @@ describe('axe over the rendered pages', () => {
     // about put in there would be checked by nothing until it is opened.
     expect(html, 'and the hook run drew, so axe saw that too').toContain('class="leaf hookrow"');
     expect(html, "and the session start's row drew").toContain('class="leaf hookgroup"');
+    // **The ending row is a shape of its own**, and this is the only walk
+    // that sees it closed on a real page: assert it drew rather than trusting
+    // an empty violations list over a row that never mounted.
+    expect(html, 'and the task ending drew').toContain('class="leaf ending"');
     // Inside the landmark the session page puts it in: the column is a region
     // of that page rather than a page, and axe reports content outside one.
     expect(await idsOf(`<main>${html}</main>`)).toEqual([]);

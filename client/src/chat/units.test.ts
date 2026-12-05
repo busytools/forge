@@ -100,6 +100,10 @@ const proceduresOf = (unit: Unit | undefined): ProcedureLeaf[] =>
 const noticesOf = (units: Unit[]): string[] =>
   units.flatMap((unit) => (unit.kind === 'notice' ? [unit.notice.text] : []));
 
+/** The notice rows of a fold, in the order they arrived. */
+const noticeRows = (units: Unit[]): Notice[] =>
+  units.flatMap((unit) => (unit.kind === 'notice' ? [unit.notice] : []));
+
 /** A task ending as the CLI delivers it: the envelope's own XML, in a user row. */
 const ending = (call: string, summary: string, status = 'completed'): unknown =>
   heard([
@@ -108,6 +112,45 @@ const ending = (call: string, summary: string, status = 'completed'): unknown =>
         `<summary>${summary}</summary>\n</task-notification>`,
     ),
   ]);
+
+/**
+ * A sub-agent's report, as both carriers hold it.
+ *
+ * **The live frame's `summary` IS the sub-agent's final text.** The 2.1.280
+ * captures record a Task's ending carrying its final answer verbatim (a
+ * command's output, quoted in full). The transcript puts the same text in
+ * `<result>`, beside a generated `<summary>` label ("Agent X finished") -
+ * measured on session 286e7797, where a captured report and its
+ * notification's `<result>` were byte-identical at 16,359 characters.
+ * Either can be pages of headings, tables and fences, so both carriers carry
+ * a body rather than a line.
+ *
+ * **The issue named thinking blocks, and the captured text is the ending's
+ * result.** #3206 cited a `thinking` block, but that block only quotes the
+ * report; the wall is the task ending's text drawn as a plain notice, and a
+ * thinking block already draws folded (pinned in Thought.test.ts).
+ */
+const a_report = (): string =>
+  '## Findings\n\n| # | Severity | Defect |\n|---|---|---|\n' +
+  '| 1 | Important | a window never exercised |\n\n### What I checked\n\n' +
+  '- every commit\n- the seam files\n\n## Verdict\n\nFix before merge.';
+
+/** The live carrier's frame: `system/task_notification`, the report as its summary. */
+const a_completion = (
+  call: string,
+  summary: string,
+  status = 'completed',
+): Record<string, unknown> => ({
+  type: 'system',
+  subtype: 'task_notification',
+  task_id: 't_report',
+  tool_use_id: call,
+  status,
+  output_file: '',
+  summary,
+  uuid: 'n_report',
+  session_id: 's_report',
+});
 
 /** The hook runs a fold drew, in the order they arrived, grouped or not. */
 const runsOf = (units: Unit[]): HookLeaf[] =>
@@ -2496,6 +2539,313 @@ describe('one turn folded into the units a view draws', () => {
     ]);
   });
 
+  /**
+   * **A sub-agent's ending is its report, and the row keeps it whole.**
+   * #3206: the live frame's summary is the sub-agent's final text, so a judge
+   * or verifier ending drew 16KB of headings, tables and fences as one plain
+   * notice - a wall of raw markdown mid-conversation. The row is one line
+   * naming the agent with the report rendered as markdown behind the fold; a
+   * one-line ending keeps the plain notice it always was.
+   */
+  it('folds a completion whose summary is a report into one body-carrying row', () => {
+    const units = fold([a_completion('toolu_judge', a_report())], null, false, false);
+    const rows = noticeRows(units);
+
+    expect(rows.length, 'one row, not a wall').toBe(1);
+    expect(rows[0]?.body, 'the report is the row body, nothing dropped').toBe(a_report());
+    // Neither a label nor a held dispatch proves this ending is a sub-agent's,
+    // so the fold must not claim one finished: the line is the report's own
+    // bounded preview. The card the agents strip reads names the agent at
+    // render time, where the record knows it (Notice.svelte).
+    expect(rows[0]?.text, 'no unproven claim about an agent').not.toBe('Agent finished');
+    expect(rows[0]?.text.length, 'a bounded preview').toBeLessThanOrEqual(401);
+    expect(rows[0]?.label, 'and no label is carried').toBeNull();
+    expect(rows[0]?.status, 'the status word is carried for the chip').toBe('completed');
+    expect(rows[0]?.agent, 'the dispatch id is carried for the card join').toBe('toolu_judge');
+    expect(rows[0]?.multiline, 'not the raw pre-line carrier').toBeUndefined();
+  });
+
+  it('keeps a one-line completion a plain notice', () => {
+    const units = fold(
+      [a_completion('toolu_bash', 'Background command "Watch CI" completed (exit 0)')],
+      null,
+      false,
+      false,
+    );
+    const rows = noticeRows(units);
+
+    expect(rows[0]?.text, 'the line the row always drew').toBe(
+      'Background command "Watch CI" completed (exit 0)',
+    );
+    expect(rows[0]?.body, 'and no body to open').toBeUndefined();
+  });
+
+  /**
+   * **Only a sub-agent's ending names an agent.** The fold keys the folded
+   * shape on the text (a break or past 400 characters), not on the task's
+   * kind, so a long background command's summary fell into the agent row and
+   * claimed "Agent finished" for a command. The line must be the command's own
+   * bounded preview, on either carrier, with the whole summary behind the fold.
+   */
+  it('folds a long background-command summary without claiming an agent', () => {
+    const long = `Background command "${'watch the gate '.repeat(30)}" completed (exit code 0)`;
+    expect(long.length, 'precondition: a folded summary').toBeGreaterThan(400);
+
+    const live = noticeRows(fold([a_completion('toolu_bg_long', long)], null, false, false));
+    expect(live.length, 'one folded row').toBe(1);
+    expect(live[0]?.body, 'the whole summary is the body').toBe(long);
+    expect(live[0]?.text, 'not an agent line').not.toBe('Agent finished');
+    expect(live[0]?.text, 'the command names itself').toMatch(/^Background command /);
+    expect(live[0]?.text.length, 'bounded, with an ellipsis').toBeLessThanOrEqual(401);
+    expect(live[0]?.text, 'and marked as cut').toMatch(/\u{2026}$/u);
+
+    const read = noticeRows(
+      fold(
+        [
+          heard([
+            text(
+              `<task-notification>\n<tool-use-id>toolu_bg_read</tool-use-id>\n` +
+                `<status>completed</status>\n<summary>${long}</summary>\n</task-notification>`,
+            ),
+          ]),
+        ],
+        null,
+        false,
+        false,
+      ),
+    );
+    expect(read[0]?.body, 'the read carrier keeps the whole summary too').toBe(long);
+    expect(read[0]?.text, 'and claims no agent either').not.toBe('Agent finished');
+  });
+
+  /**
+   * **The read path holds the same report.** The transcript persists the
+   * ending as a short `<summary>` and the sub-agent's text in `<result>`; a
+   * fold reading only the summary dropped the report on every reload, so the
+   * live wall and the reloaded drop were two faces of one frame. Both paths
+   * now draw the report's own folded row.
+   */
+  it('reads a completion report from the transcript result', () => {
+    const finished = heard([
+      text(
+        `<task-notification>\n<tool-use-id>toolu_judge_2</tool-use-id>\n` +
+          `<status>completed</status>\n<summary>Agent "Judge" finished</summary>\n` +
+          `<result>${a_report()}</result>\n</task-notification>`,
+      ),
+    ]);
+    const rows = noticeRows(fold([finished], null, false, false));
+
+    expect(rows.length, 'one row').toBe(1);
+    expect(rows[0]?.body, 'the report rides the transcript carrier too').toBe(a_report());
+    expect(rows[0]?.text, 'the row line is the generated label').toBe('Agent "Judge" finished');
+    expect(rows[0]?.label, 'and the label is carried').toBe('Agent "Judge" finished');
+    expect(rows[0]?.agent, 'with the dispatch id for the card join').toBe('toolu_judge_2');
+  });
+
+  it('folds a completion report on the queued carrier as well', () => {
+    const finished = heard([
+      {
+        type: 'queued_command',
+        commandMode: 'task-notification',
+        prompt:
+          '<task-notification>\n<tool-use-id>toolu_judge_3</tool-use-id>\n' +
+          '<status>completed</status>\n<summary>Agent "Judge" finished</summary>\n' +
+          `<result>${a_report()}</result>\n</task-notification>`,
+      },
+    ]);
+    const rows = noticeRows(fold([finished], null, false, false));
+
+    expect(rows.length, 'one row').toBe(1);
+    expect(rows[0]?.body, 'the same report, on the carrier a page read hoists to').toBe(a_report());
+    expect(rows[0]?.text, 'the row line is the generated label here too').toBe(
+      'Agent "Judge" finished',
+    );
+    expect(rows[0]?.label, 'and the label is carried').toBe('Agent "Judge" finished');
+  });
+
+  /** The envelope the read carrier persists: a short label, the report in `<result>`. */
+  const noticeXml = (call: string, result: string, status = 'completed'): string =>
+    `<task-notification>\n<tool-use-id>${call}</tool-use-id>\n` +
+    `<status>${status}</status>\n<summary>Agent "Judge" finished</summary>\n` +
+    `<result>${result}</result>\n</task-notification>`;
+
+  /**
+   * **The marker from a transcript carrier keeps the report too.** Both read
+   * carriers suppress the ending while the page holds the dispatch and draw
+   * it back as the turn's marker when the turn would otherwise be blank; the
+   * marker must carry the `<result>`, not the short label, or a reloaded
+   * blank turn drops the report (rule 25).
+   */
+  it('folds the read carrier marker a held dispatch leaves', () => {
+    const dispatched = said([use('toolu_task_10', 'Task', { description: 'Judge' })]);
+    const finishedTurn = {
+      messages: [heard([text(noticeXml('toolu_task_10', a_report()))])],
+    };
+    const turns = [{ messages: [dispatched] }, finishedTurn];
+    const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
+
+    expect(rows.length, 'the turn keeps its marker').toBe(1);
+    expect(rows[0]?.body, 'and the marker keeps the report').toBe(a_report());
+    expect(rows[0]?.label, 'with the transcript label the marker would drop').toBe(
+      'Agent "Judge" finished',
+    );
+  });
+
+  it('folds the queued carrier marker a held dispatch leaves', () => {
+    const dispatched = said([use('toolu_task_11', 'Task', { description: 'Judge' })]);
+    const finishedTurn = {
+      messages: [
+        heard([
+          {
+            type: 'queued_command',
+            commandMode: 'task-notification',
+            prompt: noticeXml('toolu_task_11', a_report()),
+          },
+        ]),
+      ],
+    };
+    const turns = [{ messages: [dispatched] }, finishedTurn];
+    const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
+
+    expect(rows.length, 'the turn keeps its marker').toBe(1);
+    expect(rows[0]?.body, 'and the marker keeps the report here too').toBe(a_report());
+    expect(rows[0]?.label, 'with its label as well').toBe('Agent "Judge" finished');
+  });
+
+  /**
+   * **A report that quotes the envelope's own closing tag stays whole.** The
+   * `<result>` field closes on the LAST closing tag, not the first one the
+   * report happens to mention.
+   */
+  it('keeps a report that quotes the closing result tag whole', () => {
+    const quoted = `${a_report()}\n\nThe envelope's field closes at \`</result>\` and the rest stays.`;
+    const finished = heard([text(noticeXml('toolu_quote', quoted))]);
+    const rows = noticeRows(fold([finished], null, false, false));
+
+    expect(rows[0]?.body, 'the quoted tag did not truncate the field').toBe(quoted);
+  });
+
+  /** A body by length alone: the bound is exact, so both its edges are pinned. */
+  it('folds a single line past 400 characters and keeps 400 plain', () => {
+    const under = 'x'.repeat(400);
+    const over = 'x'.repeat(401);
+    const plain = noticeRows(fold([a_completion('toolu_400', under)], null, false, false));
+    expect(plain[0]?.body, '400 characters is a line').toBeUndefined();
+    const folded = noticeRows(fold([a_completion('toolu_401', over)], null, false, false));
+    expect(folded[0]?.body, '401 is a body').toBe(over);
+  });
+
+  /**
+   * **The level follows the ending's status, on every carrier.** The live
+   * frame, the transcript's `<status>`, the queued carrier and a blank turn's
+   * marker all read the same word the same way.
+   */
+  it('draws each ending status under its own level, on every carrier', () => {
+    const live = (status: string): string =>
+      noticeRows(fold([a_completion(`toolu_${status}`, a_report(), status)], null, false, false))[0]
+        ?.severity ?? '';
+    expect(live('failed'), 'a failure is an error').toBe('error');
+    expect(live('killed'), 'a kill is an error').toBe('error');
+    expect(live('error'), 'the error word is an error').toBe('error');
+    expect(live('stopped'), 'a stop is a warning').toBe('warning');
+    expect(live('completed'), 'a clean ending is information').toBe('info');
+
+    // The transcript carrier reads the same `<status>` field.
+    const read = (status: string): string =>
+      noticeRows(
+        fold(
+          [heard([text(noticeXml(`toolu_read_${status}`, a_report(), status))])],
+          null,
+          false,
+          false,
+        ),
+      )[0]?.severity ?? '';
+    expect(read('failed'), 'the transcript failure is an error').toBe('error');
+    expect(read('stopped'), 'and its stop a warning').toBe('warning');
+
+    // The queued carrier reads it too.
+    const queued = noticeRows(
+      fold(
+        [
+          heard([
+            {
+              type: 'queued_command',
+              commandMode: 'task-notification',
+              prompt: noticeXml('toolu_queued_fail', a_report(), 'failed'),
+            },
+          ]),
+        ],
+        null,
+        false,
+        false,
+      ),
+    )[0]?.severity;
+    expect(queued, 'the queued carrier maps the level').toBe('error');
+
+    // And a blank turn's marker, rebuilt from the suppressed ending.
+    const dispatched = said([use('toolu_marker_fail', 'Task', { description: 'Judge' })]);
+    const finishedTurn = {
+      messages: [heard([text(noticeXml('toolu_marker_fail', a_report(), 'failed'))])],
+    };
+    const turns = [{ messages: [dispatched] }, finishedTurn];
+    const marker = noticeRows(
+      fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)),
+    )[0];
+    expect(marker?.severity, 'the marker keeps the failure level').toBe('error');
+    expect(marker?.label, 'and its label').toBe('Agent "Judge" finished');
+  });
+
+  /**
+   * **A held dispatch's own call note is one line.** The live frame's summary
+   * is the report, and the call row's tail drew it as a pre-wrap wall when a
+   * dispatch and its ending shared a turn; the transcript's twin is the short
+   * label. Both are bounded to their leading words now, and the report itself
+   * keeps its own folded row.
+   */
+  it("bounds a held dispatch ending's call note to one line", () => {
+    const dispatched = said([use('toolu_task_12', 'Task', { description: 'Judge' })]);
+    // The launch carries `is_backgrounded`; the ending alone does not, and a
+    // call without the launch is not a backgrounded row.
+    const started: Record<string, unknown> = {
+      type: 'system',
+      subtype: 'task_started',
+      tool_use_id: 'toolu_task_12',
+      task_id: 't12',
+      is_backgrounded: true,
+      uuid: 'ts-12',
+    };
+    const finished = a_completion('toolu_task_12', a_report());
+    const turn = { messages: [dispatched, started, finished] };
+    const units = fold(turn.messages, null, false, false, pageFactsOf([turn]));
+    const held = callsOf(units[0]).find((row) => row.leaf.id === 'toolu_task_12');
+
+    expect(held, 'the dispatch call row drew').toBeDefined();
+    const note = held?.leaf.note?.text ?? '';
+    expect(note, 'the note says something').not.toBe('');
+    expect(note, 'with no line break').not.toContain('\n');
+    expect(note.length, 'and one line of words').toBeLessThanOrEqual(200);
+    expect(noticeRows(units), 'the held ending draws no notice beside it').toEqual([]);
+  });
+
+  /**
+   * **The marker a held dispatch leaves folds too.** When the page holds the
+   * dispatch, its row is the finish row and the ending draws nothing beside
+   * it - unless the turn would otherwise be blank, where the ending comes
+   * back as the turn's marker. That marker carried the same pages-long
+   * summary, so it is the same folded row, never the wall again.
+   */
+  it('folds the marker a held dispatch leaves in a turn of its own', () => {
+    const dispatched = said([
+      use('toolu_task_9', 'Task', { description: 'Judge', subagent_type: 'Explore' }),
+    ]);
+    const finishedTurn = { messages: [a_completion('toolu_task_9', a_report())] };
+    const turns = [{ messages: [dispatched] }, finishedTurn];
+    const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
+
+    expect(rows.length, 'the turn keeps its marker').toBe(1);
+    expect(rows[0]?.body, 'and the marker is the folded report').toBe(a_report());
+  });
+
   it("draws a hook's own row, carrying what the frames that reported it sent", () => {
     const units = fold(hookFrames());
 
@@ -3201,6 +3551,26 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   /**
+   * **One tone rule, and one bound.** The tail and the ending row read the
+   * status word the same way, and the tail's cut is `previewText`'s - it
+   * marks the cut and never lets a long report draw as one unbounded line.
+   */
+  it('bounds a long task note and shares its tone rule with the ending', () => {
+    expect(taskLine('done', 'completed')?.tone, 'clean is green').toBe('sum');
+    expect(taskLine('stop', 'stopped')?.tone, 'a stop is amber').toBe('warn');
+    expect(taskLine('bad', 'failed')?.tone, 'a failure is red').toBe('fail');
+    expect(taskLine('odd', 'mystery')?.tone, 'an unknown word has no tone').toBeNull();
+    // The tail is plain text: its inline marks are taken off, the words stay.
+    expect(taskLine('**Verdict:** `x`', 'completed')?.text).toBe('Verdict: x \u{b7} completed');
+
+    const long = `${'word '.repeat(60)}tail`;
+    const note = taskLine(long, 'completed')?.text ?? '';
+    expect(note, 'the cut is marked').toContain('\u{2026}');
+    expect(note, 'and the words stop at the bound').not.toContain('tail');
+    expect(note.length, 'on one line').toBeLessThanOrEqual(200);
+  });
+
+  /**
    * **The fatal error's string is one line** (the maintainer, 2026-12-04): a
    * provider body serialised into the frame's `error` may carry newlines, and
    * the notice title draws one line - the whitespace runs collapse and the
@@ -3367,9 +3737,11 @@ describe('one turn folded into the units a view draws', () => {
     const [group] = fold([launch, notice]);
     const calls = callsOf(group).map((call) => call.leaf);
     expect(calls[0]?.status, 'a stopped task draws as the kill it is').toBe('killed');
+    // **A stop is amber, not red**, the same level its ending row takes; the
+    // tail and the row read one rule.
     expect(calls[0]?.note, 'and carries what the notice said').toEqual({
       text: 'Watch the docs workflow run \u{b7} stopped',
-      tone: 'fail',
+      tone: 'warn',
     });
 
     // The tone follows the same word the status does: an unknown one gets no
@@ -3922,7 +4294,7 @@ describe('one turn folded into the units a view draws', () => {
     const second = fold([launch, launched, started, killed, stopped]);
     const dead = callsOf(second[0])[0]?.leaf;
     expect(dead?.status, 'a stopped task draws as the kill it is').toBe('killed');
-    expect(dead?.note).toEqual({ text: 'Run slow counting loop \u{b7} stopped', tone: 'fail' });
+    expect(dead?.note).toEqual({ text: 'Run slow counting loop \u{b7} stopped', tone: 'warn' });
   });
 
   it('settles a TaskStop stop from the page that holds its launch, turn or not', () => {

@@ -173,6 +173,15 @@ html::-webkit-scrollbar-thumb:active,
 .dr-body::-webkit-scrollbar-thumb:active {
   background: var(--muted);
 }
+/* The one scroller that runs sideways: a report's table door takes the same
+   skin as the vertical ones, with a height rather than a width. */
+details.leaf.ending > .body .prose .tbl::-webkit-scrollbar { height: 8px; cursor: pointer; }
+details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-track { background: transparent;
+  cursor: pointer; }
+details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb { background: var(--s3);
+  border-radius: 99px; cursor: pointer; }
+details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb:hover { background: var(--line); }
+details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb:active { background: var(--muted); }
 
 :root {
   /* --ui and --mono are injected from [client] font, not declared here: at
@@ -2206,9 +2215,41 @@ details.leaf > summary .arw { margin-left: auto; color: var(--dim); flex: none; 
    quiet block off the column - a hairline and the muted tone - instead of more
    prose. A nudge's expansion is the same block: the whole of what the
    machinery said, where the summary clamps it, and so is the handoff
-   procedure's: the prompt that opened the turn, held whole. */
-details.leaf.think > .body, details.leaf.nudge > .body, details.leaf.procedure > .body { border-left: 1px solid var(--line); padding: 2px 0 2px 13px; }
-details.leaf.think > .body .prose, details.leaf.nudge > .body .prose, details.leaf.procedure > .body .prose { color: var(--muted); }
+   procedure's: the prompt that opened the turn, held whole. A task ending's
+   expansion is a sub-agent's report - the same body, folded, where the row's
+   preview clamps it (#3206). */
+details.leaf.think > .body, details.leaf.nudge > .body, details.leaf.procedure > .body, details.leaf.ending > .body { border-left: 1px solid var(--line); padding: 2px 0 2px 13px; }
+details.leaf.think > .body .prose, details.leaf.nudge > .body .prose, details.leaf.procedure > .body .prose, details.leaf.ending > .body .prose { color: var(--muted); }
+/* **A report is a body, so its row preview clamps.** The clamp is written on
+   the ending row itself rather than left to the leaf row's base rule, because
+   the row's whole point is that the text is too big to be a line: a later
+   width decision that lets the text wrap is #3206's wall again. The glyph and
+   text group takes the free space and shrinks with it, or the text's own
+   min-content keeps the ellipsis from ever engaging. */
+details.leaf.ending > summary .lead { display: flex; align-items: flex-start; gap: 8px;
+  flex: 1 1 auto; min-width: 0; }
+details.leaf.ending > summary .lead .gl { flex: none; margin-top: 4px; }
+details.leaf.ending > summary .tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The status word a folded ending carries ("completed", "failed", "stopped")
+   rides the row as a chip, and it is the one tail that must not take the
+   row's line: a fixed size with no wrap, bounded to a share of the row,
+   ellipsized when it is longer than that share. */
+details.leaf.ending > summary .chip { flex: none; max-width: 40%; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+/* The figures the agents strip shows for the same instance, after the chip.
+   **Bound, because nothing else bounds them**: a fixed tail with no cap
+   pushed the agent's name off the row at phone width (#3206). */
+details.leaf.ending > summary .sub2 { flex: none; max-width: 50%; color: var(--dim);
+  font-size: var(--fs-label); font-family: var(--mono); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+/* **A report's table is wider than a column.** A six- or seven-column table
+   sets around a thousand pixels in the conversation's seven hundred while the
+   stacked-table guard only fires below 760, so the table itself takes a
+   horizontal scroll rather than cutting its right-hand columns off with
+   nothing to scroll (#3206). The scroll is the report renderer's own wrapper,
+   which is also the row's keyboard door. Scoped to the ending body: every
+   other prose table keeps its own width decision. */
+details.leaf.ending > .body .prose .tbl { overflow-x: auto; }
 /* A dispatch row's own fields, joined from the record's card: the agent type,
    the background chip, and - once settled - the figures at the row's right.
    Namespaced `sg-` so no bare name of the sheet's other surfaces catches
@@ -2553,6 +2594,8 @@ details.leaf.running > summary { color: var(--text); }
    summary half, and a task that ended badly is the same line in the bad tone.
    Both the hook inset and the call body's panel carry these. */
 .term .sum, .bodytext .sum { color: var(--ok); }
+/* A stop is the warning tone, the same level the ending's own row takes. */
+.term .warn, .bodytext .warn { color: var(--warn); }
 .term .fail, .bodytext .fail { color: var(--bad); }
 /* A systemone decision's block: the question it answered, the answer as a
    facts line, the options as a plain list in the order they were given, the
@@ -2918,6 +2961,22 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
      than everywhere so a desktop pointer keeps the tighter rows. */
   button, input, select, textarea, details > summary { min-height: 44px; }
 
+  /* **A phone's ending row wraps its figures to a second line.** The status
+     chip and the card's figures shared the row's one line and elided the
+     agent's name to `Agent "…` - the one fact the row exists to state
+     (#3206's design: which agent finished, its status, its figures). The
+     name and the chip keep the line, the figures fall below them inside the
+     44px target above, and the chevron lands at the second line's end. */
+  details.leaf.ending > summary { flex-wrap: wrap; }
+  /* A wrapped line breaks on the items' base sizes, so the name's own
+     max-content would push the chip off the line it belongs on: the lead
+     takes a zero base and grows into what the chip leaves. */
+  details.leaf.ending > summary .lead { flex: 1 1 0; }
+  /* The figures are ordered after the chevron so the second line is theirs
+     alone: with their own line's base they would push the chevron onto a
+     third. */
+  details.leaf.ending > summary .sub2 { order: 1; flex: 1 1 100%; max-width: 100%; }
+
   /* The row's close chip is a live control, and its own box is ~26px wide, so
      it takes the height the rule above gives it and a width to match. */
   .pr .x, .wk .x { min-width: 44px; }
@@ -2963,17 +3022,20 @@ details.turninfo[open] > summary .arw { color: var(--accent); }
    the runs give each other, so a notice beside a run, a notice beside prose
    and two notices together all read at one spacing (the maintainer,
    2026-12-04). */
-.work > .unit > .leaf.nrow { margin: 4px 0 4px 4px; }
+.work > .unit > .leaf.nrow, .work > .unit > .leaf.ending { margin: 4px 0 4px 4px; }
 /* The turn seam pays once here too: the first and last notice of a turn keep
-   their edge in the work's cushion alone. */
-.work > .unit:first-child > .leaf.nrow { margin-top: 0; }
-.work > .unit:last-child > .leaf.nrow { margin-bottom: 0; }
+   their edge in the work's cushion alone. **The folded ending is a notice row
+   too** - seated as its own unit without this edge it sat flush against the
+   prose and four pixels left of every other row (#3206). */
+.work > .unit:first-child > .leaf.nrow, .work > .unit:first-child > .leaf.ending { margin-top: 0; }
+.work > .unit:last-child > .leaf.nrow, .work > .unit:last-child > .leaf.ending { margin-bottom: 0; }
 /* A notice's text is the message, not a call's title, so it wraps; a call's
    title may clamp because the call opens onto its input, and a notice that
    clipped its own reason would hide the one thing it exists to say. The tails
    fall after the wrapped words when the row is narrow, and each can shrink and
    break rather than push the row past the column. `nrow` names the notice's
-   row so these rules cannot reach another leaf's body. */
+   row so these rules cannot reach another leaf's body; the folded ending's
+   body-carrying exception is written on the ending row's own rules above. */
 details.leaf.nrow > summary, div.leaf.nrow > .rrow { flex-wrap: wrap; }
 /* The glyph and the text are one piece, so a wrapped text keeps its glyph on
    its own first line instead of leaving it orphaned on a line above. */
@@ -2988,9 +3050,11 @@ details.leaf.nrow > summary .lead .gl, div.leaf.nrow > .rrow .lead .gl { margin-
    marked body is that plain `multiline` notice only when it carries no
    plumbing line, no command expansion and no heading, and no unclaimed
    Skill call takes it by position; anything claimed draws no notice. A
-   plain notice is a one-line carrier (a task ending, a forge notice) whose text the fold trims, and `normal` is what keeps a stray
-   newline from drawing an empty line box inside the row (the maintainer,
-   2026-12-04). */
+   plain notice is a one-line carrier (a forge notice, a rate-limit line)
+   whose text the fold trims, and `normal` is what keeps a stray newline
+   from drawing an empty line box inside the row (the maintainer,
+   2026-12-04). A task ending that carries a body folds instead - its row is
+   the ending shape, clamped on purpose. */
 details.leaf.nrow > summary .tn { flex: 1 1 auto; min-width: 0;
   white-space: pre-line; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 div.leaf.nrow > .rrow .tn { flex: 1 1 auto; min-width: 0;

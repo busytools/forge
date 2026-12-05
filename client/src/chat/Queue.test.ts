@@ -496,6 +496,32 @@ describe('the queue pile', () => {
     ).toContain('not sent · the session ended before this prompt ran: the lost one');
   });
 
+  it('draws a fenced ending as its words, not the code-span wrappers', () => {
+    // The ending line is plain text, but `joinedLine` wraps a fence in a code
+    // span for an inline-markdown surface. Drawn as text, the wrapper's
+    // backticks would be the only thing the reader saw of the fence.
+    const { connection } = recording();
+    mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'before\n```\nconst x = 1;\n```\nafter',
+          state: 'not_sent',
+          reason: 'the CLI refused it before it ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+
+    const line = host.querySelector('.ended')?.textContent ?? '';
+    expect(line, "the fence's words survive").toContain('const x = 1;');
+    expect(line, 'and no code-span wrapper reaches the page').not.toContain('`');
+  });
+
   it('draws a peer ending with its body, not the envelope head', () => {
     const { connection } = recording();
     mount(Queue, {

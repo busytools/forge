@@ -78,10 +78,29 @@ function declared(fragment: string, property: string): string {
  * prefix of `.bodytext`.
  */
 function ruleOf(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wanted = selector
+    .split(',')
+    .map((member) => member.trim().replace(/\s+/g, ' '))
+    .filter((member) => member !== '');
+  const code = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
+  let found: string | undefined;
+  for (const rule of code.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    // **A selector may be one member of a list.** The ending row shares the
+    // notice's edge rules (#3206), so the list is split and the whole member
+    // matched - the rule name is the member, not the first one written. A
+    // caller that names several members needs a rule carrying all of them.
+    const members = (rule[1] ?? '').split(',').map((member) => member.trim().replace(/\s+/g, ' '));
+    const matches =
+      wanted.length > 1
+        ? wanted.every((member) => members.includes(member))
+        : members.includes(wanted[0] ?? '');
+    if (matches) {
+      found = rule[2];
+      break;
+    }
+  }
   // A control: an unmatched selector would let an assertion read green over
   // nothing.
-  const found = new RegExp(`^\\s*${escaped}\\s*\\{([^{}]*)\\}`, 'm').exec(SHEET)?.[1];
   expect(found, `the sheet has no rule of its own for ${selector}`).toBeDefined();
   return found ?? '';
 }

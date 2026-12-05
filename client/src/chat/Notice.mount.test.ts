@@ -6,6 +6,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Notice from './Notice.svelte';
+import { subagents } from './subagents.svelte';
 import type { Notice as NoticeRow } from './units';
 import { repoPath } from '../repo';
 import { violationsOf } from '../testing/axe';
@@ -42,6 +43,22 @@ const a_plain = (overrides: Partial<NoticeRow> = {}): NoticeRow => ({
   text: 'Goal cleared',
   ...overrides,
 });
+
+/** A task ending that carries its report, the folded shape (#3206). */
+const a_ending = (overrides: Partial<NoticeRow> = {}): NoticeRow => {
+  const report =
+    '## Findings\n\n| # | Severity | Defect |\n|---|---|---|\n' +
+    '| 1 | Important | a window never exercised |\n\n## Verdict\n\nFix before merge.';
+  return {
+    severity: 'info',
+    text: 'Agent finished',
+    body: report,
+    label: 'Agent "Judge #3202 round 2" finished',
+    status: 'completed',
+    agent: 'toolu_judge',
+    ...overrides,
+  };
+};
 
 /** The sheet, because the extra row was a LAYOUT fault a DOM read cannot see.
  * Read by path rather than `import.meta.url`: the jsdom environment does not
@@ -80,10 +97,24 @@ function titleStyle(sheet: string, notice: NoticeRow): Record<string, string> {
   const title = dom.window.document.querySelector('.tn');
   if (title === null) throw new Error('the row drew no title');
   const style = dom.window.getComputedStyle(title);
+  const lead = dom.window.document.querySelector('.lead');
+  const leadStyle = lead === null ? null : dom.window.getComputedStyle(lead);
+  const chip = dom.window.document.querySelector('summary .chip');
+  const chipStyle = chip === null ? null : dom.window.getComputedStyle(chip);
   return {
     'white-space': style.getPropertyValue('white-space'),
     overflow: style.getPropertyValue('overflow'),
     'text-overflow': style.getPropertyValue('text-overflow'),
+    'min-width': style.getPropertyValue('min-width'),
+    // The title is a flex item only when its group lays out as a flex row,
+    // which is what lets the ellipsis engage at all.
+    'lead display': leadStyle?.getPropertyValue('display') ?? '',
+    // The label must stay one fixed line; a wrapping chip took the row's line
+    // and left the preview a ribbon.
+    'chip white-space': chipStyle?.getPropertyValue('white-space') ?? '',
+    'chip overflow': chipStyle?.getPropertyValue('overflow') ?? '',
+    'chip text-overflow': chipStyle?.getPropertyValue('text-overflow') ?? '',
+    'chip max-width': chipStyle?.getPropertyValue('max-width') ?? '',
   };
 }
 
@@ -146,6 +177,89 @@ describe('the provisional notice, mounted', () => {
       ).toContain('"session_id"');
     } finally {
       void unmount(app);
+      document.body.innerHTML = '';
+    }
+  });
+
+  /**
+   * **A report behind the fold, rendered.** #3206's wall was a sub-agent's
+   * final answer drawn whole, raw, in the row: the mounted row carries one
+   * line naming the agent when closed and the report as markdown once open,
+   * and nothing between them is a wall.
+   */
+  it('opens a report body as rendered markdown under the agent line', () => {
+    const app = mount(Notice, {
+      target: document.body,
+      props: { notice: a_ending() },
+    });
+    try {
+      flushSync();
+      const row = document.querySelector('details.leaf');
+      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
+      expect(row.matches('details.leaf.ending'), 'the ending row draws').toBe(true);
+      expect(row.open, 'a report starts closed').toBe(false);
+      expect(row.querySelector('.body'), 'so no body is drawn').toBeNull();
+      const line = row.querySelector('summary .tn');
+      expect(line?.textContent, 'the line names the agent').toContain(
+        'Agent "Judge #3202 round 2" finished',
+      );
+      expect(line?.textContent, 'and never the findings').not.toContain('Findings');
+      expect(row.querySelector('summary .chip')?.textContent, 'the status is the chip').toBe(
+        'completed',
+      );
+
+      row.open = true;
+      row.dispatchEvent(new Event('toggle'));
+      flushSync();
+
+      const body = row.querySelector('.body');
+      expect(body, 'the open row carries the report').not.toBeNull();
+      expect(body?.querySelector('h2')?.textContent, 'headings render').toBe('Findings');
+      expect(body?.querySelector('table'), 'tables render as tables').not.toBeNull();
+      expect(body?.textContent, 'and nothing is dropped').toContain('Fix before merge.');
+    } finally {
+      void unmount(app);
+      document.body.innerHTML = '';
+    }
+  });
+
+  /**
+   * **The live row reads the same card the agents strip reads.** The live
+   * frame carries only the report, so the name and the figures come from the
+   * card its dispatch id joins: the strip and the ending row can never
+   * disagree about which agent finished or what it spent.
+   */
+  it('names the agent and its figures from the agents strip card', () => {
+    subagents.sync([
+      {
+        name: 'Judge #3202 round 2',
+        dispatch_id: 'toolu_judge',
+        agent_type: 'forge-review-judge',
+        running: false,
+        failed: false,
+        backgrounded: true,
+        ended_at: null,
+        calls: 9,
+        tail: [],
+        usage: { total_tokens: 18400, tool_uses: 9, duration_ms: 102000 },
+      },
+    ]);
+    const app = mount(Notice, {
+      target: document.body,
+      props: { notice: a_ending({ label: null, agent: 'toolu_judge' }) },
+    });
+    try {
+      flushSync();
+      const row = document.querySelector('details.leaf.ending');
+      expect(row?.querySelector('summary .tn')?.textContent, 'the card names the agent').toBe(
+        'Agent "Judge #3202 round 2" finished',
+      );
+      const figures = row?.querySelector('summary .sub2')?.textContent ?? '';
+      expect(figures, 'the card tokens ride the row').toContain('18.4k tokens');
+      expect(figures, 'and its duration').toContain('1m 42s');
+    } finally {
+      void unmount(app);
+      subagents.sync([]);
       document.body.innerHTML = '';
     }
   });
@@ -268,6 +382,104 @@ describe('the provisional notice, mounted', () => {
         expect(style.overflow, `${shape}/${what} shows all of it`).toBe('visible');
         expect(style['text-overflow'], `${shape}/${what} does not ellipsize`).toBe('clip');
       }
+    }
+  });
+
+  /**
+   * **The ending row clamps where the cascade lands.** A sheet pin on the
+   * rule cannot see a later, more specific rule re-enabling wrapping, so the
+   * computed style is read here too - and the group's flex layout with it,
+   * since an inline group never gives the ellipsis a flex item to engage on.
+   */
+  it('clamps the ending row where the cascade lands, in both sheets', () => {
+    for (const [what, sheet] of SHEETS) {
+      const style = titleStyle(sheet, a_ending());
+      expect(style['white-space'], `${what}: one line only`).toBe('nowrap');
+      expect(style.overflow, `${what}: overflowing words clip`).toBe('hidden');
+      expect(style['text-overflow'], `${what}: and the cut is an ellipsis`).toBe('ellipsis');
+      expect(style['min-width'], `${what}: and the title can shrink`).toBe('0px');
+      expect(style['lead display'], `${what}: the group is a flex row`).toBe('flex');
+      // **The status chip keeps its own line.** A shrinkable, wrapping chip
+      // absorbed the shrink against the nowrap line and took the row's line.
+      expect(style['chip white-space'], `${what}: the status stays on one line`).toBe('nowrap');
+      expect(style['chip overflow'], `${what}: and clips past its share`).toBe('hidden');
+      expect(style['chip text-overflow'], `${what}: with an ellipsis`).toBe('ellipsis');
+      expect(style['chip max-width'], `${what}: bounded to a share of the row`).toBe('40%');
+    }
+  });
+
+  /**
+   * **Two ending rows, two "Findings" tables, unique doors.** Each report
+   * table sits behind its own named door - the regions a keyboard reader tabs
+   * to for the columns past the edge - and two rows with the same heading must
+   * not draw two regions reading alike, or axe's landmark-unique reports them.
+   * The row line never carries a link; the open body's autolink is a plain
+   * link a reader may follow.
+   */
+  it('draws two open ending rows with unique doors and no violations', async () => {
+    const main = document.createElement('main');
+    document.body.append(main);
+    const report =
+      '## Findings\n\nSee <https://example.com/x> and [the PR](https://github.com/busytools/forge/pull/3208).\n\n' +
+      '| # | Severity | Defect |\n|---|---|---|\n' +
+      `| 1 | Important | ${'a window never exercised, and every caching test sets 60 s. '.repeat(6)} |\n\n` +
+      '## What I checked\n\n| Check | Result |\n|---|---|\n| tests | green |\n\n' +
+      '## Verdict\n\nFix before merge.';
+    const second = '## Findings\n\n| Other | Table |\n|---|---|\n| a | b |\n';
+    const first = mount(Notice, { target: main, props: { notice: a_ending({ body: report }) } });
+    const other = mount(Notice, {
+      target: main,
+      props: {
+        notice: a_ending({ body: second, label: 'Agent "Verify" finished', agent: 'toolu_verify' }),
+      },
+    });
+    try {
+      flushSync();
+      // Both rows start closed: the findings are not the row's line.
+      for (const summary of document.querySelectorAll('summary')) {
+        expect(summary.textContent ?? '', 'the findings are not the line').not.toContain(
+          'Findings',
+        );
+      }
+      for (const row of document.querySelectorAll('details.leaf.ending')) {
+        if (!(row instanceof HTMLDetailsElement)) continue;
+        row.open = true;
+        row.dispatchEvent(new Event('toggle'));
+      }
+      flushSync();
+      const rows = [...document.querySelectorAll('details.leaf.ending')];
+      expect(rows.length, 'two ending rows drew').toBe(2);
+      // **The control is the open body's alone**: the tail phrase is in the
+      // report, never on a row line.
+      expect(
+        rows[0]?.querySelector('.body')?.textContent ?? '',
+        'the open body drew, so axe saw it',
+      ).toContain('Fix before merge.');
+      expect(document.querySelector('summary a'), 'no link is nested inside a row line').toBeNull();
+
+      const doors = [...document.querySelectorAll('.body .tbl')];
+      expect(doors.length, 'each report table sits behind its own door').toBe(3);
+      for (const door of doors) {
+        expect(door.getAttribute('role'), 'a door is a named region').toBe('region');
+        expect(door.getAttribute('aria-label'), 'and its name is its own').not.toBeNull();
+      }
+      const names = doors.map((door) => door.getAttribute('aria-label'));
+      expect(names, 'the two Findings doors are numbered apart').toContain('Findings table 2');
+      expect(new Set(names).size, 'no two doors read alike').toBe(names.length);
+      expect(
+        doors[0]?.querySelector('table'),
+        'the table itself is what scrolls inside the door',
+      ).not.toBeNull();
+      // **The renderer adds no dead focus stop**: jsdom measures nothing, so
+      // the client's effect leaves the door unfocused here. The browser adds
+      // the tab stop where the table overflows, which the dev page measured.
+      expect(doors[0]?.getAttribute('tabindex'), 'no tabindex until measured').toBeNull();
+      expect(await violationsOf(`<main>${main.innerHTML}</main>`)).toEqual([]);
+    } finally {
+      void unmount(first);
+      void unmount(other);
+      main.remove();
+      document.body.innerHTML = '';
     }
   });
 

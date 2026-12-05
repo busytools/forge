@@ -83,11 +83,15 @@ export interface TaskFact {
   /**
    * What the harness said when the task ended, when it said anything.
    *
-   * The tone is the status word's own reading - green for a task that
-   * finished, red for one that failed or was killed - and `null` for a word
-   * this page does not know, which is not a failure and is not a success.
+   * The tone is the status word's reading for the call row's tail: green for
+   * a task that finished, amber for one that was stopped, red for one that
+   * failed or was killed, and `null` for a word this page does not know,
+   * which is not a failure and is not a success. **The ending row's glyph
+   * reads the same word through the notice severity instead** - the info
+   * circle for a clean or unknown status - so green and no-tone never reach
+   * it.
    */
-  note: { text: string; tone: 'sum' | 'fail' | null } | null;
+  note: { text: string; tone: 'sum' | 'warn' | 'fail' | null } | null;
 }
 
 /** One call, as its own row. */
@@ -122,7 +126,7 @@ export interface ToolLeaf {
    * What the harness said when a BACKGROUNDED call ended: drawn as the last
    * line of the box the call's result drew, and `null` for every other call.
    */
-  note: { text: string; tone: 'sum' | 'fail' | null } | null;
+  note: { text: string; tone: 'sum' | 'warn' | 'fail' | null } | null;
   /**
    * The task a `TaskStop` ended on this call, or null for every call no stop
    * touched.
