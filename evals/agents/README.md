@@ -126,10 +126,12 @@ without a prompt (the fixtures sign their commits), and a live
 `OpenRouter-TM`: the runner copies that block read-only into every scratch
 stack, binds it to the generated fixture org, and runs the fixture project
 with the `deepseek-v4.1-flash` model. The fixture remote is a local bare
-repository; the release preflight's post-eval read uses the canonical https
-URL, so that read needs no ssh identity. The release preflight passes no
+repository; the release preflight's post-eval read (`git ls-remote` of
+`refs/heads/main`) uses the canonical https URL, so that read needs no ssh
+identity. The release preflight passes no
 flags: run it in a quiet window, with no live-config or settings writes, no
-sync, and no rustup, cargo or gpg update. The live smoke half needs only
+file-sync daemon applying changes to the config dir (Syncthing on the
+maintainer's machines), and no rustup, cargo or gpg update. The live smoke half needs only
 the `claude` CLI and an account under it. CI has neither half's
 environment, so CI's gate is the static half, and the suite pins that CI
 job's `--static` step so an edit that dropped it would red. The scorer
