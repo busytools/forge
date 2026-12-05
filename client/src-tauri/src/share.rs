@@ -217,14 +217,15 @@ pub async fn client_share_upload(
                 upload_seen = Some(*upload_id);
             }
             if let Err(why) = channel.send(update) {
+                // **Later failures of the same upload are the same fact and
+                // are not logged**: the shipped filter keeps Info for this
+                // crate, so a debug arm here would hold a line nobody reads.
                 if lost {
-                    tauri_plugin_log::log::debug!(
-                        "another share upload progress message was not handed to the page: {why}"
-                    );
                     return;
                 }
                 lost = true;
-                let upload = upload_seen.map_or_else(|| "not begun".to_owned(), |id| id.to_string());
+                let upload =
+                    upload_seen.map_or_else(|| "not begun".to_owned(), |id| id.to_string());
                 tauri_plugin_log::log::warn!(
                     "a share upload's progress was not handed to the page (event_name \
                      share_progress_not_sent): seat {named}, upload {upload}, first failure: {why}"
@@ -899,10 +900,7 @@ mod tests {
         }))
         .expect("a words-only share");
         assert_eq!(words.text.as_deref(), Some("look at this"));
-        assert!(
-            !words.empty,
-            "a share that carried words is not a share of nothing",
-        );
+        assert!(!words.empty, "a share that carried words is not a share of nothing");
 
         let captioned: Shared = serde_json::from_value(json!({
             "files": [{ "path": "/cache/share/1/photo.jpg", "name": "photo.jpg", "size": 5 }],

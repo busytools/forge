@@ -955,14 +955,31 @@ impl Socket {
     /// write that outlives the writer's own bound answers the refusal instead
     /// of hanging, and poisons the link the writer is already failing.
     pub async fn send_binary_ack(&self, bytes: Vec<u8>) -> Result<(), String> {
-        let (sent, sent_rx) = oneshot::channel();
+        let (sent, mut sent_rx) = oneshot::channel();
         let (started, started_rx) = oneshot::channel();
         self.tx
             .send(Outbound::BinaryAck { bytes, sent, started: Some(started) })
             .map_err(|_| "the socket is closed".to_owned())?;
-        // The writer's own answer is authoritative for a frame it never
-        // dequeues; a queue that dies without one is a link that left.
-        started_rx.await.map_err(|_| self.gone())?;
+        // **A frame the offline queue answers was never started**, and its
+        // refusal is the cause worth keeping: the link is not open and may be
+        // redialling, which is not the same as a connection that is closing.
+        // Await the start and the answer together so that refusal is not
+        // discarded in favour of the link's generic state.
+        let start = tokio::select! {
+            started = started_rx => started,
+            result = &mut sent_rx => {
+                return result.map_err(|_| self.gone())?;
+            }
+        };
+        if start.is_err() {
+            // The entry left the queue without the writer starting it. An
+            // answer it carried is the cause; a queue that died without one
+            // is a link that left.
+            return match sent_rx.await {
+                Ok(result) => result,
+                Err(_) => Err(self.gone()),
+            };
+        }
         let bound = self.write_bound.saturating_add(self.crossing_slack);
         match tokio::time::timeout(bound, sent_rx).await {
             Ok(Ok(result)) => result,
@@ -3598,6 +3615,46 @@ pub(crate) mod tests {
         assert_eq!(why, "the socket is not open", "the page is told why nothing went");
     }
 
+    /// **An upload frame taken while the socket is away keeps the link's own
+    /// refusal** (#3221 review): the offline queue answers `sent` without ever
+    /// starting a write, and that answer is the cause - a link that is not
+    /// open and may be redialling, not a connection that is closing. This
+    /// goes through the production shape: `send_binary_ack` on one side, the
+    /// queue's own `apply_offline` on the other.
+    #[tokio::test]
+    async fn an_upload_frame_taken_while_the_socket_is_away_names_the_link() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Socket {
+            tx,
+            next_reply: Arc::new(AtomicU64::new(1)),
+            reply_bound: TEST_WRITE_BOUND,
+            write_bound: TEST_WRITE_BOUND,
+            crossing_slack: TEST_SLACK,
+            poisoned: Arc::clone(&poisoned),
+        };
+        let draining = tokio::spawn(async move {
+            let mut held = Vec::new();
+            let mut awaiting = Vec::new();
+            let next = rx.recv().await.expect("the frame is posted");
+            assert!(
+                !apply_offline(next, &mut held, &mut awaiting),
+                "an offline frame ends nothing"
+            );
+        });
+
+        let why = socket
+            .send_binary_ack(vec![0; 16])
+            .await
+            .expect_err("a frame over a down socket is refused");
+        assert_eq!(
+            why, "the socket is not open",
+            "the link's own state is the cause, not a closing connection",
+        );
+        assert!(!poisoned.load(Ordering::Relaxed), "an offline refusal is not a stalled write");
+        draining.await.expect("the offline task");
+    }
+
     /// **A frame the writer could not put on the wire is not a success.**
     ///
     /// This is the shell's half of #2688: the page's no-reply dispatch
@@ -3902,10 +3959,7 @@ pub(crate) mod tests {
             .expect("the call task")
             .expect_err("a chunk the writer never answers is refused");
         assert!(why.contains("did not go"), "the caller's refusal is the answer: {why}");
-        assert!(
-            poisoned.load(Ordering::Relaxed),
-            "the caller poisons the link it gave up on",
-        );
+        assert!(poisoned.load(Ordering::Relaxed), "the caller poisons the link it gave up on");
     }
 
     /// A sink that takes anything and forgets it, for the writer's own rules.
