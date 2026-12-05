@@ -1230,6 +1230,35 @@ mod tests {
         }
     }
 
+    /// **A probe that exits non-zero or cannot spawn is `VersionProbe`.**
+    /// Both carry the binary, which is what the engine's rewrite matches on;
+    /// a revert to the generic `Process` or `Io` would leave the engine's
+    /// sentence unfired and red this.
+    #[test]
+    fn a_failing_probe_is_version_probe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let failing = dir.path().join("failing-probe");
+        std::fs::write(&failing, "#!/bin/sh\nexit 3\n").expect("write");
+        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let failing_path = failing.to_string_lossy().into_owned();
+        match query_cli_version(&failing_path) {
+            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, failing_path),
+            other => panic!("a non-zero probe must be VersionProbe, got {other:?}"),
+        }
+
+        // An existing file the kernel refuses to exec is a probe spawn
+        // failure, not a missing binary.
+        let refused = dir.path().join("refused-probe");
+        std::fs::write(&refused, "#!/bin/sh\n").expect("write");
+        let refused_path = refused.to_string_lossy().into_owned();
+        match query_cli_version(&refused_path) {
+            Err(Error::VersionProbe { binary, .. }) => assert_eq!(binary, refused_path),
+            other => panic!("a refused probe must be VersionProbe, got {other:?}"),
+        }
+    }
+
     /// The spawn record must not render a credential. Two carriers
     /// reach it independently: the child environment, and argv.
     #[test]
