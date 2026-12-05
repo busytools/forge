@@ -1497,7 +1497,9 @@ release-guards version:
         echo "[ERROR] not on main - release tags should be cut from main" >&2; \
         exit 1; \
     fi
-    @git fetch --quiet origin main
+    # Bounded: a stalled connect must fail the guard rather than hang the
+    # release, over either transport.
+    @GIT_SSH_COMMAND='ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
     @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
         echo "[ERROR] local main is not origin/main - fast-forward before releasing (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
         exit 1; \
@@ -1550,6 +1552,7 @@ release-post-eval:
         exit 1
     fi
     url=$(sed -n 2p "$pin")
+    pinned_urls=$(sed -n '2,$p' "$pin")
     # The allowlist is the exact canonical spellings, not a suffix match: an
     # evil host path or a file:// or ext:: URL must not pass. This runs
     # before any remote is consulted.
@@ -1571,6 +1574,18 @@ release-post-eval:
     current_head=$(git rev-parse HEAD)
     if [ "$current_head" != "$pinned_head" ]; then
         echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - move it back to the pinned head before releasing" >&2
+        exit 1
+    fi
+    # The checkout's own push destination is part of the anchor: the eval
+    # runs with write reach, so an origin URL or pushurl rewritten during it
+    # must stop the release even when every other check holds.
+    checkout_urls=$(git config --get-all remote.origin.url || true)
+    if [ "$checkout_urls" != "$pinned_urls" ]; then
+        echo "[ERROR] the checkout's origin URL changed since release-guards: $(printf '%s' "$checkout_urls" | tr '\n' ' ')" >&2
+        exit 1
+    fi
+    if [ -n "$(git config --get remote.origin.pushurl || true)" ]; then
+        echo "[ERROR] the checkout carries a remote.origin.pushurl; refusing to release to a rewritten push destination" >&2
         exit 1
     fi
     # The remote read comes after the pinned-head compare: a HEAD change is
@@ -1606,7 +1621,7 @@ release-post-eval:
     fi
     remote_main=$(
         cd "$read_dir" &&
-            GIT_DIR="$read_dir/forge-release-no-repo" GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/busytools/forge.git" refs/heads/main | cut -f1
+            GIT_DIR="$read_dir/forge-release-no-repo" GIT_CEILING_DIRECTORIES="$(dirname "$read_dir")" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote "https://github.com/busytools/forge.git" refs/heads/main | cut -f1
     )
     if [ "$current_head" != "$remote_main" ]; then
         echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
