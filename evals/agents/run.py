@@ -4952,15 +4952,23 @@ def loop_selftest():
                 ],
                 env=shim_env,
             )
-            # The control asserts the transport lines are `<unset>`, so the
-            # host's merged config must not leak in: a maintainer with a
-            # global core.sshCommand would otherwise false-fail the healthy
-            # pin write here. The pin recipe pins a pre-existing override by
-            # design; the control isolates it instead of assuming absence.
+            # The isolating controls assert the transport lines are
+            # `<unset>`, so the host's merged config must not leak into them:
+            # a maintainer with a global core.sshCommand would otherwise
+            # false-fail the healthy pin write here. The pin recipe pins a
+            # pre-existing override by design; these controls isolate it
+            # instead of assuming absence, and the leaky ones below assert
+            # the planted lines are set.
             env = dict(shim_env, PATH=f"{pin_shim_dir}:{shim_env['PATH']}")
             if isolate:
                 env["GIT_CONFIG_GLOBAL"] = "/dev/null"
                 env["GIT_CONFIG_NOSYSTEM"] = "1"
+            else:
+                # The leaky runs are the plants' red half: a maintainer's
+                # exported config redirections must not shadow the planted
+                # one, or the red case flakes on their environment.
+                for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
+                    env.pop(key, None)
             if env_extra:
                 env.update(env_extra)
             result = subprocess.run(
@@ -5017,18 +5025,25 @@ def loop_selftest():
             "good-system", env_extra={"GIT_CONFIG_SYSTEM": str(hostile_system)}
         )
         assert_complete_pin("a healthy pin write under a planted system config", result, pin)
-        # The plants must reach the script: with the isolation stripped, the
-        # hostile user config's transport records in the pin. This is the red
-        # half of the two positive cases.
-        result, pin = run_pin(
-            "good-leaky", env_extra={"HOME": str(hostile_home)}, isolate=False
-        )
-        leaky_text = pin.read_text() if pin.exists() else ""
-        if "transport core.sshcommand ssh -o ProxyCommand=evil" not in leaky_text:
-            raise ValueError(
-                "a stripped-isolation pin did not record the planted transport; the "
-                f"plant is not reaching the script: {leaky_text[-300:]!r}"
-            )
+        # The plants must reach the script: with the isolation stripped, each
+        # planted config's transport records in the pin. These are the red
+        # halves of the two positive cases above.
+        leaky_home = scratch / "pin-leaky-home"
+        leaky_home.mkdir()
+        for label, extra in (
+            ("good-leaky", {"HOME": str(hostile_home)}),
+            (
+                "good-system-leaky",
+                {"HOME": str(leaky_home), "GIT_CONFIG_SYSTEM": str(hostile_system)},
+            ),
+        ):
+            result, pin = run_pin(label, env_extra=extra, isolate=False)
+            leaky_text = pin.read_text() if pin.exists() else ""
+            if "transport core.sshcommand ssh -o ProxyCommand=evil" not in leaky_text:
+                raise ValueError(
+                    f"the stripped-isolation {label} pin did not record the planted "
+                    f"transport; the plant is not reaching the script: {leaky_text[-300:]!r}"
+                )
         checks.append("a planted transport records when the isolation is stripped")
         for label, extra in (("urlfail", {"PIN_URL_FAIL": "1"}),
                              ("pushempty", {"PIN_PUSH_EMPTY": "1"})):
