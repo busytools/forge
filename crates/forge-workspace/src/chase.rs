@@ -67,6 +67,20 @@ pub enum Delivery {
     NoSession(String),
 }
 
+impl Delivery {
+    /// Whether the seat accepted the words: it runs them now, or it holds
+    /// them for the successor that runs them.
+    ///
+    /// **One predicate for every caller.** A held prompt is accepted for the
+    /// lead's successor exactly as a delivered one is, so the clock, the
+    /// named default and the acknowledgement marks all move on it, and no
+    /// tick re-sends. A caller that spelled the test as `== Delivered` would
+    /// read a held nudge as failed and repeat it every tick.
+    pub(crate) fn accepted(&self) -> bool {
+        matches!(self, Self::Delivered | Self::Held)
+    }
+}
+
 /// Where a chase message goes. A trait so tests can watch the ladder
 /// without a live session; the production impl injects a prompt.
 pub trait Deliver: Send + Sync {
@@ -724,14 +738,11 @@ impl Workspace {
             _ => {}
         }
         let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
-        let delivered = target.as_ref().is_some_and(|target| {
-            match deliver.to_seat(target, &crossing.text) {
-                // A held prompt is accepted for the seat's successor: the
-                // seat was reached, and the words run there.
-                Delivery::Delivered | Delivery::Held => true,
-                Delivery::NoSession(_) => false,
-            }
-        });
+        // A held prompt is accepted for the seat's successor: the seat was
+        // reached, and the words run there.
+        let delivered = target
+            .as_ref()
+            .is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted());
         self.record_chase(&TaskChase {
             task_id: crossing.task_id.clone(),
             subject: crossing.subject.clone(),

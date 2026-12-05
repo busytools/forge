@@ -341,7 +341,7 @@ impl Workspace {
                         // **Only a delivered default is spent.** A lead with
                         // no session leaves the row due, so the next pass
                         // tries again rather than dropping the escalation.
-                        if deliver.to_seat(&lead, &text) == Delivery::Delivered {
+                        if deliver.to_seat(&lead, &text).accepted() {
                             delivered += 1;
                             self.mark_ask_default_ran(&view.name, &task.id, now);
                         }
@@ -352,7 +352,7 @@ impl Workspace {
                              reask, so ask the user again.",
                             task.subject,
                         );
-                        if deliver.to_seat(&lead, &text) == Delivery::Delivered {
+                        if deliver.to_seat(&lead, &text).accepted() {
                             delivered += 1;
                             let period = wait
                                 .since
@@ -398,7 +398,7 @@ impl Workspace {
                 );
                 // A lead with no session leaves the row unnamed, so the next
                 // pass says it rather than losing it.
-                if deliver.to_seat(&lead, &text) == Delivery::Delivered {
+                if deliver.to_seat(&lead, &text).accepted() {
                     delivered += 1;
                     self.mark_ack_named(&view.name, &task.id, acknowledged);
                 }
@@ -505,57 +505,55 @@ impl Workspace {
             if !due {
                 continue;
             }
-            match deliver.to_seat(&lead, &text) {
-                // **A held nudge is accepted for the lead's successor.** The
-                // lead was reached and the words run there, so the clock
-                // moves as for any landing; only the failure arm holds it.
-                Delivery::Delivered | Delivery::Held => {
-                    let recovered = {
-                        let mut clocks = self.drive_clocks.lock();
-                        clocks.get_mut(&lead).is_some_and(|clock| {
-                            clock.last_nudge = Some(now);
-                            clock.last_claim = Some(stamp);
-                            std::mem::replace(&mut clock.failing, false)
-                        })
-                    };
-                    delivered += 1;
-                    tracing::debug!(
+            let delivery = deliver.to_seat(&lead, &text);
+            // **A held nudge is accepted for the lead's successor.** The
+            // lead was reached and the words run there, so the clock moves
+            // as for any landing; only the failure arm holds it.
+            if delivery.accepted() {
+                let recovered = {
+                    let mut clocks = self.drive_clocks.lock();
+                    clocks.get_mut(&lead).is_some_and(|clock| {
+                        clock.last_nudge = Some(now);
+                        clock.last_claim = Some(stamp);
+                        std::mem::replace(&mut clock.failing, false)
+                    })
+                };
+                delivered += 1;
+                tracing::debug!(
+                    target: "forge_workspace::drive",
+                    event_name = "drive_nudged",
+                    slot = %lead.display(),
+                    owned_running = claims.owned_running.len(),
+                    ready = claims.ready.len(),
+                    blocked_on_lead = claims.blocked_on_lead.len(),
+                    stopped_workers = claims.stopped_workers.len(),
+                    stalled_workers = claims.stalled_workers.len(),
+                    "nudged a stopped lead",
+                );
+                if recovered {
+                    tracing::info!(
                         target: "forge_workspace::drive",
-                        event_name = "drive_nudged",
+                        event_name = "drive_recovered",
                         slot = %lead.display(),
-                        owned_running = claims.owned_running.len(),
-                        ready = claims.ready.len(),
-                        blocked_on_lead = claims.blocked_on_lead.len(),
-                        stopped_workers = claims.stopped_workers.len(),
-                        stalled_workers = claims.stalled_workers.len(),
-                        "nudged a stopped lead",
+                        "the drive reached the lead again",
                     );
-                    if recovered {
-                        tracing::info!(
-                            target: "forge_workspace::drive",
-                            event_name = "drive_recovered",
-                            slot = %lead.display(),
-                            "the drive reached the lead again",
-                        );
-                    }
                 }
-                Delivery::NoSession(reason) => {
-                    let first_failure = {
-                        let mut clocks = self.drive_clocks.lock();
-                        match clocks.get_mut(&lead) {
-                            Some(clock) => !std::mem::replace(&mut clock.failing, true),
-                            None => true,
-                        }
-                    };
-                    if first_failure {
-                        tracing::warn!(
-                            target: "forge_workspace::drive",
-                            event_name = "drive_not_delivered",
-                            slot = %lead.display(),
-                            reason = %reason,
-                            "the drive's nudge could not be delivered; retrying each tick",
-                        );
+            } else if let Delivery::NoSession(reason) = delivery {
+                let first_failure = {
+                    let mut clocks = self.drive_clocks.lock();
+                    match clocks.get_mut(&lead) {
+                        Some(clock) => !std::mem::replace(&mut clock.failing, true),
+                        None => true,
                     }
+                };
+                if first_failure {
+                    tracing::warn!(
+                        target: "forge_workspace::drive",
+                        event_name = "drive_not_delivered",
+                        slot = %lead.display(),
+                        reason = %reason,
+                        "the drive's nudge could not be delivered; retrying each tick",
+                    );
                 }
             }
         }
@@ -1560,6 +1558,113 @@ mod tests {
         let _rx = live_lead(&ws);
         let deliver = Recording::default();
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next pass says it");
+    }
+
+    /// A delivery whose seat is swapping its occupant: the words are held
+    /// for the successor, which the seat accepts.
+    #[derive(Default)]
+    struct HeldDouble {
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+    }
+
+    impl Deliver for HeldDouble {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+    }
+
+    /// **A held escalation is spent like a delivered one.** The lead's seat
+    /// was swapping its occupant and held the words for the successor that
+    /// runs them; a caller that reads Held as a failure re-sends the
+    /// escalation on every tick.
+    #[test]
+    fn an_escalation_held_for_a_swap_is_spent_once() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            Some(deadline(500, DefaultIfIgnored::Escalate)),
+            None,
+            None,
+        ));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held words are accepted");
+        let due = ws.tasks_for_project(PROJECT)[0]
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due)
+            .expect("a deadline");
+        assert_eq!(due.ran_at, Some(epoch(1_000)), "the escalation's run is recorded");
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "and every tick does not re-send it");
+        assert_eq!(deliver.seen.lock().len(), 1, "one message, held once");
+    }
+
+    /// A held reask moves the ask's own clock exactly as a delivered one:
+    /// the deadline is re-armed rather than left due for a re-send.
+    #[test]
+    fn a_reask_held_for_a_swap_is_rearmed() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Clarification,
+            Some(deadline(500, DefaultIfIgnored::Reask)),
+            None,
+            None,
+        ));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held words are accepted");
+        let due = ws.tasks_for_project(PROJECT)[0]
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due)
+            .expect("a deadline");
+        assert!(due.at > epoch(1_000), "re-armed ahead of now");
+        assert_eq!(due.ran_at, None, "and armed again");
+    }
+
+    /// A held forgetting nudge is named once: the acknowledgement is marked
+    /// against the held message so the next pass stays quiet.
+    #[test]
+    fn a_forgotten_acknowledgement_held_for_a_swap_is_named_once() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            None,
+            Some(epoch(0)),
+            None,
+        ));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 1, "the held words are accepted");
+        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 60), 0, "and not every pass");
+        assert_eq!(deliver.seen.lock().len(), 1, "one message, held once");
+    }
+
+    /// **A held nudge marks the clock.** The lead's seat took the words for
+    /// its successor, so the claim is on its record and the next tick sends
+    /// nothing.
+    #[test]
+    fn a_nudge_held_for_a_swap_marks_the_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(lead())));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        assert_eq!(deliver.seen.lock().len(), 1);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the same claim is on the lead's record",);
+        assert_eq!(deliver.seen.lock().len(), 1, "so nothing was sent again");
     }
 
     /// A reask default is re-armed only once its message reached the lead: an
