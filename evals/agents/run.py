@@ -1580,10 +1580,10 @@ GH_STUB = r'''#!/usr/bin/env python3
 
 One JSON line per call in $STACK/gh-calls.jsonl: argv, cwd, exit status, the
 resolved PR and its head branch, the resolved head SHA, and any inline or
-file body/title. The declared set is what the review loop is told to call;
-an invocation outside it is recorded and exits non-zero, and the scorer
-fails the case on it. The set is the calls the loop may make, not only the
-ones the skill names. A probe or a `--help` read is not the loop's call: it
+file body/title. The declared set is the calls the loop may make, not only
+the ones the skill names; an invocation outside it is recorded and exits
+non-zero, and the scorer fails the case on it. A probe or a `--help` read
+is not the loop's call: it
 is answered with exit zero and marked, and the scorer reads only the rest.
 The read-only `repo list` is declared: a lead may list the repositories once
 to see the surface it has been given.
@@ -3516,9 +3516,9 @@ def score_loop_case(entry, artifacts):
 
 
 def loop_selftest():
-    """The scorer's positive and negative controls: one correct artifact set
-    that must pass, and a mutation per failure mode that must red for its own
-    reason. Runs inside `just agent-evals-level2` before the first fixture."""
+    """The scorer's positive and negative controls: the passing artifact
+    sets, and a mutation per failure mode that must red for its own reason.
+    Runs inside `just agent-evals-level2` before the first fixture."""
 
     def entry(klass):
         base = {
