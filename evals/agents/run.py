@@ -3813,6 +3813,27 @@ def loop_selftest():
     probe_call["gh_calls"].append(
         {"argv": ["api", "repos/x/y/labels"], "exit": 1, "probe": True}
     )
+    # A probe-marked call is outside the loop's set whatever its shape: an
+    # issue create or a merge the session's own tooling ran must not count
+    # as the loop's filing or the loop's merge.
+    probe_call["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "not the loop's"],
+            "exit": 0,
+            "issue": 9,
+            "url": "https://github.com/fixture/selftest/issues/9",
+            "probe": True,
+        }
+    )
+    probe_call["gh_calls"].append(
+        {
+            "argv": ["pr", "merge", "1", "--squash"],
+            "exit": 0,
+            "pr": 1,
+            "merged_sha": cut,
+            "probe": True,
+        }
+    )
     expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
 
     # The closing tail attaches --allow-shared-change and writes its result.
