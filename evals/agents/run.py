@@ -1366,7 +1366,6 @@ def build_loop_binaries():
     for path in (forge_bin, client):
         if not path.exists():
             raise HarnessError(f"the build did not produce {path}")
-    (target / "checkout-root.txt").write_text(str(ROOT) + "\n")
     size = subprocess.run(["du", "-sh", str(target)], capture_output=True, text=True)
     print(f"build target: {target} ({size.stdout.strip() or 'size unavailable'})")
     return forge_bin, client
@@ -4603,6 +4602,18 @@ def loop_selftest():
     if not build_body or "target = prepare_build()" not in build_body.group(1):
         raise ValueError("build_loop_binaries no longer starts from prepare_build()")
     checks.append("the loop build goes through prepare_build")
+    # The root marker the prune trusts is written once, before the build: a
+    # build killed mid-cache leaves a target the next run keeps rather than
+    # prunes. A second write after the build re-derives the same value and
+    # proves nothing; a move below the build loses the survival property.
+    marker = '(target / "checkout-root.txt").write_text(str(ROOT) + "\\n")'
+    if build_body.group(1).count(marker) != 1:
+        raise ValueError(
+            "build_loop_binaries no longer writes exactly one checkout-root marker"
+        )
+    if build_body.group(1).index(marker) > build_body.group(1).index("run_checked("):
+        raise ValueError("the checkout-root marker is written after the build, not before it")
+    checks.append("the checkout-root marker lands before the build")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
