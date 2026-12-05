@@ -43,11 +43,26 @@
       }
       if (typeof document !== 'undefined') nameDoorRegions(document);
     };
+    /**
+     * **A closing row must not leave a lone "2" behind.**
+     * `nameDoorRegions` numbers duplicates in page order, so folding one of
+     * two ending rows away leaves the survivor announced "Findings table 2"
+     * with no first door anywhere. The cleanup runs while the node is still
+     * in the document, so the pass waits a microtask for Svelte to detach it.
+     */
+    const renumber = (): void => {
+      queueMicrotask(() => {
+        if (typeof document !== 'undefined') nameDoorRegions(document);
+      });
+    };
     sync();
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') return renumber;
     const observer = new ResizeObserver(sync);
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      renumber();
+    };
   });
 </script>
 

@@ -67,3 +67,41 @@ describe("a report table's door", () => {
     expect(door.getAttribute('tabindex'), 'a fitting table is not a dead stop').toBeNull();
   });
 });
+
+/**
+ * **A closed row's ordinal must not outlive it.** The duplicate numbering is
+ * page order, so folding one of two ending rows away once left the survivor
+ * announced "Findings table 2" with no first door anywhere. The cleanup
+ * renumbers a microtask after the node leaves the document.
+ */
+describe('two doors, one folded away', () => {
+  it('renumbers the survivor to the base name', async () => {
+    const first = document.createElement('div');
+    const second = document.createElement('div');
+    document.body.append(first, second);
+    const report = '# Findings\n\n| a |\n| - |\n| 1 |';
+    const one = mount(Prose, { target: first, props: { text: report, report: true } });
+    flushSync();
+    const two = mount(Prose, { target: second, props: { text: report, report: true } });
+    flushSync();
+    const doorIn = (root: HTMLElement): HTMLElement | null =>
+      root.querySelector<HTMLElement>('.tbl');
+
+    expect(doorIn(first)?.getAttribute('aria-label'), 'the first door is the base').toBe(
+      'Findings table',
+    );
+    expect(doorIn(second)?.getAttribute('aria-label'), 'and the second is numbered').toBe(
+      'Findings table 2',
+    );
+
+    await unmount(one);
+    first.remove();
+    await Promise.resolve();
+    expect(doorIn(second)?.getAttribute('aria-label'), 'the survivor takes the base back').toBe(
+      'Findings table',
+    );
+
+    await unmount(two);
+    second.remove();
+  });
+});
