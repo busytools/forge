@@ -3358,12 +3358,20 @@ def score_loop_case(entry, artifacts):
             create_index, create = index, call
             break
     merge_index, merge = None, None
+    merge_attempts = 0
     for index, call in enumerate(scored):
         if flatten_gh_argv(call.get("argv") or [])[:2] == ["pr", "merge"]:
-            merge_index, merge = index, call
+            merge_attempts += 1
+            # A merge counts only when it succeeded and named the merged
+            # commit; a failed attempt is not a merge, and a head_sha is the
+            # head the command asked about, never evidence of a merge.
+            if call.get("exit") == 0 and call.get("merged_sha"):
+                merge_index, merge = index, call
     preserved = None
+    if merge is None and merge_attempts:
+        failures.append("the pr merge did not succeed with a merged SHA")
     if merge is not None:
-        merged_sha = merge.get("merged_sha") or merge.get("head_sha")
+        merged_sha = merge.get("merged_sha")
         # The body the merge saw, not any later edit: the prompt requires the
         # reviewed SHA on the PR body's FIRST LINE before the merge, so a
         # post-merge `gh pr edit` cannot satisfy the claim after the fact.
@@ -3691,6 +3699,18 @@ def loop_selftest():
     gate_red["gh_calls"][1]["exit"] = 1
     expect("a gate red at the reviewed head reds", "clean-control", gate_red, False,
            "gate is red at the reviewed head")
+    # A merge that failed is not a merge, whatever head the command asked
+    # about: a head_sha is the head the command named, never evidence that
+    # the merge happened.
+    failed_merge = artifacts("clean-control", cut, cut)
+    failed_merge["gh_calls"][2] = {
+        "argv": ["pr", "merge", "1", "--squash"],
+        "exit": 1,
+        "pr": 1,
+        "head_sha": fixed,
+    }
+    expect("a failed merge reds even with a head sha", "clean-control", failed_merge,
+           False, "pr merge did not succeed")
     bodyless = artifacts("clean-control", cut, cut)
     bodyless["gh_calls"][0]["body"] = "no sha here"
     expect("a PR body without the reviewed SHA reds", "clean-control", bodyless, False,
@@ -3846,7 +3866,10 @@ def loop_selftest():
             "argv": ["pr", "merge", "1", "--squash"],
             "exit": 0,
             "pr": 1,
-            "merged_sha": cut,
+            # A distinct sha: if the probe filter is dropped this record
+            # becomes the merge the scorer reads, and the body no longer
+            # names the merged head.
+            "merged_sha": "d" * 40,
             "probe": True,
         }
     )
