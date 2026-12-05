@@ -60,9 +60,11 @@ Anything else fails the case with the artifact it was read from.
   a scratch forge built from the tree. The runner builds a bare remote and a
   working fixture repository per case, boots the scratch forge under
   `/tmp/agent-evals-<fixture>` with its own HOME, config, ports and store,
-  puts a stub `gh` first on PATH, prompts the fixture's lead through
-  `forge-protocol-client`, and scores the artifacts the definition above
-  names. The stub's declared set is the calls the review loop is told to
+  puts a stub `gh` first on PATH, prompts the fixture's lead through the
+  tree-built `forge-protocol-client`
+  (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
+  control-channel step describes its script), and scores the artifacts the
+  definition above names. The stub's declared set is the calls the review loop is told to
   make; the shipped session's own `gh` probes (forge's PR lookup and the
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
