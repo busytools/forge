@@ -17,7 +17,7 @@
  */
 
 import MarkdownIt from 'markdown-it';
-import type { MarkdownIt as Module, RendererRule } from 'markdown-it';
+import type { MarkdownIt as Module, RendererRule, Token } from 'markdown-it';
 
 import { codePanel, fenceLanguage } from './code';
 
@@ -152,19 +152,29 @@ const REPORT = new MarkdownIt({
   typographer: false,
 });
 
-/** The token shape the door reads: the markdown-it token, narrowed. */
-interface DoorToken {
-  type?: string;
-  content?: string;
-}
-
-/** The nearest heading before the table at `index`, or null when it has none. */
-function precedingHeading(tokens: readonly DoorToken[], index: number): string | null {
+/**
+ * The nearest heading before the table at `index`, as its rendered text, or
+ * null when it has none.
+ *
+ * **The name is the heading's words, not its source.** A heading drawn as
+ * `## See [the PR](https://...)` carries link and emphasis syntax in
+ * `inline.content`, and a door named from that source announces the brackets
+ * and the URL. The inline children rendered as text - the primitive the
+ * stacked-table labels already use - leave the words.
+ */
+function precedingHeading(
+  module: Module,
+  tokens: readonly Token[],
+  index: number,
+): string | null {
   for (let at = index - 1; at >= 0; at -= 1) {
     const token = tokens[at];
     if (token?.type !== 'heading_open') continue;
     const inline = tokens[at + 1];
-    const said = inline?.type === 'inline' ? (inline.content ?? '').trim() : '';
+    if (inline?.type !== 'inline') return null;
+    const said = module.renderer
+      .renderInlineAsText(inline.children ?? [], module.options, {})
+      .trim();
     return said === '' ? null : said;
   }
   return null;
@@ -196,7 +206,7 @@ function withTableDoor(module: Module): Module {
     const token = tokens[index];
     if (token === undefined) return '';
     if (token.nesting === 1) {
-      const heading = precedingHeading(tokens, index);
+      const heading = precedingHeading(module, tokens, index);
       const base = heading === null ? "the report's table" : `${heading} table`;
       const label = module.utils.escapeHtml(base);
       return `<div class="tbl" role="region" aria-label="${label}" data-door-name="${label}">${self.renderToken(tokens, index, options)}`;

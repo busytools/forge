@@ -332,6 +332,16 @@ describe('markdown, as the maintained module renders it', () => {
     expect(other).toContain('aria-label="Findings table"');
     expect(other).toContain('aria-label="Verdict table"');
     expect(other).toContain('data-door-name="Findings table"');
+    // **The name is the heading's words, not its source.** Emphasis, code and
+    // link syntax never reach the region's name: a door named from
+    // `inline.content` announced `See [the PR](https://...) table`.
+    const marked = renderReport(
+      '## See [the PR](https://example.test/x) and `code`\n\n| a |\n| - |\n| 1 |',
+    );
+    expect(marked, 'the words alone name the door').toContain(
+      'aria-label="See the PR and code table"',
+    );
+    expect(marked, 'no link source in the name').not.toContain('[the PR]');
     // A heading text that would open a tag is escaped rather than drawn.
     expect(renderReport('## <b>x</b>\n\n| a |\n| - |\n| 1 |')).not.toContain('aria-label="<b>');
   });
