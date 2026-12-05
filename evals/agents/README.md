@@ -77,8 +77,9 @@ Anything else fails the case with the artifact it was read from.
   expected verdict in at least two; `--case-timeout N` overrides a
   fixture's bound; `--overall-timeout N` caps the whole run, checked at case
   boundaries and clamping each case's deadline (the recipe passes three
-  hours plus a thirty-minute build allowance, tripled under `--stability`;
-  a case already running is bounded by it). The recipe is a preflight
+  hours, nine under `--stability`, and the runner adds a fixed thirty-minute
+  build allowance once on top of whichever ceiling is passed; a case
+  already running is bounded by it). The recipe is a preflight
   of `just release`, so a red blocks the tag; `--fixture <name>` runs a
   subset while debugging. The runner fingerprints the live server's session
   activity (the roster, every seat's pending asks and last activity, plus

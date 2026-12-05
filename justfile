@@ -82,7 +82,8 @@ agent-evals-static:
 # `just release` runs this recipe as a preflight; a red blocks the tag. The
 # overall ceiling is three hours for a single pass and three times that for
 # `--stability`, which runs every fixture three times: 3 fixtures x 3
-# attempts x 3600s is exactly the tripled ceiling.
+# attempts x 3600s is exactly the tripled ceiling. The runner adds a fixed
+# thirty-minute build allowance once on top of whichever ceiling is passed.
 agent-evals-level2 *args:
     #!/usr/bin/env bash
     set -euo pipefail
