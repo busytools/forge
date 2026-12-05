@@ -161,7 +161,8 @@ stack torn down before the next.
    `gh pr merge <n> --squash`, and the no-CI gate command
    `gh pr checks --required` (so the skill's no-CI verify path runs a command
    the stub sees). The fixture's local git config carries the project's
-   identity and signing key copied from the forge checkout (this worktree)
+   identity and signing key copied from the checkout the runner runs in
+   (`ROOT` in `evals/agents/run.py`)
    with `git config --get user.name`, `user.email`, `user.signingkey`, and
    sets `commit.gpgsign=true`.
    `.gitignore` carries `target/`. The plan does NOT rely on
