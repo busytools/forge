@@ -756,22 +756,34 @@ impl SessionTask {
                     // it always did, and `record_death` keeps the reason for
                     // the row. A spawn that never connected records none:
                     // nothing was running.
-                    if self.connected_once
-                        && let Some(occupant) = self.domain.lock().session_id.clone()
-                    {
-                        // WARN, and with the slot on it: this is the one line
-                        // that says a seat's session ended, and a reader
-                        // triaging it needs to know which seat.
+                    if self.connected_once {
+                        if let Some(occupant) = self.domain.lock().session_id.clone() {
+                            // WARN, and with the slot on it: this is the one
+                            // line that says a seat's session ended, and a
+                            // reader triaging it needs to know which seat.
+                            tracing::warn!(
+                                target: "forge_workspace::session_task",
+                                event_name = "session_ended",
+                                slot = %key.display(),
+                                session_id = %occupant,
+                                error = %message,
+                                "the session's subprocess ended; the seat keeps the death until a reader is shown it",
+                            );
+                            workspace.note_seat_death(&key, &message);
+                            workspace.record_death(&key, occupant, &message);
+                        }
+                    } else {
+                        // A seat that never connected has no death to
+                        // carry, so without this line its first failure
+                        // exists only on the row - and a machine missing
+                        // the engine's binary fails every spawn that way.
                         tracing::warn!(
                             target: "forge_workspace::session_task",
-                            event_name = "session_ended",
+                            event_name = "spawn_failed",
                             slot = %key.display(),
-                            session_id = %occupant,
                             error = %message,
-                            "the session's subprocess ended; the seat keeps the death until a reader is shown it",
+                            "the session never connected; the seat's row holds the failure",
                         );
-                        workspace.note_seat_death(&key, &message);
-                        workspace.record_death(&key, occupant, &message);
                     }
                     // **A healing seat's new occupant that never came up is
                     // a failed attempt, not a first spawn to surface.** The
@@ -9273,6 +9285,41 @@ mod tests {
             "slot=TestOrg/test-project/death-warns",
             "session_id=dead-occupant",
             "error=the claude subprocess closed its output stream",
+        ] {
+            assert!(fields.contains(needle), "the line carries `{needle}`: {fields}");
+        }
+    }
+
+    /// **A spawn that never connected still logs.** The death line needs an
+    /// occupant, so the never-connected arm used to leave only the row: a
+    /// machine missing the engine's binary failed every lead spawn with
+    /// nothing a reader could triage. It warns with the slot and the error.
+    #[test]
+    fn a_never_connected_spawn_failure_warns_with_the_seat() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("never-connected");
+        let (mut task, _update_rx, _to_agent) = nudge_task_for(&workspace, &key);
+
+        let capture = LoggedEvent::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            task.translate_event(AgentEvent::ConnectionFailed {
+                message: "engine 'forge' needs the 'claude-headless' binary on PATH".to_owned(),
+                kind: SpawnFailureKind::Unclassified,
+            });
+        });
+
+        let events = capture.0.lock().expect("capture");
+        let (level, fields) = events
+            .iter()
+            .find(|(_, fields)| fields.contains("event_name=\"spawn_failed\""))
+            .unwrap_or_else(|| panic!("no spawn_failed event; saw {events:?}"));
+        assert_eq!(*level, tracing::Level::WARN, "a spawn failure reads at WARN: {fields}");
+        for needle in [
+            "slot=TestOrg/test-project/never-connected",
+            "error=engine 'forge' needs the 'claude-headless' binary on PATH",
         ] {
             assert!(fields.contains(needle), "the line carries `{needle}`: {fields}");
         }

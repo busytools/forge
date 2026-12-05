@@ -120,9 +120,12 @@ impl Tool for Get {
          for a session that has no peer channel, report the need to your reader. Nothing reads \
          another project's settings silently. forge's configuration is read and edited through \
          these settings tools, not by opening or editing a file: a direct filesystem read or \
-         edit of the config is the wrong door even when it works. The value is the loaded \
-         config's: only a write adopts a file changed on disk, so this read may lag an \
-         out-of-band edit until one does."
+         edit of the config is the wrong door even when it works. The answer carries `set` \
+         beside `value`: `set` says whether the config file itself names the key, while \
+         `value` is the key's effective value, so an unset key can still answer a built-in - an unset \
+         `engine` answers the engine its scope runs, and `settings__index` states the same \
+         `unset` for it. The value is the loaded config's: only a write adopts a file changed \
+         on disk, so this read may lag an out-of-band edit until one does."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -150,7 +153,7 @@ impl Tool for Get {
                     "key": value.key,
                     "pattern": value.pattern,
                     "effect": effect_name(value.effect),
-                    "set": value.value != serde_json::Value::Null,
+                    "set": value.set,
                     "value": value.value,
                 });
                 match serde_json::to_string_pretty(&body) {
@@ -401,6 +404,22 @@ mod tests {
         }
     }
 
+    /// **The `set` split is the shipped text a caller reads before
+    /// acting**: `set` is the file's own presence, `value` the effective
+    /// answer, and the index states the same `unset`.
+    #[test]
+    fn the_get_description_states_the_set_split() {
+        let tool = Get { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let description = tool.description();
+        for needed in [
+            "`set` says whether the config file itself names the key",
+            "`value` is the key's effective value",
+            "`settings__index` states the same `unset` for it",
+        ] {
+            assert!(description.contains(needed), "the description states {needed}: {description}");
+        }
+    }
+
     /// The hold is stated before a caller acts, and `__set` says there is no
     /// unparked write path.
     #[test]
@@ -468,6 +487,26 @@ mod tests {
         assert!(!is_error, "{text}");
         assert!(text.contains("8790"), "{text}");
         assert!(text.contains("live"), "{text}");
+        assert!(text.contains("\"set\": true"), "a set key says so: {text}");
+    }
+
+    /// **`set` follows the file, not the answered value.** A key the file
+    /// does not set can still answer an effective value (an unset `engine`
+    /// answers the built-in), and it must read `set: false` so the answer
+    /// does not contradict `settings__unset`'s "already unset".
+    #[tokio::test]
+    async fn get_reports_an_unset_key_as_unset_beside_its_effective_value() {
+        let facade = MockSettingsFacade::new();
+        facade.values.lock().insert("orgs.Org.engine".to_owned(), serde_json::json!("forge"));
+        facade.unset_keys.lock().insert("orgs.Org.engine".to_owned());
+        let server = server(facade.into_arc());
+
+        let (text, is_error) =
+            call(&server, "settings__get", serde_json::json!({ "key": "orgs.Org.engine" })).await;
+
+        assert!(!is_error, "{text}");
+        assert!(text.contains("\"set\": false"), "the file sets nothing: {text}");
+        assert!(text.contains("\"forge\""), "and the value is the resolved engine: {text}");
     }
 
     #[tokio::test]

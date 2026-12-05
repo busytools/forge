@@ -54,11 +54,12 @@ pub struct AgentRow {
     /// in its project's tree, and for one this cannot place - so a row
     /// drawn with one can name the tree beside its project's siblings.
     pub tree: Option<String>,
-    /// The engine the seat's last launch resolved, from the same record the
-    /// session header states it from: `default` or `forge`, and `None` while
-    /// the seat holds no launch record. **Never the project's configured
-    /// engine** - the rail draws its chip from this value alone, so a seat
-    /// nothing has started cannot read as running one.
+    /// The non-default engine the seat's last launch resolved, from the same
+    /// record the session header states it from: `cli`, and `None` for the
+    /// built-in `forge` engine or while the seat holds no launch record.
+    /// **Never the project's configured engine** - the rail draws its chip
+    /// from this value alone, so a seat nothing has started cannot read as
+    /// running one.
     pub engine: Option<forge_workspace::Engine>,
 }
 
@@ -288,10 +289,11 @@ mod tests {
         assert_eq!(agents.all().len(), 2, "all() carries every row for_project answers");
     }
 
-    /// **The row carries the engine its own launch resolved**, the same
-    /// value the session header states - and never the project's configured
-    /// engine. A seat nothing has launched on names none, so the rail draws
-    /// no chip for it however the project is configured.
+    /// **The row carries the non-default engine its own launch resolved**,
+    /// the same value the session header states - and never the project's
+    /// configured engine. The built-in `forge` engine is not carried, so a
+    /// seat on it names none exactly as a seat nothing has launched on
+    /// does; the rail draws no chip for either.
     #[test]
     fn a_seat_row_carries_the_engine_its_own_launch_resolved() {
         use forge_workspace::Engine;
@@ -302,7 +304,7 @@ mod tests {
         workspace.seed_test_project_with_engine(
             "engine-proj",
             &root.to_string_lossy(),
-            Engine::Forge,
+            Engine::Cli,
         );
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
@@ -311,11 +313,10 @@ mod tests {
         let cli = SessionSlot::worker("TestOrg", "engine-proj", "cli-hand");
         let unlaunched = SessionSlot::worker("TestOrg", "engine-proj", "never-ran");
 
-        workspace.register_domain_session(lead.clone(), None).lock().configured_engine =
-            Some(Engine::Forge);
+        workspace.register_domain_session(lead.clone(), None).lock().configured_engine = None;
         workspace.seed_test_worker_row(&project, "cli-hand");
         workspace.register_domain_session(cli.clone(), None).lock().configured_engine =
-            Some(Engine::Default);
+            Some(Engine::Cli);
         workspace.seed_test_worker_row(&project, "never-ran");
 
         let agents = surface.agents();
@@ -327,16 +328,20 @@ mod tests {
                 .engine
         };
 
-        assert_eq!(engine_of(&lead), Some(Engine::Forge), "the lead runs the port it launched on");
+        assert_eq!(
+            engine_of(&lead),
+            None,
+            "the lead runs the built-in port it launched on, which the row does not carry",
+        );
         assert_eq!(
             engine_of(&cli),
-            Some(Engine::Default),
+            Some(Engine::Cli),
             "a row states its own launch's engine, not its project's",
         );
         assert_eq!(
             engine_of(&unlaunched),
             None,
-            "a seat nothing has launched on names no engine, though its project configures forge",
+            "a seat nothing has launched on names no engine, though its project configures the CLI",
         );
     }
 

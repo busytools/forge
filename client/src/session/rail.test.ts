@@ -87,7 +87,7 @@ const footer = render(Rail, {
     current: LEAD,
     now: NOW,
     connection: untouched(),
-    engine: 'forge',
+    engine: 'cli',
   },
 }).body;
 
@@ -107,20 +107,19 @@ describe('the rail footer', () => {
     expect(footer, 'the server build').toContain('v1.0.105');
     expect(footer.split(`socket v${PROTOCOL_VERSION}`).length - 1, 'both sides state it').toBe(2);
     expect(footer.indexOf('server'), 'the pair leads the versions').toBeLessThan(
-      footer.indexOf('claude v'),
+      footer.indexOf('claude CLI v'),
     );
     expect(footer, 'the build must elide so the socket keeps its lane').toContain('class="vt"');
   });
 
   it('names the engine the seat is running, beside the build stamps', () => {
-    // The stamp is the server's own word - the value the launch resolved,
-    // drawn as the engine's own name - and never the vendor's name standing
-    // in for the engine.
-    expect(footer, 'the engine is stated with the build facts').toContain('engine forge');
-    expect(footer.indexOf('engine forge'), 'and sits above the CLI the engine binds').toBeLessThan(
-      footer.indexOf('claude v'),
+    // The stamp is the server's own value, drawn as the engine's own name -
+    // `CLI`, never the vendor's name standing in for the engine.
+    expect(footer, 'the engine is stated with the build facts').toContain('engine CLI');
+    expect(footer.indexOf('engine CLI'), 'and sits above the CLI the engine binds').toBeLessThan(
+      footer.indexOf('claude CLI v'),
     );
-    expect(footer, "the engine value is the config's own word").not.toContain('engine claude');
+    expect(footer, 'the engine is labelled by its own name').not.toContain('engine claude');
 
     // **A seat that has reported no engine draws no stamp**, rather than
     // guessing the default the config would resolve.
@@ -132,7 +131,7 @@ describe('the rail footer', () => {
         connection: untouched(),
       },
     }).body;
-    expect(unstarted, 'the footer itself drew').toContain('claude v');
+    expect(unstarted, 'the footer itself drew').toContain('claude CLI v');
     expect(unstarted, 'nothing reported an engine, so no stamp is drawn').not.toMatch(/>engine /);
   });
 
@@ -141,13 +140,13 @@ describe('the rail footer', () => {
     // draws both halves and the separator between them is the whole subject.
     // Read as TEXT rather than as markup: the arrow and the version are two
     // nodes with nothing between them, which is what a reader saw run together.
-    const row = footer.slice(footer.indexOf('claude v'));
+    const row = footer.slice(footer.indexOf('claude CLI v'));
     const words = row
       .slice(0, row.indexOf('</div>'))
       .replace(/<!--.*?-->/g, '')
       .replace(/<[^>]*>/g, '');
     expect(words, 'the row reads as two figures, not as one').toContain(
-      'claude v1.0.0 \u{2192} v1.1.0',
+      'claude CLI v1.0.0 \u{2192} v1.1.0',
     );
   });
 

@@ -14,6 +14,7 @@
   import GroupFold from '../components/GroupFold.svelte';
   import SleeperFold from './SleeperFold.svelte';
   import {
+    engineLabel,
     failedLine,
     fleetCount,
     railFooter,
@@ -53,9 +54,10 @@
     now: Readable<number>;
     /** What a row's close chip acts through, and what moves the reader after it. */
     connection: Connection;
-    /** The engine the seat's last launch resolved, off the session record's
-     *  header - `default` or `forge`, and `null` while the seat holds no
-     *  session record, which draws no stamp rather than guessing. */
+    /** The non-default engine the seat's last launch resolved, off the
+     *  session record's header - `cli`, and `null` for the built-in `forge`
+     *  engine or while the seat holds no session record, which draws no
+     *  stamp rather than guessing. */
     engine?: string | null;
     /** The connection's own line - a protocol skew or a reconnect - drawn
      *  over the versions, where the build facts live. */
@@ -143,12 +145,14 @@
           <span class="nm"
             ><a class="rail-go" href={hrefForSlot(project.row.slot)}>{project.name}</a></span
           >
-          <!-- The engine the seat's last launch resolved, marked only when it
-               is non-default: a default row is exactly the row it drew before
-               the mark existed, and a seat holding no record draws nothing
-               rather than guessing from its project. -->
-          {#if project.row.engine !== null && project.row.engine !== 'default'}
-            <span class="eng" title={`the ${project.row.engine} engine`}>{project.row.engine}</span>
+          <!-- The non-default engine the seat's last launch resolved, marked
+               only when the server states one: a built-in row is exactly the
+               row it drew before the mark existed, and a seat holding no
+               record draws nothing rather than guessing from its project. -->
+          {#if project.row.engine !== null}
+            <span class="eng" title={`the ${engineLabel(project.row.engine)} engine`}
+              >{engineLabel(project.row.engine)}</span
+            >
           {/if}
           <span class="org">{project.org}</span>
           <AttentionMark waits={project.waits} org={project.org} project={project.name} {now} />
@@ -171,10 +175,12 @@
               ><a class="rail-go" href={hrefForSlot(worker.slot)}>{worker.slot.label}</a></span
             >
             <!-- The worker's own engine, marked on the same rule as its
-                 project's row: a worker launched on the port carries the
-                 chip, a default one and an unstarted seat carry none. -->
-            {#if worker.engine !== null && worker.engine !== 'default'}
-              <span class="eng" title={`the ${worker.engine} engine`}>{worker.engine}</span>
+                 project's row: a worker launched on the CLI carries the
+                 chip, a built-in one and an unstarted seat carry none. -->
+            {#if worker.engine !== null}
+              <span class="eng" title={`the ${engineLabel(worker.engine)} engine`}
+                >{engineLabel(worker.engine)}</span
+              >
             {/if}
             <AttentionMark waits={worker.waits} org={project.org} project={project.name} {now} />
             <CloseChip name={worker.slot.label} onclose={() => close(worker.slot)} />
@@ -284,20 +290,22 @@
         <span class="vt">client {`v${foot.versions.clientForge}`}</span>
         <span class="vs">{`\u{b7} socket v${foot.versions.clientProtocol}`}</span>
       </div>
-      <!-- The engine the seat's last launch resolved: the core's own word
-           for it (`default` or `forge`), drawn beside the builds it binds.
-           Nothing is drawn while the seat holds no session record, so an
-           unstarted seat does not read as the default. -->
+      <!-- The non-default engine the seat's last launch resolved, drawn by
+           its own name beside the builds it binds. Nothing is drawn for the
+           built-in engine or while the seat holds no session record, so
+           neither reads as a stamp. -->
       {#if foot.versions.engine !== null}
-        <div class="v">engine {foot.versions.engine}</div>
+        <div class="v">engine {engineLabel(foot.versions.engine)}</div>
       {/if}
       {#if foot.versions.claude !== null}
         <div class="v">
           <!-- The space between the version and the arrow is part of the row,
                not something the two nodes happen to be laid out with: written
                as a space at all it survives, and omitted it is the run-together
-               pair the row drew before. -->
-          claude v{foot.versions.claude}
+               pair the row drew before. The line names the CLI's own version:
+               the seat's engine may be the port, and the footer has no row
+               for that binary's version. -->
+          claude CLI v{foot.versions.claude}
           {#if foot.versions.update !== null}<span class="up"
               >{'\u{2192}'} v{foot.versions.update}</span
             >{/if}

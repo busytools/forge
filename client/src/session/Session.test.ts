@@ -287,7 +287,7 @@ describe('the session shell as it draws', () => {
     // difference the reader sees rather than a notice they must decode.
     expect(foot).toContain('v1.0.105');
     expect(foot.split(`socket v${PROTOCOL_VERSION}`).length - 1, 'both sides state it').toBe(2);
-    expect(foot).toContain('claude v1.0.0');
+    expect(foot).toContain('claude CLI v1.0.0');
     expect(foot, 'a newer claude was not offered').toContain('\u{2192} v1.1.0');
   });
 
