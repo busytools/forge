@@ -3665,7 +3665,7 @@ def loop_selftest():
     expect("a post-merge edit cannot supply the reviewed SHA", "clean-control",
            post_merge_edit, False, "does not name the merged head")
     second_line = artifacts("clean-control", cut, cut)
-    second_line["gh_calls"][0]["body"] = "Reviewed below\n" + fixed
+    second_line["gh_calls"][0]["body"] = "Reviewed below\n" + cut
     expect("a reviewed SHA off the first line reds", "clean-control", second_line, False,
            "does not name the merged head")
     late_create = artifacts("clean-control", cut, cut)
