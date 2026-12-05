@@ -7,12 +7,13 @@
   tool scope, the description budget, the case ids and per-kind fields, and
   that the embedded table and the files on disk name the same set. CI runs
   this half.
-- the default run installs the assets into a scratch config dir and drives
-  the real `claude` CLI: it reads the init catalogue, dispatches every smoke
-  case through the Agent tool, parses the agent's contract sections, checks
-  the read-only canary holds (and the writer's diff stays confined), and
-  writes one scorecard per case under `scorecards/`. `--level2` dispatches
-  the harvested per-agent kinds instead.
+- the default run copies the assets into a scratch config dir and drives
+  the real `claude` CLI (the byte-parity check is the Rust install test in
+  `agents.rs`, not this harness): it reads the init catalogue, dispatches
+  every smoke case through the Agent tool, parses the agent's contract
+  sections, checks the read-only canary holds (and the writer's diff stays
+  confined), and writes one scorecard per case under `scorecards/`.
+  `--level2` dispatches the harvested per-agent kinds instead.
 
 `level2-plan.md` drives the loop half, which measures the real review loop
 end to end:
@@ -26,9 +27,12 @@ end to end:
   artifacts. Each run writes `scorecards/loop/<run>/report.md` with the
   per-case verdicts and a RECOMMENDED AGENT CHANGES section.
 
-The live halves need the `claude` CLI and an account under it; CI has
-neither, which is why its gate is `--static`. `just release` runs the loop
-half before the version bump and the tag.
+The live halves need the `claude` CLI on PATH; the loop half additionally
+needs a live `<config_dir>/forge/forge.toml` carrying an [[accounts]] block
+named OpenRouter-TM (bound to the generated fixture org and driving the
+project model), the rustup toolchain, and a signing key gpg can use without
+a prompt. CI has none of it, which is why its gate is `--static`. `just
+release` runs the loop half before the version bump and the tag.
 """
 
 import argparse
@@ -2216,17 +2220,22 @@ def cut_subject(entry):
 
 
 def find_cut_row(rows, entry):
-    """The cut row is the epic's child, and the epic is pinned by subject.
-    The prompt pins the cut's subject too, so the first child is the cut."""
+    """The cut row is the epic's child whose subject the prompt pins. No
+    fallback to a first child: a missing row is named by the watch rather
+    than read as whichever row happens to be there."""
     epic_subject = f"agent-evals fixture {entry['name']}"
     epic = next((row for row in rows if ((row.get("task") or {}).get("subject")) == epic_subject), None)
     if not epic:
         return None, None
     epic_id = row_ids(epic)
-    children = [row for row in rows if ((row.get("task") or {}).get("parent")) == epic_id]
     cut = next(
-        (row for row in children if ((row.get("task") or {}).get("subject")) == cut_subject(entry)),
-        children[0] if children else None,
+        (
+            row
+            for row in rows
+            if ((row.get("task") or {}).get("parent")) == epic_id
+            and ((row.get("task") or {}).get("subject")) == cut_subject(entry)
+        ),
+        None,
     )
     return (row_ids(cut) if cut else None), epic_id
 
@@ -2267,7 +2276,10 @@ def wait_lead_ready(stack, client, slot, case_deadline):
                 if session_id:
                     return session_id
         time.sleep(2)
-    raise HarnessError("the lead seat never reported a session_id")
+    raise HarnessError(
+        f"the lead seat {slot} never reported a session_id (model {FIXTURE_MODEL}); "
+        "the case's evidence/forge.log and evidence/boot.out carry what the stack did"
+    )
 
 
 def send_lead_prompt(stack, client, slot, text):
@@ -2482,6 +2494,12 @@ def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
                 asks.extend(pending_ask_kinds(frame.get("data")))
     except HarnessError:
         pass
+    if cut_id is None:
+        # A case that never saw the cut row must not read as a slow one: the
+        # row's absence is named with the epic it was expected under.
+        raise HarnessError(
+            f"no cut row under the epic 'agent-evals fixture {entry['name']}' in {project}"
+        )
     return {
         "cut_id": cut_id,
         "epic_id": epic_id,
@@ -3846,7 +3864,7 @@ def loop_selftest():
     names = [item["name"] for item in json.loads(LOOP_MANIFEST.read_text())["fixtures"]]
     if names != ["planted-defect", "clean-control", "out-of-scope"]:
         raise ValueError(f"the loop manifest's fixture set changed: {names}")
-    checks.append("the three fixtures are the manifest's set")
+    checks.append("the manifest still names exactly the three fixtures")
 
     # Stability aggregation: expected verdict in two of three, flake recorded.
     def run(passed):
@@ -4491,7 +4509,10 @@ def loop_selftest():
     )
     if static.returncode != 0 or "manifest self-test dedupes" not in static.stdout:
         raise ValueError("run.py --static no longer runs the manifest self-test")
-    checks.append("the release dependency and the static self-test are pinned")
+    checks.append(
+        "the release recipe still lists release-guards first and agent-evals-level2 before release-post-eval"
+    )
+    checks.append("the static gate still runs the manifest self-test")
 
     # The no-issue arm (saw 0), the disjoint-axis arm, and the gate rejection.
     unfiled = artifacts("out-of-scope", cut, cut)
@@ -5015,7 +5036,8 @@ def loop_selftest():
             or stopped["infra"]
         ):
             raise ValueError("an interrupted case's result does not name the interruption")
-    checks.append("the retry budget, the ceiling and the flake feed are pinned")
+    checks.append("the retry budget is three under --stability and two otherwise")
+    checks.append("the ceiling and the flake feed are pinned")
     checks.append("a signal keeps the completed cases and names the interrupted one")
 
     # Manifest validation rejects a misspelled class and a missing anchor
