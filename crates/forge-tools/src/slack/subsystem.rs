@@ -1567,10 +1567,14 @@ impl Slack {
                 // The edits this row must judge start at its seed: anything
                 // older was the previous row's, and the first walk is ts-only
                 // anyway.
-                self.slack_thread_edit_watermarks
-                    .lock()
-                    .insert(key.clone(), (generation, since.to_owned()));
-                self.slack_thread_first_walks.lock().insert(key.clone(), generation);
+                self.cache_slack_thread_edit_watermark(&key, generation, since);
+                // **A later generation's mark is the re-created row's**: two
+                // follows racing under one key must not leave the newer row
+                // judged a full walk.
+                let mut first_walks = self.slack_thread_first_walks.lock();
+                if first_walks.get(&key).is_none_or(|held| *held < generation) {
+                    first_walks.insert(key.clone(), generation);
+                }
             }
             // **A re-created row carries no previous backoff or hold.** A
             // stale walk's whole-read stamp left here would suppress this
@@ -1666,11 +1670,26 @@ impl Slack {
     }
 
     /// Drop a removed thread's in-memory clocks, so a thread re-followed
-    /// under the same parent starts clean.
-    pub fn forget_thread_clocks(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+    /// under the same parent starts clean. `generation` is the generation
+    /// of the row being removed. **The first-walk mark is compared**: a
+    /// follow that re-created the row between the delete and here has set
+    /// its own mark, and wiping it would judge the new row's first walk a
+    /// full one and re-offer its corrections.
+    pub fn forget_thread_clocks(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        generation: u64,
+    ) {
         let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
         self.slack_thread_full_reads.lock().remove(&key);
-        self.slack_thread_first_walks.lock().remove(&key);
+        {
+            let mut first_walks = self.slack_thread_first_walks.lock();
+            if first_walks.get(&key).copied() == Some(generation) {
+                first_walks.remove(&key);
+            }
+        }
         self.slack_thread_edit_watermarks.lock().remove(&key);
         // The unclassified first-sight too: a row pruned and re-followed
         // under the same key must start its hold fresh, or the stale
@@ -1905,9 +1924,10 @@ impl Slack {
             // judged on the row as it stands, never overwritten from a stale
             // copy.
             let mut kept = None;
-            // `(cursor, idle window when the row aged out, participating)`:
-            // what the drop line needs, captured inside the guarded update.
-            let mut drop_facts: Option<(String, Option<u64>, bool)> = None;
+            // `(cursor, idle window when the row aged out, participating,
+            // generation)`: what the drop line and the clock clear need,
+            // captured inside the guarded update.
+            let mut drop_facts: Option<(String, Option<u64>, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let empty;
                 let stale;
@@ -1946,6 +1966,7 @@ impl Slack {
                         existing.cursor.clone(),
                         stale.then_some(window),
                         existing.participating,
+                        existing.generation,
                     ));
                 }
                 *record = None;
@@ -1964,8 +1985,8 @@ impl Slack {
                 );
                 continue;
             }
-            if let Some((cursor, window_days, participating)) = &drop_facts {
-                self.forget_thread_clocks(workspace, conversation, &parent_ts);
+            if let Some((cursor, window_days, participating, generation)) = &drop_facts {
+                self.forget_thread_clocks(workspace, conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
                 if *participating {
@@ -2411,6 +2432,10 @@ impl Slack {
                     marks.insert(key.clone(), (generation, ts.to_owned()));
                 }
             }
+            // **A later generation's entry is the re-created row's**; a
+            // stale write must not replace it, or the new row inherits the
+            // old row's stamp.
+            Some((held_generation, _)) if *held_generation > generation => {}
             _ => {
                 marks.insert(key.clone(), (generation, ts.to_owned()));
             }
@@ -2753,14 +2778,18 @@ impl Slack {
             if !record.participants.contains(owner) {
                 continue;
             }
-            // `(cursor, participating)`: what the drop line needs, captured
-            // inside the guarded update.
-            let mut dropped: Option<(String, bool)> = None;
+            // `(cursor, participating, generation)`: what the drop line and
+            // the clock clear need, captured inside the guarded update.
+            let mut dropped: Option<(String, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
                 existing.participants.retain(|participant| participant != owner);
                 if existing.owners.is_empty() && existing.participants.is_empty() {
-                    dropped = Some((existing.cursor.clone(), existing.participating));
+                    dropped = Some((
+                        existing.cursor.clone(),
+                        existing.participating,
+                        existing.generation,
+                    ));
                     *record = None;
                 }
             };
@@ -2778,8 +2807,8 @@ impl Slack {
                 );
                 continue;
             }
-            if let Some((cursor, participating)) = &dropped {
-                self.forget_thread_clocks(workspace, &conversation, &parent_ts);
+            if let Some((cursor, participating, generation)) = &dropped {
+                self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
                 if *participating {
                     report_participating_thread_drop(
@@ -2833,9 +2862,10 @@ impl Slack {
             // The row is re-read and re-pruned inside one guarded update, so
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
-            // `(cursor, idle window when the row aged out, participating)`:
-            // what the drop line needs, captured inside the guarded update.
-            let mut dropped_facts: Option<(String, Option<u64>, bool)> = None;
+            // `(cursor, idle window when the row aged out, participating,
+            // generation)`: what the drop line and the clock clear need,
+            // captured inside the guarded update.
+            let mut dropped_facts: Option<(String, Option<u64>, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
                 existing.owners.retain(|owner| {
@@ -2853,6 +2883,7 @@ impl Slack {
                         existing.cursor.clone(),
                         idle.then_some(window),
                         existing.participating,
+                        existing.generation,
                     ));
                     *record = None;
                 }
@@ -2871,7 +2902,7 @@ impl Slack {
                 );
                 continue;
             }
-            if let Some((cursor, window_days, participating)) = &dropped_facts {
+            if let Some((cursor, window_days, participating, generation)) = &dropped_facts {
                 if *participating {
                     report_participating_thread_drop(
                         workspace,
@@ -2881,7 +2912,7 @@ impl Slack {
                         *window_days,
                     );
                 }
-                self.forget_thread_clocks(workspace, &conversation, &parent_ts);
+                self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
             }
         }
@@ -3482,10 +3513,15 @@ impl SlackHost for SlackSubsystemHost {
             }
         };
         if row.is_some_and(|record| record.generation == generation) {
-            slack.slack_thread_full_reads.lock().insert(
-                (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned()),
-                (generation, at),
-            );
+            let key = (workspace.to_owned(), conversation.to_owned(), parent_ts.to_owned());
+            // **A later generation's stamp is the re-created row's**: the
+            // follow that re-created it between this read and here owns the
+            // entry, and this walk's stamp would suppress its first whole
+            // read.
+            let mut reads = slack.slack_thread_full_reads.lock();
+            if reads.get(&key).is_none_or(|(held, _)| *held <= generation) {
+                reads.insert(key, (generation, at));
+            }
         }
     }
 
@@ -5894,7 +5930,7 @@ mod tests {
             h.slack.unclassified_thread_age("acme", "C1", "100.0").is_some(),
             "the clock is running",
         );
-        h.slack.forget_thread_clocks("acme", "C1", "100.0");
+        h.slack.forget_thread_clocks("acme", "C1", "100.0", 0);
         assert!(
             h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(),
             "forgetting the thread clears its first sight",
@@ -6243,6 +6279,9 @@ mod tests {
             "and a stale walk cannot clear the other generation's mark",
         );
 
+        // The stale entry stays (a later generation owns it), so the row's
+        // own write is exercised from a clean map.
+        slack.slack_thread_full_reads.lock().remove(&key);
         host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
         slack.slack_thread_first_walks.lock().insert(key.clone(), generation);
         assert!(
@@ -6252,6 +6291,62 @@ mod tests {
         assert!(host.thread_first_walk("acme", "C1", &parent), "and its own mark");
         host.clear_thread_first_walk("acme", "C1", &parent, generation);
         assert!(!host.thread_first_walk("acme", "C1", &parent), "clear removes the row's own mark");
+    }
+
+    /// **Every clock insert keeps a later generation's entry.** A follow
+    /// that re-created the row between a read and an insert owns the key; a
+    /// stale write must not replace its mark or stamp, and a stale forget
+    /// must not wipe its first-walk mark.
+    #[test]
+    fn the_clock_inserts_and_forgets_keep_a_later_generations_entry() {
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
+        let parent = recent_ts();
+        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
+        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
+        let later = generation + 1000;
+
+        // The full-read stamp refuses to replace a later generation's.
+        slack.slack_thread_full_reads.lock().insert(key.clone(), (later, Instant::now()));
+        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+        assert_eq!(
+            slack.slack_thread_full_reads.lock().get(&key).map(|(held, _)| *held),
+            Some(later),
+            "the later generation's full-read stamp survives the stale insert",
+        );
+
+        // The edit cache refuses the same way.
+        slack.slack_thread_edit_watermarks.lock().insert(key.clone(), (later, "999.0".to_owned()));
+        slack.cache_slack_thread_edit_watermark(&key, generation, "990.0");
+        assert_eq!(
+            slack.slack_thread_edit_watermarks.lock().get(&key),
+            Some(&(later, "999.0".to_owned())),
+            "the later generation's edit stamp survives",
+        );
+
+        // A follow's own insert refuses too: the key already carries a
+        // later row's mark.
+        let followed = ("acme".to_owned(), "C1".to_owned(), "200.0".to_owned());
+        slack.slack_thread_first_walks.lock().insert(followed.clone(), u64::MAX);
+        slack.follow_slack_thread("acme", "C1", "200.0", &owner("forge", None), &recent_ts());
+        assert_eq!(
+            slack.slack_thread_first_walks.lock().get(&followed).copied(),
+            Some(u64::MAX),
+            "the follow keeps the later generation's first-walk mark",
+        );
+
+        // And a stale forget keeps it; the row's own generation clears.
+        slack.forget_thread_clocks("acme", "C1", "200.0", u64::MAX - 1);
+        assert_eq!(
+            slack.slack_thread_first_walks.lock().get(&followed).copied(),
+            Some(u64::MAX),
+            "a stale forget keeps the later generation's mark",
+        );
+        slack.forget_thread_clocks("acme", "C1", "200.0", u64::MAX);
+        assert!(
+            !slack.slack_thread_first_walks.lock().contains_key(&followed),
+            "the row's own generation is cleared",
+        );
     }
 
     /// **A stale clear compares the mark it is removing.** The row read can
@@ -6471,7 +6566,9 @@ mod tests {
         );
         // The prune rewrites the row; the edit stamp rides it, and the
         // cache is dropped so only the store can answer.
-        slack.forget_thread_clocks("acme", "C1", &parent);
+        let generation =
+            slack.store.thread("acme", "C1", &parent).expect("read").expect("the row").generation;
+        slack.forget_thread_clocks("acme", "C1", &parent, generation);
         assert_eq!(
             host.thread_edit_watermark("acme", "C1", &parent).as_deref(),
             Some(mark.as_str()),
@@ -7285,7 +7382,7 @@ mod tests {
         host.set_thread_watermark("acme", "C1", "100.0", "995.0", generation, &destinations);
 
         // A restart keeps the store and drops every process-lifetime clock.
-        slack.forget_thread_clocks("acme", "C1", "100.0");
+        slack.forget_thread_clocks("acme", "C1", "100.0", generation);
 
         assert_eq!(
             host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
@@ -7320,7 +7417,7 @@ mod tests {
             Some(newer.as_str()),
             "the cache keeps the newer stamp",
         );
-        slack.forget_thread_clocks("acme", "C1", "100.0");
+        slack.forget_thread_clocks("acme", "C1", "100.0", generation);
         // With the cache empty the guard has only the row to compare
         // against: a stale caller arriving after a restart must not roll it
         // back.
