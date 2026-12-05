@@ -74,12 +74,12 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred four controls - thirty-seven classification controls (five
+  one hundred five controls - thirty-seven classification controls (five
   passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe and a declared repo list - plus
-  thirty-two mutations that must red) and sixty-seven structural pins; the
-  pins include the release-recipe controls whose refusal is their assertion (the fixture set, the stability
-  aggregation, the report's identity/quarantine/recommendations and named
+  thirty-two mutations that must red) and sixty-eight structural pins; the
+  pins include the release-recipe controls whose refusal is their assertion.
+  They are: the fixture set, the stability aggregation, the report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
   classes with their backoff, the bounds and the merged gate's bound and
   floor, the build target's key and prune, the probe's marker, the signal
@@ -91,7 +91,8 @@ Anything else fails the case with the artifact it was read from.
   suite prints its own partition with the verdict line, so the counts here
   come from that line, and the suite asserts those numbers appear in this
   file and the plan. A control that must be refused demands the code under
-  test refuse the artifact (the anchor's own `[ERROR]` exit); a scored red
+  test refuse the artifact (the `release-anchor` recipe's own `[ERROR]`
+  exit); a scored red
   is an artifact set failing a scorer condition. `--stability` runs each fixture three times and requires the
   expected verdict in at least two; `--case-timeout N` overrides a
   fixture's bound; `--overall-timeout N` caps the whole run, checked at case
