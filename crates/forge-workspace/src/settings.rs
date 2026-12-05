@@ -1864,19 +1864,29 @@ impl<'a> FilePresence<'a> {
     /// Whether the file names any key under a table whose document rows can
     /// omit a file-named key: the loader drops the gateway keys from every
     /// env layer, so a table holding only those names no row and the index
-    /// would read unset where `settings__get` answers set.
+    /// would read unset where `settings__get` answers set. The layers are
+    /// the loader's own list, so one added there reaches the match below
+    /// rather than reading unset.
     pub(crate) fn any_under(&self, pattern: &str) -> bool {
+        use crate::config::{GATEWAY_KEY_ENV_LAYERS, GatewayEnvLayer};
+
         fn has_keys(value: Option<&toml::Value>) -> bool {
             value.and_then(toml::Value::as_table).is_some_and(|table| !table.is_empty())
         }
-        match pattern {
-            "env.*" => has_keys(self.file.get("env")),
-            "accounts[].env.*" => self
+        let Some(layer) = GATEWAY_KEY_ENV_LAYERS
+            .iter()
+            .copied()
+            .find(|layer| pattern.strip_suffix(".*") == Some(layer_catalogue_pattern(*layer)))
+        else {
+            return false;
+        };
+        match layer {
+            GatewayEnvLayer::Global => has_keys(self.file.get("env")),
+            GatewayEnvLayer::Account => self
                 .file
                 .get("accounts")
                 .and_then(toml::Value::as_array)
                 .is_some_and(|entries| entries.iter().any(|entry| has_keys(entry.get("env")))),
-            _ => false,
         }
     }
 
@@ -1982,6 +1992,16 @@ fn walk_tail<'a>(entry: &'a toml::Value, tail: &str) -> Option<&'a toml::Value> 
         node = node.get(segment)?;
     }
     Some(node)
+}
+
+/// The catalogue pattern an env layer's keys live under, without the `.*`
+/// the presence question carries.
+fn layer_catalogue_pattern(layer: crate::config::GatewayEnvLayer) -> &'static str {
+    use crate::config::GatewayEnvLayer;
+    match layer {
+        GatewayEnvLayer::Global => "env",
+        GatewayEnvLayer::Account => "accounts[].env",
+    }
 }
 
 /// Whether a row is one the caller's reach covers: its own project's rows

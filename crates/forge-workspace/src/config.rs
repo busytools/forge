@@ -1438,6 +1438,25 @@ fn scrub_quoted(message: &str) -> String {
     }
 }
 
+/// An env layer the loader drops the gateway keys from before the layers
+/// merge.
+///
+/// One list, two readers: the loader trims every layer it names, and
+/// `settings`' index derives its rowless patterns from it - a table holding
+/// only dropped keys has no document row, so presence must read the file
+/// itself. A third layer is an arm in the three exhaustive matches below
+/// and in `settings`, not a silent `false`.
+#[derive(Clone, Copy)]
+pub(crate) enum GatewayEnvLayer {
+    /// The top-level `[env]` table.
+    Global,
+    /// Each account's `[accounts.env]` table.
+    Account,
+}
+
+pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
+    [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
+
 /// Load + validate `forge.toml`. Returns the parsed orgs + projects
 /// with `~` expanded.
 pub(crate) fn load_from_dir(config_dir: &Path) -> Result<LoadedConfig, WorkspaceError> {
@@ -1535,7 +1554,11 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         ];
         let mut dropped: Vec<&str> = Vec::new();
         for key in gateway_keys {
-            for env in [&mut global_env, &mut entry.env] {
+            for layer in GATEWAY_KEY_ENV_LAYERS {
+                let env = match layer {
+                    GatewayEnvLayer::Global => &mut global_env,
+                    GatewayEnvLayer::Account => &mut entry.env,
+                };
                 if env.remove(key).is_some() {
                     dropped.push(key);
                 }
