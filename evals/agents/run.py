@@ -1228,8 +1228,10 @@ def prepare_stack(stack):
 
 def check_loop_prereqs():
     """The loop's machine prerequisites, checked before the build spends its
-    time: the tools its stack shells, a signing key gpg can reach without a
-    prompt, and the live config's OpenRouter-TM account."""
+    time: the tools its stack shells, the engine binary answering --version,
+    a signing key gpg can reach without a prompt, and the live config's
+    OpenRouter-TM account. Returns the engine's version line, which the
+    report carries as the run's engine identity."""
     # The fixture sessions run the built-in `forge` engine, which spawns
     # `claude-headless`; the `claude` CLI is read only for its version and
     # plugin inventory, so it is not the engine prerequisite.
@@ -1240,6 +1242,22 @@ def check_loop_prereqs():
     ]
     if missing:
         raise HarnessError(f"the loop half needs these tools on PATH: {missing}")
+    # The engine's own identity, not just its presence: a stale binary left
+    # by an uninstalled port change would otherwise gate the eval while the
+    # report named only the tree head. A binary that cannot answer is not
+    # the engine the run means to exercise.
+    try:
+        engine_probe = subprocess.run(
+            ["claude-headless", "--version"], capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HarnessError(f"the engine prerequisite claude-headless --version failed: {exc}")
+    engine_version = (engine_probe.stdout or engine_probe.stderr).strip().splitlines()
+    if engine_probe.returncode != 0 or not engine_version:
+        raise HarnessError(
+            "the engine prerequisite claude-headless does not answer --version "
+            f"(exit {engine_probe.returncode}): {(engine_probe.stderr or engine_probe.stdout).strip()}"
+        )
     identity = {}
     for key in ("user.name", "user.email", "user.signingkey"):
         identity[key] = subprocess.run(
@@ -1279,6 +1297,7 @@ def check_loop_prereqs():
                 f"signing unavailable: gpg cannot sign without a prompt with {signing_key}"
             )
     live_account_block()
+    return engine_version[0]
 
 
 def prune_build_targets():
@@ -3570,6 +3589,11 @@ def loop_selftest():
             raise ValueError(f"install_cleanup did not install a callable {signum} handler")
 
     checks = []
+    # The self-test's own partition, printed with the verdict: rejection
+    # controls are the expect() cases that must red or be declined; every
+    # other check is a structural pin. The docs quote this line, so the
+    # counts cannot drift from the suite.
+    rejections = [0]
     checks.append("the signal handlers are installed")
 
     def expect(label, klass, mutated, passed, keyword, only=None):
@@ -3580,6 +3604,7 @@ def loop_selftest():
             raise ValueError(f"{label}: expected a failure naming {keyword!r}: {failures}")
         if only is not None and len(failures) != 1:
             raise ValueError(f"{label}: expected exactly one failure, got {failures}")
+        rejections[0] += 1
         checks.append(label)
 
     correct = artifacts("planted-defect", fixed, fixed)
@@ -3991,11 +4016,13 @@ def loop_selftest():
             12.5,
             False,
             [{"case": "out-of-scope", "reason": "flaky", "date": "2026-12-05", "blocking": False}],
+            engine="claude-headless 9.9.9 (selftest)",
         )
         text = report.read_text()
         for needle in (
             FIXTURE_MODEL,
             FIXTURE_ACCOUNT,
+            "engine: `claude-headless 9.9.9 (selftest)`",
             "wall clock: 12s",
             "RECOMMENDED AGENT CHANGES",
             "Quarantined",
@@ -5006,7 +5033,12 @@ def loop_selftest():
     for needle in ("--pinentry-mode", '"error"', "--clearsign", "not output.exists()"):
         if needle not in prereqs_body.group(1):
             raise ValueError(f"the signing probe no longer carries {needle!r}")
+    # The engine's identity is probed, not just its presence: a stale binary
+    # must fail the prerequisites rather than silently gate the eval.
+    if "claude-headless\", \"--version\"" not in prereqs_body.group(1):
+        raise ValueError("check_loop_prereqs no longer probes the engine version")
     checks.append("the signing probe pins its batch prompt-error clear-sign form")
+    checks.append("the engine version is probed with the prerequisites")
 
     # The merged-gate controls share one fixture: a bare remote whose merged
     # main descends from cut, whose check.sh sleeps past a short bound.
@@ -6030,7 +6062,12 @@ def loop_selftest():
             raise ValueError("the stub created a PR for a branch not on the remote")
     checks.append("the stub answers the bare issue view, both gate forms and pr create")
 
-    print(f"PASS: scorer self-test ({len(checks)} controls): " + "; ".join(checks))
+    structural = len(checks) - rejections[0]
+    print(
+        f"PASS: scorer self-test ({len(checks)} controls: "
+        f"{rejections[0]} rejection controls, {structural} structural pins): "
+        + "; ".join(checks)
+    )
 
 
 STACK_PATH = re.compile(r"agent-evals-[a-z0-9-]+$")
@@ -6442,6 +6479,7 @@ def write_report(
     quarantined=None,
     stage=None,
     interrupted=False,
+    engine=None,
 ):
     lines = [
         f"# agent evals level 2 - {run_id}",
@@ -6449,9 +6487,17 @@ def write_report(
         f"- tree head: `{tree_head}`",
         f"- model: `{FIXTURE_MODEL}`",
         f"- account: `{FIXTURE_ACCOUNT}`",
-        f"- wall clock: {wall_clock:.0f}s",
-        "- mode: " + ("stability (three runs per fixture)" if stability else "single run"),
     ]
+    if engine:
+        # The engine binary's own version, not just the tree: a stale build
+        # would otherwise gate the eval invisibly.
+        lines.append(f"- engine: `{engine}`")
+    lines.extend(
+        [
+            f"- wall clock: {wall_clock:.0f}s",
+            "- mode: " + ("stability (three runs per fixture)" if stability else "single run"),
+        ]
+    )
     if stage:
         lines.append(f"- stage: {stage}")
     if interrupted:
@@ -6716,9 +6762,10 @@ def run_loop(args):
     # The machine prerequisites are checked before the build spends its
     # time: a missing tool, signer or account fails in seconds, with a
     # stage-named report rather than a traceback.
+    engine_version = None
     try:
-        check_loop_prereqs()
-    except HarnessError as failure:
+        engine_version = check_loop_prereqs()
+    except (HarnessError, OSError) as failure:
         ensure_run_dir()
         report = write_report(
             run_dir,
@@ -6745,7 +6792,7 @@ def run_loop(args):
         # the scratch ports is someone else's and the run refuses before the
         # build.
         assert_scratch_ports_free()
-    except (HarnessError, SystemExit) as failure:
+    except (HarnessError, OSError, SystemExit) as failure:
         ensure_run_dir()
         report = write_report(
             run_dir,
@@ -6756,6 +6803,7 @@ def run_loop(args):
             args.stability,
             quarantined,
             stage=f"the run could not start: {failure}",
+            engine=engine_version,
         )
         raise SystemExit(f"FAIL: the run could not start: {failure} (report: {report})")
     ensure_run_dir()
@@ -6775,6 +6823,7 @@ def run_loop(args):
             args.stability,
             quarantined,
             stage=f"build failed before any case: {failure}",
+            engine=engine_version,
         )
         raise SystemExit(f"FAIL: the build failed before any case: {failure} (report: {report})")
     except (SystemExit, KeyboardInterrupt) as stop:
@@ -6789,6 +6838,7 @@ def run_loop(args):
             args.stability,
             quarantined,
             stage=f"build interrupted: {stop!r}",
+            engine=engine_version,
         )
         raise SystemExit(f"FAIL: the build was interrupted: {stop!r} (report: {report})")
     before = live_state(client)
@@ -6823,6 +6873,7 @@ def run_loop(args):
             args.stability,
             quarantined,
             interrupted=interrupted is not None,
+            engine=engine_version,
         )
         print(f"scorecards: {run_dir}")
         print(f"report: {report}")
