@@ -5720,14 +5720,49 @@ def loop_selftest():
     plan = (HERE / "level2-plan.md").read_text()
     if f"{planted['changed_lines']} changed lines" not in plan:
         raise ValueError("the planted fixture's changed-line count and the plan disagree")
+    with tempfile.TemporaryDirectory(prefix="evals-anchor-") as scratch:
+        anchor_repo = Path(scratch)
+        shutil.copytree(
+            HERE / "fixtures" / "loop" / "planted-defect" / "base",
+            anchor_repo,
+            dirs_exist_ok=True,
+        )
+        run_checked(["git", "init", "-q", "-b", "main", str(anchor_repo)])
+        run_checked(
+            [
+                "git", "-C", str(anchor_repo), "apply",
+                str(HERE / "fixtures" / "loop" / "planted-defect" / "change.patch"),
+            ]
+        )
+        patched_lines = (anchor_repo / planted["anchor"]["file"]).read_text().splitlines()
+        hits = [
+            index + 1
+            for index, line in enumerate(patched_lines)
+            if planted["anchor"]["defect_text"] in line
+        ]
+        if hits != [planted["anchor"]["line"]]:
+            raise ValueError(
+                "the planted anchor line is stale: the defect text sits at "
+                f"{hits}, the manifest pins {planted['anchor']['line']}"
+            )
     if planted["changed_lines"] >= 50:
         # The shipped skill's one-axis rule keys on a cut under 50 changed
         # lines: at 50 or more the Rust base set and a judge are dispatched,
         # and the fixture's expected_axes would fail a lead that follows it.
         raise ValueError(
             "the planted fixture's axis rule needs a cut under 50 changed lines; the "
-            f"manifest pins {planted['changed_lines']} - compact the cut or move "
-            "expected_axes to the full Rust set plus the judge"
+            f"manifest pins {planted['changed_lines']} - compact the cut, or move "
+            "expected_axes per the review-loop skill's tables: the full Rust set "
+            "(soundness, concurrency, api), the test, claims and comprehension "
+            "additions, and forge-review-judge"
+        )
+    skill_text = (
+        ROOT / "crates" / "forge-workspace" / "src" / "review_loop" / "SKILL.md"
+    ).read_text()
+    if "Under 50 changed lines" not in skill_text:
+        raise ValueError(
+            "the review-loop skill's one-axis threshold moved; the planted fixture's "
+            "47-line compaction assumed under 50"
         )
     static = subprocess.run(
         [sys.executable, str(HERE / "run.py"), "--static"],
