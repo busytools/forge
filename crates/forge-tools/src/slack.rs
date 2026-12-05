@@ -150,11 +150,11 @@ pub trait SlackHost: Send + Sync {
     /// watermark for replies it never carried - the walk's filter hides
     /// them unless an edit stamp newer than the thread's edit watermark
     /// re-offers them - and it costs the next walk a re-read of replies an
-    /// earlier pass already carried (the block, or an earlier walk below
-    /// the high-water), which is a duplicate for any destination whose
-    /// durable high-water does not cover them: below them, or never written
-    /// while the row trailed the conversation watermark. The cursor is
-    /// compared as a string, and the per-tick read sends one microsecond
+    /// earlier pass already carried (the block, or an earlier walk when its
+    /// record is below them), which is a duplicate for any destination
+    /// whose durable high-water does not cover them: below them, or never
+    /// written while the row trailed the conversation watermark. The cursor
+    /// is compared as a string, and the per-tick read sends one microsecond
     /// below it as the walk's `oldest` - see `just_below` - so a reply at
     /// the cursor is re-read for an edit.
     fn set_thread_watermark(
