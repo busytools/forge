@@ -1627,12 +1627,15 @@ impl Slack {
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
+        generation: u64,
     ) {
         if !self.store.available() {
             return;
         }
         let mut update = |record: &mut Option<SlackThreadRecord>| {
-            if let Some(record) = record.as_mut() {
+            if let Some(record) = record.as_mut()
+                && record.generation == generation
+            {
                 record.participating = true;
             }
         };
@@ -3129,9 +3132,15 @@ impl SlackHost for SlackSubsystemHost {
         slack.unclassified_thread_age(workspace, conversation, parent_ts)
     }
 
-    fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+    fn mark_thread_participating(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        generation: u64,
+    ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.mark_slack_thread_participating(workspace, conversation, parent_ts);
+        slack.mark_slack_thread_participating(workspace, conversation, parent_ts, generation);
     }
 
     fn mark_thread_dm_class(
@@ -3207,9 +3216,10 @@ impl SlackHost for SlackSubsystemHost {
         conversation: &str,
         parent_ts: &str,
         ts: &str,
+        generation: u64,
     ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.set_slack_thread_edit_watermark(workspace, conversation, parent_ts, ts);
+        slack.set_slack_thread_edit_watermark(workspace, conversation, parent_ts, ts, generation);
     }
 
     fn thread_delivery(
@@ -5507,7 +5517,13 @@ mod tests {
                 parent.split('.').next().expect("a seconds prefix").parse().expect("numeric");
             format!("{}.000000", secs + 60)
         };
-        host.set_thread_edit_watermark("acme", "C1", &parent, &mark);
+        let generation = slack
+            .store
+            .thread("acme", "C1", &parent)
+            .expect("read")
+            .expect("the row the follow created")
+            .generation;
+        host.set_thread_edit_watermark("acme", "C1", &parent, &mark, generation);
 
         let b_id = slack
             .slack_subscriptions_for_project("forge")
@@ -6314,13 +6330,13 @@ mod tests {
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
         // The pump hands over a reply's correction and records its stamp; a
         // newer reply then moves the reply cursor past it.
-        host.set_thread_edit_watermark("acme", "C1", "100.0", "990.0");
         let generation = slack
             .store
             .thread("acme", "C1", "100.0")
             .expect("read")
             .expect("the row the follow created")
             .generation;
+        host.set_thread_edit_watermark("acme", "C1", "100.0", "990.0", generation);
         host.set_thread_watermark("acme", "C1", "100.0", "995.0", generation);
 
         // A restart keeps the store and drops every process-lifetime clock.
@@ -6345,8 +6361,14 @@ mod tests {
         let newer = format!("{}.000000", secs + 120);
         let older = format!("{}.000000", secs + 60);
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
-        host.set_thread_edit_watermark("acme", "C1", "100.0", &newer);
-        host.set_thread_edit_watermark("acme", "C1", "100.0", &older);
+        let generation = slack
+            .store
+            .thread("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the row the follow created")
+            .generation;
+        host.set_thread_edit_watermark("acme", "C1", "100.0", &newer, generation);
+        host.set_thread_edit_watermark("acme", "C1", "100.0", &older, generation);
 
         assert_eq!(
             host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
@@ -6357,7 +6379,7 @@ mod tests {
         // With the cache empty the guard has only the row to compare
         // against: a stale caller arriving after a restart must not roll it
         // back.
-        host.set_thread_edit_watermark("acme", "C1", "100.0", &older);
+        host.set_thread_edit_watermark("acme", "C1", "100.0", &older, generation);
         assert_eq!(
             host.thread_edit_watermark("acme", "C1", "100.0").as_deref(),
             Some(newer.as_str()),
@@ -6454,8 +6476,8 @@ mod tests {
         // no-store paths cannot write durably while claiming not to.
         slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("a")), "100.0");
         slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0", 1);
-        slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "101.0");
-        slack.mark_slack_thread_participating("acme", "C1", "100.0");
+        slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "101.0", 1);
+        slack.mark_slack_thread_participating("acme", "C1", "100.0", 1);
         slack.name_slack_conversation("acme", "C1", "general");
         slack.record_slack_own_post("acme", "C1", "100.0", Some(&owner("forge", Some("a"))));
 

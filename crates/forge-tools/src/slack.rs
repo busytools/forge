@@ -120,8 +120,16 @@ pub trait SlackHost: Send + Sync {
     );
 
     /// Record that the user is in a thread, so later walks read past the
-    /// cursor instead of reading the thread whole to find out again.
-    fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str);
+    /// cursor instead of reading the thread whole to find out again. Bound
+    /// to the row the walk listed: `generation` is the row's generation as
+    /// the walk read it.
+    fn mark_thread_participating(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        generation: u64,
+    );
 
     /// Record the class a listing named for the conversation, on one thread
     /// row. Durable so a learned class outlives the listing's TTL: the
@@ -202,13 +210,17 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
     ) -> Option<String>;
 
-    /// Advance a thread's edit watermark to `ts`.
+    /// Advance a thread's edit watermark to `ts`, but only on the row the
+    /// caller listed: `generation` is the row's generation as the walk read
+    /// it, and a row pruned and re-created since takes no stamp from this
+    /// walk.
     fn set_thread_edit_watermark(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
         ts: &str,
+        generation: u64,
     );
 
     /// The newest reply of a thread already handed over to `owner`, durable
@@ -3422,7 +3434,12 @@ async fn sweep_pass(
         // branch on the delivery decision below.
         let participated = walked.participating || participating(&replies, &user_id);
         if participated && !walked.participating {
-            host.mark_thread_participating(workspace, conversation_id, parent_ts);
+            host.mark_thread_participating(
+                workspace,
+                conversation_id,
+                parent_ts,
+                walked.generation,
+            );
         }
         let delivers = dm_class == Some(true) || participated;
         // **An edit is judged against the edit watermark, never the reply
@@ -3741,7 +3758,13 @@ async fn sweep_pass(
             if let Some(edited) = delivered_edit
                 && edit_mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
             {
-                host.set_thread_edit_watermark(workspace, conversation_id, parent_ts, edited);
+                host.set_thread_edit_watermark(
+                    workspace,
+                    conversation_id,
+                    parent_ts,
+                    edited,
+                    walked.generation,
+                );
             }
             if !hold_cursor
                 && !late_follower
@@ -6499,6 +6522,17 @@ mod tests {
     }
 
     impl FakeHost {
+        /// Fixture helper: mark a row participating regardless of
+        /// generation. The host method is generation-guarded for the walk.
+        fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+            let mut threads = self.threads.lock().expect("lock");
+            if let Some(record) =
+                threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
+            {
+                record.participating = true;
+            }
+        }
+
         /// Move a row's cursor regardless of generation, for a test that
         /// simulates a cursor a previous pass already advanced. The
         /// production write is generation-guarded.
@@ -7345,10 +7379,17 @@ mod tests {
             }
         }
 
-        fn mark_thread_participating(&self, workspace: &str, conversation: &str, parent_ts: &str) {
+        fn mark_thread_participating(
+            &self,
+            workspace: &str,
+            conversation: &str,
+            parent_ts: &str,
+            generation: u64,
+        ) {
             let mut threads = self.threads.lock().expect("lock");
             if let Some(record) =
                 threads.get_mut(&format!("{workspace}/{conversation}/{parent_ts}"))
+                && record.generation == generation
             {
                 record.participating = true;
             }
@@ -7464,12 +7505,22 @@ mod tests {
             conversation: &str,
             parent_ts: &str,
             ts: &str,
+            generation: u64,
         ) {
             let key = format!("{workspace}/{conversation}/{parent_ts}");
-            self.thread_edit_watermarks.lock().expect("lock").insert(key.clone(), ts.to_owned());
-            if let Some(record) = self.threads.lock().expect("lock").get_mut(&key) {
-                record.edit_watermark = Some(ts.to_owned());
+            {
+                let mut threads = self.threads.lock().expect("lock");
+                match threads.get_mut(&key) {
+                    Some(record) if record.generation == generation => {
+                        record.edit_watermark = Some(ts.to_owned());
+                    }
+                    // A row re-created under the same key is a different
+                    // thread: neither its stamp nor the cache moves.
+                    Some(_) => return,
+                    None => {}
+                }
             }
+            self.thread_edit_watermarks.lock().expect("lock").insert(key, ts.to_owned());
         }
 
         fn thread_delivery(
