@@ -629,6 +629,19 @@ export function withoutMarks(text: string): string {
   for (const span of spans) {
     for (let at = span.open; at < span.open + span.len; at += 1) units[at] = '';
     for (let at = span.close; at < span.close + span.len; at += 1) units[at] = '';
+    // **A code span's edge space comes off with its delimiter.** CommonMark
+    // strips one leading and one trailing space when both are there and the
+    // content is not all spaces - which is what makes `codeSpan`'s pad, added
+    // so an edge backtick cannot merge with the delimiter, come back off on a
+    // plain surface instead of drawing as a double space.
+    if (span.code) {
+      const from = span.open + span.len;
+      const to = span.close;
+      if (text[from] === ' ' && text[to - 1] === ' ' && text.slice(from, to).trim() !== '') {
+        units[from] = '';
+        units[to - 1] = '';
+      }
+    }
   }
   return units.join('');
 }

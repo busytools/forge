@@ -547,6 +547,7 @@ describe('the queue pile', () => {
     const line = host.querySelector('.ended')?.textContent ?? '';
     expect(line, 'the words and their tick survive').toContain('ends in a tick`');
     expect(line, 'and no wrapper run reaches the page').not.toMatch(/``/);
+    expect(line, "the code span's pad spaces do not reach the page").not.toMatch(/ {2}/);
   });
 
   it('draws a peer ending with its body, not the envelope head', () => {

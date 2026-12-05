@@ -337,6 +337,13 @@ describe('the text a command produced, as a page draws it', () => {
     expect(withoutMarks('***Verdict:*** done')).toBe('Verdict: done');
     expect(withoutMarks('the **fold** and `code`')).toBe('the fold and code');
     expect(withoutMarks('file_path stays')).toBe('file_path stays');
+    // A code span's pad exists only to keep an edge backtick off its
+    // delimiter, and the renderer takes one space back off each edge (of any
+    // span that begins and ends with one); a plain surface must too, or the
+    // pad draws as a double space on a pre-wrap line.
+    expect(withoutMarks('`` x` ``'), 'the pad goes with the delimiter').toBe('x`');
+    expect(withoutMarks('`` `x ``'), 'on either edge').toBe('`x');
+    expect(withoutMarks('` code `'), 'as the renderer reads a spaced span').toBe('code');
   });
 
   it('names a call the way its row draws it', () => {
