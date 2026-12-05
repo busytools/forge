@@ -75,6 +75,8 @@ function draw(
     upload?: UploadFn;
     /** Make the connection refuse the prompt, for the failure's own copy. */
     failing?: boolean;
+    /** The seats the roster carries, which a share page draws from. */
+    seats?: SessionSlot[];
   } = {},
 ) {
   const { connection, dispatched } = stub(over.failing === true);
@@ -82,7 +84,7 @@ function draw(
     target: document.body,
     props: {
       connection: over.connection ?? connection,
-      seats: [LEAD, WORKER],
+      seats: over.seats ?? [LEAD, WORKER],
       shared: {
         files: over.files ?? FILES,
         error: over.error ?? null,
@@ -577,6 +579,17 @@ describe('a words-only share', () => {
     expect(lines()).not.toContain('This share carried no files.');
   });
 
+  /**
+   * **A words-only share with no seat still says so** (#3221 review): the
+   * roster's emptiness outranks the form, rather than drawing an inert box
+   * nothing can send from.
+   */
+  it('says no seat is running when a words-only share has none', () => {
+    draw({ files: [], text: 'words', seats: [] });
+    expect(lines()).toContain('No seat is running to send to.');
+    expect(document.querySelector('textarea'), 'an inert form drew under no seat').toBeNull();
+  });
+
   /// **A failed words-only send claims no upload**: nothing was uploaded, and
   /// saying the files were describes a step that never ran.
   it('names only the message when a words-only send fails', async () => {
@@ -591,23 +604,49 @@ describe('a words-only share', () => {
   });
 });
 
+/**
+ * The declarations that actually win in one selector's blocks: comments
+ * stripped, every block in source order, the last one taken - the same
+ * cascade the browser applies for a plain selector. `null` when none.
+ */
+function winningBlock(source: string, selector: RegExp): string | null {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  let block: string | null = null;
+  for (const match of stripped.matchAll(selector)) block = match[1] ?? null;
+  return block;
+}
+
 describe('the share box focus', () => {
   /**
    * **The box says the focus** (#3193 design review, WCAG 2.4.7): the
    * textarea drops its outline, so the surface holding the caret draws the
    * accent ring - the composer's own rule. jsdom applies no component CSS,
-   * so the pin is the rule itself; the design axis checks the drawn ring.
+   * so the pin resolves the winning rule from the source; the design axis
+   * checks the drawn ring.
    */
   it('declares the accent ring on the box that holds the caret', () => {
     draw();
-    expect(shareSource, 'no focus-within rule is declared for the box').toMatch(
-      /\.box\s*:focus-within\s*\{[^}]*border-color:\s*var\(--accent\)/,
-    );
+    const ring = winningBlock(shareSource, /\.box\s*:focus-within\s*\{([^}]*)\}/g);
+    expect(ring, 'no focus-within rule is declared for the box').not.toBeNull();
+    expect(ring, 'the border-colour change is gone').toMatch(/border-color:\s*var\(--accent\)/);
     // **2 CSS px, not the border alone**: WCAG 2.2 AA 2.4.11 wants a 3:1
     // mark, and the 1px slate->accent border is 2.06:1 on the same pixels.
-    expect(shareSource, 'the focus mark is thinner than the house ring').toMatch(
-      /\.box\s*:focus-within\s*\{[^}]*outline:\s*2px solid var\(--accent\)/,
+    expect(ring, 'the focus mark is thinner than the house ring').toMatch(
+      /outline:\s*2px solid var\(--accent\)/,
     );
+    expect(ring, 'a later declaration removes the ring').not.toMatch(/outline:\s*none/);
+  });
+
+  /**
+   * **The inner field draws no outline of its own** (#3221 review): the
+   * box's ring is the mark, and a UA ring inside it would draw the focus
+   * twice.
+   */
+  it('leaves the textarea without an outline of its own', () => {
+    draw();
+    const field = winningBlock(shareSource, /\.box\s*:global\(textarea\)\s*\{([^}]*)\}/g);
+    expect(field, 'no textarea rule is declared for the box').not.toBeNull();
+    expect(field, 'the textarea draws its own focus ring').toMatch(/outline:\s*none/);
   });
 });
 
