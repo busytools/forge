@@ -1,23 +1,28 @@
 # forge
 
-A Rust workspace that drives Anthropic's `claude` CLI: a server that
-runs multi-session orchestration, the clients that draw it, plus an SDK
-that speaks the CLI's stream-json wire
-protocol over stdio.
+A Rust workspace that drives an engine binary over the `claude` CLI's
+stream-json wire: a server that runs multi-session orchestration, the
+clients that draw it, plus an SDK that speaks that protocol over stdio.
+The engine is the certified `claude-headless` port by default, or the
+`claude` CLI when the config names it (an org or project `engine` key, a
+worker's recorded engine, or a spawn argument - see
+[the engine](docs/book/src/configuration.md#the-engine)).
 
-forge never calls the Anthropic API directly. It spawns `claude` and
-talks to it, so the CLI stays the thing that runs the agent loop.
+forge never calls the Anthropic API directly. It spawns an engine binary
+and talks to it - the certified `claude-headless` port by default, or the
+`claude` CLI when the config names it - so the engine stays the thing that
+runs the agent loop.
 
 **[Documentation](https://busytools.github.io/forge/)** - **[API reference](https://busytools.github.io/forge/rustdoc/)**
 
 ## Not a port of the Python SDK
 
-`forge-sdk` and Anthropic's Python `claude-agent-sdk` wrap the same
-binary. That is the whole of the relationship: they share a wire
-contract with `claude` and nothing else. There is no shared API shape
-and no parity target. What is fixed is the wire, and a difference
-between what forge writes to the CLI's stdin and what `claude` expects
-is a bug.
+`forge-sdk` and Anthropic's Python `claude-agent-sdk` speak the same wire:
+the stream-json contract the `claude` CLI defines and the certified
+`claude-headless` port replicates. That is the whole of the relationship:
+no shared API shape and no parity target. What is fixed is the wire, and a
+difference between what forge writes to the engine's stdin and what the
+reference `claude` CLI expects is a bug.
 
 ## Crates
 
@@ -54,7 +59,7 @@ forge-test-harness->  primitives + sdk
 | [`forge-gateway`](crates/forge-gateway) | The account pool: one backend per provider token (credential resolution, the usage probe's HTTP and payload mapping, billing shape), plus account selection by declared models, account health, probe scheduling and backoff. Depends on forge-primitives only. |
 | [`forge-mcp`](crates/forge-mcp) | The MCP tool-provider seam: a tool's description, the output it answers with, the `ToolProvider` trait an owning crate implements, and the composition a host uses. A leaf: depends on no forge-* crate, so an owning crate brings its own tools without depending on forge-sdk. |
 | [`forge-tools`](crates/forge-tools) | One module per integration: the Gotify connector, the Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools, the cron scheduler's family - durable schedules, fire pass and three tools - the outbound Vaultwarden client, and the vault family's session, tools and held asks. Depends on forge-primitives and forge-mcp. |
-| [`forge-sdk`](crates/forge-sdk) | The agent subprocess: the `claude` CLI, or the certified port when an engine names it. Stream-json codec, transport, control dispatch, in-process MCP host, options builder. |
+| [`forge-sdk`](crates/forge-sdk) | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, in-process MCP host, options builder. |
 | [`forge-agent`](crates/forge-agent) | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. User-data reads, cloud calls, environment probes, event translation, tooling. |
 | [`forge-workspace`](crates/forge-workspace) | Multi-session orchestrator and the server's single point of contact. Owns `forge.toml`, per-session actors, the machine-local state store, the in-process MCP server forge exposes to every spawned session, and the output-tail reader a call's own read answers from. |
 | [`forge-browser`](crates/forge-browser) | The server's browser: a CEF host process per org profile (shipped as its own signed `Forge Browser.app`) that owns its profile's tabs, the vendored Playwright driver it speaks MCP to, WebP frame encoding per tab, the org profile store and its one-time legacy-tree deletion, the idle release, and the service the tool surface and the viewers call. |
@@ -68,10 +73,12 @@ is the visual map of every surface it can draw.
 ## Getting started
 
 Requires nightly Rust at the date pinned in `rust-toolchain.toml`
-(rustup applies it automatically), the `claude` CLI, `cargo-nextest`,
-and a native toolchain for the dictation model runtimes - a C and C++
-compiler, `cmake`, `libclang`, and ALSA headers on Linux. The
-[install page](docs/book/src/install.md) has the per-platform packages.
+(rustup applies it automatically), the `claude-headless` port binary (the
+built-in engine's binary) and the `claude` CLI (the `cli` engine's),
+`cargo-nextest`, and a native toolchain for the dictation model runtimes -
+a C and C++ compiler, `cmake`, `libclang`, and ALSA headers on Linux. The
+[install page](docs/book/src/install.md) has the per-platform packages and
+the engine section has the values.
 
 ```bash
 just check                  # fast checks, Rust, client web and shell, in parallel

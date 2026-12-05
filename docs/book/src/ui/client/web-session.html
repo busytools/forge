@@ -281,11 +281,12 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pr .org { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim);
     flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* The engine a seat runs, marked only when it is NOT the default: a small
-     tag after the name on the project's row and on the worker's. Its text is
-     the engine's own word and its title names the engine, so the state never
-     rests on colour alone; a default row, and a seat holding no launch
-     record, draw nothing at all. */
+  /* The engine a seat runs, marked only when the server states one (the
+     non-default `cli` engine): a small chip after the name on the project's
+     row and on the worker's. Its text is the engine's own name and its title
+     names the engine, so the state never rests on colour alone; a row on the
+     built-in forge engine, and a seat nothing has launched yet, draw nothing
+     at all. */
   .rail .eng { font-family: var(--mono); font-size: 11px; line-height: 1.4;
     letter-spacing: .02em; padding: 0 5px; border-radius: 5px; flex: none;
     color: var(--violet);
@@ -1789,9 +1790,11 @@
             title="2 asks on you: sign the parser off"><span class="attn-glyph"
             aria-hidden="true"></span><span class="attn-n">2</span></button>
           <button class="x" type="button" title="close">&#10005;</button></div>
-        <!-- The seat the page is showing, marked on its own row. -->
+        <!-- The seat the page is showing, marked on its own row, with the
+             engine chip its own launch resolved. -->
         <div class="wk on"><span class="dot live" style="width:8px;height:8px;flex:0 0 8px"></span>
           <span class="nm">live-updates</span>
+          <span class="eng" title="the CLI engine">CLI</span>
           <button class="attn" type="button" aria-label="1 ask on you"
             title="1 ask on you: sign the parser off"><span class="attn-glyph"
             aria-hidden="true"></span><span class="attn-n">1</span></button>
@@ -1808,19 +1811,19 @@
         </details>
       </div>
 
-      <!-- A project running the forge engine: the tag after the name is the
-           engine the seat's last launch resolved, on the project's own row
-           and on each of its workers'. A default row, and a seat holding no
-           launch record, draw no tag at all. -->
+      <!-- A project running the CLI: the chip after the name is the engine
+           the seat's last launch resolved, on the project's own row and on
+           each of its workers'. A row on the built-in forge engine, and a
+           seat nothing has launched yet, draw no chip at all. -->
       <div class="pj">
         <div class="pr"><span class="dot-slot"><span class="dot live"></span></span>
           <span class="nm">wedge-watchdog</span>
-          <span class="eng" title="the forge engine">forge</span>
+          <span class="eng" title="the CLI engine">CLI</span>
           <span class="org">Busytools</span>
           <button class="x" type="button" title="close">&#10005;</button></div>
         <div class="wk"><span class="dot live" style="width:8px;height:8px;flex:0 0 8px"></span>
           <span class="nm">port-hook-family</span>
-          <span class="eng" title="the forge engine">forge</span>
+          <span class="eng" title="the CLI engine">CLI</span>
           <button class="x" type="button" title="close">&#10005;</button></div>
       </div>
 
@@ -1957,12 +1960,13 @@
           <span class="vt">client v1.0.116+65c8a7695</span>
           <span class="vs">&#183; socket v8</span>
         </div>
-        <!-- The engine the seat's last launch resolved, off the seat's own
-             header: the value the launch resolved, in the engine's own
-             words. Absent while the seat holds no session record, so an
-             unstarted seat draws no line here. -->
-        <div class="v">engine forge</div>
-        <div class="v">claude v2.1.280 <span class="up">&#8594; v2.1.286</span></div>
+        <!-- The non-default engine the seat's last launch resolved, off the
+             seat's own header: the value the launch resolved, drawn by the
+             engine's own name. Absent on the built-in engine and while the
+             seat holds no session record, so an unstarted seat draws no line
+             here. -->
+        <div class="v">engine CLI</div>
+        <div class="v">claude CLI v2.1.280 <span class="up">&#8594; v2.1.286</span></div>
       </div>
     </div>
   </aside>

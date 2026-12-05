@@ -430,14 +430,16 @@ pub struct DomainSession {
     /// on the same terms: the answer until a hook reports one. `None`
     /// when the launch pinned none.
     pub configured_permission_mode: Option<PermissionMode>,
-    /// The engine the launch settings resolved, as the session page's header
-    /// draws it: `default` for the CLI, `forge` for the certified port.
+    /// The non-default engine the launch settings resolved, as the session
+    /// page's header draws it: `cli` for the `claude` CLI, and nothing for
+    /// the built-in `forge` engine.
     ///
-    /// **`None` while the seat holds no launch record.** The header says
-    /// nothing then rather than guessing a default, and the two writers (the
-    /// cold spawn and `stamp_respawn_overrides`) are the only places it is
-    /// written. A launch that fails can leave the seat without a record, so
-    /// the stamp is absent; the seat's failure row says why.
+    /// **`None` while the seat holds no launch record, and for a launch on
+    /// the built-in engine.** The header says nothing then rather than
+    /// guessing, and the two writers (the cold spawn and
+    /// `stamp_respawn_overrides`) are the only places it is written. A
+    /// launch that fails can leave the seat without a record, so the stamp
+    /// is absent; the seat's failure row says why.
     pub configured_engine: Option<forge_agent::client::Engine>,
     /// The MCP servers this session last saw, from its own bridge: MCP
     /// is configured per session, so this is not an account-wide fact.

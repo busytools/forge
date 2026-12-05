@@ -57,21 +57,25 @@ fn spawn_error(err: std::io::Error, options: &Options) -> Error {
 ///
 /// # Errors
 ///
-/// [`Error::CliNotFound`] when the binary isn't on PATH; [`Error::Io`]
-/// on any other spawn/wait failure; [`Error::Process`] when the version
-/// probe exits non-zero.
+/// [`Error::CliNotFound`] when the binary isn't on PATH; [`Error::VersionProbe`]
+/// on any other spawn/wait failure or a non-zero exit, carrying the binary
+/// so a caller that chose it can name it.
 pub fn query_cli_version(binary: &str) -> Result<String, Error> {
     let output =
         std::process::Command::new(binary).arg("--version").output().map_err(|e| {
             match e.kind() {
                 std::io::ErrorKind::NotFound => Error::CliNotFound { binary: binary.to_string() },
-                _ => Error::Io(e),
+                _ => Error::VersionProbe { binary: binary.to_string(), reason: e.to_string() },
             }
         })?;
     if !output.status.success() {
-        return Err(Error::Process {
-            exit_code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        return Err(Error::VersionProbe {
+            binary: binary.to_string(),
+            reason: format!(
+                "exited with {:?}: {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -82,25 +86,30 @@ pub fn query_cli_version(binary: &str) -> Result<String, Error> {
 ///
 /// # Errors
 ///
-/// [`Error::Connection`] when the reported version is below the minimum
-/// or can't be parsed.
-pub fn check_cli_version(reported: &str, min_version: &str) -> Result<(), Error> {
+/// [`Error::VersionTooOld`] when the reported version is below the
+/// minimum; [`Error::VersionProbe`] when either version cannot be parsed,
+/// carrying `binary` so the caller can name the binary it chose.
+pub fn check_cli_version(binary: &str, reported: &str, min_version: &str) -> Result<(), Error> {
     // `reported` is typically like `2.1.116 (anthropic)` or `claude 2.1.116`.
     let token = reported
         .split_whitespace()
         .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()))
-        .ok_or_else(|| Error::Connection {
-            reason: format!("could not parse claude version from: {reported}"),
+        .ok_or_else(|| Error::VersionProbe {
+            binary: binary.to_owned(),
+            reason: format!("could not parse a version from: {reported}"),
         })?;
-    let reported_triple = parse_semver_triple(token).ok_or_else(|| Error::Connection {
-        reason: format!("could not parse semver triple from: {token}"),
+    let reported_triple = parse_semver_triple(token).ok_or_else(|| Error::VersionProbe {
+        binary: binary.to_owned(),
+        reason: format!("could not parse a semver triple from: {token}"),
     })?;
-    let min_triple = parse_semver_triple(min_version).ok_or_else(|| Error::Connection {
-        reason: format!("could not parse minimum semver triple from: {min_version}"),
+    let min_triple = parse_semver_triple(min_version).ok_or_else(|| Error::VersionProbe {
+        binary: binary.to_owned(),
+        reason: format!("could not parse the minimum semver triple from: {min_version}"),
     })?;
     if reported_triple < min_triple {
-        return Err(Error::Connection {
-            reason: format!("claude CLI version {reported} below minimum required {min_version}"),
+        return Err(Error::VersionTooOld {
+            reported: reported.to_owned(),
+            minimum: min_version.to_owned(),
         });
     }
     Ok(())
@@ -318,25 +327,26 @@ impl Subprocess {
             // `claude --version` is a fork+exec; wrap in spawn_blocking
             // so the tokio worker thread isn't parked during the probe.
             let binary = options.binary.clone();
-            let reported = tokio::task::spawn_blocking(move || query_cli_version(&binary))
+            let probing = binary.clone();
+            let reported = tokio::task::spawn_blocking(move || query_cli_version(&probing))
                 .await
-                .map_err(|e| Error::Connection {
+                .map_err(|e| Error::VersionProbe {
+                    binary: binary.clone(),
                     reason: format!("version probe join failed: {e}"),
                 })?
-                // **A binary the probe could not find is still a missing
-                // binary.** Wrapping it in `Connection` would make "not
-                // installed" indistinguishable from "the child died", and
-                // the caller that names the binary it wanted loses the one
-                // error shape that says it is absent.
+                // **Every probe failure keeps its binary.** A binary the
+                // probe could not find is still a missing binary, and any
+                // other failure carries the binary the launch chose, so the
+                // caller that chose it can name it rather than the SDK's
+                // generic wording.
                 .map_err(|e| match e {
-                    missing @ Error::CliNotFound { .. } => missing,
-                    other => Error::Connection {
-                        reason: format!(
-                            "minimum_cli_version set but --version probe failed: {other}"
-                        ),
+                    known @ (Error::CliNotFound { .. } | Error::VersionProbe { .. }) => known,
+                    other => Error::VersionProbe {
+                        binary: binary.clone(),
+                        reason: format!("the --version probe failed: {other}"),
                     },
                 })?;
-            check_cli_version(&reported, min)?;
+            check_cli_version(&binary, &reported, min)?;
         }
         let args = build_args(options)?;
         // Seeded with what the caller knows now; the reader and the
@@ -1190,6 +1200,34 @@ mod tests {
             matches!(err, Error::CliNotFound { .. }),
             "the version probe reclassified a missing binary as {err:?}",
         );
+    }
+
+    /// **A below-floor probe is its own error, and every other probe
+    /// failure carries the binary.** The engine's rewrite matches
+    /// `VersionTooOld` and `VersionProbe`; falling back to a rendered
+    /// `Connection` reason would leave the engine's sentence unfired and
+    /// the spawn reporting the SDK's generic wording.
+    #[test]
+    fn a_below_floor_version_is_version_too_old() {
+        let err = check_cli_version("claude-headless", "1.9.0 (old-port)", "2.0.0")
+            .expect_err("below the floor");
+        match err {
+            Error::VersionTooOld { reported, minimum } => {
+                assert_eq!(reported, "1.9.0 (old-port)");
+                assert_eq!(minimum, "2.0.0");
+            }
+            other => panic!("a below-floor version must be VersionTooOld, got {other:?}"),
+        }
+        assert!(
+            check_cli_version("claude-headless", "2.0.0 (port)", "2.0.0").is_ok(),
+            "the floor itself passes",
+        );
+        match check_cli_version("claude-headless", "not-a-version", "2.0.0") {
+            Err(Error::VersionProbe { binary, .. }) => {
+                assert_eq!(binary, "claude-headless", "an unparseable version names its binary");
+            }
+            other => panic!("an unparseable version must be VersionProbe, got {other:?}"),
+        }
     }
 
     /// The spawn record must not render a credential. Two carriers

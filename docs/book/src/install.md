@@ -7,26 +7,33 @@
   components. With `rustup` installed, the pin is applied
   automatically the first time you run a cargo command inside the
   repository, so there is nothing to select by hand.
-- **The `claude` CLI.** forge spawns it; it does not bundle it or talk
-  to the Anthropic API on its own.
-- **The `claude-headless` binary, only on a machine that will run the
-  `forge` engine.** That engine - chosen by a project's or org's `engine`
-  key, or by one `agents__spawn` call's `engine` argument - spawns the
-  certified port instead of the `claude` CLI, so the binary must be on
-  `PATH`: copy the certified
-  artifact into any directory on `PATH` **under the exact name
-  `claude-headless`** and `chmod +x` it. The artifact comes from the port's
-  own build (the reference build is `claude-headless-2d6c1e9`); forge does
-  not ship it. Never install it as `claude`: that
-  name is the default engine's binary, and taking it over leaves every
-  `default` engine running the port. It takes the same arguments, stdin and
+- **The `claude` CLI.** The `cli` engine spawns it, and forge reads it even
+  when every session runs the port: `claude --version` supplies the CLI's
+  version row in the rail's footer and the User-Agent the usage probe
+  sends, and the plugin inventory is read through `claude plugin`. forge
+  does not bundle the CLI or talk to the Anthropic API on its own. See
+  [The engine](./configuration.md#the-engine) for the two values.
+- **The `claude-headless` binary.** That is the built-in engine's binary: a
+  session whose config resolves no other engine spawns the certified port
+  instead of the `claude` CLI, so the binary must be on `PATH`: copy the
+  certified artifact into any directory on `PATH` **under the exact name
+  `claude-headless`** and `chmod +x` it. The artifact is not publicly
+  distributed and forge does not ship it: it comes from the private port
+  repository's certification record, which names the certified build's
+  commit (`404493f2` at the time of writing). A reader without access to
+  that record sets `engine = "cli"` on every org and every project that
+  names one, until they have the certified port. Never install the port as `claude`:
+  that name is the `cli` engine's binary, and taking it over leaves every
+  CLI session running the port. It takes the same arguments, stdin and
   environment as `claude -p`, and needs no config or side file; it must
   answer `--version` at or above the `2.0.0` floor the SDK checks before
-  every spawn, so a port older than that fails the version check with its
-  own error rather than the engine's. Without it,
-  a spawn on that engine fails with an error naming the binary and what
-  chose it - the config key and its project or org, or the spawn argument -
-  rather than falling back to `claude`; every other engine runs without it.
+  every spawn, so a port older than that fails the version check with the
+  spawn error forge builds, naming the binary, the version it reported,
+  the minimum and what chose it. Without it, a spawn on the built-in
+  engine - or on an `engine` key or `agents__spawn` argument that names
+  `forge` - fails with an error naming the binary and what chose it rather
+  than falling back to `claude`; a session explicitly set to `cli` runs
+  without it.
 - **`cargo-nextest`**, for the test suite. `just check` uses it rather
   than `cargo test`.
 - **`mdbook`**, for the book. CI pins `0.5.4`; rule 11's workflow

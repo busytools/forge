@@ -90,9 +90,10 @@ export const DEFAULT_SERVER_PORT = 8790;
 /**
  * The engines a seat's last launch can have resolved, from
  * `forge_agent::client::Engine`: the `claude` CLI, or the certified
- * `claude-headless` port.
+ * `claude-headless` port. The port is the built-in, so the server states
+ * only the non-default engine.
  */
-export type EngineName = 'default' | 'forge';
+export type EngineName = 'cli' | 'forge';
 
 /**
  * One of `known`, or `fallback` when the value is one this client is older

@@ -1,17 +1,21 @@
 # What forge is
 
-forge is a Rust workspace that drives Anthropic's `claude` CLI. It is
-three things sharing a repository:
+forge is a Rust workspace that drives an engine binary over the `claude`
+CLI's stream-json wire - the certified `claude-headless` port by default,
+or the `claude` CLI when the config names it (an org or project `engine`
+key, a worker's recorded engine, or a spawn argument; see
+[The engine](./configuration.md#the-engine)). It is three things sharing a
+repository:
 
-- **A server for many sessions.** One `forge` process holds many
-  `claude` sessions across several projects and several accounts. It
+- **A server for many sessions.** One `forge` process holds many agent
+  sessions across several projects and several accounts. It
   runs headless and serves one WebSocket, on `127.0.0.1` by default, so
   reaching it
   from another machine is a `[server] bind` line rather than a second
   forge.
-- **An SDK for the `claude` CLI.** `forge-sdk` spawns the binary and
-  speaks its stream-json protocol over stdio: the codec, the transport,
-  control-request dispatch, and an in-process MCP host.
+- **An SDK for the engine binary.** `forge-sdk` spawns the engine and
+  speaks the CLI's stream-json protocol over stdio: the codec, the
+  transport, control-request dispatch, and an in-process MCP host.
 - **A client that draws it.** The app under `client/` - a Svelte page
   inside a Rust shell - connects to the socket and renders everything:
   the fleet, per-session chat, a projects board, the inspector, tasks
@@ -27,15 +31,17 @@ three things sharing a repository:
   [the client's pages](./ui/client/index.md), which are kept in step
   with the code.
 
-forge never calls the Anthropic API itself. It spawns `claude` and
-talks to it, so the CLI stays the thing that runs the agent loop.
+forge never calls the Anthropic API itself. It spawns an engine binary and
+talks to it - the certified `claude-headless` port by default, or the
+`claude` CLI when the config names it - so the engine stays the thing that
+runs the agent loop.
 
 ## It is not a port of the Python SDK
 
-forge-sdk and Anthropic's Python `claude-agent-sdk` wrap the same
-binary. That is the whole of the relationship. They share a wire
-contract with `claude` and nothing else: no shared API shape, no
-parity target, no matching method names.
+forge-sdk and Anthropic's Python `claude-agent-sdk` speak the same wire:
+the stream-json contract the `claude` CLI defines and the certified
+`claude-headless` port replicates. That is the whole of the relationship:
+no shared API shape, no parity target, no matching method names.
 
 The practical consequence is that forge-sdk's public surface is
 whatever serves the rest of this workspace, and it changes when that

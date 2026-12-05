@@ -378,11 +378,11 @@ pub struct AgentWire {
     /// somewhere other than its project's directory: the fact the row's
     /// where cell says. `None` for a seat in its project's own tree.
     pub tree: Option<String>,
-    /// The engine the seat's last launch resolved - `default` for the CLI,
-    /// `forge` for the certified port - and `None` while the seat holds no
-    /// launch record. The rail marks a row running a non-default engine from
-    /// this value and nothing else; absence reads as no chip, which is the
-    /// row the client drew before the field existed.
+    /// The non-default engine the seat's last launch resolved - `cli`, for
+    /// the `claude` CLI - and `None` for the built-in `forge` engine or
+    /// while the seat holds no launch record. The rail marks a row running
+    /// a non-default engine from this value and nothing else; absence reads
+    /// as no chip, which is the default seat and the one nothing started.
     pub engine: Option<forge_workspace::Engine>,
     /// The same tree's STATE - branch, changed count, gate - `None` for a
     /// seat forge holds no directory for.
@@ -676,10 +676,10 @@ pub struct SessionHeaderWire {
     pub permission_mode: Option<Value>,
     pub context: Value,
     pub available_models: Vec<Value>,
-    /// The engine the seat's launch settings resolved, drawn beside the
-    /// build facts: `"default"` or `"forge"`, and `null` while the seat
-    /// holds no session record (nothing launched yet, or a launch that
-    /// failed and left no record).
+    /// The non-default engine the seat's launch settings resolved, drawn
+    /// beside the build facts: `"cli"` for the `claude` CLI, and `null` for
+    /// the built-in `forge` engine or a seat that holds no session record
+    /// (nothing launched yet, or a launch that failed and left no record).
     pub engine: Option<forge_workspace::Engine>,
     pub turn_in_flight: bool,
 }
@@ -6882,7 +6882,7 @@ provider = "anthropic"
     /// A seat's resolved engine crosses the home on its row, which is what
     /// the rail's chip is drawn from. Catches a wire that spells `AgentRow`'s
     /// fields out and drops this one: the row would draw no chip on a seat
-    /// that runs the port, with nothing saying why.
+    /// that runs the CLI, with nothing saying why.
     #[tokio::test]
     async fn a_home_agents_row_carries_its_engine() {
         let fleet =
@@ -6894,7 +6894,7 @@ provider = "anthropic"
             .domain_session_for(&lead)
             .expect("the started lead holds a session")
             .lock()
-            .configured_engine = Some(forge_workspace::Engine::Forge);
+            .configured_engine = Some(forge_workspace::Engine::Cli);
         let state = TransportState {
             surface: fleet.surface(),
             work: Arc::new(WorkCache::new()),
@@ -6915,8 +6915,8 @@ provider = "anthropic"
 
         assert_eq!(
             row["engine"],
-            serde_json::json!("forge"),
-            "the row states the engine its launch resolved: {row}"
+            serde_json::json!("cli"),
+            "the row states the non-default engine its launch resolved: {row}"
         );
     }
 

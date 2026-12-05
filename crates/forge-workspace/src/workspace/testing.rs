@@ -789,7 +789,7 @@ impl Workspace {
             path,
             None,
             None,
-            forge_agent::client::EngineSetting::cli(),
+            forge_agent::client::EngineSetting::built_in(),
         );
     }
 
@@ -820,7 +820,7 @@ impl Workspace {
                 "TestOrg", "default",
             ),
             slack_workspace: None,
-            engine: forge_agent::client::EngineSetting::cli(),
+            engine: forge_agent::client::EngineSetting::built_in(),
         });
     }
 
@@ -861,7 +861,7 @@ impl Workspace {
             path,
             None,
             Some(workspace),
-            forge_agent::client::EngineSetting::cli(),
+            forge_agent::client::EngineSetting::built_in(),
         );
     }
 
@@ -874,7 +874,7 @@ impl Workspace {
             path,
             Some(max_workers),
             None,
-            forge_agent::client::EngineSetting::cli(),
+            forge_agent::client::EngineSetting::built_in(),
         );
     }
 

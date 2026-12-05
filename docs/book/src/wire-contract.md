@@ -1,8 +1,12 @@
 # The wire contract
 
-The `claude` CLI is the source of truth. forge spawns it and speaks
-stream-json to it over stdio. forge never re-implements the agent loop
-and never calls the Anthropic API directly.
+The `claude` CLI is the source of truth. forge spawns an engine binary -
+the certified `claude-headless` port by default, or the `claude` CLI when
+the config names it (an org or project `engine` key, a worker's recorded
+engine, or a spawn argument) - and speaks stream-json to it over stdio.
+The port replicates the reference CLI's behaviour, so the CLI stays the
+thing the wire is defined against. forge never re-implements the agent
+loop and never calls the Anthropic API directly.
 
 That leaves exactly one hard compatibility requirement: what forge
 writes to the CLI's stdin has to be what `claude` expects, and what
@@ -11,8 +15,8 @@ emits. A difference either way is a bug in forge, not a feature gap.
 
 There is no compatibility requirement in the other direction. forge-sdk
 is not a port of the Python `claude-agent-sdk` and carries no
-public-API parity contract with it; the two are peer clients of the
-same binary.
+public-API parity contract with it; the two speak the same wire - the
+reference CLI's stream-json contract, which the certified port replicates.
 
 ## The conformance harness
 

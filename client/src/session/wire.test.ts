@@ -351,12 +351,13 @@ describe('the diff parse', () => {
 /**
  * **The header's engine is the server's own word.** The rail draws it beside
  * the build stamps, so it must read what the launch resolved rather than a
- * client's guess: a value no session has reported is nothing, not `default`.
+ * client's guess: a value no session has reported is nothing, not the
+ * built-in engine.
  */
 describe("the seat's header engine", () => {
   it('carries the engine the server names, and nothing before one lands', () => {
+    expect(sessionFrom({ header: { engine: 'cli' } }).header.engine).toBe('cli');
     expect(sessionFrom({ header: { engine: 'forge' } }).header.engine).toBe('forge');
-    expect(sessionFrom({ header: { engine: 'default' } }).header.engine).toBe('default');
     expect(
       sessionFrom({ header: { engine: null } }).header.engine,
       'a seat nothing has started names no engine',

@@ -29,6 +29,30 @@ pub enum Error {
         path: String,
     },
 
+    /// The probed binary answered `--version` below the floor the SDK
+    /// requires. A distinct variant rather than a rendered `Connection`
+    /// reason: a caller that picked the binary has to name it and the
+    /// choice that picked it, and searching the prose is the wrong door.
+    #[error("claude CLI version {reported} below minimum required {minimum}")]
+    VersionTooOld {
+        /// The version the binary reported.
+        reported: String,
+        /// The floor it fell below.
+        minimum: String,
+    },
+
+    /// The `--version` probe failed in a way that is neither "not found"
+    /// nor a below-floor answer: a non-zero exit, an unparseable version,
+    /// or a spawn failure. Carries the binary so a caller that chose it can
+    /// name it and the choice behind it.
+    #[error("claude version probe for `{binary}` failed: {reason}")]
+    VersionProbe {
+        /// The binary the probe ran.
+        binary: String,
+        /// What the probe reported.
+        reason: String,
+    },
+
     /// The subprocess exited with a non-zero status or was terminated by a signal.
     ///
     /// Wraps the CLI's `ProcessError`.

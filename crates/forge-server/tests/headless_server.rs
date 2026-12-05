@@ -371,13 +371,13 @@ async fn walk(script: &str, url: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A scratch tree whose declared projects start at boot, over a mock
-/// `claude` on PATH: the boot wave spawns a live session per project, and
-/// each session's child leaves a sleeper whose pid lands in that project's
-/// marker.
+/// A scratch tree whose declared projects start at boot, over a mock engine
+/// binary on PATH: the boot wave spawns a live session per project, and each
+/// session's child leaves a sleeper whose pid lands in that project's marker.
 ///
-/// The mock is the SDK's own lingering fixture under the name production
-/// spawns, so one script describes the shape for both layers.
+/// The mock is the SDK's own lingering fixture under every name production
+/// can spawn - `claude-headless` for the built-in engine, `claude` for the
+/// CLI - so one script describes the shape for both layers.
 fn write_session_fixture(
     root: &std::path::Path,
     server_port: u16,
@@ -391,14 +391,13 @@ fn write_session_fixture(
     std::fs::create_dir_all(config.join("forge")).expect("config dir");
     std::fs::create_dir_all(&home).expect("home dir");
     std::fs::create_dir_all(&bin).expect("bin dir");
-    std::fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../forge-sdk/tests/fixtures/mock_claude_lingering.sh"
-        ),
-        bin.join("claude"),
-    )
-    .expect("install the mock claude");
+    let mock = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../forge-sdk/tests/fixtures/mock_claude_lingering.sh"
+    );
+    for name in ["claude-headless", "claude"] {
+        std::fs::copy(mock, bin.join(name)).expect("install the mock engine binary");
+    }
     let mut blocks = String::new();
     for (name, marker, close_delay) in projects {
         let path = root.join(format!("project-{name}"));

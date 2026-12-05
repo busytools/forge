@@ -109,9 +109,10 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   `VaultEmit` (the wire frames its updates map onto), and registers the
   family's `ToolProvider` and `AskSource`. No generic connector trait: the
   variety is still small, and a trait waits until it is real.
-- **`forge-sdk`** - owns the agent subprocess (the `claude` CLI, or the
-  certified port when an engine names it): stream-json codec,
-  transport, control dispatch, in-process MCP host, Options.
+- **`forge-sdk`** - owns the agent subprocess (the certified
+  `claude-headless` port, or the `claude` CLI when the `cli` engine is
+  named): stream-json codec, transport, control dispatch, in-process MCP
+  host, Options.
 - **`forge-agent`** - drives one SDK Client behind a channel-based
   `Agent`/`AgentHandle`. Owns userdata, cloud, env, translate, tooling.
 - **`forge-workspace`** - multi-session orchestrator. Owns
@@ -457,8 +458,9 @@ assumptions needs to say so plainly rather than arrive as a side effect.
 ## Vision: simple, efficient, capable - Rust-native
 
 forge is **not** a feature-parity port of Python's
-`claude-agent-sdk`. Both wrap the same `claude` CLI; they share a wire
-contract with that binary, nothing more.
+`claude-agent-sdk`. Both speak the `claude` CLI's stream-json wire - the
+reference contract the certified port replicates - and that is all they
+share.
 
 - **No public-API parity contract.** forge-sdk's shape is whatever
   serves forge-agent best. We don't carry Python's async-generator
@@ -467,9 +469,11 @@ contract with that binary, nothing more.
   Client (actor pattern) is first-class. Channels-based APIs beat
   mutex-locked `&mut self` call sites; internal bridging is the
   library's job, not the caller's.
-- **The `claude` CLI is still source of truth.** We spawn it and speak
-  stream-json; we never re-implement the agentic loop or hit the
-  Anthropic API directly.
+- **The `claude` CLI's behaviour is still source of truth.** forge
+  spawns an engine binary - the certified port by default, the CLI when
+  the config names it (an org or project `engine` key, a worker's recorded
+  engine, or a spawn argument) - and speaks stream-json to it; it never
+  re-implements the agentic loop or hits the Anthropic API directly.
 
 The wire behaviour forge-sdk was built against is recorded in the
 wire-conformance baselines under
@@ -487,8 +491,11 @@ inspected.
 
 ## Hard rules
 
-1. **The `claude` binary is source of truth.** Spawn it, speak
-   stream-json, never reach the Anthropic API directly.
+1. **The `claude` CLI's behaviour is the standard.** forge spawns an
+   engine binary and speaks stream-json to it: the certified
+   `claude-headless` port - which replicates the reference CLI and is the
+   built-in - or the `claude` CLI itself when the config names it. Never
+   reach the Anthropic API directly.
 2. **Stream-json wire-compatibility with `claude`.** Byte-identical to
    what `claude` expects on stdin and what we decode from its stdout.
    The wire-conformance harness is the enforcement mechanism.
@@ -1286,8 +1293,9 @@ that build leaves off.
 
 ## The claude-headless port
 
-forge drives the `claude-headless-rs` port as its experimental engine. This
-project's lead owns it since the handover of 2026-11-29.
+forge drives the `claude-headless-rs` port as its certified built-in
+engine; the `claude` CLI remains the reference the port replicates. This
+project's lead owns the port since the handover of 2026-11-29.
 
 **The `claude` CLI is the standard.** Every divergence found in the port is
 fixed by replicating the reference's observed behaviour - its source, its wire

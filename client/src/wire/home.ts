@@ -520,11 +520,16 @@ export interface AgentRow {
    */
   died: boolean;
   /**
-   * The engine the seat's last launch resolved: `default` for the `claude`
-   * CLI, `forge` for the certified port, and `null` while the seat holds no
-   * launch record - nothing has started it, or a failed launch left none.
-   * **Never the project's configured engine**: the row states what actually
-   * runs on the seat, and the rail draws its chip only from this.
+   * The non-default engine the seat's last launch resolved - `cli` for the
+   * `claude` CLI - and `null` for the built-in `forge` engine and while the
+   * seat holds no launch record: nothing has started it, or a failed launch
+   * left none. **Never the project's configured engine**: the row states
+   * what actually runs on the seat, and the rail draws its chip only from
+   * this.
+   *
+   * A mixed install draws what each half understands: an older server's
+   * `default` narrows to no engine, and a `forge` word this client knows
+   * draws the old forge chip.
    */
   engine: EngineName | null;
   /**
@@ -1198,7 +1203,7 @@ function waitingFrom(raw: unknown): WaitingWire | null {
  * seat holding no launch record gets, and never a guess.
  */
 function engineFrom(engine: unknown): EngineName | null {
-  return engine === 'default' || engine === 'forge' ? engine : null;
+  return engine === 'cli' || engine === 'forge' ? engine : null;
 }
 
 /**
