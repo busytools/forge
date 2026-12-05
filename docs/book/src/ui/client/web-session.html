@@ -2947,12 +2947,14 @@ docs: The sprite a row draws, by the class it belongs to.</div>
         </div>
 
         <div class="unit">
-          <!-- **A sub-agent's ending draws one row that names the agent.** The
-               line is which agent finished - the transcript's label, or the
-               card the agents strip reads - with its status word as a chip and
-               the card's tokens and duration after it. The report itself is the
-               body behind the fold; drawn as the row's line it was pages of
-               raw markdown mid-conversation (#3206). -->
+          <!-- **A folded ending draws one row that names its ending.** The
+               line is the transcript's label, the card the agents strip
+               reads, the bare "Agent finished" a held dispatch proves, or
+               the ending's own bounded preview when nothing proves one
+               (Notice.svelte's module comment) - with its status word as a
+               chip and the card's tokens and duration after it. The report
+               itself is the body behind the fold; drawn as the row's line it
+               was pages of raw markdown mid-conversation (#3206). -->
           <details class="leaf ending">
             <summary><span class="lead"><svg class="ic gl"><use href="#i-info"/></svg><span class="tn">Agent &#34;Judge #3202 round 2&#34; finished</span></span><span class="chip">completed</span><span class="sub2">18.4k tokens &#183; 1m 42s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body"><div class="prose">
