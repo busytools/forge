@@ -1187,16 +1187,23 @@ impl Workspace {
             }
             // **A row in `waiting` holds a wait, and every wait has a
             // door.** A status-only move into `waiting` states neither:
-            // approving, answering and waiting all refuse a waiting row
-            // whose wait is unstated, so the row would be reachable by no
-            // door at all. A row bound `verify: user` has one wait its
-            // state can mean - the look - so the move mints the same park
-            // a completion lands and the approve records; on any other
-            // row the move is refused by name (#3260).
+            // no approve or answer accepts a waiting row whose wait is
+            // unstated, and the row sits unusable until its owner states
+            // one with `tasks__wait`. A row bound `verify: user` has one
+            // wait its state can mean - the look - so the move mints the
+            // same park a completion lands and the approve records; on
+            // any other row the move is refused by name (#3260).
+            //
+            // The refusal keys on the TRANSITION: a store written before
+            // the rule can already hold a `waiting` row with no wait (the
+            // old drag dropped it for every move, the old create accepted
+            // a waiting start), and edits or owner writes on that row must
+            // land so its owner can reach `tasks__wait`. The verify=user
+            // mint is every write's, repairing a pre-fix row in place.
             if next.status == TaskStatus::Waiting && next.waiting_on.is_none() {
                 if bound_verify(&next) == Verify::User {
                     next.waiting_on = Some(look_park(at));
-                } else {
+                } else if prior != TaskStatus::Waiting {
                     return Err(MoveError::DoorlessWait);
                 }
             }

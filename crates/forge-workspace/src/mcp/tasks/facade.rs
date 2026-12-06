@@ -3656,6 +3656,59 @@ mod prod_facade_tests {
         assert_eq!(stored[0].waiting_on, None, "and minted no wait");
     }
 
+    /// A store written before the invariant can hold a `waiting` row with
+    /// no wait - the old drag dropped it for every move and the old
+    /// create accepted a waiting start. Edits and owner writes on such a
+    /// row land, so its owner stays able to reach `tasks__wait` and state
+    /// the wait the row has been missing (#3260 review).
+    #[test]
+    fn an_edit_and_owner_write_land_on_a_legacy_doorless_row() {
+        let (ws, facade, lead, _worker) = fixture();
+        let mut broken = seeded_task("broken", "a pre-fix waiting row");
+        broken.status = TaskStatus::Waiting;
+        broken.waiting_on = None;
+        ws.seed_test_task(broken);
+        ws.seed_test_task(seeded_task("blocker", "the blocker"));
+
+        let edited = facade
+            .update_task(
+                &lead,
+                &TaskId::from("broken"),
+                TaskPatch { detail: Some("the edit lands".to_owned()), ..TaskPatch::default() },
+            )
+            .expect("an edit on a pre-fix row lands");
+        assert_eq!(edited.detail.as_deref(), Some("the edit lands"));
+        assert_eq!(edited.status, TaskStatus::Waiting, "the legacy status stands");
+        assert_eq!(edited.waiting_on, None, "and the edit invents no wait");
+
+        let owned = facade
+            .update_task(
+                &lead,
+                &TaskId::from("broken"),
+                TaskPatch {
+                    owner: Some("lead".to_owned()),
+                    version: Some(edited.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the owner write lands");
+        let waited = facade
+            .wait_task(
+                &lead,
+                &TaskId::from("broken"),
+                WaitingKind::Dependency,
+                Some("the blocker lands first".to_owned()),
+                None,
+                Some(&TaskId::from("blocker")),
+                None,
+                owned.version,
+            )
+            .expect("with the owner set, the row states its wait");
+        let wait = waited.waiting_on.as_ref().expect("the row holds the wait it stated");
+        assert_eq!(wait.kind, Some(WaitingKind::Dependency), "the stated kind: {waited:?}");
+        assert_eq!(wait.on, Some(TaskId::from("blocker")), "on the blocker it named");
+    }
+
     /// A row started in `waiting` obeys the same rule: with the gate it
     /// parks on the look, and without it the create is refused rather
     /// than minting a doorless row.
