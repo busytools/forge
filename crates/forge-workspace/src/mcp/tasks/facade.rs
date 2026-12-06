@@ -3648,6 +3648,14 @@ mod prod_facade_tests {
                     said.contains("holds a wait") && said.contains("tasks__wait"),
                     "the refusal names what waiting means and its door: {said}",
                 );
+                // The recipe must be true per kind: a lead wait takes no
+                // `detail` and its ask is the `question` (the wait door
+                // refuses the one and requires the other).
+                assert!(
+                    said.contains("a resource carries its kind and `detail`")
+                        && said.contains("the lead's answer carries its `question`"),
+                    "the refusal's per-kind recipe matches the wait door: {said}",
+                );
             }
             other => panic!("the move is refused by name, got {other:?}"),
         }

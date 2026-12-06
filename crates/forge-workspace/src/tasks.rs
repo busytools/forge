@@ -732,10 +732,10 @@ impl std::fmt::Display for MoveError {
                 f,
                 "a row in `waiting` holds a wait, and a status-only move states none: no door \
                  accepts the row until one is stated. State it with `tasks__wait` - a \
-                 dependency names its row in `on`; a resource or the lead's answer carries its \
-                 kind and `detail`; an ask on the user carries `ask` and `question`. A row \
-                 minted `verify: \"user\"` needs no wait stated: a move into `waiting` parks \
-                 it on the user's look, and `tasks__approve` records it"
+                 dependency names its row in `on`; a resource carries its kind and `detail`; \
+                 the lead's answer carries its `question`; an ask on the user carries `ask` \
+                 and `question`. A row minted `verify: \"user\"` needs no wait stated: a move \
+                 into `waiting` parks it on the user's look, and `tasks__approve` records it"
             ),
             Self::PolicyWriteFailed(class) => write!(
                 f,
