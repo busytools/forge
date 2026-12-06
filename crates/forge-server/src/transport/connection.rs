@@ -2429,11 +2429,50 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     // forge's - but a record a reader acts on, so it names what its remainder
     // is.
     let timings = &report.timings;
+    // **Every millisecond the open spans is named here or on the
+    // `frame_write` beside it (#2992).** What the waits, the slices and the
+    // snapshot's own prep and handoff do not cover is `unattributed_ms`: the
+    // subscribe path's glue, and any delay between its steps no slice could
+    // place. Taken from the same clock reading this line states, so a slow
+    // open always closes on its own record instead of leaving a reader to
+    // subtract - the 22.3 s of 2026-12-06 that used to sit unnamed.
+    let open_ms = report.open_at.elapsed().as_secs_f64() * 1000.0;
+    let named_ms = report.queue_ms
+        + report.prelude_ms
+        + report.queued_ms
+        + report.hold_ms
+        + timings.prologue_ms
+        + timings.header_ms
+        + timings.catch_up_ms
+        + timings.seed_ms
+        + timings.conversation_ms
+        + timings.page_ms
+        + timings.page_wait_ms
+        + timings.cards_ms
+        + timings.work_ms
+        + timings.base_ms
+        + timings.rescan_ms
+        + timings.content_ms
+        + timings.reviews_ms
+        + timings.tree_reviews_ms
+        + timings.state_ms
+        + timings.index_ms
+        + timings.resume_ms
+        + timings.tail_ms
+        + timings.encode_ms
+        + write.prep_ms
+        + write.write_ms;
+    // **The remainder is logged raw, negative allowed.** Every slice is a
+    // subset of the open, so a real deficit means one is counted twice - the
+    // exact bug this record exists to expose. A clamp would log that as a
+    // clean zero while the fields summed past `open_ms`, which is a record
+    // claiming to close on a number it overruns.
+    let unattributed_ms = open_ms - named_ms;
     tracing::debug!(
         event_name = "session_open",
         slot = %slot.display(),
         peer = %report.peer,
-        open_ms = report.open_at.elapsed().as_secs_f64() * 1000.0,
+        open_ms,
         queue_ms = report.queue_ms,
         prelude_ms = report.prelude_ms,
         queued_ms = report.queued_ms,
@@ -2444,6 +2483,7 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
         seed_ms = timings.seed_ms,
         conversation_ms = timings.conversation_ms,
         page_ms = timings.page_ms,
+        page_wait_ms = timings.page_wait_ms,
         cards_ms = timings.cards_ms,
         work_ms = timings.work_ms,
         base_ms = timings.base_ms,
@@ -2456,6 +2496,7 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
         resume_ms = timings.resume_ms,
         tail_ms = timings.tail_ms,
         encode_ms = timings.encode_ms,
+        unattributed_ms,
         pr_age_s = timings.pr_age_s,
         "the subscribe's own work, in DISJOINT slices: queue is the wait it \
          spent behind an earlier read on this connection, prelude is what the \
@@ -2463,20 +2504,23 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
          waiting for this subject, hold the seat's watch, prologue the \
          roster and its asks, header the seat's header, catch_up the \
          copy's wait, seed the transcript read a cold seat pays, \
-         conversation the copy's arrival, page its cut and fold, cards \
+         conversation the copy's arrival, page its cut and fold, page_wait \
+         the page read's wait for a blocking thread and the join back, cards \
          the subagent cards, work the tree scan, base the review read's base \
          refresh, rescan the scan pinned to the sha it resolved, content the \
          diff's changed files, reviews and tree_reviews the review reads, state \
          the seat's own state, index the file walk, resume the `/resume` \
-         list's read, tail the process read \
-         and the \
-         record's assembly, and encode the record's value; pr_age_s is \
+         list's read, tail the process read and the record's assembly, and \
+         encode the record's value; unattributed is what the waits, the \
+         slices and the write's two numbers do not cover - the subscribe \
+         path's own glue, any delay between its steps, and a failed page \
+         fold's window; a materially negative value means a slice is \
+         counted twice; pr_age_s is \
          how old the PR attempt the record carries is, absent until one \
          has run; open_ms ends when the snapshot is handed to the writer, so \
-         frame_write's prep_ms and write_ms are inside it, and what the \
-         slices and those two do not sum to is the subscribe path's own \
-         glue. The frame's transfer is the writer's and is not part of \
-         open_ms",
+         frame_write's prep_ms and write_ms are inside it, and the waits and \
+         slices above, those two, and unattributed_ms close on open_ms. The \
+         frame's transfer is the writer's and is not part of open_ms",
     );
 }
 
@@ -6099,6 +6143,50 @@ mod tests {
     use super::*;
     use crate::transport::Heartbeat;
     use crate::work::WorkCache;
+
+    /// **A slice counted twice shows as a negative remainder.** The remainder
+    /// is logged raw (#2992): a producer that names a span twice has
+    /// `named_ms` overrun `open_ms`, and the line has to say so instead of
+    /// clamping it to a clean zero while the fields sum past the open.
+    #[test]
+    fn a_double_counted_slice_logs_a_negative_remainder() {
+        use crate::test_support::logged;
+
+        fn field_ms(fields: &str, name: &str) -> f64 {
+            let needle = format!("{name}=");
+            let start = fields.find(&needle).expect("the field is on the record") + needle.len();
+            let rest = &fields[start..];
+            let end = rest.find(' ').unwrap_or(rest.len());
+            rest[..end].parse().expect("a number")
+        }
+
+        // A page_ms alone overruns the fraction of a millisecond this open
+        // spans, which is the double count in miniature.
+        let report = OpenReport {
+            seat: Some(forge_primitives::SessionSlot::lead("TestOrg", "proj")),
+            peer: "127.0.0.1:9".parse().expect("a socket address"),
+            open_at: std::time::Instant::now(),
+            queue_ms: 0.0,
+            prelude_ms: 0.0,
+            queued_ms: 0.0,
+            hold_ms: 0.0,
+            timings: crate::transport::wire::OpenTimings {
+                page_ms: 1_000.0,
+                ..crate::transport::wire::OpenTimings::default()
+            },
+        };
+        let write = FrameWrite { bytes: 0, prep_ms: 0.0, write_ms: 0.0, waited: false };
+        let events = logged(|| log_open(&report, &write, "TestOrg/proj/lead"));
+        let (_, fields) = events
+            .iter()
+            .find(|(_, fields)| fields.contains("event_name=\"session_open\""))
+            .expect("the open's line is emitted");
+        let unattributed = field_ms(fields, "unattributed_ms");
+        assert!(
+            unattributed < -900.0,
+            "a page_ms that overruns the open is the deficit the record states: {fields}",
+        );
+    }
 
     /// **Every held-dock answer names its own operation.** A client draws the
     /// refusal where the dock stood, so a refusal tagged `dispatch` leaves
