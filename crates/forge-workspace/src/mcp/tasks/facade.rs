@@ -2760,6 +2760,13 @@ mod prod_facade_tests {
         let after = SystemTime::now();
         let wait = unparked.waiting_on.as_ref().expect("the wait");
         assert!(!wait.parked, "the wait is unparked");
+        // The write's echo is what confirms the unpark to its caller, so
+        // the serialized record carries the flag, not only the Task.
+        let echoed = crate::mcp::tasks::task_to_json(&unparked);
+        assert_eq!(
+            echoed["waiting"]["parked"], false,
+            "the serialized echo says the wait is no longer parked: {echoed}",
+        );
         let due = wait.due.as_ref().expect("the deadline lands");
         assert_eq!(due.default, DefaultIfIgnored::Reask, "with the default the write stated");
         assert!(due.ran_at.is_none(), "and no default has run yet");

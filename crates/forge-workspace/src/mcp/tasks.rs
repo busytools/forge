@@ -141,6 +141,13 @@ fn task_to_json(task: &Task) -> serde_json::Value {
     if let Some(request) = &task.request {
         map.insert("request".to_owned(), request_json(request));
     }
+    // **A write's echo carries the wait it left.** The record every write
+    // verb returns is the row as the write left it, so a park, a wait and
+    // the deadline a call just wrote are confirmed by the answer itself
+    // rather than a second read.
+    if let Some(wait) = &task.waiting_on {
+        map.insert("waiting".to_owned(), waiting_json(wait, false));
+    }
     if let Some(evidence) = &task.evidence {
         map.insert(
             "evidence".to_owned(),
@@ -831,6 +838,59 @@ fn mark_names(marks: crate::board::Marks) -> Vec<&'static str> {
     names
 }
 
+/// One wait as the tool output reads it: its kind, its words, the row or
+/// ask it names, and the deadline it carries. `compact` is the list
+/// row's size: it leaves the words out, because the List description
+/// reserves the detail prose for `detail: true` and tasks__get.
+fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde_json::Value {
+    let mut waiting = serde_json::json!({
+        "kind": wait.kind.map(waiting_kind_str),
+        "on": wait.on.as_ref().map(TaskId::as_str),
+        "verification": wait.verification,
+        "parked": wait.parked,
+    });
+    if !compact && let Some(object) = waiting.as_object_mut() {
+        object.insert("detail".to_owned(), serde_json::json!(wait.detail));
+    }
+    // A lead wait's ask is the wait itself, so it rides the row: absent
+    // for every other kind, which carry their words in `detail`.
+    if let Some(question) = &wait.question
+        && let Some(object) = waiting.as_object_mut()
+    {
+        object.insert("question".to_owned(), serde_json::json!(question));
+    }
+    // **A wait's deadline travels flat and resolved.** The write side
+    // takes a duration (`due`) plus a named default, and the stored wait
+    // keeps the resolved instant; the read hands that instant back as
+    // `due_at`, the same RFC 3339 shape `created_at` and `verified_at`
+    // carry, with the default beside it and `ran_at` when a default's
+    // run is recorded - `escalate` records it and stays waiting, an
+    // `expire` cancels the row and records `expired_at` instead. Absent
+    // together when no deadline was recorded, the same rule every
+    // optional field here follows.
+    if let Some(deadline) = wait.due
+        && let Some(object) = waiting.as_object_mut()
+    {
+        object.insert("due_at".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
+        object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
+        if let Some(ran_at) = deadline.ran_at {
+            object.insert("ran_at".to_owned(), serde_json::json!(fmt_rfc3339(ran_at)));
+        }
+    }
+    // **A spent wait reads spent.** `expire_ask` leaves the wait on the
+    // canceled row with this stamp, so a timer that ran cannot serialize
+    // like one still ahead. The other wait markers - its start (`since`),
+    // the chase's own marker (`replan`) and the person's acts
+    // (`acknowledged_at`, `snoozed`) - stay off the echo: the board draws
+    // their effect as marks, and none is a field a caller writes.
+    if let Some(expired_at) = wait.expired_at
+        && let Some(object) = waiting.as_object_mut()
+    {
+        object.insert("expired_at".to_owned(), serde_json::json!(fmt_rfc3339(expired_at)));
+    }
+    waiting
+}
+
 /// One board row as the tool output reads it: the record, what the board
 /// derived, and the wait it is sitting on.
 fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
@@ -844,41 +904,6 @@ fn board_row_to_json(row: &crate::board::BoardRow) -> serde_json::Value {
         serde_json::json!(crate::board::fmt_secs(row.updated_secs_ago)),
     );
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
-    if let Some(wait) = &row.task.waiting_on {
-        let mut waiting = serde_json::json!({
-            "kind": wait.kind.map(waiting_kind_str),
-            "detail": wait.detail,
-            "on": wait.on.as_ref().map(TaskId::as_str),
-            "verification": wait.verification,
-            "parked": wait.parked,
-        });
-        // A lead wait's ask is the wait itself, so it rides the row: absent
-        // for every other kind, which carry their words in `detail`.
-        if let Some(question) = &wait.question
-            && let Some(object) = waiting.as_object_mut()
-        {
-            object.insert("question".to_owned(), serde_json::json!(question));
-        }
-        // **A wait's deadline travels flat and resolved.** The write side
-        // takes a duration (`due`) plus a named default, and the stored wait
-        // keeps the resolved instant; the read hands that instant back as
-        // `due_at`, the same RFC 3339 shape `created_at` and `verified_at`
-        // carry, with the default beside it and `ran_at` when a default's
-        // run is recorded - `escalate` records it and stays waiting, an
-        // `expire` cancels the row and records `expired_at` instead. Absent
-        // together when no deadline was recorded, the same rule every
-        // optional field here follows.
-        if let Some(deadline) = wait.due
-            && let Some(object) = waiting.as_object_mut()
-        {
-            object.insert("due_at".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
-            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
-            if let Some(ran_at) = deadline.ran_at {
-                object.insert("ran_at".to_owned(), serde_json::json!(fmt_rfc3339(ran_at)));
-            }
-        }
-        map.insert("waiting".to_owned(), waiting);
-    }
     if let Some((done, total)) = row.rollup {
         map.insert("rollup".to_owned(), serde_json::json!(format!("{done}/{total}")));
     }
@@ -913,28 +938,7 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
     }
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
     if let Some(wait) = &task.waiting_on {
-        let mut waiting = serde_json::json!({
-            "kind": wait.kind.map(waiting_kind_str),
-            "on": wait.on.as_ref().map(TaskId::as_str),
-            "verification": wait.verification,
-            "parked": wait.parked,
-        });
-        if let Some(question) = &wait.question
-            && let Some(object) = waiting.as_object_mut()
-        {
-            object.insert("question".to_owned(), serde_json::json!(question));
-        }
-        // The deadline rides flat with the wait; see `board_row_to_json`.
-        if let Some(deadline) = wait.due
-            && let Some(object) = waiting.as_object_mut()
-        {
-            object.insert("due_at".to_owned(), serde_json::json!(fmt_rfc3339(deadline.at)));
-            object.insert("default".to_owned(), serde_json::json!(deadline.default.as_str()));
-            if let Some(ran_at) = deadline.ran_at {
-                object.insert("ran_at".to_owned(), serde_json::json!(fmt_rfc3339(ran_at)));
-            }
-        }
-        map.insert("waiting".to_owned(), waiting);
+        map.insert("waiting".to_owned(), waiting_json(wait, true));
     }
     if let Some(evidence) = &task.evidence {
         map.insert("evidence".to_owned(), serde_json::json!(evidence_state(evidence)));
@@ -971,8 +975,8 @@ impl Tool for List {
          when `returned` is smaller), and `narrow`, the doors that cut it down. The default \
          limit is 20 and the most a caller may ask for is 100, so an answer always fits. \
          Each row is compact: id, subject, status, kind, owner, the wait it is on (when a \
-         deadline is recorded: `due_at`, its named `default` and `ran_at` when a default's \
-         run is recorded), the five \
+         deadline is recorded: `due_at`, its named `default`, `ran_at` when a default's run \
+         is recorded, and `expired_at` when an expiry spent it), the five \
          marks (ready, in_review, overdue, stale, to_close), its estimate or cadence, and \
          whether its evidence is `verified`, `failed` or `unchecked`. The default read \
          carries pending, in_progress, waiting and failed rows - a completed or canceled row \
@@ -1126,8 +1130,8 @@ impl Tool for Get {
     fn description(&self) -> &'static str {
         "Read ONE task of YOUR project whole: its identity and state, the `detail` brief, the \
          links, the parent and its subject, the wait it is on with its words and, when a \
-         deadline is recorded, its `due_at`, named `default` and `ran_at` when a default's run \
-         is recorded, its evidence and \
+         deadline is recorded, its `due_at`, named `default`, `ran_at` when a default's run \
+         is recorded, and `expired_at` when an expiry spent it, its evidence and \
          the gate's check of it, what the board derives (the marks, the worked time, the touch \
          age, the rollup) and its history - the newest transitions, with `history_total` \
          saying how many there are when the tail is capped. A row that has left the live board \
@@ -2126,6 +2130,68 @@ mod tests {
         assert_eq!(json["subject"], "Merge peers and workers");
         assert_eq!(json["status"], "in_progress", "and the state it now holds");
         assert_eq!(json["owner"], "lead");
+    }
+
+    /// **A write's echo carries the wait it left.** The lead that parked a
+    /// wait could not confirm the park from tasks__update's answer
+    /// (65c37a58): the record returned there omitted the wait entirely, so
+    /// the park read only through a second tasks__get. The echo now carries
+    /// it whole - kind, words, question, park and deadline - so the write
+    /// that parks is its own confirmation.
+    #[tokio::test]
+    async fn an_update_echo_carries_the_wait_it_left() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let waiting = Waiting {
+            detail: Some("deferred to Monday".to_owned()),
+            parked: true,
+            question: Some("Release now?".to_owned()),
+            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            ..user_wait()
+        };
+        let facade = Arc::new(MockTasksFacade::default());
+        *facade.update_result.lock() = Some(Ok(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting),
+            ..sample_task()
+        }));
+        let out = Update { facade, slot: lead_slot() }
+            .call(input(serde_json::json!({ "id": "t-1", "parked": true, "version": 0 })))
+            .await;
+        assert!(!out.is_error, "update succeeds: {out:?}");
+        let json: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the result is the task record");
+        assert_eq!(json["waiting"]["kind"], "user", "the wait rides the echo: {json}");
+        assert_eq!(json["waiting"]["detail"], "deferred to Monday");
+        assert_eq!(json["waiting"]["parked"], true, "the park is what the write confirms");
+        assert_eq!(json["waiting"]["question"], "Release now?");
+        assert_eq!(json["waiting"]["due_at"], "2023-11-14T22:13:20Z", "and its deadline");
+        assert_eq!(json["waiting"]["default"], "escalate");
+    }
+
+    /// **The wait verb's own echo carries the wait it just wrote.** The
+    /// same seam answers every write verb, so a dependency wait's answer
+    /// names the row it waits on instead of leaving the caller to re-read.
+    #[tokio::test]
+    async fn a_wait_echo_carries_the_blocker_it_was_given() {
+        let facade = Arc::new(MockTasksFacade::default());
+        *facade.wait_result.lock() = Some(Ok(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting { on: Some(TaskId::from("t-9")), ..dependency_wait() }),
+            ..sample_task()
+        }));
+        let out = Wait { facade, slot: lead_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "kind": "dependency",
+                "on": "t-9",
+                "version": 0,
+            })))
+            .await;
+        assert!(!out.is_error, "wait succeeds: {out:?}");
+        let json: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the result is the task record");
+        assert_eq!(json["waiting"]["kind"], "dependency", "the wait rides the echo: {json}");
+        assert_eq!(json["waiting"]["on"], "t-9", "with the blocker the call named");
     }
 
     /// Every write names the version it read, so an update that names none
@@ -3697,6 +3763,146 @@ mod tests {
         assert_eq!(listed[0]["waiting"]["default"], "escalate", "with its default: {listed}");
     }
 
+    /// **A spent wait reads spent in its production shape.** `expire_ask`
+    /// ends the row canceled and stamps `expired_at` on the wait it keeps,
+    /// and it runs no default (`ran_at` stays empty), so the read must
+    /// carry the spend or the expired ask serializes like a live one.
+    /// Driven through the real expiry and the get verb, not a hand-built
+    /// wait.
+    #[tokio::test]
+    async fn a_spent_wait_carries_its_expired_at() {
+        let (ws, _rx) = crate::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/w-spent-read");
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let lead = lead_slot();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    subject: "the spent ask".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: None,
+                    owner: Some("lead".to_owned()),
+                    parent: None,
+                    estimate: None,
+                    kind: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                },
+            )
+            .expect("the row is created");
+        facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(AskDraft {
+                    kind: AskKind::Clarification,
+                    question: "Which vault?".to_owned(),
+                    options: Vec::new(),
+                    class: None,
+                    due: None,
+                    default: None,
+                }),
+                row.version,
+            )
+            .expect("the ask lands");
+        let expired_at = SystemTime::now();
+        ws.expire_ask("myproj", &row.id, expired_at, "the ask expired").expect("the ask expires");
+        let out = Get { facade, slot: lead }
+            .call(input(serde_json::json!({ "id": row.id.as_str() })))
+            .await;
+        assert!(!out.is_error, "get succeeds: {out:?}");
+        let whole: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the row is json");
+        assert_eq!(whole["status"], "canceled", "the expiry ended the row: {whole}");
+        assert_eq!(
+            whole["waiting"]["expired_at"],
+            fmt_rfc3339(expired_at),
+            "the spend is on the wait the expiry kept: {whole}",
+        );
+        assert!(
+            whole["waiting"].get("ran_at").is_none(),
+            "expire_ask runs no default, so no run is recorded: {whole}",
+        );
+    }
+
+    /// **A create's look park echoes the wait it minted.** A row created
+    /// completed with verify:user parks on the user's look, and the create
+    /// verb's record must show that wait: the mock's create returns none,
+    /// so the echo is driven through the production facade.
+    #[tokio::test]
+    async fn a_create_echo_carries_the_look_park() {
+        let (ws, _rx) = crate::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/w-create-look");
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let out = Create { facade, slot: lead_slot() }
+            .call(input(serde_json::json!({
+                "subject": "the looked-at row",
+                "status": "completed",
+                "verify": "user",
+                "evidence": { "lead_verified": "the lead completed it for the look" },
+            })))
+            .await;
+        assert!(!out.is_error, "create succeeds: {out:?}");
+        let json: serde_json::Value =
+            serde_json::from_str(text_of(&out)).expect("the record is json");
+        assert_eq!(json["status"], "waiting", "the gate parks it: {json}");
+        assert_eq!(json["waiting"]["kind"], "user", "as a wait on the person: {json}");
+        assert_eq!(json["waiting"]["verification"], true, "on the user's look: {json}");
+    }
+
+    /// **Both board reads build the wait one way.** The compact list row
+    /// and the whole record share `waiting_json`; only the words differ,
+    /// because the List description reserves the detail prose for
+    /// `detail: true` and tasks__get. A field the whole read gains - the
+    /// spend stamp included - is a field the list row gains too.
+    #[test]
+    fn the_compact_and_whole_waits_are_one_shape() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let row = row_waiting_on(Waiting {
+            detail: Some("the words".to_owned()),
+            question: Some("Which way?".to_owned()),
+            due: Some(Deadline { at, default: DefaultIfIgnored::Expire, ran_at: Some(at) }),
+            expired_at: Some(at),
+            ..user_wait()
+        });
+        let whole = board_row_to_json(&row);
+        let compact = board_row_compact(&row);
+        assert_eq!(
+            whole["waiting"]["detail"], "the words",
+            "the whole record carries the wait's words: {whole}",
+        );
+        assert!(
+            compact["waiting"].get("detail").is_none(),
+            "the list row leaves the words for detail:true: {compact}",
+        );
+        for field in [
+            "kind",
+            "on",
+            "verification",
+            "parked",
+            "question",
+            "due_at",
+            "default",
+            "ran_at",
+            "expired_at",
+        ] {
+            assert_eq!(
+                compact["waiting"][field], whole["waiting"][field],
+                "the compact wait carries {field} exactly as the whole record does: {compact}",
+            );
+        }
+    }
+
     /// **A deadline that has run says so.** `escalate` keeps the wait live
     /// past its due; the read carries `ran_at` so a consumer can tell the
     /// default already fired from one still ahead. Both reads carry all
@@ -3825,6 +4031,25 @@ mod tests {
         );
     }
 
+    /// **The reads name the spend stamp.** Both descriptions enumerate a
+    /// wait's deadline fields, and `expired_at` is part of that set now
+    /// that the read emits it, so a caller can tell a spent wait from a
+    /// live one without opening one.
+    #[test]
+    fn the_task_read_descriptions_name_the_spend_stamp() {
+        let facade = MockTasksFacade::new().into_arc();
+        let slot = lead_slot();
+        let list = List { facade: facade.clone(), slot: slot.clone() };
+        let get = Get { facade, slot };
+        for (name, description) in
+            [("tasks__list", list.description()), ("tasks__get", get.description())]
+        {
+            for field in ["`due_at`", "`ran_at`", "`expired_at`"] {
+                assert!(description.contains(field), "{name} names {field}: {description}");
+            }
+        }
+    }
+
     /// **A wait with no deadline carries none of the fields.**
     /// `due_at` and `default` are absent together - the store cannot hold a
     /// deadline without one, there is no approve default - with `ran_at`
@@ -3846,6 +4071,7 @@ mod tests {
         assert!(whole["waiting"].get("due_at").is_none(), "no deadline, no due_at: {whole}");
         assert!(whole["waiting"].get("default").is_none(), "and no default: {whole}");
         assert!(whole["waiting"].get("ran_at").is_none(), "and nothing ran: {whole}");
+        assert!(whole["waiting"].get("expired_at").is_none(), "and nothing spent it: {whole}");
 
         let out = List { facade, slot: lead_slot() }.call(input(serde_json::json!({}))).await;
         let listed = listed_json(&out);
