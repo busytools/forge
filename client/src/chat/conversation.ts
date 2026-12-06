@@ -33,6 +33,7 @@ import { places } from './conversations';
 import { promptLifecycleFrame } from '../wire/home';
 import { echoes } from './echoes.svelte';
 import { noteArrival } from './motion';
+import { noteChatMove } from '../perf';
 import { outputs } from './outputs.svelte';
 import { stripEscapes } from './text';
 import {
@@ -1417,6 +1418,57 @@ function isForgeNotice(message: unknown): boolean {
   return frame?.type === 'system' && frame.subtype === 'forge_notice';
 }
 
+/** The uuid namespaces forge mints for the prompts it streams, as
+ * `forge_sdk::request_id` mints them and `forge-workspace`'s `forge_minted`
+ * names them: a reader's own send (`forge_prompt_*`) and the machinery's
+ * dispatch (`forge_nudge_*`). */
+const FORGE_MINTED_PREFIXES = ['forge_prompt_', 'forge_nudge_'];
+
+/**
+ * Whether a frame is one a transcript page may name differently from the
+ * frame that streamed it.
+ *
+ * **The nudge that started the 2026-12-06 walk is the shape.** A dispatch
+ * delivered into a running turn is queued by the CLI, which writes the
+ * transcript as an attachment carrying the id in `source_uuid`, not as a
+ * row - so a page built from the file cannot answer for the turn that
+ * streamed under that id. `uuidOf` reads the one name the frame is held
+ * under: a queued carrier's `source_uuid` where it has one, else the frame's
+ * own `uuid`.
+ */
+function isForgeMinted(message: unknown): boolean {
+  const id = uuidOf(message);
+  return id !== null && FORGE_MINTED_PREFIXES.some((prefix) => id.startsWith(prefix));
+}
+
+/**
+ * Whether a turn a page could carry may be held by this frame.
+ *
+ * **A turn of nothing but forge's own rows is no walk's target.** The ids
+ * forge mints are the ids the CLI presses a delivery into another turn under:
+ * a queued dispatch names no turn of its own in the file, which keeps an
+ * attachment row whose `source_uuid` carries the prompt id rather than a row
+ * under that id. A delivered prompt's row can be re-keyed to its forge id by
+ * a read taken inside `rekey_delivered`'s live window, so a page CAN carry
+ * that turn - but the wire does not say which delivery opened a turn, and
+ * the key is not stable across the window, so a fallback toward a forged
+ * target is not taken.
+ *
+ * **The cost is not one turn of reach.** When every turn in the uncovered
+ * stretch is forge-minted there is no target at all, no walk starts, and the
+ * stretch waits for the reader's next scroll, which asks the same cursor
+ * pages. When a carriable turn lies in the stretch the walk targets the
+ * newest such turn: the forge-minted turns newer than it are traversed by
+ * the pages the walk fetches but never taken as a target, and the stretch
+ * older than the target waits for the reader's next scroll. The alternative
+ * - betting a page can carry a forged key - is the 2026-12-06 storm: 96
+ * budget-capped pages in 4.3 s, the column's trim cutting them off and the
+ * foot following every landing.
+ */
+function carriable(message: unknown): boolean {
+  return !isForgeNotice(message) && !isForgeMinted(message);
+}
+
 /** The update's variant name, for the ones the chat acts on. */
 function variantOf(update: SessionUpdate): string | null {
   if (typeof update === 'string') return update;
@@ -1441,6 +1493,21 @@ const RETRY_MS = 2_000;
 
 /** The longest an empty page's retry waits, however many came in a row. */
 const EMPTY_RETRY_MAX_MS = 30_000;
+
+/**
+ * How many walk STEPS one history walk may ask for before it gives up.
+ *
+ * **A step is a page asked from the walk's own cursor.** A standing page
+ * cut's pay asks the newest page once and spends no step, so one walk can
+ * issue at most WALK_PAGES + 1 page asks. **The walk fills the gap between
+ * the newest page and the held tail**, which on a live seat is a page or
+ * two. A target no page carries would fetch the whole history one page per
+ * landing - measured 2026-12-06: 96 budget-capped pages in 4.3 s while the
+ * column's trim cut them off and the foot followed every landing - so even
+ * an unreachable target is bounded here. The carriable rule keeps such a
+ * target from being chosen at all; this is the backstop behind it.
+ */
+export const WALK_PAGES = 12;
 
 /**
  * The most message JSON a conversation keeps once the reader is at the latest.
@@ -1719,10 +1786,37 @@ export class Chat {
    * a suspended page's gap - and the stretch between the page and the held
    * tail is in no single page. The pages between come from the transcript
    * rather than wait for a scroll. Set when a newest page shares nothing
-   * with the held turns; the walk stops when a page reaches this turn, the
-   * history ends, or a page repeats the cursor it was asked with.
+   * with the held turns. **It closes for one of a handful of reasons**: a
+   * page reaches this turn, the history ends or repeats the cursor it was
+   * asked with, the step budget runs out, a second standing page cut takes
+   * the walk, a landing retargets it, or the column clears it - an occupant
+   * swap, a dropped socket, a refused page, or an ask that could not go out.
    */
   private walkTo: string | null = null;
+  /** The pages the current walk has asked for, against [`WALK_PAGES`]. */
+  private walkPages = 0;
+  /**
+   * The targets a walk has already spent its budget on.
+   *
+   * **A give-up belongs to the target, not to the walk.** A newest landing
+   * recomputes the same target after every cut pay, so clearing the count on
+   * a give-up would refund a fresh [`WALK_PAGES`] on the next landing and a
+   * target no page carries could fetch the history again in whole budgets.
+   * An entry goes when the target leaves the held set (the walk's `rest`), so
+   * a later gap toward a genuinely new turn is walkable again.
+   */
+  private walkSpent = new Set<string>();
+  /**
+   * Whether the current walk has already paid a standing page cut.
+   *
+   * **A cut pay is not a step.** `older()` answers an armed cut with the
+   * newest page whole, so a walk step taken while a cut stands would fetch a
+   * page that goes back on the head instead of down the gap - and the trim
+   * the landing feeds can arm the cut again. One pay per target keeps the
+   * walk from spending its budget on the column's own repair; a second
+   * standing cut stops it.
+   */
+  private walkCutPaid = false;
   /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
   private askedBefore: string | null = null;
   /** The last landing's id, so each page block is named as it arrives. */
@@ -2020,7 +2114,9 @@ export class Chat {
       return;
     }
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
-    this.takePage(rows, cursor, 'newest');
+    // The store's record is the seat's own answer, so its page may steer the
+    // walk even with no ask in flight (see takePage's `asked`).
+    this.takePage(rows, cursor, 'newest', true);
     // **A tail the store dropped the head of is not replayed**, the rule
     // `runningAt` reads too: the frames left are not the whole story, and only
     // a page is. The frames the page already carries are dropped by the same
@@ -2120,6 +2216,10 @@ export class Chat {
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
         const held = this.inFlight !== null;
+        // **The walk's ask died with the socket.** Its step line would
+        // otherwise have no closing line: the walk is closed here, before the
+        // ask it was waiting on is forgotten.
+        if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
         this.inFlight = null;
         // **The cursor an ask went out for goes with the ask** (#2420): a
         // reconnect's page can spell the very cursor the dead ask carried, and
@@ -2466,6 +2566,17 @@ export class Chat {
         top !== undefined && top.key === this.pageFloor && this.pageCursor !== null
           ? this.pageCursor
           : (top?.before ?? held.cursor);
+      // **The trim is written as it happens.** A window that keeps cutting
+      // while a walk keeps feeding it is the 2026-12-06 storm, and without
+      // this line the client half of it is only inferable from the server's
+      // page pattern. `bytes` is the window before the cut, so the next
+      // landing's growth can be read against it.
+      noteChatMove(this.slot, {
+        what: 'trim',
+        bytes: size,
+        dropped: rows.length - turns.length,
+        page_cut: cutPage,
+      });
       return {
         ...held,
         turns,
@@ -2545,7 +2656,16 @@ export class Chat {
     switch (message.kind) {
       case 'page': {
         if (!sameSlot(message.conversation, this.slot)) return;
-        this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest');
+        // **The ask is what a page's direction is read from, and a page with
+        // no ask is a crossing**: a late answer to an ask a reconcile or a
+        // refusal already settled. It is still folded - a page is the
+        // conversation, and the merge is keyed by what it carries - but it
+        // may not start, stop or advance a walk. That was the second half of
+        // the 2026-12-06 storm: a crossing page folded as a newest page
+        // recomputed the walk target and re-armed the walk a settle had just
+        // ended.
+        const asked = this.inFlight !== null;
+        this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked);
         return;
       }
       case 'error':
@@ -2588,6 +2708,10 @@ export class Chat {
         // field** (#2420) - an older server, or a non-session subject - and is
         // read the old way: it is this seat's.
         if (message.seat != null && subjectKey({ session: message.seat }) !== this.key) return;
+        // **A refused ask leaves the walk with nothing to wait for.** Closing
+        // it here is what keeps every step line paired with its closing one:
+        // the retry below asks the newest page, not the walk's cursor.
+        if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
         // A refused ask is answered by no page at all, so the ask it belongs to
         // is over - and a count of asks this conversation was told to forget is
         // spent on pages that are never coming.
@@ -2663,7 +2787,7 @@ export class Chat {
             this.replaced(occupant);
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
-            if (this.inFlight === null) this.takePage(rows, cursor, 'newest');
+            if (this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
             return;
           }
           if (message.reconciled === true) {
@@ -2683,11 +2807,12 @@ export class Chat {
             // not the whole newest window.
             if (fresh && (rows.length === 0 || !named)) this.ask(null);
             // **The record here is the occupant's**: a record naming another
-            // one is the swap above, which has already returned.
-            this.takePage(rows, cursor, 'newest');
+            // one is the swap above, which has already returned. A catch-up
+            // record is the seat's own answer, so its page steers the walk.
+            this.takePage(rows, cursor, 'newest', true);
           } else if (sameOccupant && fresh) {
             if (rows.length === 0 || !named) this.ask(null);
-            else this.takePage(rows, cursor, 'newest');
+            else this.takePage(rows, cursor, 'newest', true);
           } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
             // **This is what keeps a stale answer out.** `takePage` places the
             // page after everything held, and a snapshot can be a picture the
@@ -2701,7 +2826,7 @@ export class Chat {
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
               if (!named) this.ask(null);
-              else this.takePage(rows, cursor, 'newest');
+              else this.takePage(rows, cursor, 'newest', true);
             }
           }
           if (sameOccupant) this.armed(message.data);
@@ -2778,7 +2903,45 @@ export class Chat {
     return { ...held, turns };
   }
 
-  private takePage(rows: unknown, cursor: string | null, direction: 'newest' | 'older'): void {
+  /**
+   * Close the history walk, writing why it stopped.
+   *
+   * **This line is what a storm is read from**: the target names the turn the
+   * walk could not reach, the step count says how far it went, and `stopped`
+   * separates a target no page carries (`limit`) from a history that ended.
+   */
+  private stopWalk(
+    target: string,
+    why: 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget',
+  ): void {
+    // **A spent budget stays spent against this target.** The same newest
+    // landing can recompute it on the next cut pay; the mark is what keeps
+    // that from buying another budget.
+    if (why === 'limit') this.walkSpent.add(target);
+    noteChatMove(this.slot, { what: 'walk', target, step: this.walkPages, stopped: why });
+    this.walkTo = null;
+    this.walkBelow = null;
+    this.walkPages = 0;
+    this.walkCutPaid = false;
+  }
+
+  /**
+   * Fold a page of whole turns into what is held.
+   *
+   * `asked` says whether this landing may steer the walk. The answer to an
+   * ask this conversation made may, and so may the seat's own record - a
+   * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
+   * page is the seat's answer even with no ask in flight. A page with no ask
+   * is a crossing (see `case 'page'`) and may not: its direction is a guess,
+   * and the walk is the one thing that guess must not steer. Every caller
+   * passes this explicitly, so a new landing kind has to say which it is.
+   */
+  private takePage(
+    rows: unknown,
+    cursor: string | null,
+    direction: 'newest' | 'older',
+    asked: boolean,
+  ): void {
     if (this.abandoned > 0) {
       // The answer to an ask the conversation stopped wanting: a seat that
       // changed occupant under it cleared what was held and asked again, and a
@@ -3261,19 +3424,37 @@ export class Chat {
       // names the newest held turn no page has covered yet, the pages between
       // come from the transcript - `older()` walks from the page's own cursor
       // - and the tail keeps drawing throughout rather than waiting on a
-      // scroll. The stop is a page reaching that turn, the history's end, or
-      // a cursor that repeats.
+      // scroll. The stops are a page reaching that turn, the history's end or
+      // a repeated cursor, the step budget, a second standing cut, a
+      // retarget, and every clear (a swap, a lost ask) - see `walkTo`.
       //
       // **Only a turn a page can carry is a target.** A `forge_notice` line
       // is written here and nowhere else - no read restores it - so a tail of
       // nothing but notices has nothing to walk for, and targeting one would
       // fetch the whole history one page per landing for a turn no page will
-      // ever carry. The walk's own reach is the transcript-carried turns.
-      if (direction === 'newest' && !reachesHeld) {
-        const carriable = rest.filter((turn) =>
-          turn.messages.some((message) => !isForgeNotice(message)),
-        );
-        walk.key = carriable.length > 0 ? (carriable[carriable.length - 1]?.key ?? null) : null;
+      // ever carry. **The same hole swallowed forge's own prompts**: a nudge
+      // delivered into a running turn is a `queued_command` attachment in the
+      // transcript, not a row, so a held tail keyed by its id is no target
+      // either - the 2026-12-06 storm walked the whole history for one. The
+      // walk's own reach is the turns a file writes rows for (`carriable`).
+      // **An unasked page does not compute a walk.** Its direction is the
+      // default, not an answer, and a newest reading of a crossing page is
+      // exactly what re-armed the walk mid-storm on 2026-12-06.
+      if (asked && direction === 'newest' && !reachesHeld) {
+        // **A target that spent its budget is not walked again.** Only the
+        // newest carriable turn bounds the gap; if that one is spent, stepping
+        // to an older one would fetch past the bound, so the walk stays off.
+        // The marks go when their turn leaves the held set.
+        for (const spent of this.walkSpent) {
+          if (!rest.some((turn) => turn.key === spent)) this.walkSpent.delete(spent);
+        }
+        const targets = rest.filter((turn) => turn.messages.some(carriable));
+        const newestTarget = targets[targets.length - 1] ?? null;
+        // **The block is the target's, not the seat's.** A newer gap above the
+        // spent stretch is a walk of its own; only the spent turn itself is
+        // off, so one give-up does not silence every later walk on the seat.
+        walk.key =
+          newestTarget !== null && !this.walkSpent.has(newestTarget.key) ? newestTarget.key : null;
         walk.below = walk.key === null ? null : new Set(rest.map((turn) => turn.key));
       }
       // The fresh fill: a FIRST landing that brought nothing but one running
@@ -3409,12 +3590,16 @@ export class Chat {
       // **A cut's landing is a prepend to the column**: it restores rows above
       // the kept top, so the column's outstanding count drains on it like any
       // older page's.
-      const paysCut = direction === 'newest' && askedBefore === null && this.pageCut !== null;
+      // **Only an answered landing pays or clears a cut.** A page with no ask
+      // is a crossing: it is not the page the cut asked for, so a standing
+      // cut stays armed for the answer it is owed.
+      const paysCut =
+        asked && direction === 'newest' && askedBefore === null && this.pageCut !== null;
       // **A failed cut re-fetch keeps the cut.** An empty answer restored
       // nothing; clearing it here would leave the cursor walk to ask the page
       // above and skip the dropped turns for the seat's life. The empty-page
       // beat paces the retry instead.
-      if (direction === 'newest' && askedBefore === null && !(paysCut && emptied)) {
+      if (asked && direction === 'newest' && askedBefore === null && !(paysCut && emptied)) {
         this.pageCut = null;
       }
       if (direction === 'newest' && drawn[0] !== undefined) {
@@ -3480,22 +3665,70 @@ export class Chat {
     // The walk's own step, after the fold: the held tail is never dropped,
     // and when this landing did not cover the newest held turn the next page
     // down is asked now - one page per landing, so the socket is never
-    // flooded, and the stop is the turn reached, the history's end, or a
-    // cursor that did not move.
+    // flooded. The stops are a page reaching that turn, the history's end or
+    // a repeated cursor, the step budget, a second standing cut, a retarget,
+    // and every clear (a swap, a lost ask) - see `walkTo`.
     if (walk.key !== null) {
+      // **A new target is a new walk, and only a new one resets the budget.**
+      // The trim's cut re-fetch lands as a newest page too, and it recomputes
+      // the target this walk is already on; resetting there would let every
+      // cut pay for a fresh budget, which is the loop the bound exists for.
+      // The one-cut allowance is per target for the same reason.
+      // **The armed target closes before a different one is adopted**, or its
+      // step lines would stand with no closing line.
+      if (this.walkTo !== null && this.walkTo !== walk.key) {
+        this.stopWalk(this.walkTo, 'retarget');
+      }
+      if (this.walkTo === null || this.walkTo !== walk.key) {
+        this.walkPages = 0;
+        this.walkCutPaid = false;
+      }
       this.walkTo = walk.key;
       this.walkBelow = walk.below;
     }
-    if (this.walkTo !== null) {
+    if (asked && this.walkTo !== null) {
       const target = this.walkTo;
       if (walk.reached !== null && walk.reached.has(target)) {
-        this.walkTo = null;
-        this.walkBelow = null;
+        this.stopWalk(target, 'reached');
       } else if (cursor === null || cursor === askedBefore) {
-        this.walkTo = null;
-        this.walkBelow = null;
+        // **A zero-row page with no cursor is a failed read, not the
+        // history's end.** The fold keeps the walk's cursor for it (see
+        // `emptied`) and the empty-page beat paces the retry, so the closing
+        // line says the walk lost its read rather than naming an end that was
+        // never reached.
+        this.stopWalk(target, cursor === null && emptied ? 'lost' : 'end');
+      } else if (this.walkPages >= WALK_PAGES) {
+        // **The target was never carried.** A walk already at its budget is
+        // one whose gap is not closing page by page; the stretch it could not
+        // reach stays askable by a scroll or the fill, so it gives up rather
+        // than fetch the rest of the history.
+        this.stopWalk(target, 'limit');
+      } else if (this.pageCut !== null) {
+        // **A standing cut is paid, not stepped over.** `older()` answers it
+        // with the newest page whole; that landing restores the trimmed rows
+        // and can arm the cut again, so a walk spending its budget on it would
+        // move the head - and the foot - once a step for nothing. One pay per
+        // target; a second standing cut ends the walk. **The pay's ask is
+        // checked like a step's**: when it does not go out, no landing is
+        // coming and the walk closes instead of staying armed.
+        if (this.walkCutPaid) {
+          this.stopWalk(target, 'cut');
+        } else if (this.older()) {
+          this.walkCutPaid = true;
+        } else {
+          this.stopWalk(target, 'lost');
+        }
+      } else if (this.older()) {
+        // **A step is a page the walk actually asked for.** The count and the
+        // line are written only once `older()` answers true; an ask the
+        // socket refused would otherwise claim a page that is not on its way
+        // and spend budget on it.
+        this.walkPages += 1;
+        noteChatMove(this.slot, { what: 'walk', target, step: this.walkPages });
       } else {
-        this.older();
+        // Nothing asked, so no landing is coming to re-enter here: the walk
+        // closes rather than stay armed over an answer nobody asked for.
+        this.stopWalk(target, 'lost');
       }
     }
     // **One pull on a fresh open, not a chain.** A first landing that brought
@@ -3554,9 +3787,14 @@ export class Chat {
     // never made.
     this.unturned = [];
     this.ridden.clear();
-    // A walk was walking toward a turn of the conversation that is gone.
-    this.walkTo = null;
+    // A walk was walking toward a turn of the conversation that is gone: it
+    // closes with a line naming the swap, and the targets it spent its budget
+    // on went with the rest of them.
+    if (this.walkTo !== null) this.stopWalk(this.walkTo, 'replaced');
     this.walkBelow = null;
+    this.walkPages = 0;
+    this.walkCutPaid = false;
+    this.walkSpent.clear();
     this.askedBefore = null;
     // A return's want is about a conversation that is gone.
     this.returnWanted = false;
