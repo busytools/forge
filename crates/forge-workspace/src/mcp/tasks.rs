@@ -26,9 +26,9 @@ use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
 
 use crate::SessionSlot;
-use crate::mcp::tasks::facade::{
-    AskDraft, DEPENDENCY_WAIT_TIMER_REFUSAL, LEAD_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
-    TaskDraft, TaskPatch, TasksError, TasksFacade,
+use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
+use crate::tasks::{
+    DEPENDENCY_WAIT_TIMER_REFUSAL, LEAD_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
 };
 
 pub(crate) mod facade;
@@ -561,11 +561,17 @@ impl Tool for Update {
          waiting on the user's own look cannot be completed here: the board's approve completes \
          it, and a cancel of a row waiting on the user is the withdraw door once the ask has \
          gone moot: it needs `detail`, the reason the ask is withdrawn, which lands on the row, \
-         and a cancel stating none - or only what the row already says - is refused. Any \
+         and a cancel stating none - or only what the row already says - is refused. A `due` \
+         and `default` ride a wait the row keeps: a move that takes the row off `waiting` \
+         refuses the pair rather than write a deadline the same move drops. Any \
          other move off `waiting` drops the wait the row held - except a completion on a row \
          whose completion waits on the user: while it is waiting on something else the gate \
          would trade that wait for a look park, so the completion is refused by name; move it \
-         off waiting first, then complete it. When the row you end is named by another row's \
+         off waiting first, then complete it. A move back into `waiting` revives the wait the row \
+         still holds: its spend and the person's quieting do not survive, its start is \
+         restamped, its words and question stay, and a `due` stated with the move replaces the \
+         old deadline (a spent one is cleared when the move states none). When the row you end \
+         is named by another row's \
          dependency wait, move every waiter off that wait in the same pass - a wait left on an \
          ended row reads that its target has ended indefinitely. `verify: \"user\"` \
          may be set here by the lead, but not taken away: a row carrying `user` keeps that \
@@ -701,7 +707,9 @@ impl Tool for Update {
                                     \"1d\"), which must be an unparked wait on the person: the \
                                     drive runs a deadline default only for one, so every other \
                                     wait refuses it. It arrives with `default` or not at all; a \
-                                    look takes one as any unparked wait on the person does.",
+                                    look takes one as any unparked wait on the person does, \
+                                    and a move that takes the row off `waiting` refuses the \
+                                    pair.",
                 },
                 "default": {
                     "type": "string",
@@ -4802,6 +4810,49 @@ mod tests {
             wait.description().contains("every other wait refuses the pair"),
             "the description separates the kinds the drive times: {}",
             wait.description(),
+        );
+    }
+
+    /// **The update says a move into waiting revives the wait.** The
+    /// revive the gate performs - markers cleared, start restamped, the
+    /// old words and question kept, a stated due replacing the old - is
+    /// stated where the caller writes the move, so the description and
+    /// the write agree.
+    #[test]
+    fn the_update_description_states_the_revive() {
+        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let description = update.description();
+        for clause in [
+            "A move back into `waiting` revives the wait the row still holds",
+            "its words and question stay",
+            "a `due` stated with the move replaces the old deadline",
+        ] {
+            assert!(
+                description.contains(clause),
+                "the update description owes {clause:?}: {description}",
+            );
+        }
+    }
+
+    /// **The update says a timer cannot ride a move that ends the wait.**
+    /// The contract the write gate holds (995e6f05) is stated where the
+    /// caller writes the pair, so the refusal is never the first word
+    /// about it.
+    #[test]
+    fn the_update_description_says_a_timer_rides_a_wait_the_row_keeps() {
+        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let description = update.description();
+        assert!(
+            description.contains("A `due` and `default` ride a wait the row keeps"),
+            "the update description states the timer's contract: {description}",
+        );
+        let due = update.input_schema()["properties"]["due"]["description"]
+            .as_str()
+            .expect("the due property carries a description")
+            .to_owned();
+        assert!(
+            due.contains("a move that takes the row off `waiting` refuses the pair"),
+            "the due property states the ending-move case: {due}",
         );
     }
 }
