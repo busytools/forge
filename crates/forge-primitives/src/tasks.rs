@@ -105,14 +105,19 @@ pub struct Waiting {
     /// than answer.
     pub verification: bool,
     /// The lead classified this wait as parked by design - the user's own
-    /// deferral - so the chase leaves it alone rather than nudging it.
+    /// deferral - so the chase leaves it alone rather than nudging it. An
+    /// identical restate keeps it beside `replan`; a restate that changes
+    /// the wait clears it.
     #[serde(default)]
     pub parked: bool,
     /// The chase wrote this wait: a re-plan ask parked a row over its
     /// estimate. The escalation follows its own ask here; an owner's park
     /// is `parked` on this same wait, so the marker survives it, and a wait
     /// raised by anyone else - the user's, a dependency, an owner's fresh
-    /// wait - is never escalated.
+    /// wait - is never escalated. Both markers travel with the wait, not
+    /// the seat that restates it: a byte-identical restate is the same
+    /// wait and keeps them, and a restate that changes the wait clears
+    /// them both.
     #[serde(default)]
     pub replan: bool,
     /// When the wait began, stamped as it is raised. `None` on a row stored

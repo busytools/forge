@@ -2470,9 +2470,12 @@ impl Workspace {
                 detail,
                 on,
                 verification: false,
-                parked: false,
-                // The same wait restated keeps its start and its origin: a
-                // re-plan park the owner re-states is still the chase's.
+                // The same wait restated keeps its start and its markers: a
+                // re-plan park the owner re-states is still the chase's, and
+                // the owner's deferral on that same wait survives the
+                // restate too. A wait whose words changed is a new wait and
+                // carries neither.
+                parked: same.is_some_and(|wait| wait.parked),
                 replan: same.is_some_and(|wait| wait.replan),
                 question,
                 // Every item carries a deadline: one the asker named, else
@@ -2510,10 +2513,17 @@ impl Workspace {
 
     /// Park an overrun row waiting on its owner: the chase's re-plan ask is a
     /// state the board draws, not a message alone. A row already off
-    /// `in_progress` is left alone - the owner got there first. The wait
-    /// carries `replan`, so the escalation follows its own ask rather than
-    /// treating this park as a stall.
-    pub(crate) fn park_overrun(&self, project_name: &str, id: &TaskId) -> Option<Task> {
+    /// `in_progress` is left alone - the owner got there first - and so is
+    /// one whose estimate no longer matches `subject`: the crossing came
+    /// from a board read, and an overrun it named is not one it can park.
+    /// The wait carries `replan`, so the escalation follows its own ask
+    /// rather than treating this park as a stall.
+    pub(crate) fn park_overrun(
+        &self,
+        project_name: &str,
+        id: &TaskId,
+        subject: Option<&str>,
+    ) -> Option<Task> {
         let at = SystemTime::now();
         let outcome = self.with_tasks_mut(|tasks| {
             let index = tasks
@@ -2521,6 +2531,16 @@ impl Workspace {
                 .position(|task| task.project_name == project_name && task.id == *id)?;
             if tasks[index].status != TaskStatus::InProgress {
                 return None;
+            }
+            if let Some(subject) = subject {
+                let current = tasks[index]
+                    .estimate
+                    .as_ref()
+                    .filter(|estimate| estimate.secs > 0)
+                    .map(|estimate| estimate.secs.to_string());
+                if current.as_deref() != Some(subject) {
+                    return None;
+                }
             }
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(WaitingKind::Resource),
@@ -2559,6 +2579,41 @@ impl Workspace {
             self.announce_tasks_changed(project_name);
         }
         outcome
+    }
+
+    /// Undo a nudge's park when its ask could not be logged: the row goes
+    /// back to in-progress so the next sweep re-derives the ask, and no
+    /// park stands with no record to escalate it. Only the park the nudge
+    /// wrote is undone - an owner's own move or deferral is left alone.
+    pub(crate) fn undo_nudge_park(&self, project_name: &str, id: &TaskId) {
+        let undone = self.with_tasks_mut(|tasks| {
+            let index = tasks
+                .iter()
+                .position(|task| task.project_name == project_name && task.id == *id)?;
+            let task = &mut tasks[index];
+            let wait = task.waiting_on.as_ref()?;
+            if task.status != TaskStatus::Waiting || !wait.replan || wait.parked {
+                return None;
+            }
+            task.waiting_on = None;
+            task.status = TaskStatus::InProgress;
+            task.version = task.version.saturating_add(1);
+            task.updated_at = SystemTime::now();
+            self.persist_task(task);
+            Some(task.id.clone())
+        });
+        if let Some(id) = undone {
+            // The park closed the worked interval; the reopen starts a new
+            // one, so the next pass reads the same overrun the ask named.
+            self.record_transition(
+                project_name,
+                &id,
+                Some(TaskStatus::Waiting),
+                TaskStatus::InProgress,
+                By::System,
+            );
+            self.announce_tasks_changed(project_name);
+        }
     }
 
     /// Clear every wait on `blocker` - any terminal end of it counts, and
@@ -2991,6 +3046,17 @@ impl Workspace {
     /// the Inspector TASKS snapshot.
     pub fn tasks_for_project(&self, project_name: &str) -> Vec<Task> {
         self.tasks.lock().iter().filter(|t| t.project_name == project_name).cloned().collect()
+    }
+
+    /// One row of `project`, by id. The read a writer makes when it already
+    /// knows its row and a whole board read would cost more than the fact
+    /// (the chase's escalation gate).
+    pub(crate) fn task_for(&self, project_name: &str, id: &TaskId) -> Option<Task> {
+        self.tasks
+            .lock()
+            .iter()
+            .find(|task| task.project_name == project_name && task.id == *id)
+            .cloned()
     }
 
     /// Whether this run's boot could not load the durable board. The
