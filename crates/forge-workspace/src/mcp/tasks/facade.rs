@@ -1028,8 +1028,18 @@ impl TasksFacade for ProdTasksFacade {
         let waited = if let Some(draft) = ask {
             let question = draft.question.trim();
             if question.is_empty() {
+                // **A stated question that never arrives names its own
+                // case.** A seat resumed across the field's addition
+                // resends the tool list its transcript recorded, and the
+                // call layer drops what that list does not carry, so the
+                // refusal must not read as "you forgot it" alone.
                 return Err(TasksError::Refused(
-                    "an ask needs `question`: the ask in one sentence".to_owned(),
+                    "an ask needs `question`: this call arrived with a missing or blank \
+                     `question`, so state the ask in one sentence and send it again. If this \
+                     session's catalogue does not offer `question` at all, it was resumed \
+                     across the field's addition and resends the tool list its transcript \
+                     recorded: have the user restart the session, then state the ask again"
+                        .to_owned(),
                 ));
             }
             if question.chars().count() > crate::tasks::MAX_QUESTION {
@@ -2382,6 +2392,58 @@ mod prod_facade_tests {
             "the stated two hours is the deadline's own time: {:?}",
             due.at,
         );
+    }
+
+    /// **An ask that arrives without its question names the drop.** The
+    /// refusal a lead read five times on 2026-11-29 said only that an ask
+    /// needs a question, though the call carried one: the field never
+    /// reached the server. The sentence now states what arrived and the
+    /// catalogue case, so a caller can tell a missing argument from a lost
+    /// one and act on the right one.
+    #[test]
+    fn an_ask_that_arrives_without_its_question_names_the_drop() {
+        let (_ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("the ask", Some("lead"), None)).expect("create");
+        let refused = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("   ", &["this", "that"])),
+                row.version,
+            )
+            .expect_err("an ask with no question is refused");
+        let TasksError::Refused(said) = &refused else {
+            panic!("the refusal is the caller-facing one: {refused:?}");
+        };
+        for clause in [
+            "this call arrived with a missing or blank `question`",
+            "state the ask in one sentence",
+            "If this session's catalogue does not offer `question` at all",
+            "resends the tool list its transcript recorded",
+            "have the user restart the session",
+        ] {
+            assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+        }
+
+        // A blank question is the other shape the same refusal covers, and
+        // the sentence says so rather than reading as "you sent nothing".
+        let blank = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("", &["this", "that"])),
+                row.version,
+            )
+            .expect_err("a blank question is refused the same way");
+        assert!(matches!(&blank, TasksError::Refused(said) if said.contains("missing or blank")));
     }
 
     /// **A deadline rides only an unparked wait on the person.** The drive

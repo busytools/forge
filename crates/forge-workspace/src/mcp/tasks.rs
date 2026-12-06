@@ -1514,7 +1514,14 @@ impl Tool for Wait {
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
         if args.kind == WaitingKind::Dependency && args.on.is_none() {
-            return tool_error("a dependency wait needs `on`, the task it waits on".to_owned());
+            return tool_error(
+                "a dependency wait needs `on`, the task it waits on. If you stated it, this \
+                 call arrived without it: re-issue the call, and if it keeps vanishing, have \
+                 the user respawn the session - a seat resumed across a tool-list change keeps \
+                 the catalogue it was spawned with, and a field that catalogue does not offer \
+                 is dropped before forge reads it"
+                    .to_owned(),
+            );
         }
         let on = args.on.as_deref().map(TaskId::from);
         // **A lead wait is answered, not timed or routed.** Its question is
@@ -4058,6 +4065,167 @@ mod tests {
         }
     }
 
+    /// **A lead's ask with all its fields reaches the store at HEAD.** The
+    /// 2026-11-29 report read as fields never reaching the server. Driven
+    /// through the tool and the production facade, the decision, its
+    /// question and its options land as the row's request, and the
+    /// clarification case proves the stated kind. That establishes the
+    /// server takes the fields; it does not establish why that seat lost
+    /// them.
+    #[tokio::test]
+    async fn a_leads_ask_with_its_question_lands_through_the_tool_and_the_facade() {
+        let (ws, _rx) = crate::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/w-ask-seam");
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let lead = lead_slot();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    subject: "the release decision".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: None,
+                    owner: Some("lead".to_owned()),
+                    parent: None,
+                    estimate: None,
+                    kind: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                },
+            )
+            .expect("the row is created");
+        let out = Wait { facade: facade.clone(), slot: lead.clone() }
+            .call(input(serde_json::json!({
+                "id": row.id.as_str(),
+                "kind": "user",
+                "ask": "decision",
+                "question": "Release now?",
+                "options": ["release", "hold"],
+                "version": row.version,
+            })))
+            .await;
+        assert!(!out.is_error, "the lead's ask lands: {out:?}");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let request = stored.request.expect("the ask rides the row");
+        assert_eq!(request.kind, AskKind::Decision, "the stated ask kind lands");
+        assert_eq!(request.question, "Release now?", "the question lands");
+        assert_eq!(
+            request.options,
+            ["release".to_owned(), "hold".to_owned()],
+            "and the enumerated options",
+        );
+        assert_eq!(
+            stored.waiting_on.and_then(|wait| wait.kind),
+            Some(WaitingKind::User),
+            "the row waits on the person",
+        );
+
+        // **The ask's KIND is proven, not assumed.** `decision` is
+        // `AskKind::default`, so a dropped or renamed `ask` field would
+        // still read as a decision: a clarification with no options is
+        // the case that can only pass when the stated kind lands.
+        let second = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    subject: "the vault question".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: None,
+                    owner: Some("lead".to_owned()),
+                    parent: None,
+                    estimate: None,
+                    kind: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                },
+            )
+            .expect("the second row is created");
+        let out = Wait { facade, slot: lead }
+            .call(input(serde_json::json!({
+                "id": second.id.as_str(),
+                "kind": "user",
+                "ask": "clarification",
+                "question": "Which vault?",
+                "version": second.version,
+            })))
+            .await;
+        assert!(!out.is_error, "the clarification lands: {out:?}");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == second.id)
+            .expect("the second row is stored");
+        let request = stored.request.expect("the ask rides the second row");
+        assert_eq!(request.kind, AskKind::Clarification, "the stated kind lands, not the default");
+        assert_eq!(request.question, "Which vault?", "with its question");
+        assert!(request.options.is_empty(), "a clarification carries no options");
+    }
+
+    /// **A teaching ask carries its class end to end.** The class is the
+    /// policy-note key the board checks and draws; driven through the wait
+    /// tool and the production facade, the stored request keeps it.
+    #[tokio::test]
+    async fn a_teaching_ask_carries_its_class_through_the_tool_and_the_facade() {
+        let (ws, _rx) = crate::Workspace::testing_stub();
+        ws.seed_test_project("myproj", "/tmp/w-teaching-seam");
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let lead = lead_slot();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    subject: "the lesson".to_owned(),
+                    active_form: None,
+                    detail: None,
+                    status: None,
+                    owner: Some("lead".to_owned()),
+                    parent: None,
+                    estimate: None,
+                    kind: None,
+                    cadence: None,
+                    rank: None,
+                    verify: None,
+                    reserved: None,
+                    links: Vec::new(),
+                    evidence: None,
+                },
+            )
+            .expect("the row is created");
+        let out = Wait { facade: facade.clone(), slot: lead.clone() }
+            .call(input(serde_json::json!({
+                "id": row.id.as_str(),
+                "kind": "user",
+                "ask": "teaching",
+                "question": "Which lesson?",
+                "class": "the-class",
+                "version": row.version,
+            })))
+            .await;
+        assert!(!out.is_error, "the teaching lands: {out:?}");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let request = stored.request.expect("the ask rides the row");
+        assert_eq!(request.kind, AskKind::Teaching, "the stated kind lands");
+        assert_eq!(request.class.as_deref(), Some("the-class"), "with its class");
+    }
+
     /// **A wait with no deadline carries none of the fields.**
     /// `due_at` and `default` are absent together - the store cannot hold a
     /// deadline without one, there is no approve default - with `ran_at`
@@ -4542,6 +4710,14 @@ mod tests {
             .call(input(serde_json::json!({ "id": "t-1", "kind": "dependency", "version": 0 })))
             .await;
         assert!(out.is_error, "a dependency wait names its blocker");
+        let said = text_of(&out);
+        for clause in [
+            "If you stated it, this call arrived without it",
+            "keeps the catalogue it was spawned with",
+            "dropped before forge reads it",
+        ] {
+            assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+        }
         assert!(facade.waited.lock().is_empty(), "invalid input never reaches the facade");
     }
 
