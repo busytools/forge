@@ -6632,4 +6632,52 @@ mod tests {
             "the parked frame goes back on the return"
         );
     }
+
+    /// **A page that re-attaches reads each subject once, not twice.**
+    ///
+    /// The laptop's return on 2026-12-06 11:07 attached once at 11:07:27 and
+    /// the server sent the whole board twice 0.057 s apart (317,330 then
+    /// 317,505 B) and the whole home twice 0.058 s apart, against that one
+    /// attach - the RECONNECT class of 26a35f8e. **Two whole-read asks go out
+    /// for one subject on one attach**: [`Bridge::connect`] re-subscribes
+    /// every watched subject it still holds once per page reader, and the
+    /// page that asked for the socket has just booted, so its own mounts
+    /// subscribe the same subjects again. The server answers every subscribe
+    /// with a whole encode, so each ask is a whole read. #3136's `deferred`
+    /// set was the seam that spent one ask against the other; #3152 deleted
+    /// it with the return's fallback read, and the attach path kept both
+    /// asks.
+    #[tokio::test]
+    async fn a_page_reattach_reads_each_subject_once() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(json!("board"), true, false);
+        let first = heard_quiet(&mut server).await;
+        let first_home = reads_of(&first, &json!("home"));
+        let first_board = reads_of(&first, &json!("board"));
+        assert_eq!(first_home, 1, "the first attach reads the home once: {first:?}");
+        assert_eq!(first_board, 1, "and the board once: {first:?}");
+
+        // The page re-attaches within seconds - a webview reload on a live
+        // shell, which is the shape a laptop's return produces: a fresh
+        // attach, the mounts the new page instance makes, and its returned
+        // pulse. The pulse itself reads nothing (rule 32).
+        let _ = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(json!("board"), true, false);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        bridge.probe();
+        drain(&mut rx);
+
+        let heard = heard_quiet(&mut server).await;
+        let home = reads_of(&heard, &json!("home"));
+        let board = reads_of(&heard, &json!("board"));
+        assert_eq!(home, 1, "one attach, one whole home read: {heard:?}");
+        assert_eq!(board, 1, "one attach, one whole board read: {heard:?}");
+    }
 }
