@@ -129,7 +129,9 @@ stays either way.
 **Every card carries its lifecycle in words, and the words are the
 person's.** A deadline chip names the default that runs if the ask is
 ignored and when - `escalate at 14:02`, `expire at 14:02`, `reask at
-14:02`; never approve, and every ask and look carries one. An ask the
+14:02`; never approve. Every ask and look is minted with one; a
+status-only revive of a wait whose deadline was spent clears it, so that
+card carries none until a timer is stated. An ask the
 reader has seen says `seen` in the meta line, and one that stood unanswered
 past the drive's reminder says `seen, forgotten`; one they deferred says
 `snoozed`; all keep their card, because hiding it would be the board
