@@ -276,12 +276,13 @@ pub(crate) fn crossings(
                 subject: Some(estimate.secs.to_string()),
                 seat: Some(lead.clone()),
                 text: format!(
-                    "task board: \"{}\" passed its estimate of {} and the re-plan ask is \
-                     unanswered; it is at {}. Rescope it, reassign it, or close it with the \
-                     reason.",
+                    "task board: \"{}\" passed its estimate of {} - it is at {} and the \
+                     re-plan ask was raised {} ago. Rescope it, reassign it, or close it with \
+                     the reason.",
                     row.task.subject,
                     estimate.words,
                     fmt_secs(row.worked_secs),
+                    fmt_secs(since_secs(asked, now)),
                 ),
             });
         }
@@ -1296,7 +1297,7 @@ mod tests {
         // The ask lands at once; the escalation waits the cadence from it.
         sweep(&ws, &deliver, 200);
         assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "not yet");
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "not yet");
         assert!(
             ws.chases_for_project(PROJECT)
                 .iter()
@@ -1314,7 +1315,7 @@ mod tests {
         // One second inside the cadence is still too soon.
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS - 1);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "inside the cadence: {:?}",
             deliver.seen.lock(),
@@ -1326,16 +1327,63 @@ mod tests {
         );
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             1,
             "the lead hears once the ask waited: {:?}",
             deliver.seen.lock(),
         );
         sweep(&ws, &deliver, 200 + 4 * CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             1,
             "and the chase stops after that, however long the overrun holds",
+        );
+    }
+
+    /// The escalation names only what the gate reads: the row is still over
+    /// its estimate and the ask has had its cadence. An owner who takes the
+    /// nudge's own offered answer - back in progress, still the work they
+    /// meant - is not called silent, and the message carries no claim about
+    /// an answer the code never checks.
+    #[test]
+    fn the_escalation_does_not_claim_an_unanswered_ask() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        let deliver = Recording::default();
+
+        // The nudge parks the row as it asks.
+        assert_eq!(sweep(&ws, &deliver, 200), 1, "{:?}", deliver.seen.lock());
+        // The owner takes the nudge's offered answer: still the work they
+        // meant, so back in progress with no re-plan.
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            task.status = TaskStatus::InProgress;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        assert_eq!(
+            sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS),
+            1,
+            "the escalation reaches the lead: {:?}",
+            deliver.seen.lock(),
+        );
+        let seen = deliver.seen.lock();
+        let escalation = seen
+            .iter()
+            .find(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT))
+            .map(|(_, text)| text.clone())
+            .expect("the lead hears the escalation");
+        assert!(
+            !escalation.contains("unanswered"),
+            "the owner answered by moving it back in progress: {escalation}",
+        );
+        assert!(
+            escalation.contains("the re-plan ask was raised"),
+            "the message names the state the gate reads: {escalation}",
         );
     }
 
@@ -1363,7 +1411,7 @@ mod tests {
         let wait = held.waiting_on.as_ref().expect("a wait holds");
         assert!(wait.replan, "the park is the chase's own");
         assert!(!wait.parked, "not the owner's deferral");
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "not yet");
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "not yet");
         // The park closed the row's in-progress interval, so the row is
         // still over when the escalation's cadence comes due.
         assert_over_at(&ws, "t-1", 200 + CHASE_CADENCE_SECS);
@@ -1390,7 +1438,7 @@ mod tests {
         let seen = deliver.seen.lock();
         assert!(
             seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
-                && text.contains("the re-plan ask is unanswered")),
+                && text.contains("the re-plan ask was raised")),
             "the escalation reaches the lead: {seen:?}",
         );
         assert!(
@@ -1453,7 +1501,7 @@ mod tests {
         );
         drop(seen);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "the old ask cannot escalate the new estimate",
         );
@@ -1606,7 +1654,7 @@ mod tests {
 
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "a user wait is never escalated: {:?}",
             deliver.seen.lock(),
@@ -1676,7 +1724,7 @@ mod tests {
         assert_eq!(seat, &blocker_slot, "the blocker's owner hears it");
         assert!(text.contains("on your row"), "the wait rung names the blocker: {text}");
         drop(seen);
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "and no escalation is said");
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "and no escalation is said");
         assert!(
             ws.chases_for_project(PROJECT).iter().all(|chase| chase.rung != ChaseRung::Escalate),
             "no escalation is logged for a dependency wait: {:?}",
@@ -2241,8 +2289,8 @@ mod tests {
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
             seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
-            text: "task board: \"subject t-1\" passed its estimate of 10s and the re-plan ask \
-                   is unanswered."
+            text: "task board: \"subject t-1\" passed its estimate of 10s - it is at 2m and \
+                   the re-plan ask was raised 30m ago."
                 .to_owned(),
         };
         let deliver = Recording::default();
@@ -2652,11 +2700,15 @@ mod tests {
             seen[0].1,
         );
         drop(seen);
+        let held = &ws.tasks_for_project(PROJECT)[0];
         assert_eq!(
-            ws.tasks_for_project(PROJECT)[0].status,
+            held.status,
             TaskStatus::Waiting,
             "the ask is a state: the row is parked waiting on its owner",
         );
+        let wait = held.waiting_on.as_ref().expect("the park holds");
+        assert!(wait.replan, "the park is the chase's own");
+        assert!(!wait.parked, "and not the owner's deferral");
 
         assert_eq!(sweep(&ws, &deliver, 140), 0, "the rung never repeats");
         assert_eq!(deliver.seen.lock().len(), 1, "and nothing more was said");
@@ -2677,6 +2729,18 @@ mod tests {
             seen.iter().any(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT)),
             "the lead hears it: {seen:?}",
         );
+        drop(seen);
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(
+            held.status,
+            TaskStatus::Waiting,
+            "the message names a park that landed, whoever hears it",
+        );
+        assert!(held.waiting_on.as_ref().expect("a wait holds").replan, "the chase's own park");
     }
 
     /// Every seat asleep: the rungs still fire into the log - the mark
@@ -2923,7 +2987,7 @@ mod tests {
             "no estimate nudge: {seen:?}",
         );
         assert_eq!(
-            seen.iter().filter(|(_, text)| text.contains("the re-plan ask is unanswered")).count(),
+            seen.iter().filter(|(_, text)| text.contains("the re-plan ask was raised")).count(),
             0,
             "no escalation: {seen:?}",
         );
@@ -3266,7 +3330,7 @@ mod tests {
 
     /// A closed row's estimate ask is answered by its end: the logged rungs
     /// go with it, so a reopen with the same estimate asks again rather
-    /// than reading a stale ask as unanswered.
+    /// than treating a stale ask as still standing.
     #[test]
     fn a_reopened_row_asks_again_for_the_same_estimate() {
         let dir = tempdir().expect("tempdir");

@@ -1159,8 +1159,8 @@ impl Workspace {
         }
         if task.status.is_terminal() {
             // The row's end answers its estimate asks: the log entries go
-            // with it, so a reopen asks again rather than reading a stale
-            // ask as unanswered.
+            // with it, so a reopen asks again rather than treating a stale
+            // ask as still standing.
             self.forget_estimate_chases(project_name, &task.id);
             self.resolve_wait_on(project_name, &task.id);
         }
@@ -2673,7 +2673,7 @@ impl Workspace {
     }
 
     /// Forget the estimate rungs recorded for a row: its end answered them,
-    /// so a reopen must not read a stale ask as unanswered.
+    /// so a reopen must not treat a stale ask as still standing.
     fn forget_estimate_chases(&self, project_name: &str, id: &TaskId) {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else { return };
