@@ -606,6 +606,58 @@ mod tests {
         }
     }
 
+    /// **The served catalogue carries every field a wait can carry.** The
+    /// lead's ask, its question and a dependency's `on` were reported as
+    /// never reaching the server (2026-11-29), so what a session is
+    /// offered is pinned here, for both session kinds, the same way
+    /// `evidence` is. A field missing from this list is one a call cannot
+    /// carry: some are optional and a write without them lands, but the
+    /// ones a shape needs - `question`, `on`, `version` - are refused with
+    /// nowhere to put them, while a missing `ask` reads as a decision.
+    #[tokio::test]
+    async fn the_served_catalogue_offers_every_tasks_wait_field() {
+        for kind in [SessionKind::Worker, SessionKind::Lead] {
+            let server = forge_server(kind);
+            let request: forge_sdk::mcp::protocol::JsonRpcRequest =
+                serde_json::from_value(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                }))
+                .expect("a tools/list request");
+            let response =
+                server.dispatch(&request).await.expect("an id-bearing request is answered");
+            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
+                .expect("serializes");
+            let entry = result["tools"]
+                .as_array()
+                .expect("a tools array")
+                .iter()
+                .find(|entry| entry["name"] == "tasks__wait")
+                .unwrap_or_else(|| panic!("tasks__wait is served for {kind:?}"));
+            let properties = &entry["inputSchema"]["properties"];
+            for field in [
+                "id", "kind", "detail", "on", "ask", "question", "options", "class", "due",
+                "default", "version",
+            ] {
+                assert!(
+                    properties.get(field).is_some(),
+                    "tasks__wait serves `{field}` for {kind:?}: {entry}",
+                );
+            }
+            assert_eq!(
+                entry["inputSchema"]["required"],
+                serde_json::json!(["id", "kind", "version"]),
+                "what the wait requires is served too ({kind:?})",
+            );
+            assert_eq!(
+                properties["ask"]["enum"],
+                serde_json::json!(["decision", "clarification", "exception", "teaching"]),
+                "the ask kinds are served ({kind:?})",
+            );
+        }
+    }
+
     /// The board contract is where a session first learns that
     /// `kind: user` routes to the person, so the test for parking there
     /// rides the same line: without it the contract teaches the route and

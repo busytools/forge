@@ -46,6 +46,18 @@ pub(crate) enum ClaimError {
     AlreadyWorking,
 }
 
+/// **A lead wait is answered, never timed.** Both write doors - the wait
+/// tool and the update - refuse its timer fields in one sentence, so a
+/// reword moves them together instead of drifting apart.
+pub(crate) const LEAD_WAIT_TIMER_REFUSAL: &str =
+    "a lead wait carries no `ask`, `due` or `default`: it is the lead's to answer, not a timer's";
+/// A dependency wait is ended by the row it names, never by a deadline.
+pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
+    "a dependency wait carries no `due` or `default`: the row it names ends it, not a timer";
+/// A resource wait is ended by what it waits on, never by a deadline.
+pub(crate) const RESOURCE_WAIT_TIMER_REFUSAL: &str =
+    "a resource wait carries no `due` or `default`: what it waits on ends it, not a timer";
+
 /// The status as a refusal spells it.
 fn status_word(status: TaskStatus) -> &'static str {
     match status {
@@ -187,6 +199,28 @@ pub(crate) enum MoveError {
     /// A question was attached to a wait that is not the lead's: only a
     /// lead wait carries its ask as data.
     QuestionNeedsALeadWait,
+    /// A stated deadline landed on a row holding no wait: a `due` and
+    /// `default` ride a wait, and the drive would never run this one.
+    TimerWithoutWait,
+    /// A stated deadline landed on a lead wait, which the lead answers.
+    TimerOnLeadWait,
+    /// A stated deadline landed on a dependency wait, which the row it
+    /// names ends.
+    TimerOnDependencyWait,
+    /// A stated deadline landed on a resource wait, which what it waits
+    /// on ends.
+    TimerOnResourceWait,
+    /// A stated deadline landed on a wait naming no kind, which the drive
+    /// cannot time.
+    TimerOnKindlessWait,
+    /// A stated deadline landed on a parked wait, which the drive leaves
+    /// alone.
+    TimerOnParkedWait,
+    /// A stated deadline landed on a write that does not keep the row's
+    /// wait: the gate keys on the patch's stated status, and a completion
+    /// that parks on the user's look replaces the wait, so a timer stated
+    /// beside either cannot ride it.
+    TimerOffWait,
 }
 
 /// How long a terminal tree stays in the live set before the retention
@@ -692,6 +726,33 @@ impl std::fmt::Display for MoveError {
                 "the task archive could not be read ({reason}), so this row is unknown rather \
                  than absent. Retry"
             ),
+            Self::TimerWithoutWait => write!(
+                f,
+                "a `due` and `default` ride a wait on the person, and this row holds no wait: \
+                 no deadline would run"
+            ),
+            Self::TimerOnLeadWait => f.write_str(LEAD_WAIT_TIMER_REFUSAL),
+            Self::TimerOnDependencyWait => f.write_str(DEPENDENCY_WAIT_TIMER_REFUSAL),
+            Self::TimerOnResourceWait => f.write_str(RESOURCE_WAIT_TIMER_REFUSAL),
+            Self::TimerOnKindlessWait => write!(
+                f,
+                "a `due` and `default` ride a wait on the person, and this row's wait names no \
+                 kind: no deadline would run"
+            ),
+            Self::TimerOnParkedWait => write!(
+                f,
+                "a parked wait takes no `due` or `default`: the drive leaves parked waits \
+                 alone, so no deadline would run"
+            ),
+            Self::TimerOffWait => write!(
+                f,
+                "a `due` and `default` ride a wait the write keeps, and this write does not \
+                 keep one: the timer rides a wait only while the row's `status` stays \
+                 `waiting`, so the write must state `status: \"waiting\"` to carry one (or \
+                 leave a waiting row's status alone). A completion that parks on the user's \
+                 look replaces the wait, so a stated timer cannot ride it. State the timer in \
+                 a write that keeps the wait, or drop the timer and move the row"
+            ),
         }
     }
 }
@@ -907,25 +968,27 @@ impl Workspace {
         by: By,
         f: impl FnOnce(&mut Task),
     ) -> Result<Option<Task>, MoveError> {
-        self.update_task_at_version(project_name, id, by, None, f)
+        self.update_task_at_version(project_name, id, by, None, |task| {
+            f(task);
+            Ok(())
+        })
     }
 
     /// [`Workspace::update_task`] with the version the caller read. A
     /// stated version the row is no longer at refuses the write, naming
     /// both, so a lost update is visible instead of silently overwriting
-    /// another writer's work.
+    /// another writer's work. `f` runs inside the move's lock and may
+    /// refuse, so a rule that reads the row can never validate one row and
+    /// land on another.
     pub(crate) fn update_task_at_version(
         &self,
         project_name: &str,
         id: &TaskId,
         by: By,
         expected_version: Option<u64>,
-        f: impl FnOnce(&mut Task),
+        f: impl FnOnce(&mut Task) -> Result<(), MoveError>,
     ) -> Result<Option<Task>, MoveError> {
-        self.move_task(project_name, id, by, true, expected_version, |task| {
-            f(task);
-            Ok(())
-        })
+        self.move_task(project_name, id, by, true, expected_version, f)
     }
 
     /// The one commit path every task move runs through. `gate` is the
@@ -1018,6 +1081,37 @@ impl Workspace {
             // A move off `waiting` drops the wait the row was holding.
             if prior == TaskStatus::Waiting && next.status != TaskStatus::Waiting {
                 next.waiting_on = None;
+            }
+            // **A move INTO `waiting` re-arms the wait the row holds.** A
+            // spent or quieted wait - expired after its default, seen or
+            // snoozed by the person - comes back live: its spend and the
+            // quieting markers do not survive beside a fresh deadline, and
+            // its start is now, so a reask period counts from the revived
+            // ask. A wait the move itself mints (the look park below)
+            // arrives clean and is not touched.
+            if prior != TaskStatus::Waiting
+                && next.status == TaskStatus::Waiting
+                && let Some(wait) = next.waiting_on.as_mut()
+            {
+                // **A spent deadline does not ride the revive.** A move
+                // into `waiting` states no timer by itself, and a deadline
+                // that already passed (or ran) would have the drive
+                // re-decide the revived ask on its next pass, undoing the
+                // revive. The write clears it unless it states a new one;
+                // a caller that wants a timer states `due` with `default`,
+                // which replaces the old deadline.
+                let held = tasks[index].waiting_on.as_ref();
+                let held_due = held.and_then(|wait| wait.due);
+                let states_a_deadline = wait.due != held_due;
+                let spent = held.is_some_and(|wait| wait.expired_at.is_some())
+                    || held_due.is_some_and(|due| due.ran_at.is_some() || due.at <= at);
+                if !states_a_deadline && spent {
+                    wait.due = None;
+                }
+                wait.expired_at = None;
+                wait.acknowledged_at = None;
+                wait.snoozed = None;
+                wait.since = Some(at);
             }
             // A chase park owes its wait detail to an overrun. A restated
             // estimate that covers the worked time retires that overrun, so
@@ -2461,11 +2555,15 @@ impl Workspace {
             // stated deadline changed for a different period or default: a
             // new deadline re-times the ask rather than repeating it.
             let same = tasks[index].waiting_on.as_ref().filter(|wait| {
-                // A wait on a terminal row is never the same wait: its
-                // deadline's default already ran (an expire cancels the row
-                // and keeps the wait for the record), and a restate must
-                // start a fresh ask rather than revive a spent deadline.
+                // A spent wait is not the same wait: re-raising an
+                // identical ask after its expiry restarts the wait rather
+                // than inheriting the old ask's age. A wait on a terminal
+                // row is never the same wait either: its deadline's default
+                // already ran (an expire cancels the row and keeps the wait
+                // for the record), and a restate must start a fresh ask
+                // rather than revive a spent deadline.
                 !tasks[index].status.is_terminal()
+                    && wait.expired_at.is_none()
                     && wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
                     && wait.question.as_deref() == question.as_deref()
@@ -4766,6 +4864,7 @@ mod tests {
             Some(0),
             |task| {
                 task.active_form = Some("the first write".to_owned());
+                Ok(())
             },
         )
         .expect("no refusal")
@@ -4777,7 +4876,10 @@ mod tests {
                 &TaskId::from("t-1"),
                 By::Seat(worker),
                 Some(0),
-                |task| task.active_form = Some("the lost write".to_owned()),
+                |task| {
+                    task.active_form = Some("the lost write".to_owned());
+                    Ok(())
+                },
             ),
             Err(MoveError::VersionMismatch { expected: 0, current: 1 }),
             "a write naming the version it read before another landed is refused",
@@ -5481,7 +5583,6 @@ mod tests {
             until: forge_primitives::tasks::SnoozeUntil::Activity,
             since: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300),
         };
-        let expired = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
         let ask = || Request {
             kind: AskKind::Clarification,
             question: "sign this off".to_owned(),
@@ -5503,7 +5604,9 @@ mod tests {
                 due: None,
                 acknowledged_at: Some(seen_at),
                 snoozed: Some(snooze),
-                expired_at: Some(expired),
+                // A live wait: a spent one is never the same wait, which
+                // the terminal-row and spent-wait tests pin.
+                expired_at: None,
                 since: Some(std::time::SystemTime::UNIX_EPOCH),
             }),
             request: Some(ask()),
@@ -5524,7 +5627,6 @@ mod tests {
         let wait = restated.waiting_on.as_ref().expect("a wait holds");
         assert_eq!(wait.acknowledged_at, Some(seen_at), "the acknowledgement survives");
         assert_eq!(wait.snoozed, Some(snooze), "and the snooze");
-        assert_eq!(wait.expired_at, Some(expired), "and the expired marker");
 
         let changed = ws
             .wait_request_task_at_version(
@@ -5540,7 +5642,6 @@ mod tests {
         let wait = changed.waiting_on.as_ref().expect("a wait holds");
         assert!(wait.acknowledged_at.is_none(), "a new ask is unseen");
         assert!(wait.snoozed.is_none(), "and unsnoozed");
-        assert!(wait.expired_at.is_none(), "and unexpired");
     }
 
     /// **A restate on a terminal row is a new ask, not a revival.** An
