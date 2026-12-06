@@ -644,7 +644,15 @@ impl TasksFacade for ProdTasksFacade {
             if task.verify == Some(Verify::User) {
                 task.waiting_on = Some(crate::tasks::look_park(now));
             } else {
-                return Err(TasksError::Refused(MoveError::DoorlessWait.to_string()));
+                // The create door's own words: no row exists yet, so the
+                // move's refusal - which points at `tasks__wait` on the
+                // row - cannot be the whole answer.
+                return Err(TasksError::Refused(
+                    "a row cannot start in `waiting` unless it is minted `verify: \"user\"` \
+                     (that row parks on its look, and `tasks__approve` records it): create it \
+                     in `pending` and put it into `waiting` with `tasks__wait`, or mint the gate"
+                        .to_owned(),
+                ));
             }
         }
         ws.push_task(task.clone());
@@ -3746,9 +3754,16 @@ mod prod_facade_tests {
                 TaskDraft { status: Some(TaskStatus::Waiting), ..draft("doorless", None, None) },
             )
             .expect_err("a waiting row holds a wait");
+        // The create door's refusal is its own: no row exists yet, so the
+        // move's sentence (which points at tasks__wait on the row) cannot
+        // be the whole answer.
         assert!(
-            matches!(&refused, TasksError::Refused(said) if said.contains("tasks__wait")),
-            "the refusal names the door that states a wait: {refused:?}",
+            matches!(&refused, TasksError::Refused(said)
+                if said.contains(
+                    "a row cannot start in `waiting` unless it is minted `verify: \"user\"`"
+                ) && said.contains("create it in `pending`")
+                && said.contains("put it into `waiting` with `tasks__wait`")),
+            "the create refusal names its own remedy: {refused:?}",
         );
         let after = ws.tasks_for_project("myproj").len();
         assert_eq!(after, before, "the refusal left no row behind");
