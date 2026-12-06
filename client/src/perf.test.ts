@@ -1972,3 +1972,44 @@ describe('the browser surface marks (#2645)', () => {
     ).toHaveLength(1);
   });
 });
+
+describe('the column machinery marks', () => {
+  it('writes a trim with the window, the rows it dropped and the cut it took', () => {
+    const h = harness();
+    h.probe.noteChatMove('Busytools/forge/lead', {
+      what: 'trim',
+      bytes: 8_600_000,
+      dropped: 4,
+      page_cut: true,
+    });
+    const record = h.records.flat().find((held) => held.kind === 'chat');
+    expect(record, 'the trim is written').toBeDefined();
+    expect(record?.session, 'under its own seat').toBe('Busytools/forge/lead');
+    expect(record?.what).toBe('trim');
+    expect(record?.bytes, 'the window before the cut').toBe(8_600_000);
+    expect(record?.dropped, 'and what it dropped').toBe(4);
+    expect(record?.page_cut, 'with the newest page cut and the cut armed').toBe(true);
+  });
+
+  it('writes a walk step, and the stop that ended it', () => {
+    const h = harness();
+    h.probe.noteChatMove('Busytools/forge/lead', {
+      what: 'walk',
+      target: 'forge_nudge_12_ab12cd34',
+      step: 3,
+    });
+    h.probe.noteChatMove('Busytools/forge/lead', {
+      what: 'walk',
+      target: 'forge_nudge_12_ab12cd34',
+      step: 12,
+      stopped: 'limit',
+    });
+    const walks = h.records.flat().filter((held) => held.kind === 'chat');
+    expect(
+      walks.map((held) => held.step),
+      'one line per step',
+    ).toEqual([3, 12]);
+    expect(walks.at(-1)?.target, 'the turn it walked toward').toBe('forge_nudge_12_ab12cd34');
+    expect(walks.at(-1)?.stopped, 'the closing line says why it stopped').toBe('limit');
+  });
+});
