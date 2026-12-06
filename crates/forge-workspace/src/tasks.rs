@@ -3994,6 +3994,43 @@ mod tests {
         assert_eq!(ws.tasks_for_project("proj")[0].status, TaskStatus::Waiting);
     }
 
+    /// `look_park` is the one shape every look door mints (#3260
+    /// review): a completion's gate, a move into waiting, a reopen and a
+    /// row created on the look. The deadline is the standard look one -
+    /// escalate, never approve - and its start is the clock of the write
+    /// that parked it.
+    #[test]
+    fn look_park_is_the_one_look_shape() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let park = look_park(at);
+        assert_eq!(park.kind, Some(WaitingKind::User), "a wait on the person");
+        assert!(park.verification, "the look the gate owes");
+        assert!(!park.parked, "not the person's deferral");
+        assert!(!park.replan, "not the chase's");
+        assert_eq!(park.detail, None, "a look carries no words of its own");
+        assert_eq!(park.on, None);
+        assert_eq!(park.question, None);
+        assert_eq!(park.acknowledged_at, None);
+        assert_eq!(park.snoozed, None);
+        assert_eq!(park.expired_at, None);
+        assert_eq!(park.since, Some(at), "its start is the write's clock");
+        assert_eq!(
+            park.due,
+            Some(default_user_deadline(at)),
+            "the standard look deadline, one day out",
+        );
+        assert_eq!(
+            park.due.as_ref().map(|due| due.default),
+            Some(DefaultIfIgnored::Escalate),
+            "a look escalates, and is never approved by a timer",
+        );
+        assert_eq!(
+            park.due.map(|due| due.at),
+            Some(at + std::time::Duration::from_secs(USER_WAIT_DEADLINE_SECS)),
+            "the settle gets the wait's own day",
+        );
+    }
+
     /// The user drags a row across the board: the state moves, the wait the
     /// row was holding drops, and the move is stamped as the user's own.
     #[test]

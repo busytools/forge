@@ -3607,6 +3607,7 @@ mod prod_facade_tests {
                 TaskDraft { verify: Some(Verify::User), ..draft("the report", None, None) },
             )
             .expect("lead creates");
+        let before = SystemTime::now();
         let parked = facade
             .update_task(
                 &lead,
@@ -3618,9 +3619,20 @@ mod prod_facade_tests {
                 },
             )
             .expect("a verify=user row moves into waiting");
+        let after = SystemTime::now();
         assert_eq!(parked.status, TaskStatus::Waiting, "the row waits");
         let wait = parked.waiting_on.as_ref().expect("the move states the wait the row holds");
         assert!(wait.verification, "and the wait it holds is the look: {parked:?}");
+        let since = wait.since.expect("the park carries its start");
+        assert!(
+            since >= before && since <= after,
+            "its start is the move's own clock: {since:?} not in {before:?}..={after:?}",
+        );
+        assert_eq!(
+            wait.due.as_ref().map(|due| due.default),
+            Some(DefaultIfIgnored::Escalate),
+            "the look's standard deadline, never an approval by timer: {parked:?}",
+        );
 
         let approved = facade
             .attest_task(&lead, &row.id, "yes, that is right", parked.version)
