@@ -3628,6 +3628,13 @@ mod prod_facade_tests {
         assert_eq!(approved.status, TaskStatus::Completed, "the approval completes the row");
         assert_eq!(approved.waiting_on, None, "and clears the wait");
         assert_eq!(approved.verify, Some(Verify::None), "the gate is satisfied, not re-armed");
+        let mark = approved.attested.as_ref().expect("the row carries the quoted approval");
+        assert_eq!(mark.evidence, "yes, that is right", "the quote is the record");
+        assert!(
+            approved.detail.as_deref().unwrap_or_default().contains("yes, that is right"),
+            "and the quote lands on the row: {:?}",
+            approved.detail,
+        );
     }
 
     /// No shape leaves a waiting row with no door (#3260): on a row
