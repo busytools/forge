@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use forge_primitives::tasks::{
     AnswerValue, AskKind, By, Deadline, DefaultIfIgnored, Disposition, Estimate, Evidence,
-    LinkKind, Request, Task, TaskId, TaskKind, TaskLink, TaskStatus, Verify, Waiting, WaitingKind,
+    LinkKind, Request, Task, TaskId, TaskKind, TaskLink, TaskStatus, Verify, WaitingKind,
 };
 
 use crate::SessionSlot;
@@ -643,21 +643,20 @@ impl TasksFacade for ProdTasksFacade {
             // Nor a way around the look park: a finished row whose own
             // completion waits on the user lands waiting on that look.
             if task.verify == Some(Verify::User) {
-                task.waiting_on = Some(Waiting {
-                    kind: Some(WaitingKind::User),
-                    detail: None,
-                    on: None,
-                    verification: true,
-                    parked: false,
-                    replan: false,
-                    question: None,
-                    due: Some(crate::tasks::default_user_deadline(now)),
-                    acknowledged_at: None,
-                    snoozed: None,
-                    expired_at: None,
-                    since: Some(now),
-                });
+                task.waiting_on = Some(crate::tasks::look_park(now));
                 task.status = TaskStatus::Waiting;
+            }
+        }
+        // **A row in `waiting` holds a wait, and every wait has a door.**
+        // A create states no wait: on a row minted verify=user the waiting
+        // start is the look the gate owes, so it mints the same park a
+        // completion lands; on any other row it is refused by name, since
+        // no door accepts a waiting row whose wait is unstated (#3260).
+        if task.status == TaskStatus::Waiting && task.waiting_on.is_none() {
+            if task.verify == Some(Verify::User) {
+                task.waiting_on = Some(crate::tasks::look_park(now));
+            } else {
+                return Err(TasksError::Refused(MoveError::DoorlessWait.to_string()));
             }
         }
         ws.push_task(task.clone());
@@ -1637,6 +1636,7 @@ mod prod_facade_tests {
     use super::*;
     use crate::WorkerEntry;
     use forge_primitives::WorkerLiveness;
+    use forge_primitives::tasks::Waiting;
 
     fn worker_entry(project: &str, label: &str) -> WorkerEntry {
         WorkerEntry {
@@ -3252,6 +3252,114 @@ mod prod_facade_tests {
             task.evidence.as_ref().is_some_and(|e| e.verified_at.is_some()),
             "with checked evidence"
         );
+    }
+
+    /// The look's door, end to end (#3260): a status-only move into
+    /// `waiting` on a verify=user row mints the look park, and the look
+    /// the lead then attests is the park that move stated. Before the
+    /// fix the move landed a waiting row holding no wait at all, which
+    /// the approve answered with "not waiting on your look".
+    #[test]
+    fn a_move_to_waiting_on_a_verify_user_row_mints_the_look_the_approve_records() {
+        let (_ws, facade, lead, _worker) = fixture();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft { verify: Some(Verify::User), ..draft("the report", None, None) },
+            )
+            .expect("lead creates");
+        let parked = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("a verify=user row moves into waiting");
+        assert_eq!(parked.status, TaskStatus::Waiting, "the row waits");
+        let wait = parked.waiting_on.as_ref().expect("the move states the wait the row holds");
+        assert!(wait.verification, "and the wait it holds is the look: {parked:?}");
+
+        let approved = facade
+            .attest_task(&lead, &row.id, "yes, that is right", parked.version)
+            .expect("the look the move minted is the one the approve records");
+        assert_eq!(approved.status, TaskStatus::Completed, "the approval completes the row");
+        assert_eq!(approved.waiting_on, None, "and clears the wait");
+        assert_eq!(approved.verify, Some(Verify::None), "the gate is satisfied, not re-armed");
+    }
+
+    /// No shape leaves a waiting row with no door (#3260): on a row
+    /// without the gate a status-only move into `waiting` states no wait
+    /// and no door would accept the row, so the move is refused by name
+    /// and the row stays where it was. The refusal names the door that
+    /// does state a wait.
+    #[test]
+    fn a_status_only_move_to_waiting_on_a_plain_row_is_refused_naming_the_wait_door() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("plain", None, None)).expect("create");
+        let refused = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a waiting row holds a wait");
+        match refused {
+            TasksError::Refused(said) => {
+                assert!(
+                    said.contains("holds a wait") && said.contains("tasks__wait"),
+                    "the refusal names what waiting means and its door: {said}",
+                );
+            }
+            other => panic!("the move is refused by name, got {other:?}"),
+        }
+        let stored = ws.tasks_for_project("myproj");
+        assert_eq!(stored[0].status, TaskStatus::Pending, "the refused move left the row alone");
+        assert_eq!(stored[0].waiting_on, None, "and minted no wait");
+    }
+
+    /// A row started in `waiting` obeys the same rule: with the gate it
+    /// parks on the look, and without it the create is refused rather
+    /// than minting a doorless row.
+    #[test]
+    fn a_waiting_start_needs_the_user_gate() {
+        let (ws, facade, lead, _worker) = fixture();
+        let parked = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    status: Some(TaskStatus::Waiting),
+                    verify: Some(Verify::User),
+                    ..draft("parked at birth", None, None)
+                },
+            )
+            .expect("a verify=user row starts parked");
+        assert_eq!(parked.status, TaskStatus::Waiting, "the row waits");
+        assert!(
+            parked.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "on the look the gate owes: {parked:?}",
+        );
+
+        let before = ws.tasks_for_project("myproj").len();
+        let refused = facade
+            .create_task(
+                &lead,
+                TaskDraft { status: Some(TaskStatus::Waiting), ..draft("doorless", None, None) },
+            )
+            .expect_err("a waiting row holds a wait");
+        assert!(
+            matches!(&refused, TasksError::Refused(said) if said.contains("tasks__wait")),
+            "the refusal names the door that states a wait: {refused:?}",
+        );
+        let after = ws.tasks_for_project("myproj").len();
+        assert_eq!(after, before, "the refusal left no row behind");
     }
 
     #[test]
