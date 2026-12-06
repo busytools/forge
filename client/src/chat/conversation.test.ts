@@ -665,6 +665,34 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A store-seeded newest page over the window is cut and re-fetched.** The
+   * seed is the record's own page, so it is the newest page here and its floor
+   * bounds what a trim may cut; the cut's re-fetch is the page itself, asked
+   * with no cursor.
+   */
+  it('cuts a store-seeded newest page that is over the window', () => {
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        conversation: {
+          turns: [turn('t1', big('t1')), turn('t2', big('t2')), turn('t3', big('t3'))],
+          cursor: 'c-seed',
+          handoff: null,
+        },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    chat.trim();
+    expect(chat.older(), 'the cut is re-fetched whole').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the newest page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **Only the conversation's own frames replay from the store's tail.** A
    * held queue or roster frame is not conversation; folding one would arm the
    * follow off words nobody just sent.
@@ -2196,6 +2224,37 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **The swap's fallback page is the newest page.** Its rows are what the
+   * successor holds, so it bounds a trim like any newest page: a window over
+   * the budget is cut from this page's floor and re-fetched whole.
+   */
+  it('arms the cut from the swap fallback page', () => {
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const server = fakeConnection();
+    // The swap's own read fails here, so the record's page is the fallback;
+    // the link is back up for the trim's re-fetch afterwards.
+    const link = server.connection as unknown as { more: (...args: unknown[]) => boolean };
+    const real = link.more.bind(link);
+    let live = false;
+    link.more = (...args: unknown[]) => live && real(...args);
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(
+      catchUpOf(
+        'occupant-B',
+        [turn('b1', big('b1')), turn('b2', big('b2')), turn('b3', big('b3'))],
+        'c1',
+      ),
+    );
+    live = true;
+    chat.trim();
+    expect(chat.older(), 'the fallback page is cut and re-fetched whole').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the newest page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **A plain snapshot naming another occupant is still dropped.** The swap's
    * frame owns the reset; an unannounced occupant is the stale answer the
    * gate exists for, so only a reconciled record recovers the missed swap.
@@ -2256,6 +2315,78 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).cursor, "the answer's handle is kept").toBe('c7');
     expect(chat.older(), 'the history above is reachable').toBe(true);
     expect(server.more().at(-1)?.before, 'from the answer handle').toBe('c7');
+    stop();
+  });
+
+  /**
+   * **A newer stamped snapshot that does not repeat the held row starts a
+   * walk.** The plain subscribe answer is taken when its page is newer than
+   * everything held, and the turns it does not carry are the gap the walk
+   * closes - from the snapshot's own cursor.
+   */
+  it('starts a walk from a newer stamped snapshot', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    // Two rows, so the first landing's fill does not ask; no ask is in
+    // flight when the snapshot lands.
+    server.send(
+      page(
+        [
+          rowAt('t1', 'the held turn', '2026-12-06T10:00:00.000Z'),
+          rowAt('t1b', 'and another', '2026-12-06T10:05:00.000Z'),
+        ],
+        'c-held',
+      ),
+    );
+    const asked = server.more().length;
+    server.send(record([rowAt('t2', 'a newer turn', '2026-12-06T11:00:00.000Z')], 'c-snap'));
+    expect(server.more().length, 'the snapshot landing starts the walk').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'from the snapshot cursor').toBe('c-snap');
+    stop();
+  });
+
+  /**
+   * **A one-row page with a cursor asks the page above it.** The fill is the
+   * first landing's own read, and the direction the landing carries is what
+   * says it is a newest page rather than a crossing.
+   */
+  it('asks the page above a one-row first landing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one turn')], 'c1'));
+    expect(server.more().at(-1)?.before, 'the fill asks from the record cursor').toBe('c1');
+    stop();
+  });
+
+  /**
+   * **A newer stamped snapshot pays a standing cut.** The snapshot is the
+   * seat's own answer, asked with no cursor, so the page as it stands now is
+   * the whole newest window and the cut is over - the next pull goes by the
+   * held cursor, not back for the page again.
+   */
+  it('pays a standing cut from a newer stamped snapshot', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    server.send(
+      page(
+        [
+          rowAt('t1', big('t1'), '2026-12-06T10:00:00.000Z'),
+          rowAt('t1b', big('t1b'), '2026-12-06T10:05:00.000Z'),
+        ],
+        null,
+      ),
+    );
+    chat.trim();
+    server.send(record([rowAt('t2', big('t2'), '2026-12-06T11:00:00.000Z')], 'c-snap'));
+    // The cut is cleared by the snapshot, so the walk the landing starts asks
+    // by the page cursor rather than for the cut's page again.
+    expect(server.more().at(-1)?.before, 'the cut is paid and the walk asks by cursor').toBe(
+      'c-snap',
+    );
     stop();
   });
 
@@ -2989,6 +3120,97 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A row with no id at all is no forge id either.** `uuidOf` answers null
+   * for a frame that carries no `uuid` and no queued carrier, and the
+   * carriable rule must read that as "not minted" rather than treat the
+   * missing name as a namespace match. The turn is still a target - it is
+   * named by its digest - so the walk asks for it.
+   */
+  it('walks toward a target row that carries no id', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    // The first page's cursor is null, so no fill follows it; the row has no
+    // uuid, which is the shape `uuidOf` answers null for.
+    server.send(
+      page(
+        [
+          {
+            key: null,
+            messages: [
+              {
+                type: 'user',
+                message: { role: 'user', content: [{ type: 'text', text: 'words with no id' }] },
+              },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const asked = server.more().length;
+    server.send(page([turn('n1', 'a new turn')], 'c1'));
+    expect(
+      server.more().length,
+      'the id-less turn is a carriable target, and the walk asks for it',
+    ).toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'from the landing above it').toBe('c1');
+    stop();
+  });
+
+  /**
+   * **A turn is no target only when EVERY message is forge's own.** One
+   * minted row beside an ordinary one still leaves the turn a thing a page
+   * can carry, so the walk targets it - the carriable test is existential,
+   * not a check of the whole turn.
+   */
+  it('walks toward a turn carrying a minted row beside ordinary ones', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(
+      page(
+        [
+          {
+            key: 'n1',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-the queued dispatch',
+                message: {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'queued_command',
+                      commandMode: 'prompt',
+                      prompt: 'a queued dispatch',
+                      source_uuid: 'forge_prompt_mixed',
+                    },
+                  ],
+                },
+              },
+              {
+                type: 'user',
+                uuid: 'u-a reader word',
+                message: { role: 'user', content: [{ type: 'text', text: 'a reader word' }] },
+              },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const asked = server.more().length;
+    server.send(page([turn('n2', 'a new turn')], 'c0'));
+    expect(server.more().length, 'the mixed turn is a target, so the walk asks for it').toBe(
+      asked + 1,
+    );
+    stop();
+  });
+
+  /**
    * **A spent budget belongs to its target.** The walk stopped at its budget
    * on `tail`; every later newest landing recomputes a target, and without
    * the spent mark the same one would buy a fresh WALK_PAGES and the history
@@ -3021,6 +3243,39 @@ describe('the conversation the chat draws', () => {
     const asked = server.more().length;
     server.send(page([notice('n3', 100), notice('n4', 101)], 'c-later'));
     expect(server.more().length, 'the spent target is not walked again').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A swap clears the spent marks with the conversation they bounded.** The
+   * targets went with the old occupant, so a successor's gap toward a turn
+   * under the same key is a fresh walk - the mark must not outlive what it
+   * was spent on.
+   */
+  it('walks a target again after a swap cleared its spent mark', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(page([turn('tail', 'the tail')], null));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
+    for (let step = 0; step < WALK_PAGES; step += 1) {
+      server.send(
+        page([turn(`p${step}a`, `x ${step}`), turn(`p${step}b`, `y ${step}`)], `c${step + 1}`),
+      );
+    }
+    expect(
+      server.more().filter((ask) => ask.kind === 'more' && ask.before !== null).length,
+      'the walk spent its budget and marked the tail',
+    ).toBe(WALK_PAGES);
+
+    server.update({ session_replaced: { key: LEAD, session_id: 'next' } });
+    // The successor holds the same turn key last, so a later gap targets it.
+    server.send(page([turn('n3', 'the successor opens'), turn('tail', 'tail again')], null));
+    expect(chat.refresh(), 'the successor page is asked again').toBe(true);
+    const asked = server.more().length;
+    server.send(page([turn('n4', 'a later turn')], 'c-later'));
+    expect(server.more().length, 'the spent mark died with the swap').toBe(asked + 1);
     stop();
   });
 
@@ -3246,8 +3501,12 @@ describe('the conversation the chat draws', () => {
 
     // The catch-up abandons the outstanding step and lands a newest page
     // disjoint from the held window: the target becomes the newest held
-    // turn, n2.
-    server.send(catchUp([turn('n9', 'a newest gap')], 'c-catch'));
+    // carriable turn, n2.
+    const notice = (key: string, text: string): PageTurn => ({
+      key,
+      messages: [{ type: 'system', subtype: 'forge_notice', severity: 'info', text }],
+    });
+    server.send(catchUp([notice('g0', 'a newest notice')], 'c-catch'));
     const retarget = records
       .filter((held) => held.kind === 'chat' && held.what === 'walk')
       .find((held) => held.stopped === 'retarget');
@@ -3256,14 +3515,26 @@ describe('the conversation the chat draws', () => {
     const asked = walked();
     expect(asked, 'and the new walk asks from the catch-up').toBe(5);
 
-    // The retargeted walk gets WALK_PAGES steps of its own, then gives up.
-    for (let step = 0; step < WALK_PAGES; step += 1) {
-      server.send(page([turn(`q${step}`, `a walked page ${step}`)], `d${step + 1}`));
-    }
+    // **A second disjoint newest landing recomputes the same target.** Its
+    // page carries a notice too, so the newest held carriable turn is still
+    // n2: the walk must neither close as another retarget nor restart its
+    // budget from zero.
+    server.send(catchUp([notice('g1', 'another notice')], 'c-catch-2'));
     expect(
-      walked(),
-      'the retargeted walk spent WALK_PAGES steps, not the tail walk remainder',
-    ).toBe(asked + WALK_PAGES - 1);
+      records.filter(
+        (held) => held.kind === 'chat' && held.what === 'walk' && held.stopped === 'retarget',
+      ).length,
+      'the same target is not closed as a new walk',
+    ).toBe(1);
+    expect(walked(), 'and the budget carries on from where it was').toBe(asked + 1);
+
+    // The retargeted walk gets WALK_PAGES steps in all, then gives up.
+    for (let step = 0; step < WALK_PAGES - 1; step += 1) {
+      server.send(page([turn(`s${step}`, `a walked page ${step}`)], `d${step + 1}`));
+    }
+    expect(walked(), 'the retargeted walk spent WALK_PAGES steps, not two budgets').toBe(
+      asked + WALK_PAGES - 1,
+    );
     const limit = records
       .filter((held) => held.kind === 'chat' && held.what === 'walk')
       .find((held) => held.stopped === 'limit');
@@ -3542,7 +3813,10 @@ describe('the conversation the chat draws', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, LEAD);
     const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    // Two mebibytes of text per row: the window is over the budget, and the
+    // cut leaves the newest page's last row held, so a later crossing can
+    // reach it.
+    const big = (name: string): string => `${name} ${'x'.repeat(2 << 20)}`;
     // A held tail no page can carry (a forge notice), so no walk starts and
     // no ask is left in flight after the newest page lands.
     server.send(
@@ -3564,9 +3838,68 @@ describe('the conversation the chat draws', () => {
 
     // The window is over and the cut is armed; this page has no ask to be
     // the answer to.
+    const before = get(chat.value);
     server.send(page([turn('n3', big('n3')), turn('n4', big('n4'))], 'c1'));
+    expect(get(chat.value).prepends, 'the crossing prepends nothing').toBe(before.prepends);
+    // **A crossing that REACHES the held rows keeps the held cursor.** Only
+    // the page the cut asked for may take the page's own handle; an unasked
+    // landing that shares a frame with what is held must leave the cursor
+    // where the held window put it.
+    const reaching = get(chat.value).cursor;
+    server.send(page([turn('n2', big('n2'))], 'c2'));
+    expect(get(chat.value).cursor, 'a reaching crossing keeps the held cursor').toBe(reaching);
+    expect(get(chat.value).prepends, 'and still prepends nothing').toBe(before.prepends);
     expect(chat.older(), 'the cut is still owed its page').toBe(true);
     expect(server.more().at(-1)?.before, 'asked for by the newest page').toBe(null);
+    stop();
+  });
+
+  /**
+   * **A stale ask cursor keeps a landing from clearing the cut.** A refused
+   * 'more' forgets the ask but not the cursor it went out with, and the next
+   * answer is not the cut's ask - so the cut stays owed, and the landing
+   * neither pays it nor prepends.
+   */
+  it('keeps the cut when a refused ask leaves its cursor behind', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    server.send(
+      page(
+        [
+          {
+            key: 'n0',
+            messages: [
+              { type: 'system', subtype: 'forge_notice', severity: 'info', text: big('notice') },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    server.send(
+      page(
+        [
+          rowAt('n1', big('n1'), '2026-12-06T10:00:00.000Z'),
+          rowAt('n2', big('n2'), '2026-12-06T10:05:00.000Z'),
+        ],
+        'c0',
+      ),
+    );
+    expect(chat.older(), 'an older ask is made').toBe(true);
+    chat.trim();
+    server.refuse('more', 'the read failed', LEAD);
+    const before = get(chat.value);
+
+    // A newer stamped snapshot lands under the stale cursor. It is not the
+    // cut's answer, so the cut must stay: the walk the landing arms finds the
+    // cut still owed and pays it with the page itself, not with the
+    // snapshot's cursor - which is what a cleared cut would ask.
+    server.send(record([rowAt('n3', big('n3'), '2026-12-06T11:00:00.000Z')], 'c-snap'));
+    expect(get(chat.value).prepends, 'the landing prepends nothing').toBe(before.prepends);
+    expect(server.more().at(-1)?.before, 'the cut is still owed its page').toBe(null);
     stop();
   });
 
@@ -3585,6 +3918,30 @@ describe('the conversation the chat draws', () => {
       walks.map((held) => held.stopped),
       'the step line is followed by its close',
     ).toEqual([undefined, 'replaced']);
+    stop();
+  });
+
+  /**
+   * **A clear with no walk armed writes nothing.** The guard is what keeps a
+   * socket drop, a refused read or a swap from claiming a walk that never
+   * existed - an empty conversation is not a walk cleared.
+   */
+  it('writes no walk line when no walk is armed', () => {
+    const records = capturePerf();
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, LEAD);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    const walks = (): number =>
+      records.filter((held) => held.kind === 'chat' && held.what === 'walk').length;
+
+    server.reach('closed');
+    expect(walks(), 'a dropped socket with no walk writes nothing').toBe(0);
+    server.reach('open');
+    server.refuse('more', 'the read failed', LEAD);
+    expect(walks(), 'a refused read with no walk writes nothing').toBe(0);
+    server.update({ session_replaced: { key: LEAD, session_id: 'next' } });
+    expect(walks(), 'a swap with no walk writes nothing').toBe(0);
     stop();
   });
 
