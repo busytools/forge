@@ -3270,6 +3270,7 @@ mod tests {
                     at: SystemTime::UNIX_EPOCH,
                     default: DefaultIfIgnored::Escalate,
                     ran_at: None,
+                    period_secs: None,
                 }),
                 acknowledged_at: None,
                 snoozed: None,
@@ -3670,7 +3671,12 @@ mod tests {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let facade = Arc::new(MockTasksFacade::default());
         facade.rows.lock().push(row_waiting_on(Waiting {
-            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Escalate,
+                ran_at: None,
+                period_secs: None,
+            }),
             ..dependency_wait()
         }));
 
@@ -3713,7 +3719,12 @@ mod tests {
         let ran = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_007_200);
         let facade = Arc::new(MockTasksFacade::default());
         facade.rows.lock().push(row_waiting_on(Waiting {
-            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: Some(ran) }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Escalate,
+                ran_at: Some(ran),
+                period_secs: None,
+            }),
             ..user_wait()
         }));
 

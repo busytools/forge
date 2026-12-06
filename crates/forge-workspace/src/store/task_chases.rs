@@ -101,6 +101,10 @@ pub(crate) fn append_park(
     }
     let txn = db.database().begin_write()?;
     super::tasks::upsert_in(&txn, task)?;
+    #[cfg(test)]
+    if db.fail_park_after_upsert.load(std::sync::atomic::Ordering::Relaxed) {
+        anyhow::bail!("park failure injected after the row upsert for a test");
+    }
     super::task_history::append_in(&txn, std::slice::from_ref(transition))?;
     append_in(&txn, std::slice::from_ref(chase))?;
     txn.commit()?;

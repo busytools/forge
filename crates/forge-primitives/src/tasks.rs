@@ -298,6 +298,13 @@ pub struct Deadline {
     /// When the default last ran; absent until it does.
     #[serde(default)]
     pub ran_at: Option<SystemTime>,
+    /// The period the deadline was set for, in seconds, where it was set
+    /// from a duration ("30m", "1d"). **A restated deadline is compared by
+    /// this, not by `at`**: every restate of the same words mints a fresh
+    /// `at` from now, and the same wait must keep the deadline it already
+    /// holds. Absent on a record stored before the field existed.
+    #[serde(default)]
+    pub period_secs: Option<u64>,
 }
 
 /// How long the reader's own deferral lasts: until a time, or until the

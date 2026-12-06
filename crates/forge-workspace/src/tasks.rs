@@ -218,6 +218,7 @@ pub(crate) fn default_user_deadline(at: SystemTime) -> Deadline {
         at: at + Duration::from_secs(USER_WAIT_DEADLINE_SECS),
         default: DefaultIfIgnored::Escalate,
         ran_at: None,
+        period_secs: Some(USER_WAIT_DEADLINE_SECS),
     }
 }
 
@@ -2456,9 +2457,9 @@ impl Workspace {
             // so its age and a notification's identity do not move under a
             // caller re-stating what the row already holds. The whole ask is
             // compared - its kind, question, options and class - so a
-            // materially reworked decision is a new wait, and so is one
-            // whose stated deadline changed: a new deadline re-times the
-            // ask rather than repeating it.
+            // materially reworked decision is a new wait, and so is one whose
+            // stated deadline changed for a different period or default: a
+            // new deadline re-times the ask rather than repeating it.
             let same = tasks[index].waiting_on.as_ref().filter(|wait| {
                 wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
@@ -2470,9 +2471,27 @@ impl Workspace {
                             .request
                             .as_ref()
                             .map(|r| (r.kind, r.question.as_str(), &r.options, &r.class))
-                    && due.as_ref().is_none_or(|stated| wait.due.as_ref() == Some(stated))
+                    && due.as_ref().is_none_or(|stated| {
+                        // A restated deadline is the same one when it names
+                        // the same period and default. The instant cannot be
+                        // compared: every restate mints a fresh `at` from
+                        // now, so absolute equality would make a same-words
+                        // restate a new wait every time.
+                        wait.due.as_ref().is_some_and(|held| {
+                            held.default == stated.default
+                                && match (held.period_secs, stated.period_secs) {
+                                    (Some(held), Some(stated)) => held == stated,
+                                    // A record stored before periods were
+                                    // carried falls back to the instant.
+                                    _ => held.at == stated.at,
+                                }
+                        })
+                    })
             });
-            let since = same.and_then(|wait| wait.since).unwrap_or(at);
+            // A wait stored before `since` existed keeps its creation, the
+            // fallback `wait_started` reads, rather than restamping now and
+            // making a legacy wait look new.
+            let since = same.map_or(at, |wait| wait.since.unwrap_or(tasks[index].created_at));
             let parked = same.is_some_and(|wait| wait.parked);
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(kind),
@@ -2487,24 +2506,23 @@ impl Workspace {
                 parked,
                 replan: same.is_some_and(|wait| wait.replan),
                 question,
-                due: if parked {
-                    // A parked wait takes no deadline - the drive leaves it
-                    // alone, so a timer beside it would never run, and the
-                    // update door refuses one beside a park. A restate that
-                    // keeps the park drops the stated one.
-                    None
+                due: if let Some(held) = same {
+                    // The same wait keeps the deadline it already held: a
+                    // restate is not a re-timing, and a parked wait keeps a
+                    // deadline the update door gave it before the park (a
+                    // park takes no NEW deadline, not no deadline).
+                    held.due
                 } else if due.is_some() {
                     due
                 } else {
-                    // A restate that repeats the ask keeps the deadline it
-                    // had rather than minting a fresh one; only a new ask
-                    // gets the default for its kind.
-                    same.and_then(|wait| wait.due)
-                        .or_else(|| (kind == WaitingKind::User).then(|| default_user_deadline(at)))
+                    (kind == WaitingKind::User).then(|| default_user_deadline(at))
                 },
-                acknowledged_at: None,
-                snoozed: None,
-                expired_at: None,
+                // The reader's own state on the same ask travels with it: a
+                // restate is not new information, so a seen or snoozed ask
+                // is not silently put back in front of them.
+                acknowledged_at: same.and_then(|wait| wait.acknowledged_at),
+                snoozed: same.and_then(|wait| wait.snoozed),
+                expired_at: same.and_then(|wait| wait.expired_at),
                 since: Some(since),
             });
             if let Some(request) = request {
@@ -2961,7 +2979,20 @@ impl Workspace {
     /// The tasks registered for `project_name`. Backs `tasks__list` and
     /// the Inspector TASKS snapshot.
     pub fn tasks_for_project(&self, project_name: &str) -> Vec<Task> {
-        self.tasks.lock().iter().filter(|t| t.project_name == project_name).cloned().collect()
+        let tasks = self.tasks.lock();
+        let mine: Vec<Task> =
+            tasks.iter().filter(|t| t.project_name == project_name).cloned().collect();
+        // The clone count is the cost a targeted read avoids; a test-only
+        // observer, per workspace.
+        #[cfg(test)]
+        self.task_row_clones.fetch_add(mine.len(), std::sync::atomic::Ordering::Relaxed);
+        mine
+    }
+
+    /// Test-only: task rows cloned by `tasks_for_project` so far.
+    #[cfg(test)]
+    pub(crate) fn cloned_task_rows(&self) -> usize {
+        self.task_row_clones.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether this run's boot could not load the durable board. The
@@ -5369,6 +5400,141 @@ mod tests {
         );
     }
 
+    /// **A wait stored before `since` existed keeps its creation.** The
+    /// restate of a legacy wait falls back to the row's creation, the same
+    /// instant `wait_started` reads, instead of stamping now and making the
+    /// wait look new.
+    #[test]
+    fn a_legacy_wait_restated_keeps_its_creation_as_its_start() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-legacy-since");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let created = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(500);
+        let ask = || Request {
+            kind: AskKind::Clarification,
+            question: "sign this off".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        };
+        ws.push_task(Task {
+            owner: Some(seat.clone()),
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("sign this off".to_owned()),
+                on: None,
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            }),
+            request: Some(ask()),
+            created_at: created,
+            ..sample_task("t-1", "proj")
+        });
+
+        let restated = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("sign this off".to_owned()),
+                ask(),
+                None,
+                None,
+            )
+            .expect("the owner may restate its wait");
+        assert_eq!(
+            restated.waiting_on.as_ref().and_then(|wait| wait.since),
+            Some(created),
+            "the legacy wait keeps its creation, not the restate's instant",
+        );
+    }
+
+    /// **The reader's own state on the same ask travels with it.** An
+    /// identical restate keeps the acknowledgement and the snooze the
+    /// person already gave the ask; a changed ask clears both, because it
+    /// is new information.
+    #[test]
+    fn an_identical_restate_keeps_the_acknowledgement_and_snooze() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-repeat-seen");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seen_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400);
+        let snooze = forge_primitives::tasks::Snooze {
+            until: forge_primitives::tasks::SnoozeUntil::Activity,
+            since: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300),
+        };
+        let expired = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let ask = || Request {
+            kind: AskKind::Clarification,
+            question: "sign this off".to_owned(),
+            options: Vec::new(),
+            class: None,
+            answer: None,
+        };
+        ws.push_task(Task {
+            owner: Some(seat.clone()),
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("sign this off".to_owned()),
+                on: None,
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: Some(seen_at),
+                snoozed: Some(snooze),
+                expired_at: Some(expired),
+                since: Some(std::time::SystemTime::UNIX_EPOCH),
+            }),
+            request: Some(ask()),
+            ..sample_task("t-1", "proj")
+        });
+
+        let restated = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("sign this off".to_owned()),
+                ask(),
+                None,
+                None,
+            )
+            .expect("the owner may restate its wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.acknowledged_at, Some(seen_at), "the acknowledgement survives");
+        assert_eq!(wait.snoozed, Some(snooze), "and the snooze");
+        assert_eq!(wait.expired_at, Some(expired), "and the expired marker");
+
+        let changed = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("sign off the other thing".to_owned()),
+                ask(),
+                None,
+                None,
+            )
+            .expect("the owner may change its wait");
+        let wait = changed.waiting_on.as_ref().expect("a wait holds");
+        assert!(wait.acknowledged_at.is_none(), "a new ask is unseen");
+        assert!(wait.snoozed.is_none(), "and unsnoozed");
+        assert!(wait.expired_at.is_none(), "and unexpired");
+    }
+
     /// **A reworked decision is a new wait.** The same-wait test compares
     /// the request's options and class, so changing what is being asked
     /// starts a new wait: the lead's park does not carry over to a question
@@ -5424,13 +5590,60 @@ mod tests {
             restated.waiting_on.as_ref().expect("a wait holds").parked,
             "the identical question keeps the park",
         );
+
+        // The question itself is part of the ask: a new one is a new wait.
+        park();
+        let requestioned = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                Request { question: "which shape next".to_owned(), ..decision(&["a", "c"]) },
+                None,
+                None,
+            )
+            .expect("the owner may re-ask");
+        assert!(
+            !requestioned.waiting_on.as_ref().expect("a wait holds").parked,
+            "a re-worded question is a new wait",
+        );
+
+        // And a teaching's class names the trouble the lesson settles: a
+        // different class is a different lesson.
+        let teaching = |class: &str| Request {
+            kind: AskKind::Teaching,
+            question: "how to triage the gate".to_owned(),
+            options: Vec::new(),
+            class: Some(class.to_owned()),
+            answer: None,
+        };
+        let teach = |class: &str| {
+            ws.wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                teaching(class),
+                None,
+                None,
+            )
+            .expect("the owner may ask")
+        };
+        teach("flaky-gate");
+        park();
+        let reclassified = teach("flaky-rig");
+        assert!(
+            !reclassified.waiting_on.as_ref().expect("a wait holds").parked,
+            "a reclassified lesson is a new wait",
+        );
     }
 
-    /// **A parked wait takes no deadline, and a restate re-times nothing.**
-    /// An identical restate of the lead's parked wait keeps the park and
-    /// mints no default, so a later unpark cannot fire a deadline the drive
-    /// never ran; an identical restate of an unparked ask keeps the
-    /// deadline it already had.
+    /// **A restated deadline is the same one by its period, and a restate
+    /// re-times nothing.** The facade mints a fresh instant on every call,
+    /// so a same-words restate keeps its start, its markers and the
+    /// deadline it already held instead of becoming a new wait; a
+    /// different period is a new wait with its own deadline.
     #[test]
     fn an_identical_restate_keeps_the_deadline_it_had() {
         let dir = tempdir().expect("tempdir");
@@ -5444,26 +5657,129 @@ mod tests {
             class: None,
             answer: None,
         };
-        let waiting = Waiting {
-            kind: Some(WaitingKind::User),
-            detail: Some("pick the shape".to_owned()),
-            on: None,
-            verification: false,
-            parked: true,
-            replan: false,
-            question: None,
-            // The update door refuses a deadline beside a park; a parked
-            // wait holds none.
-            due: None,
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(std::time::SystemTime::UNIX_EPOCH),
+        let held_due = Deadline {
+            at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5_000),
+            default: DefaultIfIgnored::Escalate,
+            ran_at: None,
+            period_secs: Some(1_800),
         };
         ws.push_task(Task {
             owner: Some(seat.clone()),
             status: TaskStatus::Waiting,
-            waiting_on: Some(waiting),
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("pick the shape".to_owned()),
+                on: None,
+                verification: false,
+                parked: true,
+                replan: false,
+                question: None,
+                due: Some(held_due),
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(std::time::SystemTime::UNIX_EPOCH),
+            }),
+            request: Some(request()),
+            ..sample_task("t-1", "proj")
+        });
+
+        // The same words mint a fresh `at` with the same period and
+        // default: that is the same deadline, and the wait keeps the one it
+        // already held rather than re-timing it.
+        let stated = Deadline {
+            at: std::time::SystemTime::now() + std::time::Duration::from_secs(1_800),
+            default: DefaultIfIgnored::Escalate,
+            ran_at: None,
+            period_secs: Some(1_800),
+        };
+        let restated = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                request(),
+                Some(stated),
+                None,
+            )
+            .expect("the owner may restate its wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert!(wait.parked, "the park survives a same-words deadline restate");
+        assert_eq!(
+            wait.since,
+            Some(std::time::SystemTime::UNIX_EPOCH),
+            "and the wait keeps its start",
+        );
+        assert_eq!(
+            wait.due,
+            Some(held_due),
+            "and the deadline it already held, not the freshly minted instant",
+        );
+
+        // A different period is a different ask: it starts its own wait and
+        // takes the stated deadline.
+        let changed = Deadline {
+            at: std::time::SystemTime::now() + std::time::Duration::from_secs(3_600),
+            default: DefaultIfIgnored::Escalate,
+            ran_at: None,
+            period_secs: Some(3_600),
+        };
+        let reworked = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                request(),
+                Some(changed),
+                None,
+            )
+            .expect("the owner may re-time its wait");
+        let wait = reworked.waiting_on.as_ref().expect("a wait holds");
+        assert!(!wait.parked, "a differently timed ask is a new wait");
+        assert_eq!(wait.due, Some(changed), "and the stated deadline is its own");
+    }
+
+    /// A parked wait keeps a deadline the update door gave it before the
+    /// park: a restate does not erase it, and an unpark that states none
+    /// leaves the held deadline in place.
+    #[test]
+    fn a_parked_wait_keeps_a_held_deadline_through_restate_and_unpark() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-parked-due");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let request = || Request {
+            kind: AskKind::Decision,
+            question: "which shape".to_owned(),
+            options: vec!["a".to_owned()],
+            class: None,
+            answer: None,
+        };
+        let held_due = Deadline {
+            at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5_000),
+            default: DefaultIfIgnored::Escalate,
+            ran_at: None,
+            period_secs: Some(1_800),
+        };
+        ws.push_task(Task {
+            owner: Some(seat.clone()),
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("pick the shape".to_owned()),
+                on: None,
+                verification: false,
+                parked: true,
+                replan: false,
+                question: None,
+                due: Some(held_due),
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: Some(std::time::SystemTime::UNIX_EPOCH),
+            }),
             request: Some(request()),
             ..sample_task("t-1", "proj")
         });
@@ -5480,37 +5796,20 @@ mod tests {
             )
             .expect("the owner may restate its wait");
         let wait = restated.waiting_on.as_ref().expect("a wait holds");
-        assert!(wait.parked, "the park survives the restate");
-        assert!(wait.due.is_none(), "and no default is minted beside it: {wait:?}");
+        assert!(wait.parked, "the park survives");
+        assert_eq!(wait.due, Some(held_due), "and the deadline it held is kept, not erased");
 
-        // An unparked ask keeps the deadline it already had.
-        let kept = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
-            if let Some(wait) = task.waiting_on.as_mut() {
-                wait.parked = false;
-                wait.due =
-                    Some(Deadline { at: kept, default: DefaultIfIgnored::Escalate, ran_at: None });
-            }
-        })
-        .expect("no refusal")
-        .expect("the row is there");
-        let restated = ws
-            .wait_request_task_at_version(
-                "proj",
-                &TaskId::from("t-1"),
-                &seat,
-                Some("pick the shape".to_owned()),
-                request(),
-                None,
-                None,
-            )
-            .expect("the owner may restate its wait");
-        let wait = restated.waiting_on.as_ref().expect("a wait holds");
-        assert_eq!(
-            wait.due.as_ref().map(|due| due.at),
-            Some(kept),
-            "the deadline does not move under a restate",
-        );
+        let unparked = ws
+            .update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+                if let Some(wait) = task.waiting_on.as_mut() {
+                    wait.parked = false;
+                }
+            })
+            .expect("no refusal")
+            .expect("the row is there");
+        let wait = unparked.waiting_on.as_ref().expect("a wait holds");
+        assert!(!wait.parked, "the unpark lands");
+        assert_eq!(wait.due, Some(held_due), "and the ask is still timed by the deadline it held");
     }
 
     /// The refusal names every wait shape a row can hold (#2414), so the

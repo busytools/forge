@@ -1358,7 +1358,12 @@ mod tests {
     }
 
     fn deadline(at: u64, default: DefaultIfIgnored) -> forge_primitives::tasks::Deadline {
-        forge_primitives::tasks::Deadline { at: epoch(at), default, ran_at: None }
+        forge_primitives::tasks::Deadline {
+            at: epoch(at),
+            default,
+            ran_at: None,
+            period_secs: None,
+        }
     }
 
     /// **The expire default ends the row and keeps its record** - the

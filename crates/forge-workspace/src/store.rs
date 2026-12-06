@@ -80,6 +80,10 @@ pub struct Db {
     /// failed path can be driven against a live store.
     #[cfg(test)]
     fail_park_writes: std::sync::atomic::AtomicBool,
+    /// Test-only failure injection inside the park's transaction, after the
+    /// row upsert: proves the row cannot land without its ask.
+    #[cfg(test)]
+    fail_park_after_upsert: std::sync::atomic::AtomicBool,
 }
 
 impl Db {
@@ -95,6 +99,8 @@ impl Db {
             project_history_rows: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             fail_park_writes: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_park_after_upsert: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -102,6 +108,13 @@ impl Db {
     #[cfg(test)]
     pub(crate) fn fail_park_writes_for_test(&self, fail: bool) {
         self.fail_park_writes.store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Test-only: fail the park's transaction after its row upsert, so the
+    /// rollback of the row itself is observable.
+    #[cfg(test)]
+    pub(crate) fn fail_park_after_upsert_for_test(&self, fail: bool) {
+        self.fail_park_after_upsert.store(fail, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Test-only: rows the whole-project history read has walked on this
