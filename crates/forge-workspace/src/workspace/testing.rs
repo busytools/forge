@@ -479,6 +479,7 @@ impl Workspace {
             sweep_clock: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             task_row_clones: std::sync::atomic::AtomicUsize::new(0),
+            wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
             voice_preview_error: std::sync::Mutex::new(None),

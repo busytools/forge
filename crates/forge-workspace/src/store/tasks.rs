@@ -271,6 +271,65 @@ mod tests {
         }
     }
 
+    /// **A deadline stored before the period existed still decodes and
+    /// lists.** The field is additive: a row whose due has no period reads
+    /// with the deadline intact and no period, so an upgrade never drops a
+    /// wait's deadline or refuses the row.
+    #[test]
+    fn a_legacy_due_without_a_period_decodes_and_lists() {
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let mut task = sample_task("t-1", "forge");
+        task.waiting_on = Some(forge_primitives::tasks::Waiting {
+            kind: Some(forge_primitives::tasks::WaitingKind::User),
+            detail: Some("sign this off".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(forge_primitives::tasks::Deadline {
+                at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5_000),
+                default: forge_primitives::tasks::DefaultIfIgnored::Escalate,
+                ran_at: None,
+                period_secs: Some(1_800),
+            }),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(std::time::SystemTime::UNIX_EPOCH),
+        });
+        // The bytes a writer before the field would have left.
+        let mut json = serde_json::to_value(&task).expect("serialize");
+        json.pointer_mut("/waiting_on/due")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("the due object")
+            .remove("period_secs");
+        let bytes = serde_json::to_vec(&json).expect("bytes");
+        {
+            let txn = db.database().begin_write().expect("write");
+            {
+                let mut table = txn.open_table(TASKS).expect("table");
+                table.insert(row_key(&task).as_str(), bytes.as_slice()).expect("insert");
+            }
+            txn.commit().expect("commit");
+        }
+
+        let read = list(&db).expect("list");
+        assert_eq!(read.len(), 1, "the legacy row lists");
+        let due = read[0]
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due)
+            .expect("the deadline survives the decode");
+        assert_eq!(due.period_secs, None, "the absent field reads as no period");
+        assert_eq!(
+            due.default,
+            forge_primitives::tasks::DefaultIfIgnored::Escalate,
+            "with its default intact",
+        );
+    }
+
     #[test]
     fn tasks_are_scoped_by_project() {
         let dir = tempdir().expect("tempdir");

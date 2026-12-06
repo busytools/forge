@@ -802,6 +802,24 @@ mod tests {
         );
     }
 
+    /// **A closed row's detail counts no open tail on a waiting row.** The
+    /// worked time is derived with the row's status on the detail path too,
+    /// not only on the board's.
+    #[test]
+    fn a_detail_row_counts_no_open_tail_on_a_waiting_row() {
+        let mut row = task("t-1", TaskStatus::Waiting);
+        let moves = [
+            transition("t-1", TaskStatus::Pending, TaskStatus::InProgress, 10),
+            transition("t-1", TaskStatus::InProgress, TaskStatus::Waiting, 25),
+            transition("t-1", TaskStatus::Waiting, TaskStatus::InProgress, 30),
+        ];
+        let detail = detail_row(row.clone(), &moves, epoch(100), true);
+        assert_eq!(detail.worked_secs, 15, "the waiting row counts its closed interval only");
+        row.status = TaskStatus::InProgress;
+        let detail = detail_row(row, &moves, epoch(100), true);
+        assert_eq!(detail.worked_secs, 85, "the in-progress control counts the tail");
+    }
+
     /// A row past the cap carries its newest [`HISTORY_CAP`] transitions with
     /// its true count beside them - and what the row DERIVES still reads the
     /// whole trail: the worked time is measured before the cap bites, so a

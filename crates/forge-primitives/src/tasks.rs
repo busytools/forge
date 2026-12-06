@@ -115,9 +115,10 @@ pub struct Waiting {
     /// is `parked` on this same wait, so the marker survives it, and a wait
     /// raised by anyone else - the user's, a dependency, an owner's fresh
     /// wait - is never escalated. Both markers travel with the wait, not
-    /// the seat that restates it: a byte-identical restate is the same
-    /// wait and keeps them, and a restate that changes the wait clears
-    /// them both.
+    /// the seat that restates it: a restate that leaves the wait the same -
+    /// its kind, words, ask and stated deadline, the deadline by period and
+    /// default rather than the instant each restate mints - keeps them, and
+    /// a restate that changes the wait clears them both.
     #[serde(default)]
     pub replan: bool,
     /// When the wait began, stamped as it is raised. `None` on a row stored
@@ -302,7 +303,9 @@ pub struct Deadline {
     /// from a duration ("30m", "1d"). **A restated deadline is compared by
     /// this, not by `at`**: every restate of the same words mints a fresh
     /// `at` from now, and the same wait must keep the deadline it already
-    /// holds. Absent on a record stored before the field existed.
+    /// holds. Absent on a record stored before the field existed; such a
+    /// record is compared by its default alone, the strongest identity it
+    /// still carries.
     #[serde(default)]
     pub period_secs: Option<u64>,
 }

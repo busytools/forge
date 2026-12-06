@@ -684,6 +684,11 @@ pub struct Workspace {
     /// so a test can prove a targeted path never takes that read.
     #[cfg(test)]
     pub(crate) task_row_clones: std::sync::atomic::AtomicUsize,
+    /// Test-only wall clock: a synthetic instant the write paths stamp
+    /// with, so a test can drive a sweep at a synthetic time and still have
+    /// the park stamped at the moment it is written.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) wall_clock: Mutex<Option<std::time::SystemTime>>,
     /// The `[systemone]` decision client, built at boot when the section
     /// is present and enabled; the session MCP servers are handed a
     /// facade over it. `None` keeps the systemone tools out of every
@@ -2722,6 +2727,8 @@ impl Workspace {
             sweep_clock: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             task_row_clones: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
             voice_preview_error: std::sync::Mutex::new(None),
