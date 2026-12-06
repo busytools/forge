@@ -214,6 +214,36 @@ pub struct ClientPerfRecord {
     /// the write, so it has to be here to reach the log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// A `chat` record: one line of the conversation column's own window
+    /// machinery, named by `what`.
+    ///
+    /// **`what: "walk"`** carries the turn it walked toward (`target`), how
+    /// many walk steps it has asked (`step`, this step included; a standing
+    /// cut's pay asks a page but spends no step), and - on
+    /// the closing line only - why it stopped (`stopped`: `reached`, `end`,
+    /// `limit`, `cut`, `replaced`, `lost` or `retarget`). **`what: "trim"`**
+    /// carries the held window's bytes before the cut (`bytes`), how many
+    /// rows it dropped (`dropped`), and whether THIS trim cut inside the
+    /// newest page and armed the cut (`page_cut`). A trim that only drops
+    /// older runs writes `false` even while an earlier trim's cut still
+    /// stands. The pair is what the
+    /// 2026-12-06 foot storm is read from: a walk feeding a window that
+    /// keeps trimming it. A field this struct does not name is parsed away
+    /// before the write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_cut: Option<bool>,
 }
 
 /// Every field the kinds do not fill, for a record built here rather than
@@ -740,6 +770,66 @@ mod tests {
                 "a frame carries no dictate field ({key}): {text}"
             );
         }
+    }
+
+    /// **The chat machinery's lines survive the write.** A trim and a walk's
+    /// closing line are what the 2026-12-06 foot storm is read from, and this
+    /// struct is the boundary: a field it does not name is parsed away before
+    /// the log, which loses the very evidence the trim and the walk exist to
+    /// carry. A trim line carries the window's bytes, the rows it dropped and
+    /// the cut it took; a walk's closing line carries the turn it walked
+    /// toward, the step it reached and why it stopped.
+    #[test]
+    fn the_chat_machinery_lines_survive_the_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let page = concat!(
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":1,"#,
+            r#""what":"trim","bytes":8600000,"dropped":4,"page_cut":true,"#,
+            r#""session":"Busytools/forge/lead"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":2,"#,
+            r#""what":"walk","target":"forge_nudge_12_ab12cd34","step":12,"#,
+            r#""stopped":"limit","session":"Busytools/forge/lead"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":3,"#,
+            r#""what":"trim","bytes":9000000,"dropped":1,"page_cut":false,"#,
+            r#""session":"Busytools/forge/lead"}"#,
+        );
+        let records: Vec<ClientPerfRecord> = page
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the page's line parses"))
+            .collect();
+        append(dir.path(), &records, MAX_BYTES).expect("append");
+
+        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
+        let lines: Vec<serde_json::Value> =
+            text.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+        assert_eq!(lines[0]["what"], "trim", "the trim's own line survives: {text}");
+        assert_eq!(lines[0]["bytes"], 8_600_000_u64, "with the window before the cut: {text}");
+        assert_eq!(lines[0]["dropped"], 4, "and the rows it dropped: {text}");
+        assert_eq!(lines[0]["page_cut"], true, "and the cut it took: {text}");
+        for key in ["target", "step", "stopped"] {
+            assert!(lines[0].get(key).is_none(), "a trim carries no walk-only key ({key}): {text}");
+        }
+        assert_eq!(lines[1]["what"], "walk", "the walk's closing line survives: {text}");
+        assert_eq!(
+            lines[1]["target"], "forge_nudge_12_ab12cd34",
+            "with the turn it walked toward: {text}"
+        );
+        assert_eq!(lines[1]["step"], 12, "and the step it reached: {text}");
+        assert_eq!(lines[1]["stopped"], "limit", "and why it stopped: {text}");
+        for key in ["bytes", "dropped", "page_cut"] {
+            assert!(lines[1].get(key).is_none(), "a walk carries no trim-only key ({key}): {text}");
+        }
+        // **A false cut is a fact, not an absent key.** A trim that only
+        // dropped older runs writes `page_cut: false` while an earlier trim's
+        // cut may still stand; a writer that skipped the false would leave
+        // the two cases indistinguishable in the log.
+        assert_eq!(lines[2]["what"], "trim", "a run-only trim's line survives: {text}");
+        assert_eq!(
+            lines[2]["page_cut"], false,
+            "and its false cut survives as false, not as an absent key: {text}"
+        );
     }
 
     /// **The switch gap's marks survive the write (#2513).** The click, the
