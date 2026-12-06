@@ -750,7 +750,7 @@ impl std::fmt::Display for MoveError {
                  `waiting`, so the write must state `status: \"waiting\"` to carry one (or \
                  leave a waiting row's status alone). A completion that parks on the user's \
                  look replaces the wait, so a stated timer cannot ride it. State the timer in \
-                 a write that leaves the row waiting, or drop the timer and move the row"
+                 a write that keeps the wait, or drop the timer and move the row"
             ),
         }
     }

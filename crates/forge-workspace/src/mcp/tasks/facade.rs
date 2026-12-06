@@ -892,11 +892,14 @@ impl TasksFacade for ProdTasksFacade {
                     if patch.parked.unwrap_or(wait.parked) {
                         return Err(MoveError::TimerOnParkedWait);
                     }
-                    // **A deadline rides a wait on a row that stays
-                    // waiting.** A timer on a row this write leaves
-                    // anywhere else - moved off `waiting`, or a terminal
-                    // row that kept its spent wait (`expire_ask`) - would
-                    // read as a live deadline that never runs.
+                    // **A deadline rides a wait the write keeps.** The
+                    // gate keys on the patch's stated status, and a
+                    // completion that parks on the user's look replaces
+                    // the wait, so a stated timer cannot ride it. A timer
+                    // on a row whose wait this write does not keep - moved
+                    // off `waiting`, or a terminal row that kept its spent
+                    // wait (`expire_ask`) - would read as a live deadline
+                    // that never runs.
                     let stays_waiting =
                         patch.status.map_or(task.status == TaskStatus::Waiting, |status| {
                             status == TaskStatus::Waiting
@@ -2910,6 +2913,7 @@ mod prod_facade_tests {
             "ride a wait the write keeps",
             "state `status: \"waiting\"`",
             "replaces the wait",
+            "State the timer in a write that keeps the wait",
             "drop the timer and move the row",
         ] {
             assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
