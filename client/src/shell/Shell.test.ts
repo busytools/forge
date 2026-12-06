@@ -534,6 +534,7 @@ describe('the shell at launch', () => {
         files: [{ path: '/cache/share/1/a.jpg', name: 'a.jpg', size: 1, mime: null }],
         error: null,
         empty: false,
+        text: null,
       });
       return Promise.resolve(true);
     });
@@ -565,6 +566,7 @@ describe('the shell at launch', () => {
       files: [{ path: '/cache/share/1/a.jpg', name: 'a.jpg', size: 1, mime: null }],
       error: null,
       empty: false,
+      text: null,
     });
     goTo({ name: 'share' });
 
@@ -593,6 +595,7 @@ describe('the shell at launch', () => {
         files: [{ path: '/cache/share/1/a.jpg', name: 'a.jpg', size: 1, mime: null }],
         error: null,
         empty: false,
+        text: null,
       });
       return Promise.resolve(true);
     });
@@ -653,6 +656,7 @@ describe('the shell at launch', () => {
         files: [{ path: '/cache/share/1/a.jpg', name: 'a.jpg', size: 1, mime: null }],
         error: null,
         empty: false,
+        text: null,
       });
       return Promise.resolve(true);
     });

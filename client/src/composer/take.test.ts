@@ -146,6 +146,65 @@ describe('a take on a socket that is up', () => {
   });
 
   /**
+   * **The started frame hands its generation to the surface, for this take's
+   * own seat only** (#3221 review): a foreign seat's frame and a malformed
+   * generation name nothing this take can keep.
+   */
+  it('hands the started generation to the surface for its own seat only', () => {
+    const connection = fakeConnection();
+    const mic = fakeMic();
+    const started: { seat: unknown; generation: number }[] = [];
+    new LocalTake(mic, connection, DEFAULT_AXES, {
+      seat: SEAT,
+      surface: 'composer',
+      onLine: () => {},
+      onEnded: () => {},
+      onStarted: (seat, generation) => started.push({ seat, generation }),
+    });
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 9 } },
+    });
+    expect(started).toEqual([{ seat: SEAT, generation: 9 }]);
+
+    connection.push({
+      kind: 'update',
+      update: {
+        dictate_started: { key: { org: 'Other', project: 'p', label: 'w' }, generation: 10 },
+      },
+    });
+    expect(started, "another seat's start is not this take's").toHaveLength(1);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 'x' } },
+    });
+    expect(started, 'a malformed generation names nothing').toHaveLength(1);
+  });
+
+  /// **A socket that leaves under a live take says so**, so a surface can
+  /// drop the landing arm it would otherwise leave standing (#3221 review).
+  it('tells the surface when the socket leaves under a live take', () => {
+    const connection = fakeConnection();
+    const mic = fakeMic();
+    let dropped = 0;
+    new LocalTake(mic, connection, DEFAULT_AXES, {
+      seat: SEAT,
+      surface: 'composer',
+      onLine: () => {},
+      onEnded: () => {},
+      onDropped: () => {
+        dropped += 1;
+      },
+    });
+
+    connection.move('connecting');
+    expect(dropped, 'the take was killed with the socket and nothing said so').toBe(1);
+    expect(mic.stopped, 'and the microphone was let go').toBe(true);
+  });
+
+  /**
    * The release keeps the capture open for a drain window before the stop.
    *
    * The browser holds audio of its own at the release - already captured,

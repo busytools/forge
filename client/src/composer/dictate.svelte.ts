@@ -95,6 +95,18 @@ export interface PushToTalk {
 }
 
 /**
+ * **A surface that goes abandons its own take.**
+ *
+ * A take left recording by an unmounted surface streams until the server's
+ * length cap, and its landed words are stranded for the next visit; every
+ * surface that can begin a take registers this, whether or not it binds the
+ * push-to-talk key (#3221 review).
+ */
+export function abandonOnDestroy(dictate: () => Dictation | null): void {
+  onDestroy(() => dictate()?.abandon());
+}
+
+/**
  * The push-to-talk key, as one surface registers it.
  *
  * **Shared, so every surface that takes typing reads the key the same way**:
@@ -139,7 +151,7 @@ export function bindPushToTalk(wiring: PushToTalk): void {
   // unmounted - a route-name change, a teardown - is one no live surface can
   // stop. [`Dictation::abandon`] owns the whole rule, including the open in
   // flight and a submit already under way.
-  onDestroy(() => wiring.dictate().abandon());
+  abandonOnDestroy(wiring.dictate);
 
   // **The overlay holds the keyboard while a takeover is up**, so a bare
   // modifier reaches the page as no keydown at all: the shell hears it as
@@ -432,6 +444,17 @@ interface DictationWiring {
    * draws no counts of its own leaves this out.
    */
   onEnded?: (counts: { seat: string; frames: number; bytes: number; elapsedMs: number }) => void;
+  /**
+   * The take's own start frame named its generation: a surface that keeps a
+   * landing arm records it, so the arm can prove a carried re-hand its own
+   * take's even when the seat's record has not drawn the take.
+   */
+  onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
+  /**
+   * The socket left while this take was live: the server dropped the take and
+   * nothing lands for it. A surface that keeps a landing arm drops it here.
+   */
+  onDropped?: (() => void) | undefined;
 }
 
 export class Dictation {
@@ -549,6 +572,8 @@ export class Dictation {
         options: this.#wiring.options(),
         device: picked,
         capture: this.#wiring.capture,
+        onStarted: this.#wiring.onStarted,
+        onDropped: this.#wiring.onDropped,
         onLine: (text) => this.#wiring.onLine({ tone: 'bad', text }),
         onEnded: () => {
           const finished = this.take;
