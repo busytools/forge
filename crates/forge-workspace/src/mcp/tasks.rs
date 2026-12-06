@@ -571,8 +571,10 @@ impl Tool for Update {
          `verify: \"user\"` row reaches the look two ways: completing it, which parks the \
          completion on the look, or a move into `waiting`, which mints the same park; \
          `tasks__approve` records the user's look, quoted, and completes the row. A \
-         status-only move into `waiting` on any other row is refused: a waiting row holds \
-         a wait, and the wait is stated by `tasks__wait`, never by the status alone. Any \
+         status-only move into `waiting` on a row holding no wait and without the gate is \
+         refused: a waiting row holds a wait, and the wait is stated by `tasks__wait`, never \
+         by the status alone; a row that still holds its wait is revived by the move, not \
+         refused. Any \
          other move off `waiting` drops the wait the row held - except a completion on a row \
          whose completion waits on the user: while it is waiting on something else the gate \
          would trade that wait for a look park, so the completion is refused by name; move it \
@@ -637,9 +639,11 @@ impl Tool for Update {
                                     Being committed is not the claim; the `evidence` this move \
                                     states is. Moving a row minted `verify: \"user\"` to \
                                     `waiting` mints the look park `tasks__approve` records; a \
-                                    status-only move into `waiting` on any other row is \
-                                    refused, because the wait is stated by `tasks__wait`, never \
-                                    by the status alone.",
+                                    status-only move into `waiting` on a row holding no wait \
+                                    and without the gate is refused, because the wait is \
+                                    stated by `tasks__wait`, never by the status alone; a row \
+                                    that still holds its wait is revived by the move, not \
+                                    refused.",
                 },
                 "owner": {
                     "type": "string",
@@ -2116,9 +2120,10 @@ mod tests {
                      parks the completion on the look, or a move into `waiting`, which mints \
                      the same park; `tasks__approve` records the user's look, quoted, and \
                      completes the row",
-                    "A status-only move into `waiting` on any other row is refused: a waiting \
-                     row holds a wait, and the wait is stated by `tasks__wait`, never by the \
-                     status alone",
+                    "A status-only move into `waiting` on a row holding no wait and without \
+                     the gate is refused: a waiting row holds a wait, and the wait is stated \
+                     by `tasks__wait`, never by the status alone; a row that still holds its \
+                     wait is revived by the move, not refused",
                 ],
             ),
             (
@@ -2155,8 +2160,12 @@ mod tests {
             update_status.contains(
                 "Moving a row minted `verify: \"user\"` to `waiting` mints the look park \
                  `tasks__approve` records"
-            ) && update_status.contains("`tasks__wait`"),
-            "the update status property names the mint and the wait door: {update_status}",
+            ) && update_status.contains(
+                "a status-only move into `waiting` on a row holding no wait and without the \
+                 gate is refused"
+            ) && update_status.contains("a row that still holds its wait is revived by the move"),
+            "the update status property names the mint, its limit and the revive: \
+             {update_status}",
         );
         let create = Create { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
         let create_status = create.input_schema()["properties"]["status"]["description"]

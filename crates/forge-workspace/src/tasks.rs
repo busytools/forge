@@ -993,12 +993,14 @@ impl Workspace {
     /// while the row waits: the gate would trade its wait for a look park
     /// and answer with the status unchanged (#2414). The user's own move
     /// off waiting to completed keeps that path and parks on the look. A
-    /// move that would end `waiting` holding no wait at all is not left
-    /// so: a verify=user row mints the look park the approve expects, and
-    /// any other status-only move into waiting is refused by name (#3260);
-    /// and completing a ROOT row closes it - the whole tree moves to the
-    /// archive, refused while any child is still open or while any row in
-    /// the tree is parked on the user (#2251).
+    /// move INTO waiting that would hold no wait is not left so: a
+    /// verify=user row mints the look park the approve expects, and any
+    /// other move into waiting from another state is refused by name
+    /// (#3260); a row that already holds its wait is revived by the move,
+    /// not refused, and an edit of a pre-fix waiting row lands. Completing
+    /// a ROOT row closes it - the whole tree moves to the archive, refused
+    /// while any child is still open or while any row in the tree is
+    /// parked on the user (#2251).
     pub(crate) fn update_task(
         &self,
         project_name: &str,
