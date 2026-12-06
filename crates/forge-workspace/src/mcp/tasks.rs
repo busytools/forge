@@ -639,7 +639,9 @@ impl Tool for Update {
                     "description": "Mark a waiting row's wait as parked by design - the user's \
                                     own deferral - so the chase leaves it alone. Only a \
                                     waiting row takes it, and only the project lead writes \
-                                    it: the park records a deferral the lead heard.",
+                                    it: the park records a deferral the lead heard. \
+                                    Re-stating the same wait keeps it; a wait whose words, \
+                                    ask or deadline changed is a new wait and clears it.",
                 },
                 "links_add": {
                     "type": "array",
@@ -1402,7 +1404,11 @@ impl Tool for Wait {
          lead raises a user ask: a worker that believes the call is the person's hands it to its \
          lead. A wait on the user that has gone moot is withdrawn, not stranded: a lead cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
-         why. The row and the `on` blocker are each named by a full id or any unique prefix of \
+         why. Re-stating the same wait - the same kind, detail, question, blocker, ask and \
+         deadline - is the same wait: it keeps its start, the chase's re-plan marker if the \
+         chase parked it, and the lead's `parked` deferral if one was set. A wait whose words, \
+         ask or deadline changed is a new wait and carries none of them. The row and the `on` \
+         blocker are each named by a full id or any unique prefix of \
          one; an exact id wins over any longer id that starts with it, and a prefix matching \
          more than one row is refused with the matching rows named. The row must be yours. \
          Refused for a row you do not hold, or one that is not there. Returns the record in \

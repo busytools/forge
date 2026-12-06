@@ -23,14 +23,23 @@ fn row_key(transition: &TaskTransition) -> String {
 /// Append `transitions`; never rewrites what is there.
 pub fn append(db: &Db, transitions: &[TaskTransition]) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(TASK_HISTORY)?;
-        for transition in transitions {
-            let value = serde_json::to_vec(transition).context("serialize transition")?;
-            table.insert(row_key(transition).as_str(), value.as_slice())?;
-        }
-    }
+    append_in(&txn, transitions)?;
     txn.commit()?;
+    Ok(())
+}
+
+/// Append `transitions` in a caller-opened transaction, so a status
+/// transition can ride a larger atomic write (a chase's park lands with
+/// the ask that names it).
+pub(crate) fn append_in(
+    txn: &redb::WriteTransaction,
+    transitions: &[TaskTransition],
+) -> anyhow::Result<()> {
+    let mut table = txn.open_table(TASK_HISTORY)?;
+    for transition in transitions {
+        let value = serde_json::to_vec(transition).context("serialize transition")?;
+        table.insert(row_key(transition).as_str(), value.as_slice())?;
+    }
     Ok(())
 }
 
@@ -78,6 +87,10 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<TaskTransi
     let prefix = format!("{project}\u{0}");
     let mut out = Vec::new();
     for entry in table.iter()? {
+        // The whole table is walked and filtered, which is the cost a
+        // targeted read exists to avoid; the test-only counter observes it.
+        #[cfg(test)]
+        db.project_history_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (key, value) = entry?;
         if !key.value().starts_with(&prefix) {
             continue;

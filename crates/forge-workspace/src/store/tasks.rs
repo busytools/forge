@@ -204,13 +204,18 @@ pub fn list(db: &Db) -> anyhow::Result<Vec<Task>> {
 /// Persist one task, replacing any prior record for its project and id.
 /// One write txn per row, so a write can only touch the row it names.
 pub fn upsert(db: &Db, task: &Task) -> anyhow::Result<()> {
-    let value = serde_json::to_vec(task).context("serialize task")?;
     let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(TASKS)?;
-        table.insert(row_key(task).as_str(), value.as_slice())?;
-    }
+    upsert_in(&txn, task)?;
     txn.commit()?;
+    Ok(())
+}
+
+/// Insert `task` in a caller-opened transaction, so a row can ride a
+/// larger atomic write (a chase's park lands with the ask that names it).
+pub(crate) fn upsert_in(txn: &redb::WriteTransaction, task: &Task) -> anyhow::Result<()> {
+    let value = serde_json::to_vec(task).context("serialize task")?;
+    let mut table = txn.open_table(TASKS)?;
+    table.insert(row_key(task).as_str(), value.as_slice())?;
     Ok(())
 }
 

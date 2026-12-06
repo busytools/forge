@@ -2454,17 +2454,26 @@ impl Workspace {
             let prior = tasks[index].status;
             // **A repeated identical wait is the same wait**: keep its start,
             // so its age and a notification's identity do not move under a
-            // caller re-stating what the row already holds.
+            // caller re-stating what the row already holds. The whole ask is
+            // compared - its kind, question, options and class - so a
+            // materially reworked decision is a new wait, and so is one
+            // whose stated deadline changed: a new deadline re-times the
+            // ask rather than repeating it.
             let same = tasks[index].waiting_on.as_ref().filter(|wait| {
                 wait.kind == Some(kind)
                     && wait.detail.as_deref() == detail.as_deref()
                     && wait.question.as_deref() == question.as_deref()
                     && wait.on.as_ref() == on.as_ref()
                     && !wait.verification
-                    && request.as_ref().map(|r| (r.kind, r.question.as_str()))
-                        == tasks[index].request.as_ref().map(|r| (r.kind, r.question.as_str()))
+                    && request.as_ref().map(|r| (r.kind, r.question.as_str(), &r.options, &r.class))
+                        == tasks[index]
+                            .request
+                            .as_ref()
+                            .map(|r| (r.kind, r.question.as_str(), &r.options, &r.class))
+                    && due.as_ref().is_none_or(|stated| wait.due.as_ref() == Some(stated))
             });
             let since = same.and_then(|wait| wait.since).unwrap_or(at);
+            let parked = same.is_some_and(|wait| wait.parked);
             tasks[index].waiting_on = Some(Waiting {
                 kind: Some(kind),
                 detail,
@@ -2475,12 +2484,24 @@ impl Workspace {
                 // the owner's deferral on that same wait survives the
                 // restate too. A wait whose words changed is a new wait and
                 // carries neither.
-                parked: same.is_some_and(|wait| wait.parked),
+                parked,
                 replan: same.is_some_and(|wait| wait.replan),
                 question,
-                // Every item carries a deadline: one the asker named, else
-                // the escalate default.
-                due: due.or_else(|| (kind == WaitingKind::User).then(|| default_user_deadline(at))),
+                due: if parked {
+                    // A parked wait takes no deadline - the drive leaves it
+                    // alone, so a timer beside it would never run, and the
+                    // update door refuses one beside a park. A restate that
+                    // keeps the park drops the stated one.
+                    None
+                } else if due.is_some() {
+                    due
+                } else {
+                    // A restate that repeats the ask keeps the deadline it
+                    // had rather than minting a fresh one; only a new ask
+                    // gets the default for its kind.
+                    same.and_then(|wait| wait.due)
+                        .or_else(|| (kind == WaitingKind::User).then(|| default_user_deadline(at)))
+                },
                 acknowledged_at: None,
                 snoozed: None,
                 expired_at: None,
@@ -2509,111 +2530,6 @@ impl Workspace {
         }
         self.announce_tasks_changed(project_name);
         Ok(task)
-    }
-
-    /// Park an overrun row waiting on its owner: the chase's re-plan ask is a
-    /// state the board draws, not a message alone. A row already off
-    /// `in_progress` is left alone - the owner got there first - and so is
-    /// one whose estimate no longer matches `subject`: the crossing came
-    /// from a board read, and an overrun it named is not one it can park.
-    /// The wait carries `replan`, so the escalation follows its own ask
-    /// rather than treating this park as a stall.
-    pub(crate) fn park_overrun(
-        &self,
-        project_name: &str,
-        id: &TaskId,
-        subject: Option<&str>,
-    ) -> Option<Task> {
-        let at = SystemTime::now();
-        let outcome = self.with_tasks_mut(|tasks| {
-            let index = tasks
-                .iter()
-                .position(|task| task.project_name == project_name && task.id == *id)?;
-            if tasks[index].status != TaskStatus::InProgress {
-                return None;
-            }
-            if let Some(subject) = subject {
-                let current = tasks[index]
-                    .estimate
-                    .as_ref()
-                    .filter(|estimate| estimate.secs > 0)
-                    .map(|estimate| estimate.secs.to_string());
-                if current.as_deref() != Some(subject) {
-                    return None;
-                }
-            }
-            tasks[index].waiting_on = Some(Waiting {
-                kind: Some(WaitingKind::Resource),
-                detail: Some(
-                    "over its estimate: re-plan it - rescope, split, or close it with the reason"
-                        .to_owned(),
-                ),
-                on: None,
-                verification: false,
-                parked: false,
-                replan: true,
-                question: None,
-                due: None,
-                acknowledged_at: None,
-                snoozed: None,
-                expired_at: None,
-                since: Some(at),
-            });
-            tasks[index].status = TaskStatus::Waiting;
-            tasks[index].version = tasks[index].version.saturating_add(1);
-            tasks[index].updated_at = at;
-            self.persist_task(&tasks[index]);
-            Some(tasks[index].clone())
-        });
-        if outcome.is_some() {
-            // The park stops the clock: worked_secs is the sum of
-            // in_progress intervals, and a park with no transition would
-            // keep accruing for as long as the row waited.
-            self.record_transition(
-                project_name,
-                id,
-                Some(TaskStatus::InProgress),
-                TaskStatus::Waiting,
-                By::System,
-            );
-            self.announce_tasks_changed(project_name);
-        }
-        outcome
-    }
-
-    /// Undo a nudge's park when its ask could not be logged: the row goes
-    /// back to in-progress so the next sweep re-derives the ask, and no
-    /// park stands with no record to escalate it. Only the park the nudge
-    /// wrote is undone - an owner's own move or deferral is left alone.
-    pub(crate) fn undo_nudge_park(&self, project_name: &str, id: &TaskId) {
-        let undone = self.with_tasks_mut(|tasks| {
-            let index = tasks
-                .iter()
-                .position(|task| task.project_name == project_name && task.id == *id)?;
-            let task = &mut tasks[index];
-            let wait = task.waiting_on.as_ref()?;
-            if task.status != TaskStatus::Waiting || !wait.replan || wait.parked {
-                return None;
-            }
-            task.waiting_on = None;
-            task.status = TaskStatus::InProgress;
-            task.version = task.version.saturating_add(1);
-            task.updated_at = SystemTime::now();
-            self.persist_task(task);
-            Some(task.id.clone())
-        });
-        if let Some(id) = undone {
-            // The park closed the worked interval; the reopen starts a new
-            // one, so the next pass reads the same overrun the ask named.
-            self.record_transition(
-                project_name,
-                &id,
-                Some(TaskStatus::Waiting),
-                TaskStatus::InProgress,
-                By::System,
-            );
-            self.announce_tasks_changed(project_name);
-        }
     }
 
     /// Clear every wait on `blocker` - any terminal end of it counts, and
@@ -3046,17 +2962,6 @@ impl Workspace {
     /// the Inspector TASKS snapshot.
     pub fn tasks_for_project(&self, project_name: &str) -> Vec<Task> {
         self.tasks.lock().iter().filter(|t| t.project_name == project_name).cloned().collect()
-    }
-
-    /// One row of `project`, by id. The read a writer makes when it already
-    /// knows its row and a whole board read would cost more than the fact
-    /// (the chase's escalation gate).
-    pub(crate) fn task_for(&self, project_name: &str, id: &TaskId) -> Option<Task> {
-        self.tasks
-            .lock()
-            .iter()
-            .find(|task| task.project_name == project_name && task.id == *id)
-            .cloned()
     }
 
     /// Whether this run's boot could not load the durable board. The
@@ -5461,6 +5366,150 @@ mod tests {
             again.waiting_on.as_ref().and_then(|wait| wait.since),
             Some(started),
             "the same wait keeps its start",
+        );
+    }
+
+    /// **A reworked decision is a new wait.** The same-wait test compares
+    /// the request's options and class, so changing what is being asked
+    /// starts a new wait: the lead's park does not carry over to a question
+    /// it was never given, while an identical restate keeps it.
+    #[test]
+    fn a_reworked_decision_is_a_new_wait() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-reworked-wait");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
+        let decision = |options: &[&str]| Request {
+            kind: AskKind::Decision,
+            question: "which shape".to_owned(),
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+            class: None,
+            answer: None,
+        };
+        let wait = |options: &[&str]| {
+            ws.wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                decision(options),
+                None,
+                None,
+            )
+            .expect("the owner may wait its own row")
+        };
+        let park = || {
+            ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+                if let Some(wait) = task.waiting_on.as_mut() {
+                    wait.parked = true;
+                }
+            })
+            .expect("no refusal")
+            .expect("the row is there")
+        };
+
+        wait(&["a", "b"]);
+        park();
+        let reworked = wait(&["a", "c"]);
+        let held = reworked.waiting_on.as_ref().expect("a wait holds");
+        assert!(
+            !held.parked,
+            "the park belongs to the question it was given, not a reworked one: {held:?}",
+        );
+
+        park();
+        let restated = wait(&["a", "c"]);
+        assert!(
+            restated.waiting_on.as_ref().expect("a wait holds").parked,
+            "the identical question keeps the park",
+        );
+    }
+
+    /// **A parked wait takes no deadline, and a restate re-times nothing.**
+    /// An identical restate of the lead's parked wait keeps the park and
+    /// mints no default, so a later unpark cannot fire a deadline the drive
+    /// never ran; an identical restate of an unparked ask keeps the
+    /// deadline it already had.
+    #[test]
+    fn an_identical_restate_keeps_the_deadline_it_had() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-repeat-due");
+        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let request = || Request {
+            kind: AskKind::Decision,
+            question: "which shape".to_owned(),
+            options: vec!["a".to_owned()],
+            class: None,
+            answer: None,
+        };
+        let waiting = Waiting {
+            kind: Some(WaitingKind::User),
+            detail: Some("pick the shape".to_owned()),
+            on: None,
+            verification: false,
+            parked: true,
+            replan: false,
+            question: None,
+            // The update door refuses a deadline beside a park; a parked
+            // wait holds none.
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(std::time::SystemTime::UNIX_EPOCH),
+        };
+        ws.push_task(Task {
+            owner: Some(seat.clone()),
+            status: TaskStatus::Waiting,
+            waiting_on: Some(waiting),
+            request: Some(request()),
+            ..sample_task("t-1", "proj")
+        });
+
+        let restated = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                request(),
+                None,
+                None,
+            )
+            .expect("the owner may restate its wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert!(wait.parked, "the park survives the restate");
+        assert!(wait.due.is_none(), "and no default is minted beside it: {wait:?}");
+
+        // An unparked ask keeps the deadline it already had.
+        let kept = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        ws.update_task("proj", &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = false;
+                wait.due =
+                    Some(Deadline { at: kept, default: DefaultIfIgnored::Escalate, ran_at: None });
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        let restated = ws
+            .wait_request_task_at_version(
+                "proj",
+                &TaskId::from("t-1"),
+                &seat,
+                Some("pick the shape".to_owned()),
+                request(),
+                None,
+                None,
+            )
+            .expect("the owner may restate its wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(
+            wait.due.as_ref().map(|due| due.at),
+            Some(kept),
+            "the deadline does not move under a restate",
         );
     }
 
