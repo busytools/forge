@@ -640,8 +640,9 @@ impl Tool for Update {
                                     own deferral - so the chase leaves it alone. Only a \
                                     waiting row takes it, and only the project lead writes \
                                     it: the park records a deferral the lead heard. \
-                                    Re-stating the same wait keeps it; a wait whose words, \
-                                    ask or deadline changed is a new wait and clears it.",
+                                    Re-stating the same wait on a row that has not ended keeps \
+                                    it; a wait whose words, ask or deadline changed clears it, \
+                                    and a restate on a row that has ended starts a fresh ask.",
                 },
                 "links_add": {
                     "type": "array",
@@ -1406,9 +1407,10 @@ impl Tool for Wait {
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
          why. Re-stating the same wait - the same kind, detail, question, blocker, ask and \
          deadline (its period and default, not the instant each restate mints) - is the same \
-         wait: it keeps its start, the chase's re-plan marker if the chase parked it, and the \
-         lead's `parked` deferral if one was set. A wait whose words, ask or deadline changed \
-         is a new wait and carries none of them. The row and the `on` \
+         wait only on a row that has not ended: it keeps its start, the chase's re-plan marker \
+         if the chase parked it, and the lead's `parked` deferral if one was set. A wait whose \
+         words, ask or deadline changed is a new wait, and a restate on a row that has ended \
+         starts a fresh ask: both carry none of them. The row and the `on` \
          blocker are each named by a full id or any unique prefix of \
          one; an exact id wins over any longer id that starts with it, and a prefix matching \
          more than one row is refused with the matching rows named. The row must be yours. \
@@ -4128,7 +4130,15 @@ mod tests {
             text.contains("Re-stating the same wait"),
             "the wait description states the rule: {text}",
         );
-        assert!(text.contains("carries none of them"), "with the changed-wait half: {text}");
+        assert!(text.contains("carry none of them"), "with the changed-wait half: {text}");
+        assert!(
+            text.contains("only on a row that has not ended"),
+            "the wait description scopes the rule to an open row: {text}",
+        );
+        assert!(
+            text.contains("a restate on a row that has ended starts a fresh ask"),
+            "and says what a terminal restate is: {text}",
+        );
         let schema =
             Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() }.input_schema();
         let parked = schema
@@ -4136,10 +4146,14 @@ mod tests {
             .and_then(serde_json::Value::as_str)
             .expect("the parked field is described");
         assert!(
-            parked.contains("Re-stating the same wait keeps it"),
+            parked.contains("Re-stating the same wait on a row that has not ended keeps it"),
             "the parked field says it from the lead's side: {parked}",
         );
         assert!(parked.contains("clears it"), "with the changed-wait half: {parked}");
+        assert!(
+            parked.contains("a restate on a row that has ended starts a fresh ask"),
+            "and names the terminal case: {parked}",
+        );
     }
 
     /// **A wait with no deadline carries none of the fields.**

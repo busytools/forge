@@ -106,8 +106,9 @@ pub struct Waiting {
     pub verification: bool,
     /// The lead classified this wait as parked by design - the user's own
     /// deferral - so the chase leaves it alone rather than nudging it. An
-    /// identical restate keeps it beside `replan`; a restate that changes
-    /// the wait clears it.
+    /// identical restate on a row that has not ended keeps it beside
+    /// `replan`; a restate that changes the wait, or lands on a row that
+    /// has ended, clears it.
     #[serde(default)]
     pub parked: bool,
     /// The chase wrote this wait: a re-plan ask parked a row over its
@@ -118,7 +119,8 @@ pub struct Waiting {
     /// the seat that restates it: a restate that leaves the wait the same -
     /// its kind, words, ask and stated deadline, the deadline by period and
     /// default rather than the instant each restate mints - keeps them, and
-    /// a restate that changes the wait clears them both.
+    /// a restate that changes the wait clears them both. A restate on a row
+    /// that has ended is a fresh ask and carries neither.
     #[serde(default)]
     pub replan: bool,
     /// When the wait began, stamped as it is raised. `None` on a row stored
