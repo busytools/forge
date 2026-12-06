@@ -4069,6 +4069,11 @@ mod tests {
             "on the look its own gate owes: {parked:?}",
         );
 
+        let plain_before = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-plain"))
+            .expect("the plain row is there");
         let refused = ws
             .user_move_task("proj", &TaskId::from("t-plain"), TaskStatus::Waiting)
             .expect_err("a waiting row holds a wait");
@@ -4078,8 +4083,10 @@ mod tests {
             .iter()
             .find(|task| task.id == TaskId::from("t-plain"))
             .expect("the refused row is still there");
-        assert_eq!(plain.status, TaskStatus::Pending, "and the refused drag left it alone");
-        assert_eq!(plain.waiting_on, None, "minting no wait");
+        assert_eq!(
+            plain, &plain_before,
+            "the refused drag left the whole row alone - no field, no version bump",
+        );
 
         // A same-lane drop is a re-order, never a wait's erasure: the row
         // keeps the wait it was holding.

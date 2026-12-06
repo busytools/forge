@@ -3646,6 +3646,7 @@ mod prod_facade_tests {
     fn a_status_only_move_to_waiting_on_a_plain_row_is_refused_naming_the_wait_door() {
         let (ws, facade, lead, _worker) = fixture();
         let row = facade.create_task(&lead, draft("plain", None, None)).expect("create");
+        let before = ws.tasks_for_project("myproj")[0].clone();
         let refused = facade
             .update_task(
                 &lead,
@@ -3675,8 +3676,10 @@ mod prod_facade_tests {
             other => panic!("the move is refused by name, got {other:?}"),
         }
         let stored = ws.tasks_for_project("myproj");
-        assert_eq!(stored[0].status, TaskStatus::Pending, "the refused move left the row alone");
-        assert_eq!(stored[0].waiting_on, None, "and minted no wait");
+        assert_eq!(
+            stored[0], before,
+            "the refused move left the whole row alone - no field, no version bump",
+        );
     }
 
     /// A store written before the invariant can hold a `waiting` row with
