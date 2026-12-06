@@ -652,7 +652,10 @@ impl Tool for Update {
                     "description": "Mark a waiting row's wait as parked by design - the user's \
                                     own deferral - so the chase leaves it alone. Only a \
                                     waiting row takes it, and only the project lead writes \
-                                    it: the park records a deferral the lead heard.",
+                                    it: the park records a deferral the lead heard. \
+                                    Re-stating the same wait on a row that has not ended keeps \
+                                    it; a wait whose words, ask or deadline changed clears it, \
+                                    and a restate on a row that has ended starts a fresh ask.",
                 },
                 "links_add": {
                     "type": "array",
@@ -1414,7 +1417,13 @@ impl Tool for Wait {
          lead raises a user ask: a worker that believes the call is the person's hands it to its \
          lead. A wait on the user that has gone moot is withdrawn, not stranded: a lead cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
-         why. The row and the `on` blocker are each named by a full id or any unique prefix of \
+         why. Re-stating the same wait - the same kind, detail, question, blocker, ask and \
+         deadline (its period and default, not the instant each restate mints) - is the same \
+         wait only on a row that has not ended: it keeps its start, the chase's re-plan marker \
+         if the chase parked it, and the lead's `parked` deferral if one was set. A wait whose \
+         words, ask or deadline changed is a new wait, and a restate on a row that has ended \
+         starts a fresh ask: both carry none of them. The row and the `on` \
+         blocker are each named by a full id or any unique prefix of \
          one; an exact id wins over any longer id that starts with it, and a prefix matching \
          more than one row is refused with the matching rows named. The row must be yours. \
          Refused for a row you do not hold, or one that is not there. Returns the record in \
@@ -1917,7 +1926,7 @@ impl Tool for Policy {
 mod tests {
     use super::*;
     use crate::mcp::tasks::facade::{
-        AskDraft, MockTasksFacade, ProdTasksFacade, RemovedTaskTree, TaskDraft,
+        AskDraft, MockTasksFacade, ProdTasksFacade, RemovedTaskTree, TaskDraft, TaskPatch,
     };
     use crate::mcp::test_support::{block_text, text_of};
     use forge_primitives::tasks::{
@@ -1928,6 +1937,15 @@ mod tests {
 
     fn lead_slot() -> SessionSlot {
         SessionSlot::lead("TestOrg", "myproj")
+    }
+
+    /// A delivery that reaches no seat: the ladder's mark-alone path.
+    struct NoDelivery;
+
+    impl crate::chase::Deliver for NoDelivery {
+        fn to_seat(&self, _slot: &SessionSlot, _text: &str) -> crate::chase::Delivery {
+            crate::chase::Delivery::NoSession("no seat for the test".to_owned())
+        }
     }
 
     fn input(value: serde_json::Value) -> ToolInput {
@@ -2160,7 +2178,12 @@ mod tests {
             detail: Some("deferred to Monday".to_owned()),
             parked: true,
             question: Some("Release now?".to_owned()),
-            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Escalate,
+                ran_at: None,
+                period_secs: None,
+            }),
             ..user_wait()
         };
         let facade = Arc::new(MockTasksFacade::default());
@@ -3345,6 +3368,7 @@ mod tests {
                     at: SystemTime::UNIX_EPOCH,
                     default: DefaultIfIgnored::Escalate,
                     ran_at: None,
+                    period_secs: None,
                 }),
                 acknowledged_at: None,
                 snoozed: None,
@@ -3745,7 +3769,12 @@ mod tests {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let facade = Arc::new(MockTasksFacade::default());
         facade.rows.lock().push(row_waiting_on(Waiting {
-            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: None }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Escalate,
+                ran_at: None,
+                period_secs: None,
+            }),
             ..dependency_wait()
         }));
 
@@ -3886,7 +3915,12 @@ mod tests {
         let row = row_waiting_on(Waiting {
             detail: Some("the words".to_owned()),
             question: Some("Which way?".to_owned()),
-            due: Some(Deadline { at, default: DefaultIfIgnored::Expire, ran_at: Some(at) }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Expire,
+                ran_at: Some(at),
+                period_secs: None,
+            }),
             expired_at: Some(at),
             ..user_wait()
         });
@@ -3928,7 +3962,12 @@ mod tests {
         let ran = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_007_200);
         let facade = Arc::new(MockTasksFacade::default());
         facade.rows.lock().push(row_waiting_on(Waiting {
-            due: Some(Deadline { at, default: DefaultIfIgnored::Escalate, ran_at: Some(ran) }),
+            due: Some(Deadline {
+                at,
+                default: DefaultIfIgnored::Escalate,
+                ran_at: Some(ran),
+                period_secs: None,
+            }),
             ..user_wait()
         }));
 
@@ -4043,6 +4082,308 @@ mod tests {
             "due_at is now plus the stated two hours ({due_at}, between {} and {})",
             before + 7_200,
             after + 7_200,
+        );
+    }
+
+    /// **A timed wait restated through the door is the same wait.** Every
+    /// restate mints a fresh instant from the same words, so the identity is
+    /// the period and default: the second `tasks__wait` keeps the row's
+    /// start, the lead's park and the deadline the first one set, while a
+    /// different default is a new ask. The chase's own park keeps its marker
+    /// and start across a restate the same way.
+    #[tokio::test]
+    async fn a_timed_wait_restated_through_the_door_keeps_its_start_markers_and_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, _rx) = crate::Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("myproj", "/tmp/w-restate-2d7b");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        ws.install_db_for_test(db);
+        let facade = ProdTasksFacade::from_arc(&ws);
+        let lead = lead_slot();
+        let draft = |subject: &str, status: Option<TaskStatus>, estimate: Option<&str>| TaskDraft {
+            subject: subject.to_owned(),
+            active_form: None,
+            detail: None,
+            status,
+            owner: Some("lead".to_owned()),
+            parent: None,
+            estimate: estimate.map(str::to_owned),
+            kind: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: None,
+        };
+        let row = facade
+            .create_task(&lead, draft("a timed ask", None, None))
+            .expect("the row is created");
+        let ask = || AskDraft {
+            kind: AskKind::Clarification,
+            question: "sign this off".to_owned(),
+            options: Vec::new(),
+            class: None,
+            due: Some("30m".to_owned()),
+            default: Some(DefaultIfIgnored::Escalate),
+        };
+        let first = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(ask()),
+                row.version,
+            )
+            .expect("the wait lands");
+        let started = first.waiting_on.as_ref().and_then(|wait| wait.since).expect("stamped");
+        let held = first.waiting_on.as_ref().and_then(|wait| wait.due).expect("the deadline lands");
+        assert_eq!(held.period_secs, Some(1_800), "the door records the stated period");
+
+        // The lead parks the wait through tasks__update; the owner then
+        // restates the same words through tasks__wait.
+        let parked = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    parked: Some(true),
+                    version: Some(first.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the lead parks the wait");
+        let restated = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(ask()),
+                parked.version,
+            )
+            .expect("the restate lands");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.since, Some(started), "the start is kept");
+        assert!(wait.parked, "the lead's park is kept");
+        assert_eq!(wait.due, Some(held), "and the deadline it held, not a fresh instant");
+
+        // A different default is a different deadline: a new wait.
+        let changed = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(AskDraft { default: Some(DefaultIfIgnored::Expire), ..ask() }),
+                restated.version,
+            )
+            .expect("the re-timed wait lands");
+        let wait = changed.waiting_on.as_ref().expect("a wait holds");
+        assert!(!wait.parked, "the park belongs to the deadline it was given");
+        assert_eq!(
+            wait.due.as_ref().map(|due| due.default),
+            Some(DefaultIfIgnored::Expire),
+            "and the stated default is the wait's",
+        );
+        let changed_started = wait.since.expect("stamped");
+
+        // The update door's stated deadline is the same producer: a
+        // deadline set through tasks__update, restated in the same words
+        // through tasks__wait, is the same deadline and the same wait.
+        let timed = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    due: Some("45m".to_owned()),
+                    default: Some(DefaultIfIgnored::Reask),
+                    version: Some(changed.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the lead sets a deadline");
+        let update_due = timed.waiting_on.as_ref().and_then(|wait| wait.due).expect("it lands");
+        assert_eq!(update_due.period_secs, Some(2_700), "the update door records the period");
+        let restated = facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(AskDraft {
+                    due: Some("45m".to_owned()),
+                    default: Some(DefaultIfIgnored::Reask),
+                    ..ask()
+                }),
+                timed.version,
+            )
+            .expect("the same-words restate lands");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(wait.due, Some(update_due), "the update door's deadline is kept");
+        assert_eq!(wait.since, Some(changed_started), "and the wait keeps its start");
+
+        // The implicit default is a producer too: an ask raised with no
+        // stated deadline is minted 24h/Escalate, and a restate that states
+        // those same words is the same wait, not a new one.
+        let untimed = facade
+            .create_task(&lead, draft("an untimed ask", None, None))
+            .expect("the row is created");
+        let minted = facade
+            .wait_task(
+                &lead,
+                &untimed.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(AskDraft { due: None, default: None, ..ask() }),
+                untimed.version,
+            )
+            .expect("the wait lands");
+        let minted_wait = minted.waiting_on.as_ref().expect("a wait holds");
+        let minted_due = minted_wait.due.expect("the default is minted");
+        assert_eq!(minted_due.period_secs, Some(86_400), "the implicit default carries its period");
+        let minted_started = minted_wait.since.expect("stamped");
+        let restated = facade
+            .wait_task(
+                &lead,
+                &untimed.id,
+                WaitingKind::User,
+                Some("sign this off".to_owned()),
+                None,
+                None,
+                Some(AskDraft {
+                    due: Some("1d".to_owned()),
+                    default: Some(DefaultIfIgnored::Escalate),
+                    ..ask()
+                }),
+                minted.version,
+            )
+            .expect("the stated same deadline is the same wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert_eq!(
+            wait.since,
+            Some(minted_started),
+            "the minted default and the stated day are one deadline",
+        );
+        assert_eq!(wait.due, Some(minted_due), "which the wait keeps");
+
+        // The chase's own park restates through the door the same way: an
+        // overrun row is parked by the sweep, and the owner's restate keeps
+        // the chase's marker and the park's start.
+        let overrun = facade
+            .create_task(&lead, draft("an overrun", Some(TaskStatus::InProgress), Some("1m")))
+            .expect("the overrun row is created");
+        let sweep_at = std::time::SystemTime::now() + Duration::from_secs(90);
+        ws.set_test_wall_clock(Some(sweep_at));
+        ws.chase_sweep(&NoDelivery, sweep_at);
+        let parked_row = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == overrun.id)
+            .expect("the overrun row is there");
+        let chase_wait = parked_row.waiting_on.clone().expect("the chase parked it");
+        assert!(chase_wait.replan, "the chase's own park");
+        let chase_started = chase_wait.since.expect("the park is stamped");
+        let restated = facade
+            .wait_task(
+                &lead,
+                &overrun.id,
+                WaitingKind::Resource,
+                chase_wait.detail.clone(),
+                None,
+                None,
+                None,
+                parked_row.version,
+            )
+            .expect("the owner restates the chase's wait");
+        let wait = restated.waiting_on.as_ref().expect("a wait holds");
+        assert!(wait.replan, "the chase's marker survives the door's restate");
+        assert_eq!(wait.since, Some(chase_started), "and the park keeps its start");
+
+        // A record stored before the period existed still decodes and
+        // lists: the field is additive, and its absence reads as no period.
+        let mut legacy = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is there");
+        legacy.id = forge_primitives::tasks::TaskId::from("t-legacy");
+        let mut json = serde_json::to_value(&legacy).expect("the row serializes");
+        if let Some(due) = json
+            .get_mut("waiting_on")
+            .and_then(|wait| wait.get_mut("due"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            due.remove("period_secs");
+        }
+        let decoded: forge_primitives::tasks::Task =
+            serde_json::from_value(json).expect("a due without a period decodes");
+        assert_eq!(
+            decoded.waiting_on.as_ref().and_then(|wait| wait.due).and_then(|due| due.period_secs),
+            None,
+            "the absent field reads as no period",
+        );
+        ws.push_task(decoded);
+        let stored = {
+            let guard = ws.db.lock();
+            crate::store::tasks::list(guard.as_ref().expect("db")).expect("the store lists")
+        };
+        let listed = stored
+            .iter()
+            .find(|task| task.id == forge_primitives::tasks::TaskId::from("t-legacy"))
+            .expect("the legacy row lists");
+        assert!(
+            listed.waiting_on.as_ref().and_then(|wait| wait.due).is_some(),
+            "with its deadline intact",
+        );
+    }
+
+    /// **The marker contract is in the text a caller reads**, not only in
+    /// the record: the tasks__wait description and the tasks__update
+    /// `parked` field both state that an identical restate keeps the
+    /// markers and a changed wait clears them.
+    #[test]
+    fn the_restate_contract_is_in_the_tool_text() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let text = wait.description();
+        assert!(
+            text.contains("Re-stating the same wait"),
+            "the wait description states the rule: {text}",
+        );
+        assert!(text.contains("carry none of them"), "with the changed-wait half: {text}");
+        assert!(
+            text.contains("only on a row that has not ended"),
+            "the wait description scopes the rule to an open row: {text}",
+        );
+        assert!(
+            text.contains("a restate on a row that has ended starts a fresh ask"),
+            "and says what a terminal restate is: {text}",
+        );
+        let schema =
+            Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() }.input_schema();
+        let parked = schema
+            .pointer("/properties/parked/description")
+            .and_then(serde_json::Value::as_str)
+            .expect("the parked field is described");
+        assert!(
+            parked.contains("Re-stating the same wait on a row that has not ended keeps it"),
+            "the parked field says it from the lead's side: {parked}",
+        );
+        assert!(parked.contains("clears it"), "with the changed-wait half: {parked}");
+        assert!(
+            parked.contains("a restate on a row that has ended starts a fresh ask"),
+            "and names the terminal case: {parked}",
         );
     }
 

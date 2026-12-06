@@ -670,6 +670,25 @@ pub struct Workspace {
     /// `pause_next_reload`.
     #[cfg(any(test, feature = "testing"))]
     reload_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Test-only: a hook the chase runs between a nudge's park write and
+    /// the send's re-check, so a test can interleave another seat's move
+    /// exactly where the code cannot hold the task lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) chase_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: the instants the chase loop's pass should read, one per
+    /// `sweep_now` call, so a test can drive its two captures apart and
+    /// prove which one the pass stamps with.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) sweep_clock: Mutex<std::collections::VecDeque<std::time::SystemTime>>,
+    /// Test-only cost observer: task rows cloned by `tasks_for_project`,
+    /// so a test can prove a targeted path never takes that read.
+    #[cfg(test)]
+    pub(crate) task_row_clones: std::sync::atomic::AtomicUsize,
+    /// Test-only wall clock: a synthetic instant the write paths stamp
+    /// with, so a test can drive a sweep at a synthetic time and still have
+    /// the park stamped at the moment it is written.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) wall_clock: Mutex<Option<std::time::SystemTime>>,
     /// The `[systemone]` decision client, built at boot when the section
     /// is present and enabled; the session MCP servers are handed a
     /// facade over it. `None` keeps the systemone tools out of every
@@ -2702,6 +2721,14 @@ impl Workspace {
             reload_serial: Mutex::new(()),
             #[cfg(any(test, feature = "testing"))]
             reload_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            chase_interleave: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            sweep_clock: Mutex::new(std::collections::VecDeque::new()),
+            #[cfg(test)]
+            task_row_clones: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
             voice_preview_error: std::sync::Mutex::new(None),

@@ -105,14 +105,22 @@ pub struct Waiting {
     /// than answer.
     pub verification: bool,
     /// The lead classified this wait as parked by design - the user's own
-    /// deferral - so the chase leaves it alone rather than nudging it.
+    /// deferral - so the chase leaves it alone rather than nudging it. An
+    /// identical restate on a row that has not ended keeps it beside
+    /// `replan`; a restate that changes the wait, or lands on a row that
+    /// has ended, clears it.
     #[serde(default)]
     pub parked: bool,
     /// The chase wrote this wait: a re-plan ask parked a row over its
     /// estimate. The escalation follows its own ask here; an owner's park
     /// is `parked` on this same wait, so the marker survives it, and a wait
     /// raised by anyone else - the user's, a dependency, an owner's fresh
-    /// wait - is never escalated.
+    /// wait - is never escalated. Both markers travel with the wait, not
+    /// the seat that restates it: a restate that leaves the wait the same -
+    /// its kind, words, ask and stated deadline, the deadline by period and
+    /// default rather than the instant each restate mints - keeps them, and
+    /// a restate that changes the wait clears them both. A restate on a row
+    /// that has ended is a fresh ask and carries neither.
     #[serde(default)]
     pub replan: bool,
     /// When the wait began, stamped as it is raised. `None` on a row stored
@@ -293,6 +301,15 @@ pub struct Deadline {
     /// When the default last ran; absent until it does.
     #[serde(default)]
     pub ran_at: Option<SystemTime>,
+    /// The period the deadline was set for, in seconds, where it was set
+    /// from a duration ("30m", "1d"). **A restated deadline is compared by
+    /// this, not by `at`**: every restate of the same words mints a fresh
+    /// `at` from now, and the same wait must keep the deadline it already
+    /// holds. Absent on a record stored before the field existed; such a
+    /// record is compared by its default alone, the strongest identity it
+    /// still carries.
+    #[serde(default)]
+    pub period_secs: Option<u64>,
 }
 
 /// How long the reader's own deferral lasts: until a time, or until the
