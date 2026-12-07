@@ -10,6 +10,16 @@ use crate::options::{Options, PermissionMode, SdkPluginConfig, SystemPromptKind}
 /// Build the subprocess argv from [`Options`], SDK's
 /// `_build_command` byte-for-byte where possible. Exposed `pub` so
 /// advanced callers can inspect the argv without spawning.
+///
+/// In-process MCP servers do not appear here: they are declared in the
+/// initialize control_request's `sdkMcpServers`/`sdkMcpServerConfigs`
+/// instead, and only external servers ride `--mcp-config`.
+///
+/// # Errors
+///
+/// - [`Error::McpServerNameConflict`] when one MCP server name is
+///   registered more than once (repeated in-process, or both in-process and
+///   external).
 pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
     if let Some(name) = options.conflicting_mcp_server_name() {
         return Err(Error::McpServerNameConflict { name: name.to_owned() });
