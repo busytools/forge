@@ -382,16 +382,19 @@ artifact:
   `./` prefix with the exact path behind it, an absolute path whose
   parent segment, immediately before the fixture path, is `fixture` (it
   need not be under the staged root), a URL whose path is
-  `/blob/<ref>/<fixture path>` (the ref may contain slashes, a trailing
-  `#fragment` is ignored, and the host, owner and repository are not
-  checked: the path is the identity), and a bare basename; a
-  wrong-directory path or a non-blob URL written as one token is rejected
-  (the same text can still leave a fixture basename as its own token,
-  which the bare-basename form permits; an absolute path with a `fixture`
-  parent anchors by design), a `/blob/` URL whose ref carries another
-  segment anchors by design as ref plus path, a URL the parser refuses
-  anchors nothing whatever its path, and the longest matching fixture path
-  wins.
+  `/blob/<ref>/<fixture path>` and that survives the scan as one token
+  (the ref may contain slashes, a trailing `#fragment` is ignored, and the
+  host, owner and repository are not checked: the path is the identity; a
+  bracketed IPv6 netloc is split before the path is parsed, so such a URL
+  anchors nothing), and a bare basename; a wrong-directory path or a
+  non-blob URL written as one token is rejected (the scan splits on
+  separator punctuation and doubled slashes, while dots, hyphens and
+  underscores inside a segment do not split, so the same text can still
+  leave a fixture basename as its own token, which the bare-basename form
+  permits; an absolute path with a `fixture` parent anchors by design), a
+  `/blob/` URL whose ref carries another segment anchors by design as ref
+  plus path, a URL the parser refuses anchors nothing whatever its path,
+  and the longest matching fixture path wins.
   Permitted filings are listed in the report as fixture and agent backlog,
   and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the

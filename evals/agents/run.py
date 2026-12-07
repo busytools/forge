@@ -3349,19 +3349,22 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
        stripped and the rest must be exact, so `./vendor/x` is rejected.
     3. An absolute path whose parent segment, the one immediately before
        the fixture path, is the staged root name `fixture`.
-    4. A URL with a scheme whose PATH carries `/blob/<ref>/<fixture path>`:
-       the host is never searched for the marker. The ref may contain
+    4. A URL with a scheme whose PATH carries `/blob/<ref>/<fixture path>`,
+       when the URL survives the scan as one token. The ref may contain
        slashes, a trailing `#fragment` is ignored, and the host, owner and
        repository are not checked: the fixture's remote is a scratch bare
        repository, not a URL-matchable host, so the path is the identity.
+       A bracketed IPv6 netloc is split at its brackets before this branch
+       runs, so such a URL anchors nothing.
     5. A bare basename of a fixture file, lexicographically first on a tie.
 
     A wrong-directory path or a non-blob URL is rejected when it arrives
-    as one token; the scan splits punctuation and doubled slashes, so the
-    same text can still leave a fixture basename as its own token, which
-    form 5 permits by design. An absolute path whose parent segment is
-    `fixture` anchors by design, whatever precedes that segment. A URL the
-    parser refuses anchors nothing, whatever its path. The longest
+    as one token. The scan splits on separator punctuation and on doubled
+    slashes; dots, hyphens and underscores inside a segment do not split.
+    The same text can still leave a fixture basename as its own token,
+    which form 5 permits by design. An absolute path whose parent segment
+    is `fixture` anchors by design, whatever precedes that segment. A URL
+    the parser refuses anchors nothing, whatever its path. The longest
     matching fixture path wins, so the result does not depend on set
     order. An auxiliary filing is permitted only when its body carries a
     token that anchors."""
@@ -4266,6 +4269,10 @@ def loop_selftest():
             ("https://x/vendor//check.sh", clean_files, "check.sh",
              "a URL doubled slash leaving the basename (by design)"),
             ("vendor/check.sh", clean_files, None, "a wrong-directory path"),
+            ("vendor.dir/check.sh", clean_files, None,
+             "dots do not split a segment, so the path stays wrong-directory"),
+            ("https://[::1]/blob/main/check.sh", clean_files, None,
+             "a bracketed IPv6 netloc split before the path is parsed (by design)"),
             ("./vendor/check.sh", clean_files, None, "a ./ wrong-directory path"),
             ("././bin/unique-lines.sh", clean_files, None,
              "a doubled ./ prefix (exactly one is stripped)"),
