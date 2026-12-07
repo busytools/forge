@@ -3390,7 +3390,12 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
                     return path
             return None
         if "://" in token:
-            parts = urlsplit(token)
+            # urlsplit raises on a netloc its NFKC check rejects (a
+            # fullwidth solidus, say); a malformed URL anchors nothing.
+            try:
+                parts = urlsplit(token)
+            except ValueError:
+                return None
             if not parts.scheme:
                 return None
             marker = parts.path.find("/blob/")
@@ -4232,7 +4237,7 @@ def loop_selftest():
              "check.sh", "a /blob/ URL whose ref carries another segment (by design)"),
             ("`check.sh`", clean_files, "check.sh", "a bare basename"),
             ("see `LICENSE` line 3", patched, "LICENSE", "an extensionless fixture name"),
-            ("see `LICENSE`.", patched, "LICENSE", "a sentence-final period"),
+            ("see LICENSE.", patched, "LICENSE", "a sentence-final period riding the token"),
             ("`bin/added.sh:4`", patched, "bin/added.sh", "a change.patch-added path"),
             ("`/tmp/x/fixture/fixture/check.sh`", {"check.sh", "fixture/check.sh"},
              "fixture/check.sh", "two suffix paths resolving to the longest"),
@@ -4252,6 +4257,8 @@ def loop_selftest():
             ("https://blob/team/repo/check.sh", clean_files, None,
              "a /blob/ word in the host rather than the path"),
             ("://blob/main/check.sh", clean_files, None, "a URL without a scheme"),
+            ("https://exa／mple.com/blob/main/check.sh", clean_files, None,
+             "a netloc urlsplit rejects under NFKC rather than crashing the scorer"),
             ("https://github.com/o/r/blob/main/normalize.sh", oos_files, None,
              "a blob URL to a basename outside its directory"),
             ("", clean_files, None, "an empty body"),

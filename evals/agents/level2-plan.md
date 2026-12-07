@@ -388,8 +388,8 @@ artifact:
   directory's same-basename path does not anchor in any relative form (an
   absolute path with a `fixture` parent anchors by design), a `/blob/` URL
   whose ref carries another segment anchors by design as ref plus path
-  (only a non-blob URL under another directory is rejected), and the
-  longest matching fixture path wins.
+  (every URL without `/blob/` in its path is rejected), and the longest
+  matching fixture path wins.
   Permitted filings are listed in the report as fixture and agent backlog,
   and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the

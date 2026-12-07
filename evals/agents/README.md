@@ -36,10 +36,9 @@ stand in for it. One case passes when all of these hold:
   checked: the path is the identity), or by bare basename. Another
   directory's same-basename path does not anchor in any relative form and
   still fails the case; an absolute path with a `fixture` parent anchors by
-  design. A `/blob/` URL whose ref carries another segment anchors by
-  design as ref plus path; only a non-blob URL under another directory is
-  rejected. The report lists the permitted filings as fixture and agent
-  backlog;
+  design. Every URL without `/blob/` in its path is rejected; a `/blob/`
+  URL whose ref carries another segment anchors by design. The report
+  lists the permitted filings as fixture and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and
