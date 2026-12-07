@@ -8087,6 +8087,54 @@ mod tests {
         );
     }
 
+    /// **A pending carry's claim waits with it.** The init drain skips the
+    /// entry before settling anything for it, so a claim recorded with the
+    /// carry stays in flight - a reorder that settled first would commit a
+    /// message nothing ran (#3225, R6).
+    #[tokio::test]
+    async fn the_init_drain_leaves_a_pending_carrys_claim_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r6-claim");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("r6-claim"), vec![message.clone()]);
+        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("r6-claim".to_owned()),
+                messages: claimed,
+            },
+        );
+        while update_rx.try_recv().is_ok() {}
+
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "new-session-id".to_owned(),
+            msg: forge_primitives::Message::System {
+                subtype: "init".to_owned(),
+                session_id: Some("new-session-id".to_owned()),
+                data: serde_json::json!({ "capabilities": [] }),
+            },
+        });
+
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_some(),
+            "the drain leaves the pending carry in the queue",
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("r6-claim"), vec![message]);
+        assert!(pending.is_empty(), "the drain committed no claim for it");
+        assert_eq!(
+            held,
+            vec!["100.000001".to_owned()],
+            "and the claim stays in flight with the entry",
+        );
+    }
+
     /// **A re-dispatched prompt survives the task that routed it**, as an
     /// ending rather than a silent drop: it is recorded in the queue before
     /// the route, and teardown settles what the queue still holds (#3190).
