@@ -383,8 +383,8 @@ impl Tool for Create {
                                     work, so take ownership to set one aside. A `waiting` start \
                                     needs `verify: \"user\"`: that row parks on its look, and \
                                     `tasks__approve` records it. Any other row started in \
-                                    `waiting` is refused - state what it waits on with \
-                                    `tasks__wait` once it exists.",
+                                    `waiting` is refused: create it in `pending` with its \
+                                    `owner`, then state the wait with `tasks__wait`.",
                 },
                 "owner": {
                     "type": "string",
@@ -2182,8 +2182,10 @@ mod tests {
             .expect("the status property carries a description")
             .to_owned();
         assert!(
-            create_status.contains("A `waiting` start needs `verify: \"user\"`"),
-            "the create door says which row takes a waiting start: {create_status}",
+            create_status.contains("A `waiting` start needs `verify: \"user\"`")
+                && create_status.contains("create it in `pending` with its `owner`"),
+            "the create door says which row takes a waiting start and how the rest is \
+             reached: {create_status}",
         );
     }
 

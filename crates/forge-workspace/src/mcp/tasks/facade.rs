@@ -650,7 +650,9 @@ impl TasksFacade for ProdTasksFacade {
                 return Err(TasksError::Refused(
                     "a row cannot start in `waiting` unless it is minted `verify: \"user\"` \
                      (that row parks on its look, and `tasks__approve` records it): create it \
-                     in `pending` and put it into `waiting` with `tasks__wait`, or mint the gate"
+                     in `pending` with `owner` naming its holder - an unclaimed row refuses \
+                     `tasks__wait` - then state the wait with `tasks__wait`; or, as the \
+                     project lead, mint the gate"
                         .to_owned(),
                 ));
             }
@@ -3791,14 +3793,18 @@ mod prod_facade_tests {
             .expect_err("a waiting row holds a wait");
         // The create door's refusal is its own: no row exists yet, so the
         // move's sentence (which points at tasks__wait on the row) cannot
-        // be the whole answer.
+        // be the whole answer. Its remedy must also be reachable: an
+        // unclaimed row refuses tasks__wait, so the claim is named, and
+        // minting the gate is the lead's.
         assert!(
             matches!(&refused, TasksError::Refused(said)
                 if said.contains(
                     "a row cannot start in `waiting` unless it is minted `verify: \"user\"`"
-                ) && said.contains("create it in `pending`")
-                && said.contains("put it into `waiting` with `tasks__wait`")),
-            "the create refusal names its own remedy: {refused:?}",
+                ) && said.contains("create it in `pending` with `owner` naming its holder")
+                && said.contains("an unclaimed row refuses `tasks__wait`")
+                && said.contains("then state the wait with `tasks__wait`")
+                && said.contains("as the project lead, mint the gate")),
+            "the create refusal names its own reachable remedy: {refused:?}",
         );
         let after = ws.tasks_for_project("myproj").len();
         assert_eq!(after, before, "the refusal left no row behind");
