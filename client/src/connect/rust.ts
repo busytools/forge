@@ -326,6 +326,22 @@ class RustConnection implements Connection {
    */
   private readonly held = new Map<string, { seat: boolean; answering: boolean; review: boolean }>();
   /**
+   * Asks made before the dial answered, waiting for the id it answers with.
+   *
+   * **No ask may name a placeholder instance.** The shell drops an ask
+   * stamped with anything but the live connection, and the greeting can open
+   * the page before `client_connect`'s answer is processed - the Connection
+   * event and the invoke response race - which is exactly when the drawing
+   * effects subscribe the home and the board. An ask made in that window
+   * waits here and goes out with the id the moment it lands; one a later
+   * unsubscribe or release undoes never goes out at all.
+   */
+  private readonly beforeDial: {
+    key: string;
+    command: 'client_subscribe' | 'client_relist' | 'client_unsubscribe' | 'client_release';
+    send: () => void;
+  }[] = [];
+  /**
    * The bound on a subscription's first read: a subject still loading when
    * it runs out is asked again through `client_refresh`, so a snapshot lost
    * between the server and the page is not a wait with nothing behind it.
@@ -444,6 +460,11 @@ class RustConnection implements Connection {
       this.end();
       return;
     }
+    // **The asks made while the dial was in flight go out now**, before the
+    // connection's own subscribe: the page opened on the greeting and likely
+    // asked for the home and the board already, and every one of them needs
+    // the id this answer just brought.
+    this.flushBeforeDial();
     // **The dictate subscription is part of opening, not of the first press.**
     // The server emits `dictate_started` the moment a take begins, so a
     // subscription racing that press would miss the frame. It is a string
@@ -792,18 +813,62 @@ class RustConnection implements Connection {
     this.held.set(key, { seat: typeof what !== 'string', answering, review });
     // **The ask names the page instance that made it.** The shell spends the
     // readers a replaced page left behind at the next `client_connect`, so
-    // every ask carries the id that connect answered with. No id means the
-    // dial never answered: the ask names no live instance and the shell drops
-    // it, which is the same nothing the missing socket would give it.
-    const args = { what, answering, review, instance: this.socket ?? 0 };
-    void invoke(command, args).catch((why: unknown) => {
-      report(
-        `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
-        why,
-      );
-      this.held.delete(key);
-      this.told(what, why);
-    });
+    // every ask carries the id that connect answered with. Until that id
+    // lands the ask is held (`beforeDial`), never sent with a placeholder the
+    // shell would drop.
+    const send = (): void => {
+      const instance = this.socket;
+      if (instance === null) return;
+      void invoke(command, { what, answering, review, instance }).catch((why: unknown) => {
+        report(
+          `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
+          why,
+        );
+        this.held.delete(key);
+        this.told(what, why);
+      });
+    };
+    if (this.socket === null) {
+      this.holdBeforeDial(key, command, send);
+      return;
+    }
+    send();
+  }
+
+  /**
+   * Wait for the dial's id before sending an ask, cancelling one it undoes.
+   *
+   * **A subscribe and the unsubscribe before the dial cancel out**: the
+   * shell never heard the first, so neither goes out. A release takes every
+   * queued ask for its subject the same way and still goes itself, because
+   * the shell may hold the subject from the page this one replaced. The
+   * rest keep the order the page made them in.
+   */
+  private holdBeforeDial(
+    key: string,
+    command: 'client_subscribe' | 'client_relist' | 'client_unsubscribe' | 'client_release',
+    send: () => void,
+  ): void {
+    if (command !== 'client_subscribe' && command !== 'client_relist') {
+      const queued = this.beforeDial.length;
+      for (let at = this.beforeDial.length - 1; at >= 0; at--) {
+        const entry = this.beforeDial[at];
+        if (entry === undefined || entry.key !== key) continue;
+        const undone =
+          command === 'client_release' ||
+          entry.command === 'client_subscribe' ||
+          entry.command === 'client_relist';
+        if (undone) this.beforeDial.splice(at, 1);
+      }
+      if (command === 'client_unsubscribe' && this.beforeDial.length < queued) return;
+    }
+    this.beforeDial.push({ key, command, send });
+  }
+
+  /** Send the asks held before the dial, in the order they were made. */
+  private flushBeforeDial(): void {
+    if (this.socket === null) return;
+    for (const entry of this.beforeDial.splice(0)) entry.send();
   }
 
   /**
@@ -1137,8 +1202,11 @@ class RustConnection implements Connection {
     this.closing = true;
     this.move('closed');
     // **A closed connection holds nothing**: nothing replays a subscribe made
-    // after it went, and no open is coming to carry a held want.
+    // after it went, and no open is coming to carry a held want. A queued
+    // ask is the same nothing: its dial never answered, or the connection is
+    // gone before the flush.
     this.held.clear();
+    this.beforeDial.length = 0;
     // A closed connection has nothing to ask on.
     this.bounds.stop();
     if (this.beat !== null) clearInterval(this.beat);

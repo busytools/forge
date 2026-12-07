@@ -143,6 +143,73 @@ describe('what the shell is told', () => {
     expect(connection.holds('dictate'), 'a reconnect keeps it held').toBe(true);
   });
 
+  /**
+   * **A greeting can open the page before the dial's answer is processed.**
+   * The shell emits `client://connection` the moment its socket is up, and
+   * the drawing effects subscribe the home and the board on it - often
+   * before the `client_connect` invoke response has crossed back. An ask
+   * stamped with a placeholder id in that window is dropped by the shell
+   * (`accepts` refuses any id but the live one), so the stores would sit on
+   * Reading for the bound with their whole reads never asked. The asks wait
+   * for the dial instead and go out with its id.
+   */
+  it('holds the asks made before the dial answered until its id lands', async () => {
+    let answer: (id: number) => void = () => {};
+    const dial = new Promise<unknown>((resolve) => {
+      answer = (id: number) => resolve(id);
+    });
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return dial;
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket');
+    await vi.waitFor(() => expect(handlers.size).toBe(9));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
+    );
+
+    // The greeting lands first: the page believes itself open while the
+    // dial's answer is still in flight, and the drawing effects ask.
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const home = connection.subscribe('home');
+    const board = connection.subscribe('board');
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'an ask crossed before the dial answered',
+    ).toEqual([]);
+
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+      what: 'board',
+      answering: false,
+      review: false,
+      instance: SOCKET,
+    });
+    // **No ask ever names a placeholder.** The dial's id is the only one the
+    // shell counts, and anything else is the silent drop this test exists to
+    // prevent.
+    expect(
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          (command === 'client_subscribe' || command === 'client_unsubscribe') &&
+          (args as { instance?: unknown }).instance !== SOCKET,
+      ),
+    ).toEqual([]);
+    expect(connection.holds('home'), 'the held want landed').toBe(true);
+    expect(home, 'the store the effects draw is live').toBe(connection.store('home'));
+    expect(board).toBeDefined();
+  });
+
   it('a subscribe, an unsubscribe and a refresh each cross as their own command', async () => {
     const connection = await opened();
     connection.subscribe(subject, { answering: true, review: true });
