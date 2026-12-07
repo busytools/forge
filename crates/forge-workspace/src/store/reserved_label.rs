@@ -2332,7 +2332,14 @@ fn rewrite_seat_text(text: &str) -> String {
         let next_lower = next.map(str::to_ascii_lowercase);
         match lower.as_str() {
             "lead" | "leads" => {
-                if matches!(next_lower.as_deref(), Some("to" | "with")) {
+                // The prepositional verb senses: "leads to", "lead with",
+                // "leads into the next phase", through, toward, by.
+                if matches!(
+                    next_lower.as_deref(),
+                    Some(
+                        "to" | "with" | "into" | "through" | "toward" | "towards" | "by"
+                    )
+                ) {
                     continue;
                 }
                 // `in` is kept only where it completes the `lead-in`
@@ -2345,11 +2352,35 @@ fn rewrite_seat_text(text: &str) -> String {
                 {
                     continue;
                 }
+                // A transitive verb takes an object: an imperative "Lead the
+                // port batch" at a sentence start, or a subject pronoun's
+                // "this leads the team". A seat noun follows its own article
+                // or another noun, never a sentence start or a subject
+                // pronoun, so the two signals together keep the verb.
+                let object_follows = matches!(
+                    next_lower.as_deref(),
+                    Some(
+                        "the" | "a" | "an" | "this" | "that" | "these" | "those" | "his" | "her"
+                            | "its" | "their" | "our" | "my" | "your"
+                    )
+                );
+                let verb_subject = previous.is_none()
+                    || matches!(
+                        previous.map(str::to_ascii_lowercase).as_deref(),
+                        Some(
+                            "you" | "we" | "they" | "i" | "who" | "this" | "it" | "that" | "to"
+                                | "never" | "always" | "must" | "will" | "can" | "should"
+                                | "would" | "may" | "not"
+                        )
+                    );
+                if object_follows && verb_subject {
+                    continue;
+                }
                 let plural = lower == "leads";
                 let replacement = if plural { "orchestrators" } else { "orchestrator" };
                 let replacement = match word {
-                    "Lead" => capitalise(replacement),
-                    "LEAD" => replacement.to_ascii_uppercase(),
+                    "Lead" | "Leads" => capitalise(replacement),
+                    "LEAD" | "LEADS" => replacement.to_ascii_uppercase(),
                     _ => replacement.to_owned(),
                 };
                 replacements[index] = Some(replacement);
@@ -2906,6 +2937,28 @@ mod tests {
         assert_eq!(
             rewrite_seat_text("You are the lead in this project."),
             "You are the orchestrator in this project."
+        );
+        // Transitive and prepositional verbs keep their word.
+        assert_eq!(
+            rewrite_seat_text("Lead the port batch to completion."),
+            "Lead the port batch to completion."
+        );
+        assert_eq!(
+            rewrite_seat_text("this leads into the next phase"),
+            "this leads into the next phase"
+        );
+        assert_eq!(
+            rewrite_seat_text("Never lead the team into a corner."),
+            "Never lead the team into a corner."
+        );
+        // The noun still follows its article.
+        assert_eq!(
+            rewrite_seat_text("The lead the team appointed speaks."),
+            "The orchestrator the team appointed speaks."
+        );
+        assert_eq!(
+            rewrite_seat_text("Leads report to the lead."),
+            "Orchestrators report to the orchestrator."
         );
         // A platform's or runtime's worker is not a forge seat.
         assert_eq!(
