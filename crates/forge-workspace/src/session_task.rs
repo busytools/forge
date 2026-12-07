@@ -7925,6 +7925,8 @@ mod tests {
                 latest_reply: None,
                 edited: None,
                 files: Vec::new(),
+                deleted: false,
+                reaction: None,
             }],
         );
 
@@ -11249,6 +11251,8 @@ provider = "anthropic"
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
