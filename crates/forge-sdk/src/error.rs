@@ -121,17 +121,15 @@ pub enum Error {
         source: serde_json::Error,
     },
 
-    /// One MCP server name is declared as both an in-process server and an
-    /// external one. Each name is registered exactly once: in-process
-    /// servers ride the initialize declaration (`sdkMcpServers`), external
-    /// ones ride `--mcp-config`, and a name in both would be announced
-    /// twice.
-    #[error(
-        "MCP server `{name}` is declared both in-process and external; \
-         one name must choose one kind"
-    )]
+    /// One MCP server name is declared more than once: repeated within the
+    /// in-process servers, or present both in-process and external. Each
+    /// name is registered exactly once: in-process servers ride the
+    /// initialize declaration (`sdkMcpServers`), external ones ride
+    /// `--mcp-config`, and a name in two places would be announced twice
+    /// while one registration shadowed the other.
+    #[error("MCP server `{name}` is declared more than once; one name must have one registration")]
     McpServerNameConflict {
-        /// The name declared on both sides.
+        /// The name declared more than once.
         name: String,
     },
 

@@ -154,6 +154,23 @@ mod tests {
         );
     }
 
+    /// A name repeated within the in-process set is refused, not silently
+    /// collapsed: one registration would shadow the other and leave a
+    /// server unreachable.
+    #[test]
+    fn a_repeated_in_process_name_is_refused() {
+        let first = McpServerBuilder::new("dup", "0.1.0").build();
+        let second = McpServerBuilder::new("dup", "0.2.0").build();
+        let options =
+            OptionsBuilder::new().mcp_server("dup", first).mcp_server("dup", second).build();
+        match build_args(&options) {
+            Err(crate::Error::McpServerNameConflict { name }) => {
+                assert_eq!(name, "dup", "the refusal names the repeated server");
+            }
+            other => panic!("a repeated in-process name must be refused, got {other:?}"),
+        }
+    }
+
     /// One name is one registration: a name declared on both sides is
     /// refused before any argv is composed.
     #[test]

@@ -58,8 +58,8 @@ pub struct Options {
     /// `mcp__<server>__<tool>` prefix the model sees) to a built
     /// [`McpServer`]. Declared to the engine in the initialize
     /// control_request's `sdkMcpServers`/`sdkMcpServerConfigs`, never in
-    /// `--mcp-config`. A name must not also appear in
-    /// [`Options::external_mcp_servers`].
+    /// `--mcp-config`. A name must not repeat within this list, and must
+    /// not also appear in [`Options::external_mcp_servers`].
     pub mcp_servers: Vec<(String, McpServer)>,
     /// External MCP servers - stdio / SSE / HTTP. Mirrors the non-SDK
     /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`. These, and
@@ -117,16 +117,22 @@ pub struct Options {
 }
 
 impl Options {
-    /// The first MCP server name declared on both sides, if any. Each name
-    /// is one registration in one place - in-process servers in the
-    /// initialize declaration, external ones in `--mcp-config` - so the
-    /// two sets must be disjoint. Shared by the argv and spawn doors so
-    /// the rule is enforced and documented once.
+    /// The first MCP server name declared more than once, if any. Each
+    /// name is one registration in one place - in-process servers in the
+    /// initialize declaration, external ones in `--mcp-config` - so a name
+    /// repeated within `mcp_servers`, or present in both sets, is refused.
+    /// A repeated in-process name would otherwise be silently collapsed:
+    /// one entry would shadow the other and one server would be
+    /// unreachable. Shared by the argv and spawn doors so the rule is
+    /// enforced and documented once.
     pub(crate) fn conflicting_mcp_server_name(&self) -> Option<&str> {
-        self.mcp_servers
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .find(|name| self.external_mcp_servers.contains_key(*name))
+        let mut seen = std::collections::HashSet::with_capacity(self.mcp_servers.len());
+        for (name, _) in &self.mcp_servers {
+            if !seen.insert(name.as_str()) || self.external_mcp_servers.contains_key(name) {
+                return Some(name.as_str());
+            }
+        }
+        None
     }
 }
 
