@@ -3305,6 +3305,122 @@ mod tests {
         assert!(applied_at(&db).expect("read the stamp").is_none(), "nothing landed");
     }
 
+    /// A rename whose project name is claimed by two seats cannot be
+    /// attributed: the rewrite stops rather than pick one.
+    #[test]
+    fn an_ambiguous_project_name_aborts_the_rewrite() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        let projects = [project("a", "OrgOne", "dup"), project("b", "OrgTwo", "dup")];
+        seed_session(
+            &db,
+            "OrgOne",
+            "dup",
+            "orchestrator",
+            serde_json::json!({"session_id": "s1"}),
+        );
+        seed_session(
+            &db,
+            "OrgTwo",
+            "dup",
+            "orchestrator",
+            serde_json::json!({"session_id": "s2"}),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "dup",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "work",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": "orchestrator",
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+
+        let error = migrate_reserved_label(&db, &projects).expect_err("the name is ambiguous");
+        assert!(
+            error.to_string().contains("claimed by seats with different legacy labels"),
+            "{error}"
+        );
+        assert!(applied_at(&db).expect("read the stamp").is_none(), "nothing landed");
+    }
+
+    /// A seat row whose project the pre-scan never resolved has no legacy
+    /// label to move to; the rewrite refuses rather than leave the literal
+    /// on the project seat.
+    #[test]
+    fn a_seat_row_with_no_project_mapping_aborts_the_rewrite() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "work",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": "orchestrator",
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+
+        let error = migrate_reserved_label(&db, &projects()).expect_err("no mapping");
+        assert!(error.to_string().contains("no renamed thread was found"), "{error}");
+        assert!(applied_at(&db).expect("read the stamp").is_none(), "nothing landed");
+    }
+
+    /// A postcondition the rewritten store cannot meet aborts before the
+    /// version stamp: `apply` returns the error with its transaction
+    /// uncommitted, so a boot that failed the check changes nothing.
+    #[test]
+    fn a_failed_postcondition_does_not_stamp_the_migration() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        let snapshot = read_snapshot(&db).expect("snapshot");
+        let mut plan = build_plan(&snapshot, &projects()).expect("plan");
+        // The shape a half-written migration would leave: the seat re-key
+        // was planned away and a table-only label no row carries remains.
+        plan.sessions.clear();
+        plan.renamed.push(SeatRename {
+            table: "seat_rows",
+            project: Some("ghost".to_owned()),
+            old_label: sessions::ORCHESTRATOR_LABEL.to_owned(),
+            new_label: "orchestrator-legacy-99".to_owned(),
+        });
+
+        let error = apply(&db, &plan).expect_err("the postcondition fails");
+        assert!(error.to_string().contains("orchestrator-legacy-99"), "{error}");
+        assert!(
+            applied_at(&db).expect("read the stamp").is_none(),
+            "a failed postcondition must not stamp the migration"
+        );
+    }
+
     /// An undecodable session row already on the key the project seat is
     /// about to take is moved to its legacy label, not overwritten by the
     /// seat insert.
