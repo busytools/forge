@@ -65,6 +65,7 @@
     "perTurnEffort",
     "permissionMode",
     "permission_denials",
+    "plugin_errors",
     "plugins",
     "preventedContinuation",
     "priority",
@@ -313,6 +314,11 @@
     "file_path",
     "plan",
     "planFilePath"
+  ],
+  "/plugin_errors[]": [
+    "message",
+    "plugin",
+    "type"
   ],
   "/plugins[]": [
     "name",
