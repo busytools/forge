@@ -403,9 +403,18 @@ describe('what the shell is told', () => {
     await listening();
     fire('client://connection', undefined);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
     connection.subscribe('home');
+    connection.relist(subject);
     fail(new Error('the shell refused the dial'));
     await vi.waitFor(() => expect(connection.status()).toBe('closed'));
+    // **Each queued ask is told, in the frame its subject's reader acts
+    // on**: a subscribe and a relist both lose their read with the dial.
+    const told = seen
+      .filter((message) => message.kind === 'error' && message.what === 'subscribe')
+      .map((message) => (message as { subject?: unknown }).subject);
+    expect(told, 'the failed asks were not told').toEqual(['home', subject]);
     expect(connection.holds('home'), 'a failed dial left the ask claimed').toBe(false);
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
