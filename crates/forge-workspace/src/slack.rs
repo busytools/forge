@@ -1956,10 +1956,10 @@ stale_after_hours = {hours}
         ws.slack.add_slack_subscription(sub, true);
 
         ws.record_connected_session(LIVE_PROJECT_PATH, "live-lead", None);
-        let lead_key = SessionSlot::lead("TestOrg", "live");
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "live");
         let (handle, _agent_rx) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
-            lead_key.clone(),
+            orchestrator_key.clone(),
             crate::workspace::PooledAgent {
                 handle: Arc::new(handle),
                 account: forge_gateway::AccountKey("test".to_owned()),
@@ -1968,7 +1968,7 @@ stale_after_hours = {hours}
                 session_id: "live-lead".to_owned(),
             },
         );
-        ws.mark_session_connected_for_test(&lead_key, "live-lead");
+        ws.mark_session_connected_for_test(&orchestrator_key, "live-lead");
         ws.enable_test_dispatch_intercept();
 
         let host: Arc<dyn forge_tools::slack::SlackHost> =

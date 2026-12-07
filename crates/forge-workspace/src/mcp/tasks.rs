@@ -2136,9 +2136,9 @@ mod tests {
     /// as refused.
     #[test]
     fn the_task_descriptions_name_the_look_sequence() {
-        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
-        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
-        let approve = Approve { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        let approve = Approve { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         for (site, text, clauses) in [
             (
                 "tasks__update",
@@ -2201,7 +2201,7 @@ mod tests {
             "the update status property names the mint, its limit and the revive: \
              {update_status}",
         );
-        let create = Create { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let create = Create { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         let create_status = create.input_schema()["properties"]["status"]["description"]
             .as_str()
             .expect("the status property carries a description")

@@ -10344,7 +10344,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10437,7 +10437,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
