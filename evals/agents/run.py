@@ -4249,9 +4249,9 @@ def loop_selftest():
              "fixture/check.sh", "two suffix paths resolving to the longest"),
             ("x.sh", {"b/x.sh", "a/x.sh"}, "a/x.sh",
              "a bare-name tie resolving lexicographically"),
-            # The scan splits punctuation and doubled slashes, so these
-            # spellings leave check.sh as its own token; the bare-basename
-            # form permits that by design, and the prose says so.
+            # The scan splits separator punctuation and doubled slashes, so
+            # these spellings leave a basename as its own token; the rows
+            # pin what that token anchors.
             ("vendor//check.sh", clean_files, "check.sh",
              "a doubled slash leaving the basename as its own token (by design)"),
             ("vendor//unique-lines.sh", clean_files, "bin/unique-lines.sh",
