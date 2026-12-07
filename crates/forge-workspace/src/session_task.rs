@@ -10409,6 +10409,47 @@ provider = "anthropic"
         );
     }
 
+    /// **A task frame that arrives already stamped keeps its own statement.**
+    /// The attribution resolves frames the wire leaves open; one the wire
+    /// parents is not re-resolved, so a later release that stamps these
+    /// frames on its own side keeps the value it sent.
+    #[test]
+    fn an_already_stamped_task_frame_keeps_its_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
+
+        task.translate_event(sdk_message(agent_call("call-dispatch", None)));
+        task.translate_event(sdk_message(task_started("agent-1", Some("call-dispatch"))));
+        task.translate_event(sdk_message(child_call("call-bash", Some("call-dispatch"))));
+
+        let mut framed = task_started("bash-task", Some("call-bash"));
+        let forge_primitives::Message::TaskStarted { extras, .. } = &mut framed else {
+            panic!("task_started builds a TaskStarted");
+        };
+        extras.insert(
+            "parent_tool_use_id".to_owned(),
+            serde_json::Value::String("wire-said-this".to_owned()),
+        );
+        task.translate_event(sdk_message(framed));
+
+        let drawn = drawn_tasks(&mut updates);
+        let started = drawn
+            .iter()
+            .find(|frame| {
+                frame.get("task_id").and_then(serde_json::Value::as_str) == Some("bash-task")
+            })
+            .expect("the stamped task_started is drawn");
+        assert_eq!(
+            started.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+            Some("wire-said-this"),
+            "a frame the wire already parented keeps that parent: {started:?}",
+        );
+    }
+
     /// An assistant frame carrying one call under `parent`.
     fn child_call(call: &str, parent: Option<&str>) -> forge_primitives::Message {
         serde_json::from_value(serde_json::json!({
