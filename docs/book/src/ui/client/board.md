@@ -178,7 +178,7 @@ What contradicts the state, each a labelled fact rather than a badge:
 | `forge could not confirm its evidence: <why> - no change since HH:MM` | the row carries an evidence claim the repository could not back | the row's `evidence.problem` and its last touch |
 | `<owner> has no session behind it - no change since HH:MM` | the owner is gone | `owner_live` and the last touch |
 | `no change since HH:MM` | a held row nobody has touched past the band | the `stale` mark and the last touch |
-| `<thread> holds no row since HH:MM - feed it or despawn it` | a live thread with nothing to do | the fleet row's `unaccounted_worker` miss and the seat's last activity |
+| `<thread> holds no row since HH:MM - feed it or despawn it` | a live thread with nothing to do | the fleet row's `unaccounted_thread` miss and the seat's last activity |
 
 A row that is also an ask is drawn under needs you and not here: the ask's
 own card already states the fact. A seat with no recorded activity says
