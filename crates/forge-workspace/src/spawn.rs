@@ -4129,7 +4129,7 @@ provider = "anthropic"
             }
             _ => panic!("a window-held delivery answers Held, not Committed"),
         }
-        let closed = ws.close_window(&worker_key, attempt).expect("the window");
+        let closed = ws.close_window(&worker_key, attempt, "test").expect("the window");
         assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn, "the respawn closed");
         let held = closed.held;
         assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");

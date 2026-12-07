@@ -7097,7 +7097,20 @@ impl Workspace {
         attempt: crate::handoff::Attempt,
         reason: &str,
     ) {
-        let Some(closed) = self.close_window(key, attempt) else { return };
+        let Some(closed) = self.close_window(key, attempt, "start_failed") else { return };
+        if !closed.held.is_empty() {
+            // A start that never came up is the reader's cue for why a
+            // delivery did not land: which seat, and how many presses it is
+            // giving back to their sweeps.
+            tracing::warn!(
+                target: "forge_workspace::workspace",
+                event_name = "replacement_start_failed_holds_released",
+                slot = %key.display(),
+                released = closed.held.len(),
+                reason = %reason,
+                "the replacement never started; its held deliveries go back to their sweeps",
+            );
+        }
         for prompt in closed.held {
             if let Some(claim) = &prompt.slack_delivery {
                 claim.release(self);
@@ -15382,7 +15395,7 @@ provider = "anthropic"
             workspace.attempt_is_current(&slot, second),
             "the later window survives the stale settle",
         );
-        let _ = workspace.close_window(&slot, second);
+        let _ = workspace.close_window(&slot, second, "test");
     }
 
     /// The worker door refuses, by name, what it cannot restore: a project

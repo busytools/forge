@@ -578,7 +578,8 @@ impl SessionTask {
                     // only the attempt this task is the closer of: a login or
                     // logout can land mid-swap, and its connect is not the
                     // successor the holds are waiting for.
-                    let closed = self.close_adopted_window(&key, Some(&session_id));
+                    let closed =
+                        self.close_adopted_window(&key, Some(&session_id), "successor_connect");
                     if awaited_successor {
                         self.deliver_pending_brief(&key, &session_id);
                     }
@@ -707,7 +708,7 @@ impl SessionTask {
                     // being held behind the window's own holds. The window's
                     // holds were accepted after the parked ones and follow.
                     let held = self
-                        .close_adopted_window(&key, None)
+                        .close_adopted_window(&key, None, "first_connect")
                         .map_or_else(Vec::new, |closed| closed.held);
                     self.drain_parked();
                     if let Some(workspace) = self.workspace.upgrade()
@@ -862,10 +863,11 @@ impl SessionTask {
                     // told it did not run rather than vanishing with the
                     // swap.
                     workspace.clear_pending_brief(&self.key);
-                    let (window, held) = match self.close_adopted_window(&self.key, None) {
-                        Some(closed) => (Some(closed.kind), closed.held),
-                        None => (None, Vec::new()),
-                    };
+                    let (window, held) =
+                        match self.close_adopted_window(&self.key, None, "connection_failed") {
+                            Some(closed) => (Some(closed.kind), closed.held),
+                            None => (None, Vec::new()),
+                        };
                     // **The window that failed words its settle.** A plain
                     // `/new` or `/resume` is no handoff, and a reader told it
                     // was one goes looking for a brief that never existed.
@@ -2292,12 +2294,13 @@ impl SessionTask {
         &self,
         key: &SessionSlot,
         session_id: Option<&str>,
+        via: &'static str,
     ) -> Option<crate::handoff::ClosedWindow> {
         let attempt = self.domain.lock().adopted_attempt?;
         let workspace = self.workspace.upgrade()?;
         let closed = match session_id {
             Some(session_id) => workspace.close_successor(key, attempt, session_id),
-            None => workspace.close_window(key, attempt),
+            None => workspace.close_window(key, attempt, via),
         };
         if closed.is_some() {
             self.domain.lock().adopted_attempt = None;
@@ -2570,7 +2573,9 @@ impl SessionTask {
             self.emit(SessionUpdate::MachineTurn { key: self.key.clone(), machine: None });
             // Nothing is coming to hand over to, so the gate must not keep
             // holding prompts for it.
-            let held = workspace.close_window(&self.key, attempt).map_or_else(Vec::new, |c| c.held);
+            let held = workspace
+                .close_window(&self.key, attempt, "handoff_dispatch_failed")
+                .map_or_else(Vec::new, |c| c.held);
             if !held.is_empty() {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -2975,7 +2980,7 @@ impl SessionTask {
         // abort's to settle: the close names the attempt, so another window
         // is untouched. A handoff that opened none has nothing to close.
         let held = swap_token
-            .and_then(|attempt| workspace.close_window(key, attempt))
+            .and_then(|attempt| workspace.close_window(key, attempt, "handoff_abort"))
             .map_or_else(Vec::new, |closed| closed.held);
         if !update_tx.send(SessionUpdate::Notice {
             key: key.clone(),
@@ -3237,7 +3242,9 @@ impl SessionTask {
             // record would clear it.
             self.emit(SessionUpdate::MachineTurn { key: self.key.clone(), machine: None });
             let held = token
-                .and_then(|attempt| workspace.close_window(&self.key, attempt))
+                .and_then(|attempt| {
+                    workspace.close_window(&self.key, attempt, "handoff_no_occupant")
+                })
                 .map_or_else(Vec::new, |closed| closed.held);
             if self.domain.lock().adopted_attempt == token {
                 self.domain.lock().adopted_attempt = None;
@@ -3549,7 +3556,7 @@ impl Drop for SessionTask {
             // superseded task closing by seat alone would take the window a
             // later spawn opened in the gap between its release and this
             // drop.
-            let (window, held) = match self.close_adopted_window(&self.key, None) {
+            let (window, held) = match self.close_adopted_window(&self.key, None, "teardown") {
                 Some(closed) => (Some(closed.kind), closed.held),
                 None => (None, Vec::new()),
             };
@@ -9187,7 +9194,7 @@ mod tests {
             agent_rx.try_recv().is_err(),
             "and nothing was handed to the agent: the swap is holding it",
         );
-        let held = workspace.close_window(&slot, handoff).expect("the window").held;
+        let held = workspace.close_window(&slot, handoff, "test").expect("the window").held;
         assert_eq!(held.len(), 1, "the prompt waits for the successor");
         assert_eq!(held[0].uuid, "held-frame-uuid", "under the id its row will carry");
     }
