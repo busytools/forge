@@ -16090,6 +16090,8 @@ already completed."
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
