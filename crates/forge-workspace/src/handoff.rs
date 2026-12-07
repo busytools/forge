@@ -1194,6 +1194,14 @@ pub(crate) struct Window {
     /// worker spawn that mints its own id) is named by that spawn when it
     /// adopts the window, or closes on the next connect as it always has.
     pub successor: Option<String>,
+    /// **The spawn that adopted this window, once that has happened.** The
+    /// window's lifecycle is a state machine under this one lock: Open ->
+    /// Adopted(spawn) -> Closed, or Open -> Settled(reason).
+    /// [`crate::Workspace::adopt_window`] sets it in the same lock
+    /// acquisition as the successor match, and a settler refuses a window
+    /// that carries it - so an adoption and a settle can never both win
+    /// (#3225, W1).
+    pub adopted_by: Option<String>,
     pub held: Vec<HeldPrompt>,
 }
 
@@ -1331,7 +1339,10 @@ impl crate::Workspace {
         }
         let attempt =
             Attempt(self.swap_epochs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-        windows.insert(slot.clone(), Window { kind, attempt, successor: None, held: Vec::new() });
+        windows.insert(
+            slot.clone(),
+            Window { kind, attempt, successor: None, adopted_by: None, held: Vec::new() },
+        );
         tracing::info!(
             target: "forge_workspace::handoff",
             event_name = "replacement_window_opened",
@@ -1421,10 +1432,17 @@ impl crate::Workspace {
         let mut windows = self.windows.lock();
         let window = windows.get_mut(slot)?;
         match window.successor.as_deref() {
-            Some(expected) if expected == intended => Some(window.attempt),
+            Some(expected) if expected == intended => {
+                // **Open -> Adopted, in this one lock.** A settler's take
+                // checks the same marker under the same lock, so the two
+                // transitions cannot both win (#3225, W1).
+                window.adopted_by.get_or_insert_with(|| intended.to_owned());
+                Some(window.attempt)
+            }
             Some(_) => None,
             None => {
                 window.successor = Some(intended.to_owned());
+                window.adopted_by.get_or_insert_with(|| intended.to_owned());
                 let attempt = window.attempt;
                 tracing::info!(
                     target: "forge_workspace::handoff",
@@ -1477,6 +1495,39 @@ impl crate::Workspace {
         via: &'static str,
     ) -> Option<ClosedWindow> {
         let mut windows = self.windows.lock();
+        // **A settler closes only an Open window.** An adopted window
+        // belongs to the spawn inside it and is closed by that spawn's own
+        // connect or death (#3225, W1).
+        if windows
+            .get(slot)
+            .is_none_or(|window| window.attempt != attempt || window.adopted_by.is_some())
+        {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via,
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
+    }
+
+    /// The adopting spawn's own close: `attempt`'s window, adopted or not.
+    /// Only the task that adopted an attempt knows the attempt it adopted,
+    /// so this is the closer its connect and death use.
+    pub(crate) fn close_owned_window(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        via: &'static str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
         if windows.get(slot).is_none_or(|window| window.attempt != attempt) {
             return None;
         }
@@ -1489,6 +1540,34 @@ impl crate::Workspace {
             kind = ?window.kind,
             held = window.held.len(),
             via,
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
+    }
+
+    /// A loser's settle: take the window this spawn named, **only while it is
+    /// still Open**, in one lock acquisition. A spawn that adopted it between
+    /// the loser's fast-path check and here keeps its window; one that never
+    /// did cannot (rule B's corollary, #3225 W1).
+    pub(crate) fn take_unadopted_window_named(
+        &self,
+        slot: &SessionSlot,
+        intended: &str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
+        let window = windows.get(slot)?;
+        if window.successor.as_deref() != Some(intended) || window.adopted_by.is_some() {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = window.attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via = "lost_the_race",
             "a replacement window closed",
         );
         Some(ClosedWindow { kind: window.kind, held: window.held })
@@ -2992,7 +3071,13 @@ fix the parser, then the client row.";
             Some(attempt),
             "the spawn the window names adopts it",
         );
-        let _ = workspace.close_window(&slot, attempt, "test");
+        // An adopted window is the spawn's to close; a settler's close
+        // refuses it (rule B's state machine).
+        assert!(
+            workspace.close_window(&slot, attempt, "test").is_none(),
+            "a settler cannot close an adopted window",
+        );
+        let _ = workspace.close_owned_window(&slot, attempt, "test");
     }
 
     /// **A window that names none belongs to the spawn that mints inside
@@ -3015,7 +3100,7 @@ fix the parser, then the client row.";
             None,
             "and a later spawn with another id does not take it",
         );
-        let _ = workspace.close_window(&slot, attempt, "test");
+        let _ = workspace.close_owned_window(&slot, attempt, "test");
     }
 
     fn slack_message_at(ts: &str) -> forge_primitives::slack::SlackMessage {

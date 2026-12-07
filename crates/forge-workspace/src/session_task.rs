@@ -2467,7 +2467,10 @@ impl SessionTask {
         let workspace = self.workspace.upgrade()?;
         let closed = match session_id {
             Some(session_id) => workspace.close_successor(key, attempt, session_id),
-            None => workspace.close_window(key, attempt, via),
+            // The task that adopted the attempt is the one closer entitled
+            // to take an adopted window; a settler's `close_window` refuses
+            // it (#3225, W1).
+            None => workspace.close_owned_window(key, attempt, via),
         };
         if closed.is_some() {
             self.domain.lock().adopted_attempt = None;
@@ -6932,6 +6935,98 @@ mod tests {
             settled.iter().any(|(uuid, state)| uuid == "slack-1"
                 && matches!(state, crate::protocol::PromptState::NotSent { .. })),
             "and the press ends rather than vanishing: {settled:?}",
+        );
+    }
+
+    /// **An adopted window is the adopting spawn's, whatever a loser does.**
+    /// The loser's fast path settles only an Open window, under the windows
+    /// lock: the winner's adoption landed first, so the settler refuses it,
+    /// the successor connects, and the held delivery runs (#3225, W1). The
+    /// concurrent-winner branch in `get_agent_handle_at_key` stays
+    /// race-only; this drives the fast-path loser against an adopted window.
+    #[tokio::test]
+    async fn a_losers_settle_leaves_an_adopted_window_to_its_winner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/w1-adopted");
+        let view =
+            workspace.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded");
+        let slot = SessionSlot::lead(&view.org, &view.name);
+        let named = "the-named-successor";
+        workspace.note_running_session_id(&slot, named);
+        let attempt = workspace.begin_respawn(&slot, named).expect("the seat is free");
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1",
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: None,
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        // The winner adopts the window before any loser can see it.
+        assert_eq!(workspace.adopt_window(&slot, named), Some(attempt));
+        // A task-bound pool entry: the race's winner.
+        let (handle, _agent_rx) = crate::Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "winner-id".to_owned(),
+            },
+        );
+        let _teardown = workspace.mint_session_teardown(&slot).expect("a task consumes the seat");
+        // The loser: its fast-path settle sees Adopted and leaves the window.
+        let outcome = workspace.get_agent_handle_at_key(
+            crate::target::SessionTarget::Session(slot.clone()),
+            forge_agent::client::SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Lead,
+            true,
+        );
+        assert!(outcome.is_ok(), "the loser answers the winner's handle");
+        assert!(workspace.window_in_progress(&slot), "the adopted window is left alone");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        assert!(pending.is_empty(), "the loser released nothing");
+        assert_eq!(held, vec!["100.000001".to_owned()], "the claim waits for the successor");
+
+        // The successor connects: the adopted attempt closes and its hold
+        // routes to the successor.
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().adopted_attempt = Some(attempt);
+        task.translate_event(connected_event(named, "/tmp/forge"));
+        assert!(!workspace.window_in_progress(&slot), "the successor's connect closes it");
+        let mut drained = false;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptQueued { uuid, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "slack-1"
+            {
+                drained = true;
+            }
+        }
+        assert!(drained, "the held delivery is carried to the successor");
+        assert!(
+            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                command,
+                Command::PromptUnder { uuid, .. } if uuid == "slack-1"
+            )),
+            "and routed to it",
         );
     }
 

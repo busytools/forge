@@ -4277,6 +4277,13 @@ impl Workspace {
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
             let replaced_sender =
                 self.command_senders.lock().insert(session_slot.clone(), cmd_tx).is_some();
+            // **The task becomes the closer of the window its spawn was
+            // started under, recorded before the pool entry is visible.**
+            // The entry is the signal a losing spawn's fast path reads, so
+            // the adoption must already be in the windows state when any
+            // loser can see it - the state machine's Open -> Adopted
+            // transition happens ahead of the race it guards (#3225, W1).
+            domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot, &session_id);
             pool.insert(
                 session_slot.clone(),
                 PooledAgent {
@@ -4307,12 +4314,6 @@ impl Workspace {
             // from the same one - no second `domain_session_for`
             // round-trip after the spawn lands.
             domain_arc.lock().conn = Some(Arc::clone(&arc));
-            // **The task becomes the closer of the window its spawn was
-            // started under.** A task-less `/new` or `/resume` opens its
-            // window before this spawn; adopting it here means a task that
-            // dies before its first connect closes the window and settles
-            // what it held, rather than stranding both (#3225).
-            domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot, &session_id);
             let domain = Arc::clone(&domain_arc);
             let task = SessionTask {
                 key: session_slot,
@@ -7143,37 +7144,20 @@ impl Workspace {
     /// settlement when that spawn cannot become the seat. A named spawn can
     /// lose a cold-spawn race and hand back the winner's handle without
     /// adopting - with no closer, the window would hold its prompts and
-    /// their claims for ever. Closing is attempt-scoped, and an attempt a
-    /// task already adopted is that task's to close, so it is left alone.
+    /// their claims for ever. **The check and the take are one lock
+    /// acquisition** (rule B's state machine): a window a spawn adopts in
+    /// between is Adopted, and the settler refuses it (#3225, W1).
     fn settle_window_named_for(self: &Arc<Self>, slot: &SessionSlot, intended: &str) {
-        let attempt = {
-            let windows = self.windows.lock();
-            match windows.get(slot) {
-                Some(window) if window.successor.as_deref() == Some(intended) => {
-                    Some(window.attempt)
-                }
-                _ => None,
-            }
-        };
-        let Some(attempt) = attempt else { return };
-        if self
-            .domain_session_for(slot)
-            .is_some_and(|domain| domain.lock().adopted_attempt == Some(attempt))
-        {
-            return;
-        }
-        self.settle_unstarted_window(
-            slot,
-            attempt,
-            "the replacement lost the seat to another spawn",
-        );
+        let Some(closed) = self.take_unadopted_window_named(slot, intended) else { return };
+        self.settle_closed_window(slot, closed, "the replacement lost the seat to another spawn");
     }
 
     /// Settle what a window held when nothing will connect for it: a Slack
     /// claim goes back to its sweep and each press ends unsent under
     /// `reason`. **Only the attempt the caller opened is closed**: a later
     /// window on the seat is another replacement's and its holds are not this
-    /// failure's to settle.
+    /// failure's to settle. A settler's close refuses a window a spawn has
+    /// adopted; that window's own connect or death closes it (#3225, W1).
     fn settle_unstarted_window(
         self: &Arc<Self>,
         key: &SessionSlot,
@@ -7181,6 +7165,17 @@ impl Workspace {
         reason: &str,
     ) {
         let Some(closed) = self.close_window(key, attempt, "start_failed") else { return };
+        self.settle_closed_window(key, closed, reason);
+    }
+
+    /// The ending for a window that has already been closed under the
+    /// windows lock: one ending per held prompt, exactly once (#3225, P2).
+    fn settle_closed_window(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        closed: crate::handoff::ClosedWindow,
+        reason: &str,
+    ) {
         if !closed.held.is_empty() {
             // A start that never came up is the reader's cue for why a
             // delivery did not land: which seat, and how many presses it is
