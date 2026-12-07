@@ -1585,13 +1585,20 @@ stale_after_hours = {hours}
             message_saying("C1", "101.0", "second"),
             message_saying("C1", "102.0", "third"),
         ];
-        assert!(
-            matches!(
-                ws.slack_ports.deliver("glead", None, &messages),
-                forge_tools::slack::SlackDelivery::Committed { .. }
-            ),
-            "a running lead takes the batch",
-        );
+        match ws.slack_ports.deliver("glead", None, &messages) {
+            forge_tools::slack::SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "accepted at the route is not done");
+                assert_eq!(
+                    held,
+                    vec!["100.0".to_owned(), "101.0".to_owned(), "102.0".to_owned()],
+                    "the cursor waits for every prompt in the batch to start",
+                );
+            }
+            forge_tools::slack::SlackDelivery::Committed { .. } => {
+                panic!("a routed delivery answers Held until it starts")
+            }
+            forge_tools::slack::SlackDelivery::Failed => panic!("the lead is running"),
+        }
 
         let mut prose = None;
         while let Ok(frame) = rx.try_recv() {

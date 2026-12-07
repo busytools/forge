@@ -547,6 +547,7 @@ impl Workspace {
             healing: std::sync::OnceLock::new(),
             held_work_seats: crate::work::HeldSeats::default(),
             domain_handles: Mutex::new(HashMap::new()),
+            release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -563,9 +564,8 @@ impl Workspace {
             tasks_load_failed: std::sync::atomic::AtomicBool::new(false),
             parked_by_slot: Mutex::new(HashMap::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
-            swapping: Mutex::new(HashMap::new()),
+            windows: Mutex::new(HashMap::new()),
             swap_epochs: std::sync::atomic::AtomicU64::new(0),
-            held_prompts: Mutex::new(HashMap::new()),
             gotify_subs: Mutex::new(Vec::new()),
             db,
             catalog_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -703,6 +703,12 @@ impl Workspace {
         if intercept.is_none() {
             *intercept = Some(Vec::new());
         }
+    }
+
+    /// Turn the test intercept off, so a test can drive a route that must
+    /// fail. `nudge_task_for` and friends arm it by default.
+    pub fn disable_test_dispatch_intercept(&self) {
+        *self.command_intercept.lock() = None;
     }
 
     /// Whether the rotation announcer is registered and running, so a test

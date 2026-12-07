@@ -4844,6 +4844,7 @@ mod tests {
                     data: "iVBORw0KGgo=".to_owned(),
                     mime_type: "image/png".to_owned(),
                 }],
+                pending_send: false,
             }],
             queue_ended: None,
             voice_listeners: 0,

@@ -20,6 +20,7 @@ use crate::protocol::{
 use crate::target::ProjectKey;
 use crate::workspace::DespawnCleanupPending;
 use crate::workspace::LiveWorkerRefusal;
+use crate::workspace::PromptDisposition;
 use crate::workspace::Workspace;
 use crate::{SessionSlot, SessionTarget};
 use std::fmt::Write as _;
@@ -571,9 +572,9 @@ pub(crate) fn deliver_cron_prompt(
             &target_key,
             text,
             PromptSource::Cron,
-            uuid,
+            &uuid,
         ) {
-            Ok(()) => CronFireOutcome::Delivered,
+            Ok(_) => CronFireOutcome::Delivered,
             Err(err) => {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
@@ -811,7 +812,7 @@ pub(crate) fn deliver_gotify_message(
                 &worker_key,
                 notification.to_prose(),
                 PromptSource::Gotify,
-                uuid,
+                &uuid,
             ) {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
@@ -843,7 +844,7 @@ pub(crate) fn deliver_gotify_message(
             &target_key,
             notification.to_prose(),
             PromptSource::Gotify,
-            uuid,
+            &uuid,
         ) {
             tracing::warn!(
                 target: "forge_workspace::spawn",
@@ -1104,38 +1105,82 @@ pub(crate) fn deliver_slack_block(
             .is_some_and(|d| d.lock().session_id.is_some());
         if connected {
             let uuid = forge_sdk::request_id::next_prompt_id();
-            if let Err(err) = workspace.dispatch_workspace_prompt_under(
+            let claim = crate::handoff::SlackHeldDelivery {
+                project: project.to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages: pending.clone(),
+                token: None,
+            };
+            match workspace.dispatch_workspace_prompt_claiming(
                 &worker_key,
                 prose.clone(),
                 PromptSource::Slack,
-                uuid.clone(),
+                &uuid,
+                Some(claim),
             ) {
-                tracing::warn!(
-                    target: "forge_workspace::spawn",
-                    project = %project,
-                    role = %role,
-                    error = ?err,
-                    "slack deliver to running team worker failed",
-                );
-                send_dispatch_turn_error(workspace, worker_key, &err);
-                workspace.slack.slack_delivery_release(project, team_role, &pending);
-                return SlackDelivery::Failed;
+                Ok(PromptDisposition::Routed) => {
+                    // Echo only once the dispatch lands: a failed one answers
+                    // `SlackDelivery::Failed` so the sweep re-runs the batch,
+                    // and an echo pushed before it would paint the block
+                    // twice for a turn the LLM sees once.
+                    push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
+                    // **Accepted is not done.** The task owns the claim until
+                    // the CLI starts the prompt: a swap that re-holds it, or
+                    // a session that dies before starting it, must be able to
+                    // give the message back. The cursor holds until that
+                    // lifecycle settles it, so a release is re-offered rather
+                    // than passed over (#3237).
+                    return SlackDelivery::Held {
+                        dispatched: Vec::new(),
+                        held: dispatched.iter().cloned().chain(held).collect(),
+                    };
+                }
+                Ok(PromptDisposition::Held) => {
+                    // **A window holds it for the successor.** The claim stays
+                    // in flight: the window's close commits it when the
+                    // successor takes the prompt and releases it when nothing
+                    // does, so the sweep either moves on later or re-offers
+                    // the message (#3190). The cursor is told to hold, which
+                    // is what keeps the release meaningful.
+                    push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
+                    return SlackDelivery::Held {
+                        dispatched: Vec::new(),
+                        held: dispatched.iter().cloned().chain(held).collect(),
+                    };
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        target: "forge_workspace::spawn",
+                        project = %project,
+                        role = %role,
+                        error = ?err,
+                        "slack deliver to running team worker failed",
+                    );
+                    send_dispatch_turn_error(workspace, worker_key, &err);
+                    // **The claim is the dispatcher's to settle.** It
+                    // recorded the claim before routing and gives it back on
+                    // its own Err; a release here would remove a claim taken
+                    // by a concurrent sweep in between (#3225, M1).
+                    return SlackDelivery::Failed;
+                }
             }
-            // Echo only once the dispatch lands: a failed one answers
-            // `SlackDelivery::Failed` so the sweep re-runs the batch, and an
-            // echo pushed before it would paint the block twice for a turn
-            // the LLM sees once.
-            push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
-            workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        } else {
-            // Still spawning: the claim records it (the sweep must not
-            // re-run it), and it is parked for the worker's slot, drained by
-            // its own first `Connected`. The slot carries the worker's own
-            // org and project, so a project dropped from forge.toml since
-            // its spawn still keys correctly.
-            workspace.slack.slack_delivery_commit(project, team_role, &pending);
-            workspace.park_slack(&worker_key, pending);
         }
+        // Still spawning: the claim records it (the sweep must not re-run
+        // it), and it is parked for the worker's slot, drained by its own
+        // first `Connected`. The slot carries the worker's own org and
+        // project, so a project dropped from forge.toml since its spawn still
+        // keys correctly. **The park carries the identity this commit used**,
+        // so the drain and the expiry release the same marks (#3225, C).
+        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        workspace.park_slack(
+            &worker_key,
+            crate::parked::ParkedSlack {
+                project: project.to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages: pending,
+                token,
+            },
+        );
         return outcome(dispatched, held);
     }
 
@@ -1147,60 +1192,101 @@ pub(crate) fn deliver_slack_block(
 
     if let Some(target_key) = running_lead {
         let uuid = forge_sdk::request_id::next_prompt_id();
-        if let Err(err) = workspace.dispatch_workspace_prompt_under(
+        let claim = crate::handoff::SlackHeldDelivery {
+            project: project.to_owned(),
+            team_role: team_role.map(str::to_owned),
+            messages: pending.clone(),
+            token: None,
+        };
+        match workspace.dispatch_workspace_prompt_claiming(
             &target_key,
             prose.clone(),
             PromptSource::Slack,
-            uuid.clone(),
+            &uuid,
+            Some(claim),
         ) {
+            Ok(PromptDisposition::Routed) => {
+                // Echo after the dispatch lands, so the sweep's re-run of a
+                // failed delivery does not paint a second block for the same
+                // batch.
+                push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
+                // Accepted is not done: the task owns the claim until the CLI
+                // starts the prompt, and the cursor holds until then (#3237).
+                SlackDelivery::Held {
+                    dispatched: Vec::new(),
+                    held: dispatched.iter().cloned().chain(held).collect(),
+                }
+            }
+            Ok(PromptDisposition::Held) => {
+                // Held for the successor; the window's close settles the
+                // claim, exactly as on the worker arm.
+                push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
+                SlackDelivery::Held {
+                    dispatched: Vec::new(),
+                    held: dispatched.iter().cloned().chain(held).collect(),
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "forge_workspace::spawn",
+                    project = %project,
+                    error = ?err,
+                    "slack deliver to running project failed",
+                );
+                send_dispatch_turn_error(workspace, target_key, &err);
+                // **The claim is the dispatcher's to settle.** It recorded
+                // the claim before routing and gives it back on its own Err;
+                // a release here could remove a new claim taken by a
+                // concurrent sweep in between (#3225, M1).
+                SlackDelivery::Failed
+            }
+        }
+    } else {
+        // Asleep: park it for the project's lead and spawn the project (only
+        // if it's a real forge.toml project). A target missing from
+        // forge.toml answers `SlackDelivery::Failed` having released its
+        // claim: the sweep re-runs it, and delivery resumes if the project
+        // returns or the subscription is removed - the pump sees a decision,
+        // not a silent drop.
+        let Some(view) = workspace.find_project_view_by_name(project) else {
+            tracing::warn!(
+                target: "forge_workspace::spawn",
+                project = %project,
+                "slack delivery target gone from forge.toml; leaving it for the next sweep",
+            );
+            workspace.slack.slack_delivery_release(project, team_role, &pending, None);
+            return SlackDelivery::Failed;
+        };
+
+        // **The park carries the identity this commit used.** A
+        // fall-through delivery for a subscription's team role is parked on
+        // the project's lead slot, so the release must key from the
+        // subscription's role and this commit's token, never from the slot
+        // it landed on (#3225, C, M1).
+        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        workspace.park_slack(
+            &crate::SessionSlot::lead(&view.org, &view.name),
+            crate::parked::ParkedSlack {
+                project: project.to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages: pending,
+                token,
+            },
+        );
+
+        if let Err(err) = workspace.dispatch(Command::SpawnProject {
+            project_name: project.to_owned(),
+            launch_settings: SessionLaunchSettings::default(),
+        }) {
             tracing::warn!(
                 target: "forge_workspace::spawn",
                 project = %project,
                 error = ?err,
-                "slack deliver to running project failed",
+                "slack fire SpawnProject dispatch failed",
             );
-            send_dispatch_turn_error(workspace, target_key, &err);
-            workspace.slack.slack_delivery_release(project, team_role, &pending);
-            return SlackDelivery::Failed;
         }
-        // Echo after the dispatch lands, so the sweep's re-run of a failed
-        // delivery does not paint a second block for the same batch.
-        push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
-        workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        return outcome(dispatched, held);
+        outcome(dispatched, held)
     }
-
-    // Asleep: park it for the project's lead and spawn the project (only
-    // if it's a real forge.toml project). A target missing from
-    // forge.toml answers `SlackDelivery::Failed` having released its claim:
-    // the sweep re-runs it, and delivery resumes if the project returns or
-    // the subscription is removed - the pump sees a decision, not a silent
-    // drop.
-    let Some(view) = workspace.find_project_view_by_name(project) else {
-        tracing::warn!(
-            target: "forge_workspace::spawn",
-            project = %project,
-            "slack delivery target gone from forge.toml; leaving it for the next sweep",
-        );
-        workspace.slack.slack_delivery_release(project, team_role, &pending);
-        return SlackDelivery::Failed;
-    };
-
-    workspace.slack.slack_delivery_commit(project, team_role, &pending);
-    workspace.park_slack(&crate::SessionSlot::lead(&view.org, &view.name), pending);
-
-    if let Err(err) = workspace.dispatch(Command::SpawnProject {
-        project_name: project.to_owned(),
-        launch_settings: SessionLaunchSettings::default(),
-    }) {
-        tracing::warn!(
-            target: "forge_workspace::spawn",
-            project = %project,
-            error = ?err,
-            "slack fire SpawnProject dispatch failed",
-        );
-    }
-    outcome(dispatched, held)
 }
 
 /// The team worker labelled `label` in `project`, if a LIVE entry
@@ -3120,7 +3206,7 @@ pub(crate) fn handle_deliver_worker_prompt(
     push_peer_user_turn_into_chat(workspace, &target_key, &wrapped, &uuid);
     drop(wrapped);
     if let Err(err) =
-        workspace.dispatch_workspace_prompt_under(&target_key, text, PromptSource::Peer, uuid)
+        workspace.dispatch_workspace_prompt_under(&target_key, text, PromptSource::Peer, &uuid)
     {
         tracing::warn!(
             target: "forge_workspace::spawn",
@@ -3201,7 +3287,7 @@ pub(crate) fn handle_deliver_worker_prompt_to_lead(
     push_peer_user_turn_into_chat(workspace, target_lead_key, &wrapped, &uuid);
     drop(wrapped);
     if let Err(err) =
-        workspace.dispatch_workspace_prompt_under(target_lead_key, text, PromptSource::Peer, uuid)
+        workspace.dispatch_workspace_prompt_under(target_lead_key, text, PromptSource::Peer, &uuid)
     {
         tracing::warn!(
             target: "forge_workspace::spawn",
@@ -3866,6 +3952,37 @@ provider = "anthropic"
         );
     }
 
+    /// **A park expiry withdraws the park's commit.** The delivery was
+    /// marked Delivered when it parked, so a bucket dropped on a failed
+    /// spawn used to suppress the message for ever; the marks now go back
+    /// and the next sweep re-offers it (#3225, W2).
+    #[test]
+    fn a_park_expiry_releases_the_parked_batchs_marks() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-park-expiry");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        let worker_key = crate::SessionSlot::worker("TestOrg", "forge", "tester");
+        let mut entry = fake_worker_entry("tester", "worker-uuid");
+        entry.slot = worker_key.clone();
+        ws.insert_live_worker(&key, entry);
+
+        deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
+        let message = slack_msg("hello");
+        // Parked and committed: a claim finds nothing to hand out.
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]);
+        assert!(pending.is_empty(), "the park committed the mark");
+        assert!(held.is_empty(), "and nothing is in flight");
+
+        ws.expire_parked_for_slot(
+            &worker_key,
+            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+        );
+        let (pending, held) = ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message]);
+        assert_eq!(pending.len(), 1, "the dropped park gives the mark back to the next sweep");
+        assert!(held.is_empty(), "and leaves nothing in flight");
+    }
+
     /// A `Failed` entry is kept by design (its tombstone row stays visible),
     /// but it is NOT live: the worker has no session to drain a bucket and no
     /// spawn coming to make one. So it must not be a delivery target - the
@@ -3940,12 +4057,13 @@ provider = "anthropic"
         }
     }
 
-    /// **A partially held block reports what it dispatched.** The
-    /// post-dispatch returns carry the tri-state too; a claim another
-    /// hand-off holds must keep this call's block from counting as
-    /// committed, while the free messages still land.
+    /// **A partially held block holds both sets in flight.** A claim
+    /// another hand-off holds must keep this call's block from counting as
+    /// committed, and this call's own routed message is accepted but not
+    /// started: the free message still lands, while the cursor waits for
+    /// both.
     #[test]
-    fn a_partially_held_block_answers_held_with_what_it_dispatched() {
+    fn a_partially_held_block_answers_held_with_what_it_took_in_flight() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-half-held");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
@@ -3963,14 +4081,17 @@ provider = "anthropic"
 
         match deliver_slack_block(&ws, "forge", Some("tester"), vec![taken.clone(), free.clone()]) {
             SlackDelivery::Held { dispatched, held } => {
-                assert_eq!(
-                    dispatched,
-                    vec![free.ts.clone()],
-                    "only the free message is this call's"
+                assert!(
+                    dispatched.is_empty(),
+                    "accepted is not done: the routed prompt has not started"
                 );
-                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+                assert_eq!(
+                    held,
+                    vec![free.ts.clone(), taken.ts.clone()],
+                    "this call's routed message and the other claim both hold the cursor",
+                );
             }
-            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
             SlackDelivery::Failed => panic!("a partial hold is not a failure"),
         }
         let dispatched = ws.drain_test_dispatch_buffer();
@@ -3985,7 +4106,7 @@ provider = "anthropic"
 
     /// **The lead path reports a partial hold too.** With a pooled lead as
     /// the destination, a block whose first ts another hand-off holds still
-    /// dispatches the free message and answers Held with both sets.
+    /// lands the free message and answers Held with both sets in flight.
     #[test]
     fn a_partially_held_block_for_a_running_lead_answers_held() {
         let (workspace, _updates) = Workspace::testing_stub();
@@ -4013,14 +4134,17 @@ provider = "anthropic"
 
         match deliver_slack_block(&workspace, "forge", None, vec![taken.clone(), free.clone()]) {
             SlackDelivery::Held { dispatched, held } => {
-                assert_eq!(
-                    dispatched,
-                    vec![free.ts.clone()],
-                    "only the free message is this call's"
+                assert!(
+                    dispatched.is_empty(),
+                    "accepted is not done: the routed prompt has not started"
                 );
-                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+                assert_eq!(
+                    held,
+                    vec![free.ts.clone(), taken.ts.clone()],
+                    "this call's routed message and the other claim both hold the cursor",
+                );
             }
-            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
             SlackDelivery::Failed => panic!("a partial hold is not a failure"),
         }
         let dispatched = workspace.drain_test_dispatch_buffer();
@@ -4078,6 +4202,116 @@ provider = "anthropic"
         );
     }
 
+    /// **A routed delivery is accepted, not done.** Its claim stays in
+    /// flight until the CLI starts the prompt, and the sweep's cursor holds:
+    /// a re-hold or a session that dies before the start can then give the
+    /// message back rather than passing over it (#3237).
+    #[test]
+    fn a_routed_slack_delivery_holds_its_cursor_until_it_starts() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-routed-held");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.enable_test_dispatch_intercept();
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "nothing is done at the route");
+                assert_eq!(
+                    held,
+                    vec!["100.000001".to_owned()],
+                    "the cursor waits for the prompt's start",
+                );
+            }
+            _ => panic!("a routed delivery answers Held until it starts"),
+        }
+        // The store mark is in flight: a re-sweep keeps waiting rather than
+        // skipping the message or re-delivering it.
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        assert!(pending.is_empty(), "the mark is claimed, so a re-run takes nothing");
+        assert_eq!(held, vec!["100.000001".to_owned()], "and the sweep holds its cursor");
+    }
+
+    /// **A failed route gives its claim back.** The claim is recorded in the
+    /// domain before the command is routed, so the task can settle it from
+    /// its first sight; a route that never reaches a task takes the record
+    /// back with it, or a retry would find the message in flight with
+    /// nothing running it (#3225, R1).
+    #[test]
+    fn a_failed_route_takes_its_recorded_claim_back() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-route-fail");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        // The seat reads as connected, but no command sender exists and the
+        // dispatch intercept is unarmed: the route has nowhere to land.
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        let claim = crate::handoff::SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: Some("tester".to_owned()),
+            messages: claimed,
+            token: None,
+        };
+        let result = ws.dispatch_workspace_prompt_claiming(
+            &worker_key,
+            "a slack delivery".to_owned(),
+            PromptSource::Slack,
+            "slack-1",
+            Some(claim),
+        );
+        assert!(result.is_err(), "the route has no task to reach: {result:?}");
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        assert_eq!(pending.len(), 1, "the failed route frees the claim for a retry");
+        assert!(held.is_empty(), "and the retry is not told to wait on a route that never ran");
+    }
+
+    /// **A delivery that arrives during a `/new` or `/resume` respawn is
+    /// carried, and says so.** The window holds it for the successor rather
+    /// than writing it into the process on its way out, the block answers
+    /// `Held` so the sweep's cursor waits instead of advancing past a
+    /// message that has not run, and the claim travels with the prompt so
+    /// the window's close settles it (#3190).
+    #[test]
+    fn a_slack_delivery_during_a_respawn_is_held_for_the_successor() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-respawn");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        let attempt = ws.begin_respawn(&worker_key, "worker-successor").expect("the seat is free");
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "nothing reached the occupant on its way out");
+                assert_eq!(held, vec!["100.000001".to_owned()], "the ts waits for the successor");
+            }
+            _ => panic!("a window-held delivery answers Held, not Committed"),
+        }
+        let closed = ws.close_owned_window(&worker_key, attempt, "test").expect("the window");
+        assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn, "the respawn closed");
+        let held = closed.held;
+        assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
+        assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
+        assert!(held[0].text.contains("hello"), "and its words: {held:?}");
+        assert!(
+            held[0].slack_delivery.is_some(),
+            "the held prompt carries its claim to the window's closer",
+        );
+        // The release-on-failure half is driven through the real settle in
+        // `workspace::tests::a_settled_window_is_closed_by_its_own_attempt`,
+        // which frees the claim and ends the press under its reason; a
+        // hand-rolled release here would only duplicate it.
+    }
+
     /// **A failed dispatch to a connected worker releases its claim too.**
     /// The worker arm's failure is the one a live-but-wedged session takes;
     /// the sweep's retry must deliver the message rather than read it as
@@ -4101,10 +4335,10 @@ provider = "anthropic"
 
         ws.command_senders.lock().remove(&worker_key);
         ws.enable_test_dispatch_intercept();
-        assert!(
-            deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
-            "the retry is delivered, not deduped",
-        );
+        // A routed delivery answers Held by design - its claim stays in
+        // flight until the prompt starts - so the buffer below carries the
+        // proof that the retry was not deduped.
+        deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
         let dispatched = ws.drain_test_dispatch_buffer();
         assert!(
             dispatched.iter().any(|c| matches!(
@@ -4113,6 +4347,50 @@ provider = "anthropic"
                     if *key == worker_key && text.contains("hello")
             )),
             "and reaches the worker as a prompt: {dispatched:?}",
+        );
+    }
+
+    /// **A failed dispatch to a running lead releases its claim too.** The
+    /// lead arm's release carries the same promise as the worker's: a sweep
+    /// must re-offer a message whose hand-off never landed (#3190).
+    #[test]
+    fn a_failed_lead_dispatch_releases_its_claim_for_the_retry() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-lead-doomed");
+        let lead = SessionSlot::lead("TestOrg", "forge");
+        // The pool entry is what the running-lead branch resolves on.
+        let (handle, _commands) = Workspace::testing_stub_handle();
+        ws.pool.lock().insert(
+            lead.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "lead-session".to_owned(),
+            },
+        );
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
+        drop(rx);
+        ws.command_senders.lock().insert(lead.clone(), tx);
+
+        assert!(
+            !deliver_slack_message(&ws, "forge", None, vec![slack_msg("hello")]),
+            "a failed lead dispatch tells the sweep to re-run",
+        );
+
+        ws.command_senders.lock().remove(&lead);
+        ws.enable_test_dispatch_intercept();
+        // A routed delivery answers Held by design; the buffer below proves
+        // the retry was not deduped.
+        deliver_slack_message(&ws, "forge", None, vec![slack_msg("hello")]);
+        let dispatched = ws.drain_test_dispatch_buffer();
+        assert!(
+            dispatched.iter().any(|c| matches!(
+                c, crate::protocol::Command::PromptUnder { key, text, .. }
+                    if *key == lead && text.contains("hello")
+            )),
+            "and reaches the lead as a prompt: {dispatched:?}",
         );
     }
 
@@ -6599,7 +6877,7 @@ heal_stable = "30s"
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
         ws.seed_test_ready_account("Stargate");
-        ws.park_slack(
+        ws.park_slack_for_test(
             &crate::SessionSlot::lead("Default", "missing"),
             vec![slack_msg("parked while asleep")],
         );
@@ -6648,7 +6926,7 @@ heal_stable = "30s"
     fn a_failed_project_spawn_expires_the_parked_payloads() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("overlayonly", "/tmp/slack-overlay-only");
-        ws.park_slack(
+        ws.park_slack_for_test(
             &crate::SessionSlot::lead("TestOrg", "overlayonly"),
             vec![slack_msg("parked while asleep")],
         );
@@ -6667,6 +6945,80 @@ heal_stable = "30s"
             0,
             "the failed spawn records the messages parked for that project's lead",
         );
+    }
+
+    /// **A fall-through park is released under the identity it was committed
+    /// with.** A subscription's team-role delivery whose worker is gone is
+    /// committed under `Some(role)` and parked on the project's lead slot; a
+    /// failed lead spawn releases it there. Deriving the key from the parking
+    /// slot (the lead, so `None`) released the wrong mark and left the real
+    /// one Delivered, so the next sweep never re-offered the message
+    /// (#3225, C).
+    #[test]
+    fn a_fall_through_park_releases_under_its_stored_team_role() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let lead_slot = crate::SessionSlot::lead("TestOrg", "forge");
+        let message = slack_msg("parked for a gone worker");
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message.clone()]);
+        let token = ws.slack.slack_delivery_commit("forge", Some("reviewer"), &claimed);
+        ws.park_slack(
+            &lead_slot,
+            crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("reviewer".to_owned()),
+                messages: claimed,
+                token,
+            },
+        );
+
+        // The lead's spawn fails, and the caller's expiry is what records the
+        // loss for the bucket it was parked on.
+        ws.expire_parked_for_slot(
+            &lead_slot,
+            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+        );
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message]);
+        assert_eq!(pending.len(), 1, "the mark is released under the stored team role");
+        assert!(held.is_empty(), "and is not left in flight");
+    }
+
+    /// **A fall-through park stores the subscription's team role through the
+    /// production hand-off.** A team-role delivery whose worker is gone is
+    /// parked on the project's lead slot by `deliver_slack_block`; a failed
+    /// lead spawn releases it under the stored role, so the next sweep
+    /// re-offers the message. A park that stored the parking slot's role
+    /// (`None` for the lead) would leave the mark delivered and the message
+    /// lost (#3225, F1).
+    #[test]
+    fn a_fall_through_delivery_park_releases_under_its_subscriptions_role() {
+        let (ws, _rx) = Workspace::testing_stub();
+        // A project the overlay knows by name but whose spawn fails, the same
+        // shape as a lead whose tree or account is gone.
+        ws.seed_test_project("overlayonly", "/tmp/slack-overlay-role");
+        let message = slack_msg("parked for a gone worker");
+        assert!(
+            deliver_slack_message(&ws, "overlayonly", Some("reviewer"), vec![message.clone()]),
+            "the batch is parked for the project's lead, not failed",
+        );
+
+        // The lead's spawn fails.
+        let _ = crate::spawn::handle_spawn_project(
+            &ws,
+            "overlayonly",
+            forge_agent::client::SessionLaunchSettings::default(),
+        );
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("overlayonly", Some("reviewer"), vec![message]);
+        assert_eq!(
+            pending.len(),
+            1,
+            "the park stored the subscription's role, so the expiry released its mark",
+        );
+        assert!(held.is_empty(), "and it is not left in flight");
     }
 
     /// A delivery whose dispatch fails must not echo: `false` tells the sweep
@@ -9797,7 +10149,9 @@ provider = "anthropic"
                 priority: 3,
             },
         );
-        assert!(deliver_slack_message(&workspace, "forge", None, vec![slack_msg("hello")]));
+        // A routed delivery answers Held by design; the buffer below proves
+        // the prompt reached the seat.
+        deliver_slack_message(&workspace, "forge", None, vec![slack_msg("hello")]);
 
         let delivered: Vec<(String, PromptSource)> = workspace
             .drain_test_dispatch_buffer()
@@ -11262,7 +11616,7 @@ provider = "anthropic"
         entry.slot = worker_key.clone();
         workspace.insert_live_worker(&project, entry);
         workspace.register_domain_session(worker_key.clone(), None);
-        workspace.park_slack(&worker_key, vec![slack_msg("buffered while spawning")]);
+        workspace.park_slack_for_test(&worker_key, vec![slack_msg("buffered while spawning")]);
 
         handle_close_worker(&workspace, &project, "reviewer");
 

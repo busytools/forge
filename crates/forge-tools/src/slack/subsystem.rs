@@ -159,20 +159,37 @@ fn report_participating_thread_drop(
 type SlackThreadKey = (String, String, String);
 
 /// What the delivery-claim map remembers about one (destination, message).
+///
+/// **Every mark carries the token of the hand-off that recorded it.** A
+/// release names the token its own commit was given and removes a mark only
+/// while that token still matches, so a batch dropped late cannot remove a
+/// mark a later hand-off recorded for the same message (#3225, M1).
 enum DeliveryMark {
     /// Claimed by a hand-off in flight; its outcome is not known yet.
-    InFlight(Instant),
+    InFlight(Instant, DeliveryToken),
     /// Handed over by a completed (or parked) hand-off.
-    Delivered(Instant),
+    Delivered(Instant, DeliveryToken),
 }
 
 impl DeliveryMark {
     fn at(&self) -> Instant {
         match self {
-            Self::InFlight(at) | Self::Delivered(at) => *at,
+            Self::InFlight(at, _) | Self::Delivered(at, _) => *at,
+        }
+    }
+
+    fn token(&self) -> DeliveryToken {
+        match self {
+            Self::InFlight(_, token) | Self::Delivered(_, token) => *token,
         }
     }
 }
+
+/// The identity a claimed or committed delivery batch carries, so its release
+/// can tell its own marks from one a later hand-off recorded for the same
+/// message. Minted monotonically per subsystem; never reused within a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryToken(u64);
 
 /// Where the subsystem emits its updates and reaches the two host actions
 /// that are not a wire frame of its own.
@@ -806,6 +823,14 @@ pub struct Slack {
     /// Set the first time [`Slack::start_slack_verification`] runs.
     /// Subsequent calls early-return to avoid spawning duplicate probes.
     slack_verification_started: std::sync::atomic::AtomicBool,
+    /// The counter that mints a delivery batch's token. A claim and a commit
+    /// each stamp the marks they record with one, and a release carries the
+    /// token its commit was given so it removes only its own marks.
+    slack_delivery_tokens: std::sync::atomic::AtomicU64,
+    /// How many release calls this subsystem has made, so a host test can
+    /// assert a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
 impl Slack {
@@ -855,6 +880,9 @@ impl Slack {
             slack_load_failed: std::sync::atomic::AtomicBool::new(load_failed),
             slack_user_id_retries: Mutex::new(BTreeMap::new()),
             slack_verification_started: std::sync::atomic::AtomicBool::new(false),
+            slack_delivery_tokens: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            slack_delivery_releases: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1031,57 +1059,127 @@ impl Slack {
         messages: Vec<SlackMessage>,
     ) -> (Vec<SlackMessage>, Vec<String>) {
         let mut seen = self.slack_recently_delivered.lock();
-        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
+        let token = self.next_delivery_token();
         let mut claimed = Vec::new();
         let mut held = Vec::new();
         for message in messages {
             let key = Self::slack_delivery_key(project, team_role, &message);
             match seen.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(DeliveryMark::InFlight(Instant::now()));
+                    entry.insert(DeliveryMark::InFlight(Instant::now(), token));
                     claimed.push(message);
                 }
-                std::collections::hash_map::Entry::Occupied(entry) => {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
                     // **Another hand-off holds this message right now.** Its
                     // outcome is unknown, which is not "already delivered".
-                    if matches!(entry.get(), DeliveryMark::InFlight(_)) {
+                    //
+                    // **The ask refreshes the hold.** A replacement window
+                    // can outlive `DELIVERY_REMEMBER`, and a sweep still
+                    // asking about a message it holds is the proof the hold
+                    // is live: the mark moves to now so the prune below
+                    // keeps it, and no sweep re-claims what a successor is
+                    // still going to run (#3225, M1).
+                    if matches!(entry.get(), DeliveryMark::InFlight(..)) {
+                        entry.insert(DeliveryMark::InFlight(Instant::now(), token));
                         held.push(message.ts);
                     }
                 }
             }
         }
+        // **Prune after the asks, never before them.** A mark this pass
+        // refreshed is a live hold; pruning first would have re-claimed the
+        // very message the window is waiting to run. An entry nobody asked
+        // about for the whole remember window is still let go, so a delivery
+        // that leaked without a settle path bounds itself.
+        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
         (claimed, held)
+    }
+
+    /// Mint the token the next claim or commit stamps its marks with.
+    fn next_delivery_token(&self) -> DeliveryToken {
+        DeliveryToken(
+            self.slack_delivery_tokens
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1),
+        )
+    }
+
+    /// Age every delivery mark by `age`, so a test can cross
+    /// `DELIVERY_REMEMBER` without sleeping.
+    #[cfg(test)]
+    pub(crate) fn age_delivery_marks_for_test(&self, age: Duration) {
+        let mut seen = self.slack_recently_delivered.lock();
+        for mark in seen.values_mut() {
+            let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            let token = mark.token();
+            *mark = match mark {
+                DeliveryMark::InFlight(..) => DeliveryMark::InFlight(at, token),
+                DeliveryMark::Delivered(..) => DeliveryMark::Delivered(at, token),
+            };
+        }
     }
 
     /// Record that a claimed batch was handed over: its marks become
     /// delivered, so a later sweep's re-run is a repeat rather than a fresh
-    /// delivery.
+    /// delivery. The answer is the token those marks now carry, which the
+    /// park stores so a release of this batch can never remove a mark a later
+    /// hand-off recorded for the same message (#3225, M1).
     pub fn slack_delivery_commit(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
-    ) {
+    ) -> DeliveryToken {
+        let token = self.next_delivery_token();
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
             seen.insert(
                 Self::slack_delivery_key(project, team_role, message),
-                DeliveryMark::Delivered(Instant::now()),
+                DeliveryMark::Delivered(Instant::now(), token),
             );
         }
+        token
     }
 
     /// Give back a claim whose hand-off failed, so a later sweep retries it.
+    ///
+    /// `None` gives back whatever mark is present, for a claim that never
+    /// committed: no token identifies "this claim's" hold, because a sweep's
+    /// re-ask of an in-flight mark re-stamps it with the asking sweep's
+    /// token, and the prompt not having run is what makes the removal right.
+    /// A caller releasing a *committed* batch passes the token its commit
+    /// returned, and a mark a later hand-off recorded for the same message is
+    /// then left alone (#3225, M1).
     pub fn slack_delivery_release(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        token: Option<DeliveryToken>,
     ) {
+        #[cfg(any(test, feature = "testing"))]
+        self.slack_delivery_releases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
-            seen.remove(&Self::slack_delivery_key(project, team_role, message));
+            let key = Self::slack_delivery_key(project, team_role, message);
+            match token {
+                None => {
+                    seen.remove(&key);
+                }
+                Some(token) => {
+                    if seen.get(&key).is_some_and(|mark| mark.token() == token) {
+                        seen.remove(&key);
+                    }
+                }
+            }
         }
+    }
+
+    /// The number of release calls this subsystem has made, for a host test
+    /// that asserts a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn delivery_releases_for_test(&self) -> u64 {
+        self.slack_delivery_releases.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Hold a composed draft and hand back its id plus the receiver the
@@ -7828,6 +7926,38 @@ mod tests {
         );
     }
 
+    /// **A held mark does not age out while a sweep still asks.** A
+    /// replacement window can outlive the remember time; the sweep's ask
+    /// refreshes the hold, so the message is not claimed again behind a
+    /// successor that will run it (#3225, M1).
+    #[test]
+    fn a_held_mark_refreshes_on_every_ask() {
+        let h = harness();
+        let held_message = message("C1", "200.1");
+        let batch = || vec![held_message.clone()];
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
+
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "the ask refreshes a live hold instead of re-claiming it");
+        assert_eq!(held, vec!["200.1".to_owned()], "and the caller still learns the ts is held");
+
+        // **An abandoned hold still ages out.** A different batch's ask does
+        // not touch this mark, so the claim that follows takes the message
+        // again rather than stranding it in flight forever.
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, vec![message("C2", "300.1")]).0.len(),
+            1,
+            "an ask for another message prunes the untouched mark",
+        );
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
+            1,
+            "so the lapsed message is claimable again",
+        );
+    }
+
     #[test]
     fn a_redelivered_message_is_claimed_once() {
         let h = harness();
@@ -7848,11 +7978,45 @@ mod tests {
         assert!(held.is_empty(), "which is delivered, not held");
 
         // A failed hand-off gives the claim back, so the sweep retries it.
-        h.slack.slack_delivery_release("forge", None, &batch());
+        h.slack.slack_delivery_release("forge", None, &batch(), None);
         assert_eq!(
             h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
             1,
             "a released claim is retried, not lost",
+        );
+    }
+
+    /// **A stale release cannot remove a mark a later hand-off recorded.** A
+    /// parked batch committed under one token is dropped late, after a sweep
+    /// has re-claimed the same message and committed it under a new token;
+    /// the stale release names its own token and must leave the newer mark
+    /// alone (#3225, M1).
+    #[test]
+    fn a_stale_release_leaves_a_newer_mark_alone() {
+        let h = harness();
+        let message = message("C1", "210.1");
+        let batch = || vec![message.clone()];
+
+        let first = h.slack.slack_delivery_commit("forge", None, &batch());
+        // The batch is dropped, and a sweep re-claims and commits it anew.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
+        let second = h.slack.slack_delivery_commit("forge", None, &batch());
+        assert_ne!(first, second, "each commit mints its own token");
+
+        // The dropped batch's late release names the old token.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
+        assert!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.is_empty(),
+            "the newer mark survives the stale release",
+        );
+
+        // The newer batch's own release still gives the mark back.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(second));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
+            1,
+            "and its own token releases it",
         );
     }
 
@@ -7897,7 +8061,8 @@ mod tests {
         let age = MENTION_OVERLAP + Duration::from_secs(MENTION_POLL_SECONDS);
         let at = std::time::Instant::now().checked_sub(age).expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            *mark = DeliveryMark::Delivered(at);
+            let token = mark.token();
+            *mark = DeliveryMark::Delivered(at, token);
         }
 
         assert!(
@@ -7927,7 +8092,8 @@ mod tests {
             .checked_sub(Duration::from_secs(35 * 60))
             .expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            *mark = DeliveryMark::Delivered(at);
+            let token = mark.token();
+            *mark = DeliveryMark::Delivered(at, token);
         }
 
         assert!(

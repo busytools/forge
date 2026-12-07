@@ -767,7 +767,7 @@ impl NoteDispatch for WorkspaceNotes {
             seat,
             prose.clone(),
             crate::PromptSource::Forge,
-            uuid.clone(),
+            &uuid,
         ) {
             tracing::warn!(
                 event_name = "voice_note_not_delivered",

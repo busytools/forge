@@ -310,6 +310,14 @@ pub enum Command {
         /// recorded, because its row names the pair before the spawn.
         #[serde(default)]
         session_id: Option<String>,
+        /// **The handoff build's own successor dispatch.** Set by
+        /// `run_handoff` when it dispatches the NewSession its window is
+        /// already open for: the seat's in-flight guard admits that command
+        /// rather than opening a second replacement. A user's `/new` or
+        /// `/resume` carries false, even when it names the same id, so a
+        /// double submission is still refused.
+        #[serde(default)]
+        handoff_build: bool,
     },
     ResumeSession {
         key: SessionSlot,
@@ -1678,6 +1686,13 @@ pub struct QueuedPrompt {
     /// seat record read.
     #[serde(skip)]
     pub attachments: Vec<forge_primitives::ImageAttachment>,
+    /// **Recorded for the carry, not yet sent.** The entry is recorded
+    /// before its route so teardown can settle it, and its own dispatch
+    /// settles it after the send returns. The init drain reads this marker
+    /// and leaves such an entry to that dispatch rather than settling it
+    /// early (#3225, R6).
+    #[serde(skip)]
+    pub pending_send: bool,
 }
 
 /// The last prompt that left the queue without being sent, as a page that
@@ -3133,6 +3148,11 @@ pub enum DispatchError {
     UnknownSession(SessionSlot),
     #[error("session task for key {} has closed its command channel", .0.display())]
     SessionClosed(SessionSlot),
+    /// A replacement is already in flight on the seat: the command is
+    /// refused rather than starting a second successor for one seat. Its own
+    /// word so the caller can say why nothing started.
+    #[error("a replacement is already in flight on {}; this command was not started", .0.display())]
+    ReplacementInFlight(SessionSlot),
     #[error(
         "no prompt of that kind is waiting on {tool_id} for key {}: it has been answered, or it asked something else",
         .key.display()

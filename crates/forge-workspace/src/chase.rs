@@ -58,9 +58,27 @@ const CHASE_CADENCE_SECS: u64 = 30 * 60;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     Delivered,
+    /// The seat was replacing its occupant and the prompt was held for the
+    /// successor: accepted, not run yet. A rung counts it as reached and
+    /// logs it like any other landing, but it is not a delivery that ran.
+    Held,
     /// The dispatch failed, carrying the error it returned: a caller that
     /// names why a delivery did not land reads it from here.
     NoSession(String),
+}
+
+impl Delivery {
+    /// Whether the seat accepted the words: it runs them now, or it holds
+    /// them for the successor that runs them.
+    ///
+    /// **One predicate for every caller.** A held prompt is accepted for the
+    /// lead's successor exactly as a delivered one is, so the clock, the
+    /// named default and the acknowledgement marks all move on it, and no
+    /// tick re-sends. A caller that spelled the test as `== Delivered` would
+    /// read a held nudge as failed and repeat it every tick.
+    pub(crate) fn accepted(&self) -> bool {
+        matches!(self, Self::Delivered | Self::Held)
+    }
 }
 
 /// Where a chase message goes. A trait so tests can watch the ladder
@@ -925,9 +943,9 @@ impl Workspace {
             return false;
         }
         let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
-        target
-            .as_ref()
-            .is_some_and(|target| deliver.to_seat(target, &crossing.text) == Delivery::Delivered)
+        // A held prompt is accepted for the seat's successor: the seat was
+        // reached, and the words run there.
+        target.as_ref().is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted())
     }
 
     /// Whether the row still holds the park a nudge wrote: the chase's
@@ -1110,9 +1128,10 @@ impl Deliver for PromptDeliver {
             slot,
             text.to_owned(),
             crate::protocol::PromptSource::Board,
-            uuid,
+            &uuid,
         ) {
-            Ok(()) => Delivery::Delivered,
+            Ok(crate::workspace::PromptDisposition::Routed) => Delivery::Delivered,
+            Ok(crate::workspace::PromptDisposition::Held) => Delivery::Held,
             Err(error) => Delivery::NoSession(error.to_string()),
         }
     }
