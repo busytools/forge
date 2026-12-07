@@ -2447,10 +2447,6 @@ impl SessionTask {
         }
     }
 
-    /// Give back the claim `uuid` carries, wherever it is held: the domain's
-    /// by-uuid record first - a routed delivery's, which a later hold does
-    /// not carry - then the hold's own copy. The first found is released, so
-    /// one claim settles once (#3237).
     /// Close the replacement window this task adopted: the one it opened for
     /// its own `/new`/`/resume`/handoff, or the one its spawn adopted.
     ///
