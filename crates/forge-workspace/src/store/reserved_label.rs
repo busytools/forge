@@ -3124,6 +3124,114 @@ mod tests {
         assert_eq!(seat["session_id"], "s-seat", "the seat still names the orchestrator");
     }
 
+    /// A thread with no session or dynamic row anywhere, whose only rows are
+    /// the durable `team_role` families and a Slack own-post owner, still
+    /// owns its history: every family follows the minted legacy label.
+    #[test]
+    fn a_table_only_threads_team_role_rows_follow_its_rename() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "work",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": "orchestrator",
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+        let gotify_id = uuid::Uuid::new_v4();
+        seed_uuid_row(
+            &db,
+            GOTIFY_SUBS,
+            gotify_id,
+            &serde_json::to_vec(&serde_json::json!({
+                "id": gotify_id,
+                "project": "forge",
+                "team_role": "orchestrator",
+                "applications": [],
+                "min_priority": null,
+                "created_at": epoch_millis(),
+            }))
+            .expect("gotify bytes"),
+        );
+        let slack_id = uuid::Uuid::new_v4();
+        seed_uuid_row(
+            &db,
+            SLACK_SUBS,
+            slack_id,
+            &serde_json::to_vec(&serde_json::json!({
+                "id": slack_id,
+                "workspace": "ws",
+                "project": "forge",
+                "team_role": "orchestrator",
+                "target": {"Conversation": {"id": "C1", "name": "chan", "mode": "All"}},
+                "created_at": epoch_millis(),
+            }))
+            .expect("slack bytes"),
+        );
+        let thread_text = serde_json::to_string(&serde_json::json!({
+            "cursor": "100.1",
+            "generation": 0,
+            "edit_watermark": null,
+            "owners": [{"project": "forge", "team_role": "orchestrator"}],
+            "participants": [],
+            "participating": true,
+        }))
+        .expect("thread text");
+        seed_text_row(&db, SLACK_THREADS, "ws\u{0}C1\u{0}100.1", &thread_text);
+        seed_bytes(
+            &db,
+            SLACK_OWN_POST_OWNERS,
+            "ws\u{0}C1\u{0}100.9",
+            &serde_json::to_vec(&serde_json::json!({
+                "project": "forge",
+                "team_role": "orchestrator",
+            }))
+            .expect("own-post bytes"),
+        );
+
+        let outcome = migrate_reserved_label(&db, &projects()).expect("migration");
+        assert_eq!(
+            outcome.renamed.len(),
+            1,
+            "the table-only thread is renamed: {:?}",
+            outcome.renamed
+        );
+        let legacy = outcome.renamed[0].new_label.clone();
+        assert_eq!(legacy, "orchestrator-legacy-1");
+
+        let cron = read_bytes(&db, CRONS, "cron-1").expect("cron");
+        assert_eq!(cron["team_role"], legacy.as_str(), "the cron follows its dead thread");
+        let gotify = read_uuid_bytes(&db, GOTIFY_SUBS, gotify_id).expect("gotify");
+        assert_eq!(gotify["team_role"], legacy.as_str(), "the Gotify sub follows its dead thread");
+        let slack = read_uuid_bytes(&db, SLACK_SUBS, slack_id).expect("slack");
+        assert_eq!(slack["team_role"], legacy.as_str(), "the Slack sub follows its dead thread");
+        let thread =
+            read_text_row(&db, SLACK_THREADS, "ws\u{0}C1\u{0}100.1").expect("slack thread row");
+        assert_eq!(thread["owners"][0]["team_role"], legacy.as_str());
+        let own_post =
+            read_bytes(&db, SLACK_OWN_POST_OWNERS, "ws\u{0}C1\u{0}100.9").expect("own post");
+        assert_eq!(own_post["team_role"], legacy.as_str());
+
+        let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("seat");
+        assert_eq!(seat["session_id"], "s-seat", "the seat still names the orchestrator");
+    }
+
     /// An undecodable session row already on the key the project seat is
     /// about to take is moved to its legacy label, not overwritten by the
     /// seat insert.
