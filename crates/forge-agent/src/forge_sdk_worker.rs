@@ -1407,6 +1407,9 @@ fn log_heal_failure(
     detail: &str,
     message: &str,
 ) {
+    // Engine-controlled strings end up in `detail`; bound them like the
+    // sibling status record does, so a long sentence cannot bloat the record.
+    let detail = error_excerpt(detail);
     if client.disconnect_requested() {
         let wording = format!("{message}; the session was replaced during the heal");
         tracing::debug!(
@@ -6100,14 +6103,18 @@ mod tests_reader_terminal {
     /// `mcp_status` payload and answer the re-add with `added: ["forge"]`,
     /// returning the events the heal logged.
     async fn heal_events(status_json: &str) -> Vec<CaughtEvent> {
+        heal_events_with(status_json, r#"{"added":["forge"],"removed":[],"errors":{}}"#).await
+    }
+
+    /// The same with a pinned re-add echo, for the arms keyed on its shape.
+    async fn heal_events_with(status_json: &str, echo_json: &str) -> Vec<CaughtEvent> {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let status = dir.path().join("mcp-status.json");
         std::fs::write(&status, status_json).expect("write the status payload");
         let added = dir.path().join("mcp-set-servers.json");
-        std::fs::write(&added, r#"{"added":["forge"],"removed":[],"errors":{}}"#)
-            .expect("write the re-add echo");
+        std::fs::write(&added, echo_json).expect("write the re-add echo");
         let opts = OptionsBuilder::new()
             .binary(control_mock_binary())
             .env("FORGED_MOCK_MCP_STATUS_FILE", status.to_string_lossy().into_owned())
@@ -6173,6 +6180,30 @@ mod tests_reader_terminal {
         assert!(
             warning.field("detail").is_some_and(|detail| detail.contains("forge: pending")),
             "the warning names the row's own state: {warning:?}"
+        );
+    }
+
+    /// An engine-controlled error sentence rides the heal record only
+    /// bounded, like the sibling status record's.
+    #[tokio::test]
+    async fn a_long_engine_error_is_bounded_in_the_heal_record() {
+        let long = "x".repeat(400);
+        let echo = format!(r#"{{"added":["forge"],"removed":[],"errors":{{"forge":"{long}"}}}}"#);
+        let events = heal_events_with(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+            &echo,
+        )
+        .await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_server_failed"))
+            .unwrap_or_else(|| panic!("the per-server failure is recorded: {events:?}"));
+        let detail = record.field("detail").expect("the record carries its detail");
+        assert!(detail.contains("..."), "a long detail is cut: {detail:?}");
+        assert!(
+            detail.chars().count() <= 210,
+            "the detail stays near the bound: {} chars",
+            detail.chars().count()
         );
     }
 
