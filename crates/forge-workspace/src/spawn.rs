@@ -1109,8 +1109,16 @@ pub(crate) fn deliver_slack_block(
                     // and an echo pushed before it would paint the block
                     // twice for a turn the LLM sees once.
                     push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
-                    workspace.slack.slack_delivery_commit(project, team_role, &pending);
-                    return outcome(dispatched, held);
+                    // **Accepted is not done.** The task owns the claim until
+                    // the CLI starts the prompt: a swap that re-holds it, or
+                    // a session that dies before starting it, must be able to
+                    // give the message back. The cursor holds until that
+                    // lifecycle settles it, so a release is re-offered rather
+                    // than passed over (#3237).
+                    return SlackDelivery::Held {
+                        dispatched: Vec::new(),
+                        held: dispatched.iter().cloned().chain(held).collect(),
+                    };
                 }
                 Ok(PromptDisposition::Held) => {
                     // **A window holds it for the successor.** The claim stays
@@ -1174,8 +1182,12 @@ pub(crate) fn deliver_slack_block(
                 // failed delivery does not paint a second block for the same
                 // batch.
                 push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
-                workspace.slack.slack_delivery_commit(project, team_role, &pending);
-                outcome(dispatched, held)
+                // Accepted is not done: the task owns the claim until the CLI
+                // starts the prompt, and the cursor holds until then (#3237).
+                SlackDelivery::Held {
+                    dispatched: Vec::new(),
+                    held: dispatched.iter().cloned().chain(held).collect(),
+                }
             }
             Ok(PromptDisposition::Held) => {
                 // Held for the successor; the window's close settles the
@@ -4106,6 +4118,39 @@ provider = "anthropic"
         );
     }
 
+    /// **A routed delivery is accepted, not done.** Its claim stays in
+    /// flight until the CLI starts the prompt, and the sweep's cursor holds:
+    /// a re-hold or a session that dies before the start can then give the
+    /// message back rather than passing over it (#3237).
+    #[test]
+    fn a_routed_slack_delivery_holds_its_cursor_until_it_starts() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-routed-held");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.enable_test_dispatch_intercept();
+
+        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "nothing is done at the route");
+                assert_eq!(
+                    held,
+                    vec!["100.000001".to_owned()],
+                    "the cursor waits for the prompt's start",
+                );
+            }
+            _ => panic!("a routed delivery answers Held until it starts"),
+        }
+        // The store mark is in flight: a re-sweep keeps waiting rather than
+        // skipping the message or re-delivering it.
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        assert!(pending.is_empty(), "the mark is claimed, so a re-run takes nothing");
+        assert_eq!(held, vec!["100.000001".to_owned()], "and the sweep holds its cursor");
+    }
+
     /// **A delivery that arrives during a `/new` or `/resume` respawn is
     /// carried, and says so.** The window holds it for the successor rather
     /// than writing it into the process on its way out, the block answers
@@ -4178,10 +4223,10 @@ provider = "anthropic"
 
         ws.command_senders.lock().remove(&worker_key);
         ws.enable_test_dispatch_intercept();
-        assert!(
-            deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
-            "the retry is delivered, not deduped",
-        );
+        // A routed delivery answers Held by design - its claim stays in
+        // flight until the prompt starts - so the buffer below carries the
+        // proof that the retry was not deduped.
+        deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
         let dispatched = ws.drain_test_dispatch_buffer();
         assert!(
             dispatched.iter().any(|c| matches!(
@@ -4224,10 +4269,9 @@ provider = "anthropic"
 
         ws.command_senders.lock().remove(&lead);
         ws.enable_test_dispatch_intercept();
-        assert!(
-            deliver_slack_message(&ws, "forge", None, vec![slack_msg("hello")]),
-            "the retry is delivered, not deduped",
-        );
+        // A routed delivery answers Held by design; the buffer below proves
+        // the retry was not deduped.
+        deliver_slack_message(&ws, "forge", None, vec![slack_msg("hello")]);
         let dispatched = ws.drain_test_dispatch_buffer();
         assert!(
             dispatched.iter().any(|c| matches!(
@@ -9890,7 +9934,9 @@ provider = "anthropic"
                 priority: 3,
             },
         );
-        assert!(deliver_slack_message(&workspace, "forge", None, vec![slack_msg("hello")]));
+        // A routed delivery answers Held by design; the buffer below proves
+        // the prompt reached the seat.
+        deliver_slack_message(&workspace, "forge", None, vec![slack_msg("hello")]);
 
         let delivered: Vec<(String, PromptSource)> = workspace
             .drain_test_dispatch_buffer()

@@ -6437,6 +6437,11 @@ impl Workspace {
         // successor: the session on its way out must not start a turn the new
         // one would never carry. Every machinery delivery - peer, cron,
         // Gotify, Slack - comes through here, so one gate holds them all.
+        // **The claim outlives this door.** A held prompt keeps it on the
+        // hold; a routed one hands it to the domain, so the task's lifecycle
+        // settles it - a re-hold after the route, or a session that dies
+        // before starting the prompt, has a record to release (#3237).
+        let routed_claim = slack_delivery.clone();
         if self.hold_prompt(
             key,
             crate::handoff::HeldPrompt {
@@ -6469,6 +6474,7 @@ impl Workspace {
         // `route` rather than `dispatch`: the prompt has no frame of its own
         // to forge. Every source draws at the CLI's `started`; a row forged
         // here would draw it at dispatch instead.
+        let routed_uuid = uuid.clone();
         let result = self.route(Command::PromptUnder {
             key: key.clone(),
             text,
@@ -6481,6 +6487,12 @@ impl Workspace {
             && let Some(frame) = fallback
         {
             self.send_never_routed_row(key, frame, source);
+        }
+        if result.is_ok()
+            && let Some(claim) = routed_claim
+            && let Some(domain) = self.domain_session_for(key)
+        {
+            domain.lock().record_slack_claim(&routed_uuid, claim);
         }
         result.map(|()| PromptDisposition::Routed)
     }
@@ -16522,14 +16534,13 @@ already completed."
         // the same message is delivered rather than read as a duplicate.
         ws.command_senders.lock().remove(&lead_key);
         ws.enable_test_dispatch_intercept();
-        assert!(
-            crate::spawn::deliver_slack_message(
-                &ws,
-                "glead",
-                None,
-                vec![slack_message_for("ping")],
-            ),
-            "the retry after a failed dispatch is delivered, not deduped",
+        // A routed delivery answers Held by design; the dispatch buffer below
+        // proves the retry was not deduped.
+        let _ = crate::spawn::deliver_slack_message(
+            &ws,
+            "glead",
+            None,
+            vec![slack_message_for("ping")],
         );
         let dispatched = ws.drain_test_dispatch_buffer();
         assert!(

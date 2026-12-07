@@ -879,11 +879,13 @@ impl SessionTask {
                     };
                     for prompt in held {
                         // Nothing held here will run: a Slack delivery it
-                        // carried goes back to its sweep rather than reading
-                        // as delivered.
-                        if let Some(claim) = &prompt.slack_delivery {
-                            claim.release(&workspace);
-                        }
+                        // carried - or one routed before the hold, whose
+                        // record is the domain's - goes back to its sweep.
+                        self.release_claim_for(
+                            &workspace,
+                            &prompt.uuid,
+                            prompt.slack_delivery.as_ref(),
+                        );
                         // **A peer's sender hears it, the way the parked
                         // bucket answers one.** A cron or a person's prompt
                         // has no sender but the seat, so the seat is told.
@@ -1585,9 +1587,7 @@ impl SessionTask {
                     uuid = %prompt.uuid,
                     "a continuation's occupant was replaced before it ran; the carry drops it",
                 );
-                if let Some(claim) = &prompt.slack_delivery {
-                    claim.release(workspace);
-                }
+                self.release_claim_for(workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
                 continue;
             }
             // **The id the hold carried, not a fresh one.** The live row and
@@ -2284,6 +2284,23 @@ impl SessionTask {
         }
     }
 
+    /// Give back the claim `uuid` carries, wherever it is held: the domain's
+    /// by-uuid record first - a routed delivery's, which a later hold does
+    /// not carry - then the hold's own copy. The first found is released, so
+    /// one claim settles once (#3237).
+    fn release_claim_for(
+        &self,
+        workspace: &Arc<crate::Workspace>,
+        uuid: &str,
+        held_claim: Option<&crate::handoff::SlackHeldDelivery>,
+    ) {
+        if let Some(claim) = self.domain.lock().take_slack_claim(uuid) {
+            claim.release(workspace);
+        } else if let Some(claim) = held_claim {
+            claim.release(workspace);
+        }
+    }
+
     /// Close the replacement window this task adopted: the one it opened for
     /// its own `/new`/`/resume`/handoff, or the one its spawn adopted.
     ///
@@ -2586,11 +2603,10 @@ impl SessionTask {
                 );
             }
             for prompt in held {
-                // Nothing held here will run: a Slack delivery it carried
-                // goes back to its sweep rather than reading as delivered.
-                if let Some(claim) = &prompt.slack_delivery {
-                    claim.release(&workspace);
-                }
+                // Nothing held here will run: a Slack delivery it carried -
+                // or one routed before the hold, whose record is the
+                // domain's - goes back to its sweep.
+                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = forge_not_sent(
@@ -3250,11 +3266,10 @@ impl SessionTask {
                 self.domain.lock().adopted_attempt = None;
             }
             for prompt in held {
-                // Nothing held here will run: a Slack delivery it carried
-                // goes back to its sweep rather than reading as delivered.
-                if let Some(claim) = &prompt.slack_delivery {
-                    claim.release(&workspace);
-                }
+                // Nothing held here will run: a Slack delivery it carried -
+                // or one routed before the hold, whose record is the
+                // domain's - goes back to its sweep.
+                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = forge_not_sent(
@@ -3586,11 +3601,10 @@ impl Drop for SessionTask {
                 _ => "the task ended during a handoff",
             };
             for prompt in &held {
-                // Nothing held here will run: a Slack delivery it carried
-                // goes back to its sweep rather than reading as delivered.
-                if let Some(claim) = &prompt.slack_delivery {
-                    claim.release(&workspace);
-                }
+                // Nothing held here will run: a Slack delivery it carried -
+                // or one routed before the hold, whose record is the
+                // domain's - goes back to its sweep.
+                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) =
@@ -5980,6 +5994,64 @@ mod tests {
             workspace.slack.slack_delivery_claim("forge", Some("double-route"), vec![message]);
         assert!(pending.is_empty(), "the one route settles the claim as delivered");
         assert!(held.is_empty(), "and leaves nothing in flight");
+    }
+
+    /// **A delivery routed just before a window opens keeps its claim in the
+    /// domain, and a failed window gives it back.** The task re-holds the
+    /// prompt without the claim; the settle finds the domain's record by id,
+    /// so the sweep re-offers the message rather than passing over it
+    /// (#3237).
+    #[tokio::test]
+    async fn a_routed_then_held_deliverys_claim_is_released_when_the_window_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "routed-held");
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("routed-held"),
+            vec![message.clone()],
+        );
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        // The routed arm records the claim in the domain; the window then
+        // opens and the task re-holds the prompt without it.
+        task.domain.lock().record_slack_claim(
+            "slack-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("routed-held".to_owned()),
+                messages: claimed,
+            },
+        );
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        workspace
+            .hold_prompt(
+                &slot,
+                crate::handoff::HeldPrompt {
+                    text: "a slack delivery".to_owned(),
+                    attachments: Vec::new(),
+                    source: PromptSource::Slack,
+                    uuid: "slack-1".to_owned(),
+                    sender: None,
+                    slack_delivery: None,
+                },
+            )
+            .then_some(())
+            .expect("the window holds the copy");
+
+        task.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: forge_agent::client::SpawnFailureKind::Unclassified,
+        });
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("routed-held"), vec![message]);
+        assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers the message");
+        assert!(held.is_empty(), "and it is not left in flight");
     }
 
     /// **A routed prompt that never starts gives its claim back.** The
