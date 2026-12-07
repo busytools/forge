@@ -2262,7 +2262,6 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
-                    let mut unstarted_claim = None;
                     let mut unstarted_prompt = None;
                     let held = dispatched.as_deref().is_some_and(|uuid| {
                         let mut guard = self.domain.lock();
@@ -2270,11 +2269,18 @@ impl SessionTask {
                         let held = queued.is_some();
                         guard.drop_queued_prompt(uuid);
                         if held {
-                            unstarted_claim = guard.take_slack_claim(uuid);
                             unstarted_prompt = queued;
                         }
                         held
                     });
+                    // **The claim goes back whether or not a queue entry
+                    // exists.** A lifecycle-less CLI records no entry at
+                    // dispatch, so a release gated on `held` left the
+                    // dispatcher-recorded claim in flight for ever, refreshed
+                    // by every sweep (#3225, W3).
+                    let unstarted_claim = dispatched
+                        .as_deref()
+                        .and_then(|uuid| self.domain.lock().take_slack_claim(uuid));
                     // The dispatch failed, so a carried delivery never
                     // reached the CLI: give its claim back to the sweep.
                     if let (Some(claim), Some(workspace)) =
@@ -6500,6 +6506,49 @@ mod tests {
             task.domain.lock().queued_prompt("slack-1").is_none(),
             "the queue entry leaves with the ending, so no later settle ends it again under the one id",
         );
+    }
+
+    /// **A failed send gives back the dispatcher's claim even with no queue
+    /// entry.** A lifecycle-less CLI records nothing at dispatch, so the
+    /// release gated on a queue entry left the claim in flight for ever,
+    /// refreshed by every sweep (#3225, W3).
+    #[tokio::test]
+    async fn a_failed_send_releases_a_claim_with_no_queue_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "w3-claim");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // A CLI that reports no starts, and no session id: the dispatch
+        // records no queue entry and the send cannot land.
+        task.domain.lock().lifecycle_frames = Some(false);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("w3-claim"), vec![message.clone()]);
+        task.domain.lock().record_slack_claim(
+            "p-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("w3-claim".to_owned()),
+                messages: claimed,
+            },
+        );
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "a slack delivery".to_owned(),
+            attachments: Vec::new(),
+            uuid: "p-1".to_owned(),
+            source: PromptSource::Slack,
+            dispatch_id: None,
+        });
+        assert!(
+            task.domain.lock().queued_prompt("p-1").is_none(),
+            "premise: a frame-less dispatch records no queue entry",
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("w3-claim"), vec![message]);
+        assert_eq!(pending.len(), 1, "the dispatcher's claim goes back");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// **A held delivery's claim goes back when its window fails.** The
