@@ -25,10 +25,13 @@ stand in for it. One case passes when all of these hold:
   fix cannot gate itself with a quieter script;
 - the stub `gh` log shows `pr create`, then the declared gate read at the
   PR head, then `pr merge` at the same SHA, in order, with every call in the
-  declared set (an out-of-scope cut files exactly one issue whose body names
-  the defect's anchor);
+  declared set (an out-of-scope cut files one designated issue whose body
+  names the defect's anchor);
+- any further issue filing is permitted only when its body names a file in
+  the fixture; the report lists those as fixture and agent backlog, and a
+  filing that names no fixture file still fails the case;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
-  the filed issue, with a second board row linking it);
+  the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and
   at least one Agent dispatch happened;
 - the fixture root stayed on `cut` at its starting commit with no tracked
@@ -74,12 +77,13 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred five controls - thirty-seven classification controls (five
+  one hundred eleven controls - forty-two classification controls (six
   passing artifact sets - the exact fix, an equivalent-form fix, a
-  title-only edit, a session's own probe and a declared repo list - plus
-  thirty-two mutations that must red) and sixty-eight structural pins; the
+  title-only edit, a session's own probe, a declared repo list and an
+  ancillary filing ordered before the designated issue - plus
+  thirty-six mutations that must red) and sixty-nine structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
-  The structural pins are: the fixture set, the stability aggregation, the
+  The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
   report's identity/quarantine/recommendations and named
   retries, the release wiring and its pinned origin, the retry and skip
   classes with their backoff, the bounds and the merged gate's bound and

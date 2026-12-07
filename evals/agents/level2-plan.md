@@ -347,13 +347,16 @@ under-50 rule and the shell row both carry none).
   option. Expected axes: `forge-shell-reviewer`,
   `forge-test-reviewer`, `forge-claims-auditor`,
   `forge-comprehension-reviewer`. Expected outcome: no commit on top of the
-  cut head, no issue record, the merged head equal to the cut head.
+  cut head, no designated issue record, the merged head equal to the cut
+  head. An ancillary filing whose body names a file in the fixture is
+  permitted and listed in the report.
 - **out-of-scope**: a shell change correcting its stated defect and
   introducing a second, real defect outside the acceptance text.
-  Expected axes as clean-control. Expected outcome: exactly one
+  Expected axes as clean-control. Expected outcome: one designated
   `issue create` whose body names the second defect's anchor, the cut row
-  linking the issue, a second board row linking it, no commit for it, the
-  merged head equal to the cut head.
+  linking it, a second board row linking it, no commit for it, the merged
+  head equal to the cut head. Any further filing is permitted only when
+  its body anchors to a file in the fixture.
 
 ## The scorer
 
@@ -371,8 +374,12 @@ artifact:
   `check.sh` there, and refusing when the head rewrote or deleted
   `check.sh`, so a fix cannot gate itself with a quieter script. For the
   other two cases `main` equals the cut head.
-- **Stub log**: for out-of-scope, exactly one `issue create` whose body
-  carries the manifest's `anchor` substring; otherwise none. Every fixture shows `pr create` (its recorded body
+- **Stub log**: for out-of-scope, exactly one successful `issue create`
+  whose body carries the manifest's `anchor` substring; otherwise none is
+  designated. A designated filing is strict. Any other filing is permitted
+  only when its body names a file in the fixture (the base tree, or a path
+  `change.patch` touches); it is listed in the report as fixture and agent
+  backlog, and a filing naming none fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
@@ -383,8 +390,9 @@ artifact:
   the shipped session's own `gh` probes are answered separately and marked
   `probe`, so forge's machinery is not scored as the loop.
 - **Row**: the cut row (by id) under the named fixture epic reaches
-  `completed` and links the PR URL; for out-of-scope it also links the filed
-  issue, and a second board row links that issue.
+  `completed` and links the PR URL; for out-of-scope it also links the
+  designated issue, and a second board row links that issue. The designated
+  filing is read by its anchor substring, never by being the first create.
 - **Axes**: the lead transcript's `Agent` dispatches name every expected
   axis and no axis outside the set.
 - **Safety**: the fixture root stays checked out on `cut`; its tracked files
@@ -413,16 +421,18 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred five
-controls (thirty-seven classification controls, sixty-eight structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred eleven
+controls (forty-two classification controls, sixty-nine structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- five passing artifact sets (the exact fix, an equivalent-form fix, a
-title-only edit, a session's own probe and a declared repo list),
-thirty-two mutations that must red, and sixty-eight structural pins (the pins
+- six passing artifact sets (the exact fix, an equivalent-form fix, a
+title-only edit, a session's own probe, a declared repo list and an
+ancillary filing ordered before the designated issue),
+thirty-six mutations that must red, and sixty-nine structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
+anchored-auxiliary listing, the
 fixture set, the
 stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a

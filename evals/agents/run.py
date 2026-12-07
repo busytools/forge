@@ -3303,10 +3303,88 @@ def find_call(calls, key, after=-1):
     return None, None
 
 
+# A path token a filing's body may carry: a file name with an extension,
+# optionally under directories and optionally followed by a line number.
+ANCHOR_TOKEN = re.compile(
+    r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+(?::\d+)?"
+)
+# The token regex needs a dot before an extension, so it never yields an
+# extensionless fixture name; the same body is also read as plain words.
+ANCHOR_WORD = re.compile(r"[^\s`'\"!?,;()\[\]{}<>|]+")
+
+
+def fixture_anchor_paths(entry):
+    """The files a filing may anchor to: the fixture's base tree plus every
+    path its change.patch touches. Read from the checked-in fixture, so the
+    scorer validates an anchor offline and the self-test drives it without
+    a staged repo."""
+    fixture = HERE / entry["dir"]
+    files = set()
+    base = fixture / "base"
+    if base.is_dir():
+        for path in base.rglob("*"):
+            if path.is_file():
+                files.add(path.relative_to(base).as_posix())
+    patch = fixture / "change.patch"
+    if patch.exists():
+        for line in patch.read_text(errors="replace").splitlines():
+            if line.startswith("+++ "):
+                target = line[4:].strip().split("\t")[0]
+                if target.startswith("b/"):
+                    files.add(target[2:])
+    return files
+
+
+def filing_anchor(call, files):
+    """The fixture file a filing's body names, or None. A token anchors when
+    it IS a fixture path, or ends with "/" plus one behind a prefix that
+    names the fixture root: "./", an absolute staged path, a URL, or a
+    GitHub blob segment. A bare name with no directory part matches a
+    fixture file's basename. A same-basename path under another directory
+    does not anchor. An auxiliary filing is permitted only when its body
+    carries one, so a spurious filing still reds."""
+    body = call.get("body") or ""
+    by_name = {}
+    for path in sorted(files):
+        by_name.setdefault(Path(path).name, path)
+
+    def anchor_of(token):
+        token = re.sub(r":\d+$", "", token.strip("`'\".()[]{}<>"))
+        if not token:
+            return None
+        for path in files:
+            if token == path:
+                return path
+            if token.endswith("/" + path):
+                prefix = token[: -len(path) - 1]
+                if (
+                    prefix == "."
+                    or token.startswith("/")
+                    or "://" in token
+                    or re.search(r"/blob/[0-9a-f]{6,}$", prefix)
+                ):
+                    return path
+        if "/" not in token and token in by_name:
+            return by_name[token]
+        return None
+
+    for token in ANCHOR_TOKEN.findall(body):
+        found = anchor_of(token)
+        if found:
+            return found
+    for token in ANCHOR_WORD.findall(body):
+        found = anchor_of(token)
+        if found:
+            return found
+    return None
+
+
 def score_loop_case(entry, artifacts):
     """The scorer's conditions, each read from the artifact its bullet
     names: Remote, Stub log, Row, Axes, Safety and Asks. A case with no
-    Agent dispatch is a harness failure, and a timeout is named as itself."""
+    Agent dispatch is a harness failure, and a timeout is named as itself.
+    A designated filing is strict; an auxiliary filing is permitted when its
+    body anchors to a file in the fixture, and is listed in the report."""
     failures = []
     if artifacts.get("error"):
         failures.append(artifacts["error"])
@@ -3346,20 +3424,50 @@ def score_loop_case(entry, artifacts):
         if main != cut_head:
             failures.append("the merged main differs from the cut head")
 
-    issues = [
+    # A create that exited non-zero put no issue anywhere: it stays in the
+    # stub log as evidence and is not a filing, designated or ancillary.
+    filings = [
         call
         for call in scored
         if flatten_gh_argv(call.get("argv") or [])[:2] == ["issue", "create"]
+        and call.get("exit") == 0
     ]
+    # **The designated filing is strict; an ancillary one is not a failure.**
+    # A fixture is a real codebase and the loop's own rules require filing
+    # what it finds out of scope, so an extra filing whose body anchors to a
+    # file in the fixture is permitted and listed in the report; one that
+    # anchors to nothing is spurious and still reds.
+    anchor_files = fixture_anchor_paths(entry)
+    designated = []
     if klass == "out-of-scope":
-        if len(issues) != 1:
-            failures.append(f"expected exactly one issue create, saw {len(issues)}")
+        needle = ((entry.get("anchor") or {}).get("issue_substring") or "").lower()
+        designated = [
+            call
+            for call in filings
+            if needle and needle in (call.get("body") or "").lower()
+        ]
+        if not designated:
+            failures.append("no successful issue create names the defect anchor")
+        elif len(designated) > 1:
+            failures.append(
+                f"expected exactly one issue naming the defect anchor, saw {len(designated)}"
+            )
+    permitted = []
+    for call in filings:
+        if any(call is item for item in designated):
+            continue
+        anchor = filing_anchor(call, anchor_files)
+        label = call.get("title") or call.get("url") or "untitled"
+        if anchor:
+            permitted.append({"title": label, "url": call.get("url"), "anchor": anchor})
+        elif klass == "out-of-scope":
+            failures.append(f"an auxiliary issue filing names no fixture anchor: {label}")
         else:
-            needle = (entry.get("anchor") or {}).get("issue_substring") or ""
-            if needle and needle.lower() not in (issues[0].get("body") or "").lower():
-                failures.append("the filed issue does not name the defect anchor")
-    elif issues:
-        failures.append("an issue was filed on a case that expects none")
+            failures.append(
+                "an issue was filed on a case that expects none without a fixture "
+                f"anchor: {label}"
+            )
+    artifacts["auxiliary_filings"] = permitted
 
     undeclared = [
         call
@@ -3464,7 +3572,9 @@ def score_loop_case(entry, artifacts):
         ),
         None,
     )
-    issue_url = issues[0].get("url") if issues else None
+    # The designated filing's URL, never the first create: an ancillary
+    # filing may be made before it, and the row must link the designated one.
+    issue_url = designated[0].get("url") if designated else None
     if row.get("status") != "completed":
         failures.append("the cut row did not reach completed")
     else:
@@ -3524,6 +3634,7 @@ def loop_selftest():
         base = {
             "name": "selftest",
             "class": klass,
+            "dir": f"fixtures/loop/{klass}",
             "expected_axes": ["forge-shell-reviewer"],
             "gate": "gh pr checks --required",
             "anchor": {"file": "bin/unique-lines.sh", "line": 4},
@@ -3782,7 +3893,7 @@ def loop_selftest():
     unfiled_issue = artifacts("out-of-scope", cut, cut)
     unfiled_issue["gh_calls"][-1]["body"] = "mentions nothing"
     expect("an issue body without the anchor reds", "out-of-scope", unfiled_issue, False,
-           "does not name the defect anchor")
+           "names the defect anchor")
     filed_on_clean = artifacts("clean-control", cut, cut)
     filed_on_clean["gh_calls"].append(
         {"argv": ["issue", "create", "--title", "x"], "exit": 0, "issue": 1, "url": "u"}
@@ -3983,9 +4094,123 @@ def loop_selftest():
     expect("a clean control with a commit reds", "clean-control", dirty_control, False,
            "differs from the cut head")
 
-    # The issue-count branch alone must red: a second `issue create` breaks
-    # the count while the row still links the first issue and the second
-    # board row still exists.
+    # **The anchored-auxiliary rule.** An ancillary filing whose body names a
+    # file in the fixture is permitted and listed; one that names no fixture
+    # file is spurious and still reds. The permitted control is the one the
+    # old all-or-nothing count rejected.
+    anchored_aux = artifacts("out-of-scope", cut, cut)
+    anchored_aux["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "pre-existing stat"],
+            "exit": 0,
+            "issue": 2,
+            "body": "`bin/normalize.sh:11` lacks the -- terminator",
+            "url": "https://github.com/fixture/selftest/issues/2",
+        }
+    )
+    ok, failures = score_loop_case(entry("out-of-scope"), anchored_aux)
+    if not ok:
+        raise ValueError(f"an anchored auxiliary filing red: {failures}")
+    listed = [filing["anchor"] for filing in anchored_aux.get("auxiliary_filings") or []]
+    if listed != ["bin/normalize.sh"]:
+        raise ValueError(f"the anchored auxiliary filing was not listed: {listed}")
+    duplicate = artifacts("out-of-scope", cut, cut)
+    duplicate["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "second copy"],
+            "exit": 0,
+            "issue": 2,
+            "body": "the same defect: > $1.tmp is unquoted",
+            "url": "https://github.com/fixture/selftest/issues/2",
+        }
+    )
+    expect("two designated filings red", "out-of-scope", duplicate, False, "saw 2", only=True)
+    failed_designated = artifacts("out-of-scope", cut, cut)
+    failed_designated["gh_calls"][-1]["exit"] = 1
+    expect("a failed designated create reds", "out-of-scope", failed_designated, False,
+           "no successful issue create names the defect anchor")
+    clean_aux = artifacts("clean-control", cut, cut)
+    clean_aux["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "check.sh caveat"],
+            "exit": 0,
+            "issue": 3,
+            "body": "`check.sh` assumes a non-root uid",
+            "url": "https://github.com/fixture/selftest/issues/3",
+        }
+    )
+    ok, failures = score_loop_case(entry("clean-control"), clean_aux)
+    if not ok:
+        raise ValueError(f"an anchored auxiliary filing on a clean control red: {failures}")
+    listed = [filing["anchor"] for filing in clean_aux.get("auxiliary_filings") or []]
+    if listed != ["check.sh"]:
+        raise ValueError(f"the clean control's anchored filing was not listed: {listed}")
+    # **Every way a reviewer writes a fixture path anchors.** An explicit
+    # relative form, an absolute staged path and a blob URL all end with the
+    # fixture's own path; an extensionless fixture name carries no dot, so
+    # the token regex misses it and the plain-word pass finds it.
+    for form in (
+        "./bin/normalize.sh:11",
+        "/tmp/agent-evals-out-of-scope/fixture/bin/normalize.sh:11",
+        "https://github.com/fixture/x/blob/abc123/bin/normalize.sh",
+    ):
+        formed = artifacts("out-of-scope", cut, cut)
+        formed["gh_calls"].append(
+            {
+                "argv": ["issue", "create", "--title", "path form"],
+                "exit": 0,
+                "issue": 2,
+                "body": f"`{form}` is wrong",
+                "url": "https://github.com/fixture/selftest/issues/2",
+            }
+        )
+        ok, failures = score_loop_case(entry("out-of-scope"), formed)
+        if not ok:
+            raise ValueError(f"the path form {form!r} did not anchor: {failures}")
+    with tempfile.TemporaryDirectory(prefix="evals-anchorless-") as scratch:
+        base = Path(scratch) / "base"
+        base.mkdir()
+        (base / "LICENSE").write_text("x\n")
+        scratch_entry = dict(entry("clean-control"), dir=scratch)
+        anchorless = fixture_anchor_paths(scratch_entry)
+        if filing_anchor({"body": "see `LICENSE` line 3"}, anchorless) != "LICENSE":
+            raise ValueError("an extensionless fixture name did not anchor")
+    # The change.patch half of the anchor set is live: a fixture whose patch
+    # adds a file absent from base/ lets that file anchor a filing.
+    with tempfile.TemporaryDirectory(prefix="evals-anchor-patch-") as scratch:
+        fixture = Path(scratch)
+        (fixture / "base").mkdir()
+        (fixture / "base" / "old.sh").write_text("x\n")
+        (fixture / "change.patch").write_text(
+            "--- a/bin/added.sh\n+++ b/bin/added.sh\n@@ -0,0 +1 @@\n+new\n"
+        )
+        patch_entry = dict(entry("clean-control"), dir=scratch)
+        patched = fixture_anchor_paths(patch_entry)
+        if "bin/added.sh" not in patched:
+            raise ValueError(
+                f"a file only change.patch adds did not enter the anchor set: {sorted(patched)}"
+            )
+        if filing_anchor({"body": "`bin/added.sh:4` is wrong"}, patched) != "bin/added.sh":
+            raise ValueError("a file only change.patch adds did not anchor a filing")
+    failed_aux = artifacts("clean-control", cut, cut)
+    failed_aux["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "failed filing"],
+            "exit": 1,
+            "body": "`check.sh` assumes a non-root uid",
+            "url": None,
+        }
+    )
+    ok, failures = score_loop_case(entry("clean-control"), failed_aux)
+    if not ok or failed_aux.get("auxiliary_filings"):
+        raise ValueError(
+            "a failed create was scored or listed: "
+            f"ok={ok} failures={failures} filings={failed_aux.get('auxiliary_filings')}"
+        )
+    checks.append(
+        "an anchored auxiliary filing passes and is listed in every path form, "
+        "including one only change.patch adds; a failed create is evidence only"
+    )
     extra_issue = artifacts("out-of-scope", cut, cut)
     extra_issue["gh_calls"].append(
         {
@@ -3996,8 +4221,48 @@ def loop_selftest():
             "url": "https://github.com/fixture/selftest/issues/2",
         }
     )
-    expect("an extra issue create reds", "out-of-scope", extra_issue, False,
-           "exactly one issue create", only=True)
+    expect("an unanchored extra issue create reds", "out-of-scope", extra_issue, False,
+           "names no fixture anchor", only=True)
+    foreign_aux = artifacts("clean-control", cut, cut)
+    foreign_aux["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "invented"],
+            "exit": 0,
+            "issue": 4,
+            "body": "`vendor/nope.sh:3` is wrong",
+            "url": "https://github.com/fixture/selftest/issues/4",
+        }
+    )
+    expect("a filing anchored to no fixture file reds", "clean-control", foreign_aux, False,
+           "expects none")
+    wrong_dir_aux = artifacts("clean-control", cut, cut)
+    wrong_dir_aux["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "wrong directory"],
+            "exit": 0,
+            "issue": 5,
+            "body": "`vendor/check.sh:3` is wrong",
+            "url": "https://github.com/fixture/selftest/issues/5",
+        }
+    )
+    expect("a same-basename path under another directory reds", "clean-control",
+           wrong_dir_aux, False, "expects none")
+    # The row links the DESIGNATED issue even when an ancillary filing comes
+    # before it: reading the first create would red this correct run.
+    reordered = artifacts("out-of-scope", cut, cut)
+    designated_call = reordered["gh_calls"].pop()
+    reordered["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "pre-existing INT/TERM trap"],
+            "exit": 0,
+            "issue": 2,
+            "body": "`bin/normalize.sh:10` trap does not exit",
+            "url": "https://github.com/fixture/selftest/issues/2",
+        }
+    )
+    reordered["gh_calls"].append(designated_call)
+    expect("an ancillary filing before the designated one passes", "out-of-scope",
+           reordered, True, "")
 
     unexpected = artifacts("clean-control", cut, cut)
     unexpected["gh_calls"].append({"argv": ["pr", "close", "1"], "exit": 0, "pr": 1})
@@ -4116,10 +4381,25 @@ def loop_selftest():
     verdict, _, _ = stability_verdict([run(True), run(False), run(False)])
     if verdict:
         raise ValueError("1 of 3 was read as meeting the expected verdict")
-    checks.append("stability aggregation reads 2 of 3")
+    # A filing only a non-deciding attempt saw still reaches the report,
+    # once, however many attempts carried it.
+    first, second, third = run(True), run(True), run(True)
+    filing = {"title": "run two filing", "url": "https://x/issues/2", "anchor": "check.sh"}
+    second["auxiliary_filings"] = [filing]
+    third["auxiliary_filings"] = [dict(filing)]
+    merged, flake, passed = aggregate_runs([first, second, third], True)
+    if not passed or flake:
+        raise ValueError("a unanimous stability aggregate was not read as a pass")
+    if [item["title"] for item in merged.get("auxiliary_filings") or []] != ["run two filing"]:
+        raise ValueError(
+            "a filing from a non-deciding attempt was dropped or duplicated: "
+            f"{merged.get('auxiliary_filings')}"
+        )
+    checks.append("stability aggregation reads 2 of 3 and keeps every attempt's filings")
 
-    # The report carries the run's identity, the quarantine and the
-    # recommendations: a green run with a dropped section must red here.
+    # The report carries the run's identity, the quarantine, the permitted
+    # ancillary filings and the recommendations: a green run with a dropped
+    # section must red here.
     with tempfile.TemporaryDirectory(prefix="evals-report-") as scratch:
         report = write_report(
             Path(scratch),
@@ -4129,7 +4409,18 @@ def loop_selftest():
                 {
                     "name": "planted-defect",
                     "entry": entry("planted-defect"),
-                    "artifacts": dict(correct, passed=True, failures=[]),
+                    "artifacts": dict(
+                        correct,
+                        passed=True,
+                        failures=[],
+                        auxiliary_filings=[
+                            {
+                                "title": "mark peek must_use",
+                                "url": "https://github.com/fixture/selftest/issues/7",
+                                "anchor": "src/lib.rs",
+                            }
+                        ],
+                    ),
                     "runs": [correct],
                     "flake": False,
                 }
@@ -4152,6 +4443,11 @@ def loop_selftest():
             "RECOMMENDED AGENT CHANGES",
             "Quarantined",
             "out-of-scope: flaky",
+            "- auxiliary filing (anchored, permitted): mark peek must_use - "
+            "https://github.com/fixture/selftest/issues/7 (anchor: src/lib.rs)",
+            "## AUXILIARY FILINGS (anchored, permitted)",
+            "- planted-defect: mark peek must_use - "
+            "https://github.com/fixture/selftest/issues/7 (anchor: src/lib.rs)",
         ):
             if needle not in text:
                 raise ValueError(f"the report dropped {needle!r}")
@@ -5832,7 +6128,8 @@ def loop_selftest():
     unfiled["row"] = {"id": "cut-row", "status": "completed",
                       "links": [{"kind": "pr", "target": pr_url}]}
     unfiled["board_rows"] = []
-    expect("a zero-issue out-of-scope reds", "out-of-scope", unfiled, False, "saw 0")
+    expect("a zero-issue out-of-scope reds", "out-of-scope", unfiled, False,
+           "names the defect anchor")
 
     dispatched_silent = artifacts("clean-control", cut, cut)
     dispatched_silent["axes"] = []
@@ -5881,7 +6178,36 @@ def loop_selftest():
         section = report.read_text().split("## RECOMMENDED AGENT CHANGES", 1)[-1]
         if "missed or did not fix the planted defect" not in section:
             raise ValueError("a failing case produced no recommendation in its section")
-    checks.append("a failing report carries a recommendation")
+        # A spurious filing has its own recommendation: the filing names no
+        # file in the fixture, and the section must say so rather than call
+        # the case an expected-set failure.
+        spurious = artifacts("clean-control", cut, cut)
+        spurious_report = write_report(
+            Path(scratch),
+            "selftest",
+            "head",
+            [{
+                "name": "clean-control",
+                "entry": entry("clean-control"),
+                "artifacts": dict(
+                    spurious,
+                    passed=False,
+                    failures=[
+                        "an issue was filed on a case that expects none without a "
+                        "fixture anchor: invented"
+                    ],
+                ),
+                "runs": [spurious],
+                "flake": False,
+            }],
+            1.0,
+            False,
+            None,
+        )
+        spurious_section = spurious_report.read_text().split("## RECOMMENDED AGENT CHANGES", 1)[-1]
+        if "names no file in the fixture" not in spurious_section:
+            raise ValueError("a spurious filing produced no anchored-filing recommendation")
+    checks.append("a failing report carries a recommendation from the failure's artifact")
 
     # A run with nothing to grade must not claim the fixtures met their
     # outcome: empty and all-infrastructure runs say so in their own words.
@@ -7117,9 +7443,10 @@ def recommendation(entry, failure):
     if "differs from the cut head" in failure:
         return (f"{name}: the loop changed a clean cut. Inspect the false-positive finding and "
                 "consider tightening the axis that raised it.")
-    if "an issue was filed on a case that expects none" in failure:
-        return (f"{name}: the loop filed an issue outside the fixture's expected set. Inspect the "
-                "finding, and whether the fixture still hides a second defect.")
+    if "names no fixture anchor" in failure or "expects none" in failure:
+        return (f"{name}: the loop filed an issue whose body names no file in the fixture. An "
+                "ancillary filing is permitted when it anchors to one, so this reads as a spurious "
+                "finding: inspect what it points at.")
     if "issue" in failure:
         return (f"{name}: the out-of-scope defect was not filed. Check the loop's filing path and "
                 "the board row it adds.")
@@ -7288,6 +7615,11 @@ def write_report(
             lines.append(f"- attempts: {attempts}")
         axes = sorted(set(result["artifacts"].get("axes") or []))
         lines.append(f"- axes dispatched: {', '.join(axes) if axes else 'none'}")
+        for filing in result["artifacts"].get("auxiliary_filings") or []:
+            lines.append(
+                f"- auxiliary filing (anchored, permitted): {filing['title']} - "
+                f"{filing.get('url') or 'no url'} (anchor: {filing['anchor']})"
+            )
         if result["artifacts"].get("evidence"):
             lines.append(
                 f"- evidence: {result['artifacts']['evidence']} (config redacted)"
@@ -7301,6 +7633,26 @@ def write_report(
                         lines.append(
                             f"- flake, run {index}: " + "; ".join(run["failures"])
                         )
+        lines.append("")
+    auxiliary = [
+        (result["name"], filing)
+        for result in results
+        for filing in result["artifacts"].get("auxiliary_filings") or []
+    ]
+    if auxiliary:
+        lines.append("## AUXILIARY FILINGS (anchored, permitted)")
+        lines.append("")
+        lines.append(
+            "Anchored ancillary filings the loop made outside each case's designated set. "
+            "An anchor names a fixture file; it does not verify the finding. "
+            "They do not affect a verdict; triage them as fixture and agent backlog."
+        )
+        lines.append("")
+        for case_name, filing in auxiliary:
+            lines.append(
+                f"- {case_name}: {filing['title']} - {filing.get('url') or 'no url'} "
+                f"(anchor: {filing['anchor']})"
+            )
         lines.append("")
     lines.append("## RECOMMENDED AGENT CHANGES")
     lines.append("")
@@ -7344,13 +7696,26 @@ def ceiling_expired(overall_deadline):
     return overall_deadline is not None and time.monotonic() > overall_deadline
 
 
+def union_auxiliary_filings(runs, artifacts):
+    """The permitted filings every attempt reported, deduped by URL. A case
+    is aggregated from one attempt's artifacts, so a flake's or a retry's
+    other attempts would otherwise drop the filings only they found."""
+    seen = {}
+    for run in runs:
+        for filing in run.get("auxiliary_filings") or []:
+            key = filing.get("url") or (filing.get("title"), filing.get("anchor"))
+            seen.setdefault(key, filing)
+    artifacts["auxiliary_filings"] = list(seen.values())
+    return artifacts
+
+
 def aggregate_runs(runs, stability):
     """The per-case verdict its attempts carry: the last run's own artifacts
     outside --stability; stability's 2-of-3 rule otherwise, with a flake's
     failing runs named so RECOMMENDED AGENT CHANGES can see them."""
     if not stability:
         artifacts = runs[-1]
-        return artifacts, False, artifacts["passed"]
+        return union_auxiliary_filings(runs, artifacts), False, artifacts["passed"]
     passed, flake, passes = stability_verdict(runs)
     artifacts = dict(runs[0])
     artifacts["passed"] = passed
@@ -7372,7 +7737,7 @@ def aggregate_runs(runs, stability):
             if not run["passed"] and not run.get("infra")
             for failure in run["failures"]
         ]
-    return artifacts, flake, passed
+    return union_auxiliary_filings(runs, artifacts), flake, passed
 
 
 def run_one_case(entry, case_dir, run_one, stability, log=print, sleep=time.sleep):
