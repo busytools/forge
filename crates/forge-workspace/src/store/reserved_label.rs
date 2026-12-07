@@ -1140,7 +1140,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
         }
     }
 
-    check_collisions(&plan)?;
+    check_collisions(&plan, projects)?;
     Ok(plan)
 }
 
@@ -1333,7 +1333,14 @@ fn rewrite_slack_thread_row(
 /// A collision is a label that, after the renames, two rows would share.
 /// It is reported rather than resolved: picking one of two seats is the
 /// user's call, and a guess would attach one thread's history to another.
-fn check_collisions(plan: &Plan) -> anyhow::Result<()> {
+///
+/// The dynamic rows are compared against the session rows as well as among
+/// themselves: the boot sweep moves every dynamic row onto `sessions` by
+/// label, so a renamed row landing on a session key would overwrite a
+/// pre-cut thread that already held the minted legacy label. A dynamic row
+/// whose label did not change is the sweep's documented merge onto its own
+/// session row, not a collision.
+fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result<()> {
     let mut seen: BTreeMap<(String, String, String), (String, String, String)> = BTreeMap::new();
     for change in &plan.sessions {
         let old_key =
@@ -1367,6 +1374,43 @@ fn check_collisions(plan: &Plan) -> anyhow::Result<()> {
                 change.old_key.1,
             ));
         }
+    }
+    let session_keys: BTreeMap<(String, String, String), &Change<(String, String, String)>> = plan
+        .sessions
+        .iter()
+        .map(|change| (change.new_key.clone(), change))
+        .collect();
+    for change in plan
+        .dynamic
+        .iter()
+        .filter(|change| change.old_key.1 == sessions::ORCHESTRATOR_LABEL)
+    {
+        let Some(identity) = projects.iter().find(|project| project.key == change.new_key.0) else {
+            // The sweep cannot key this row by `(org, project, label)`, so
+            // it stays in the retired table and never reaches `sessions`.
+            continue;
+        };
+        let key = (identity.org.clone(), identity.name.clone(), change.new_key.1.clone());
+        let Some(collision) = session_keys.get(&key) else {
+            continue;
+        };
+        // A session row renamed to the same legacy label is the paired row
+        // for the same seat (the pre-scan numbers the pair together), and
+        // the sweep merges the pair back onto it by design. Only a row that
+        // already carried the minted label before this migration is a
+        // thread the rename would overwrite.
+        if collision.old_key.2 == sessions::ORCHESTRATOR_LABEL {
+            continue;
+        }
+        return Err(anyhow!(
+            "orchestrator label collision: {} (rows: dynamic_workers:{}/{}, sessions:{}/{}/{})",
+            change.new_key.1,
+            change.old_key.0,
+            change.old_key.1,
+            collision.new_key.0,
+            collision.new_key.1,
+            collision.new_key.2,
+        ));
     }
     Ok(())
 }
@@ -3230,6 +3274,35 @@ mod tests {
 
         let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("seat");
         assert_eq!(seat["session_id"], "s-seat", "the seat still names the orchestrator");
+    }
+
+    /// A renamed dynamic thread whose minted legacy label a pre-cut legal
+    /// thread already holds aborts the migration: the boot sweep moves
+    /// dynamic rows onto `sessions` by label, so the rename would overwrite
+    /// that thread's row.
+    #[test]
+    fn a_renamed_thread_landing_on_a_legal_session_row_aborts() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "orchestrator-legacy-1",
+            serde_json::json!({"session_id": "s-legal"}),
+        );
+        seed_dynamic(&db, "catalog-key", "orchestrator", serde_json::json!({"charter": "one"}));
+
+        let error = migrate_reserved_label(&db, &projects()).expect_err("the clobber aborts");
+        assert!(error.to_string().contains("orchestrator label collision"), "{error}");
+        assert!(applied_at(&db).expect("read the stamp").is_none(), "nothing landed");
     }
 
     /// An undecodable session row already on the key the project seat is
