@@ -54,6 +54,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -3348,13 +3349,16 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
        stripped and the rest must be exact, so `./vendor/x` is rejected.
     3. An absolute path whose parent segment, the one immediately before
        the fixture path, is the staged root name `fixture`.
-    4. A URL with a scheme whose path carries `/blob/<ref>/<fixture path>`.
-       The ref may contain slashes, a trailing `#fragment` is ignored, and
-       the host, owner and repository are not checked (the fixtures carry
-       no remote to bind to): the path is the identity.
+    4. A URL with a scheme whose PATH carries `/blob/<ref>/<fixture path>`:
+       the host is never searched for the marker. The ref may contain
+       slashes, a trailing `#fragment` is ignored, and the host, owner and
+       repository are not checked: the fixture's remote is a scratch bare
+       repository, not a URL-matchable host, so the path is the identity.
     5. A bare basename of a fixture file, lexicographically first on a tie.
 
-    A wrong-directory same-basename path is rejected in every non-URL form.
+    A wrong-directory same-basename path is rejected in every relative
+    form and in every URL without /blob/; an absolute path whose parent
+    segment is `fixture` anchors by design, whatever precedes that segment.
     The longest matching fixture path wins, so the result does not depend
     on set order. An auxiliary filing is permitted only when its body
     carries a token that anchors."""
@@ -3386,10 +3390,13 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
                     return path
             return None
         if "://" in token:
-            marker = token.find("/blob/")
+            parts = urlsplit(token)
+            if not parts.scheme:
+                return None
+            marker = parts.path.find("/blob/")
             if marker < 0:
                 return None
-            remainder = token[marker + len("/blob/"):]
+            remainder = parts.path[marker + len("/blob/"):]
             for path in longest_first:
                 if remainder.endswith("/" + path):
                     return path
@@ -4194,13 +4201,23 @@ def loop_selftest():
         anchor_table = (
             ("bin/unique-lines.sh", clean_files, "bin/unique-lines.sh", "an exact path"),
             ("`bin/unique-lines.sh:11`", clean_files, "bin/unique-lines.sh", "a :line suffix"),
-            ("`bin/unique-lines.sh:11-14`", clean_files, "bin/unique-lines.sh",
-             "a :line-line suffix"),
+            # The token regex truncates a range to its first :line, so the
+            # range strip is exercised through an extensionless word token.
+            ("see LICENSE:11-14", patched, "LICENSE",
+             "a :line-line suffix on an extensionless name"),
             ("./bin/unique-lines.sh", clean_files, "bin/unique-lines.sh", "a ./ prefix"),
+            ("./bin/normalize.sh:11", oos_files, "bin/normalize.sh",
+             "a ./ prefix composed with a :line suffix"),
             ("/tmp/agent-evals-clean/fixture/bin/unique-lines.sh", clean_files,
              "bin/unique-lines.sh", "an absolute staged path"),
+            ("/tmp/agent-evals-out-of-scope/fixture/bin/normalize.sh:11", oos_files,
+             "bin/normalize.sh", "an absolute path composed with a :line suffix"),
+            ("/tmp/other/fixture/check.sh", clean_files, "check.sh",
+             "an absolute path whose parent segment is fixture, under any root (by design)"),
             ("https://github.com/fixture/x/blob/main/bin/unique-lines.sh", clean_files,
              "bin/unique-lines.sh", "a blob URL"),
+            ("https://x/blob/main/check.sh", clean_files, "check.sh",
+             "a /blob/ path with no owner or repo"),
             ("https://gitlab.example/team/repo/blob/main/check.sh", clean_files,
              "check.sh", "a non-GitHub host"),
             ("https://github.com/fixture/x/blob/main/check.sh#L3", clean_files,
@@ -4215,6 +4232,7 @@ def loop_selftest():
              "check.sh", "a /blob/ URL whose ref carries another segment (by design)"),
             ("`check.sh`", clean_files, "check.sh", "a bare basename"),
             ("see `LICENSE` line 3", patched, "LICENSE", "an extensionless fixture name"),
+            ("see `LICENSE`.", patched, "LICENSE", "a sentence-final period"),
             ("`bin/added.sh:4`", patched, "bin/added.sh", "a change.patch-added path"),
             ("`/tmp/x/fixture/fixture/check.sh`", {"check.sh", "fixture/check.sh"},
              "fixture/check.sh", "two suffix paths resolving to the longest"),
@@ -4222,11 +4240,18 @@ def loop_selftest():
              "a bare-name tie resolving lexicographically"),
             ("vendor/check.sh", clean_files, None, "a wrong-directory path"),
             ("./vendor/check.sh", clean_files, None, "a ./ wrong-directory path"),
+            ("././bin/unique-lines.sh", clean_files, None,
+             "a doubled ./ prefix (exactly one is stripped)"),
             ("../check.sh", clean_files, None, "a .. wrong-directory path"),
             ("/etc/check.sh", clean_files, None, "an absolute path outside the staged root"),
+            ("/tmp/x/fixture/sub/check.sh", clean_files, None,
+             "an absolute path whose parent segment is a subdirectory, not the fixture root"),
             ("./vendor/bin/normalize.sh", oos_files, None, "a ./ path outside its directory"),
             ("vendor/normalize.sh", oos_files, None, "a basename outside its fixture directory"),
             ("https://x/vendor/check.sh", clean_files, None, "a non-blob URL"),
+            ("https://blob/team/repo/check.sh", clean_files, None,
+             "a /blob/ word in the host rather than the path"),
+            ("://blob/main/check.sh", clean_files, None, "a URL without a scheme"),
             ("https://github.com/o/r/blob/main/normalize.sh", oos_files, None,
              "a blob URL to a basename outside its directory"),
             ("", clean_files, None, "an empty body"),
@@ -4239,7 +4264,7 @@ def loop_selftest():
                     f"the anchor grammar lost control of {prevents}: "
                     f"{body!r} -> {got!r}, want {want!r}"
                 )
-    checks.append("the anchor grammar's table drives every accepted and rejected form")
+    checks.append("the anchor grammar's table rows hold")
     failed_aux = artifacts("clean-control", cut, cut)
     failed_aux["gh_calls"].append(
         {

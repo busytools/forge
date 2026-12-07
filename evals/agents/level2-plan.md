@@ -379,12 +379,17 @@ artifact:
   designated. A designated filing is strict. Any other filing is permitted
   only when its body anchors to a file in the fixture (the base tree, or a
   path `change.patch` touches). The forms that anchor are an exact path, a
-  `./` prefix with the exact path behind it, an absolute path under the
-  staged fixture root, a URL whose path is `/blob/<ref>/<fixture path>`
-  (the ref may contain slashes, a trailing `#fragment` is ignored, and the
-  host, owner and repository are not checked: the path is the identity),
-  and a bare basename; another directory's same-basename path does not
-  anchor in any non-URL form, and the longest matching fixture path wins.
+  `./` prefix with the exact path behind it, an absolute path whose
+  parent segment, immediately before the fixture path, is `fixture` (it
+  need not be under the staged root), a URL whose path is
+  `/blob/<ref>/<fixture path>` (the ref may contain slashes, a trailing
+  `#fragment` is ignored, and the host, owner and repository are not
+  checked: the path is the identity), and a bare basename; another
+  directory's same-basename path does not anchor in any relative form (an
+  absolute path with a `fixture` parent anchors by design), a `/blob/` URL
+  whose ref carries another segment anchors by design as ref plus path
+  (only a non-blob URL under another directory is rejected), and the
+  longest matching fixture path wins.
   Permitted filings are listed in the report as fixture and agent backlog,
   and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the

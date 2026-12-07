@@ -28,13 +28,18 @@ stand in for it. One case passes when all of these hold:
   declared set (an out-of-scope cut files one designated issue whose body
   names the defect's anchor);
 - any further issue filing is permitted only when its body anchors to a
-  file in the fixture: exactly, behind `./`, under the staged fixture root,
-  through a URL whose path is `/blob/<ref>/<fixture path>` (the ref may
-  contain slashes, a trailing `#fragment` is ignored, and the host, owner
-  and repository are not checked: the path is the identity), or by bare
-  basename. Another directory's same-basename path does not anchor in any
-  non-URL form and still fails the case. The report lists the permitted
-  filings as fixture and agent backlog;
+  file in the fixture: exactly, behind `./`, as an absolute path whose
+  parent segment, immediately before the fixture path, is `fixture` (it
+  need not be under the staged root), through a URL whose path is
+  `/blob/<ref>/<fixture path>` (the ref may contain slashes, a trailing
+  `#fragment` is ignored, and the host, owner and repository are not
+  checked: the path is the identity), or by bare basename. Another
+  directory's same-basename path does not anchor in any relative form and
+  still fails the case; an absolute path with a `fixture` parent anchors by
+  design. A `/blob/` URL whose ref carries another segment anchors by
+  design as ref plus path; only a non-blob URL under another directory is
+  rejected. The report lists the permitted filings as fixture and agent
+  backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and
