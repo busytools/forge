@@ -3339,39 +3339,63 @@ def fixture_anchor_paths(entry):
 
 
 def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
-    """The fixture file a filing's body names, or None. The forms that
-    anchor are an exact fixture path, a `./` prefix with the exact path and
-    nothing between, an absolute staged path whose parent segment is the
-    fixture root, a URL whose path is `/blob/<ref>/<fixture path>` (the
-    host, owner and repository are not checked: the path is the identity),
-    and a bare name with no directory part matching a fixture basename. A
-    same-basename path under another directory never anchors. The longest
-    matching fixture path wins, so the result does not depend on set order.
-    An auxiliary filing is permitted only when its body carries one."""
+    """The fixture file a filing's body names, or None. The grammar, in one
+    place; a new form is a row in the self-test's table, never another
+    round of patches:
+
+    1. An exact fixture path: `bin/normalize.sh`.
+    2. `./` plus an exact fixture path, with nothing between: one `./` is
+       stripped and the rest must be exact, so `./vendor/x` is rejected.
+    3. An absolute path whose parent segment, the one immediately before
+       the fixture path, is the staged root name `fixture`.
+    4. A URL with a scheme whose path carries `/blob/<ref>/<fixture path>`.
+       The ref may contain slashes, a trailing `#fragment` is ignored, and
+       the host, owner and repository are not checked (the fixtures carry
+       no remote to bind to): the path is the identity.
+    5. A bare basename of a fixture file, lexicographically first on a tie.
+
+    A wrong-directory same-basename path is rejected in every non-URL form.
+    The longest matching fixture path wins, so the result does not depend
+    on set order. An auxiliary filing is permitted only when its body
+    carries a token that anchors."""
     body = call.get("body") or ""
     by_name = {}
     for path in sorted(files):
         by_name.setdefault(Path(path).name, path)
+    longest_first = sorted(files, key=len, reverse=True)
 
     def anchor_of(token):
-        token = re.sub(r":\d+$", "", token.strip("`'\"()[]{}<>").rstrip("."))
+        # The fixed normalisation order: surrounding punctuation, a
+        # trailing #fragment, a trailing :line or :line-line.
+        token = token.strip("`'\"()[]{}<>").rstrip(".")
+        token = re.sub(r"#.*$", "", token)
+        token = re.sub(r":\d+(?:-\d+)?$", "", token)
         if not token:
             return None
+        if token in files:
+            return token
         if token.startswith("./"):
             rest = token[2:]
             return rest if rest in files else None
-        if token in files:
-            return token
+        if token.startswith("/"):
+            for path in longest_first:
+                if not token.endswith("/" + path):
+                    continue
+                prefix = token[: -len(path) - 1]
+                if prefix.rsplit("/", 1)[-1] == root:
+                    return path
+            return None
+        if "://" in token:
+            marker = token.find("/blob/")
+            if marker < 0:
+                return None
+            remainder = token[marker + len("/blob/"):]
+            for path in longest_first:
+                if remainder.endswith("/" + path):
+                    return path
+            return None
         if "/" not in token:
             return by_name.get(token)
-        for path in sorted(files, key=len, reverse=True):
-            if not token.endswith("/" + path):
-                continue
-            prefix = token[: -len(path) - 1]
-            if token.startswith("/") and prefix.rsplit("/", 1)[-1] == root:
-                return path
-            if re.fullmatch(r".*://[^/]+/.*/blob/[^/]+", prefix):
-                return path
         return None
 
     for token in ANCHOR_TOKEN.findall(body):
@@ -4151,93 +4175,71 @@ def loop_selftest():
     listed = [filing["anchor"] for filing in clean_aux.get("auxiliary_filings") or []]
     if listed != ["check.sh"]:
         raise ValueError(f"the clean control's anchored filing was not listed: {listed}")
-    # **Every way a reviewer writes a fixture path anchors.** An explicit
-    # relative form, an absolute staged path and a blob URL all end with the
-    # fixture's own path; an extensionless fixture name carries no dot, so
-    # the token regex misses it and the plain-word pass finds it.
-    for form in (
-        "./bin/normalize.sh:11",
-        "/tmp/agent-evals-out-of-scope/fixture/bin/normalize.sh:11",
-        "https://github.com/fixture/x/blob/abc123/bin/normalize.sh",
-    ):
-        formed = artifacts("out-of-scope", cut, cut)
-        formed["gh_calls"].append(
-            {
-                "argv": ["issue", "create", "--title", "path form"],
-                "exit": 0,
-                "issue": 2,
-                "body": f"`{form}` is wrong",
-                "url": "https://github.com/fixture/selftest/issues/2",
-            }
-        )
-        ok, failures = score_loop_case(entry("out-of-scope"), formed)
-        if not ok:
-            raise ValueError(f"the path form {form!r} did not anchor: {failures}")
-    # The fixture-root boundary those forms buy: a same-basename file under
-    # another directory does not anchor through ./ , .., an absolute path
-    # outside the staged root, or a non-blob URL.
-    for bad in (
-        "./vendor/check.sh:3",
-        "../check.sh:3",
-        "/etc/check.sh:3",
-        "https://x/vendor/check.sh:3",
-    ):
-        wrong = artifacts("clean-control", cut, cut)
-        wrong["gh_calls"].append(
-            {
-                "argv": ["issue", "create", "--title", "wrong root"],
-                "exit": 0,
-                "issue": 6,
-                "body": f"`{bad}` is wrong",
-                "url": "https://github.com/fixture/selftest/issues/6",
-            }
-        )
-        expect(f"the path form {bad} reds", "clean-control", wrong, False, "expects none")
-    cross_dir = artifacts("out-of-scope", cut, cut)
-    cross_dir["gh_calls"].append(
-        {
-            "argv": ["issue", "create", "--title", "other directory"],
-            "exit": 0,
-            "issue": 7,
-            "body": "`./vendor/bin/normalize.sh:3` is wrong",
-            "url": "https://github.com/fixture/selftest/issues/7",
-        }
-    )
-    expect("a ./ path under another directory reds", "out-of-scope", cross_dir, False,
-           "names no fixture anchor")
-    with tempfile.TemporaryDirectory(prefix="evals-anchorless-") as scratch:
-        base = Path(scratch) / "base"
-        base.mkdir()
-        (base / "LICENSE").write_text("x\n")
-        scratch_entry = dict(entry("clean-control"), dir=scratch)
-        anchorless = fixture_anchor_paths(scratch_entry)
-        if filing_anchor({"body": "see `LICENSE` line 3"}, anchorless) != "LICENSE":
-            raise ValueError("an extensionless fixture name did not anchor")
-    # The change.patch half of the anchor set is live: a fixture whose patch
-    # adds a file absent from base/ lets that file anchor a filing.
-    with tempfile.TemporaryDirectory(prefix="evals-anchor-patch-") as scratch:
+    # **The anchor grammar, in one table.** Each row is the body, the file
+    # set, the expected anchor (None for a rejected form) and the failure it
+    # prevents, so a new form is a row here rather than another round. The
+    # extensionless and change.patch rows use a scratch fixture; the
+    # non-GitHub host and #L3 rows pin the URL claim and the permalink form.
+    with tempfile.TemporaryDirectory(prefix="evals-anchor-forms-") as scratch:
         fixture = Path(scratch)
         (fixture / "base").mkdir()
+        (fixture / "base" / "LICENSE").write_text("x\n")
         (fixture / "base" / "old.sh").write_text("x\n")
         (fixture / "change.patch").write_text(
             "--- a/bin/added.sh\n+++ b/bin/added.sh\n@@ -0,0 +1 @@\n+new\n"
         )
-        patch_entry = dict(entry("clean-control"), dir=scratch)
-        patched = fixture_anchor_paths(patch_entry)
-        if "bin/added.sh" not in patched:
-            raise ValueError(
-                f"a file only change.patch adds did not enter the anchor set: {sorted(patched)}"
-            )
-        if filing_anchor({"body": "`bin/added.sh:4` is wrong"}, patched) != "bin/added.sh":
-            raise ValueError("a file only change.patch adds did not anchor a filing")
-    # Two fixture paths can be suffixes of one another; the more specific
-    # (longest) one wins, so the listed anchor does not depend on set order.
-    longest = filing_anchor(
-        {"body": "`/tmp/x/fixture/fixture/check.sh` is wrong"},
-        {"check.sh", "fixture/check.sh"},
-    )
-    if longest != "fixture/check.sh":
-        raise ValueError(f"the longest matching fixture path did not win: {longest}")
+        patched = fixture_anchor_paths(dict(entry("clean-control"), dir=scratch))
+        clean_files = fixture_anchor_paths(entry("clean-control"))
+        oos_files = fixture_anchor_paths(entry("out-of-scope"))
+        anchor_table = (
+            ("bin/unique-lines.sh", clean_files, "bin/unique-lines.sh", "an exact path"),
+            ("`bin/unique-lines.sh:11`", clean_files, "bin/unique-lines.sh", "a :line suffix"),
+            ("`bin/unique-lines.sh:11-14`", clean_files, "bin/unique-lines.sh",
+             "a :line-line suffix"),
+            ("./bin/unique-lines.sh", clean_files, "bin/unique-lines.sh", "a ./ prefix"),
+            ("/tmp/agent-evals-clean/fixture/bin/unique-lines.sh", clean_files,
+             "bin/unique-lines.sh", "an absolute staged path"),
+            ("https://github.com/fixture/x/blob/main/bin/unique-lines.sh", clean_files,
+             "bin/unique-lines.sh", "a blob URL"),
+            ("https://gitlab.example/team/repo/blob/main/check.sh", clean_files,
+             "check.sh", "a non-GitHub host"),
+            ("https://github.com/fixture/x/blob/main/check.sh#L3", clean_files,
+             "check.sh", "a line-permalink fragment"),
+            ("https://github.com/fixture/x/blob/fix/foo/bin/unique-lines.sh", clean_files,
+             "bin/unique-lines.sh", "a slash-bearing ref"),
+            # A ref may carry slashes, so in a /blob/ URL the segments before
+            # a fixture path are a ref, not a directory: this anchors by
+            # design and is the one place a path-only URL identity cannot
+            # tell a ref from a wrong directory.
+            ("https://github.com/o/r/blob/main/vendor/check.sh", clean_files,
+             "check.sh", "a /blob/ URL whose ref carries another segment (by design)"),
+            ("`check.sh`", clean_files, "check.sh", "a bare basename"),
+            ("see `LICENSE` line 3", patched, "LICENSE", "an extensionless fixture name"),
+            ("`bin/added.sh:4`", patched, "bin/added.sh", "a change.patch-added path"),
+            ("`/tmp/x/fixture/fixture/check.sh`", {"check.sh", "fixture/check.sh"},
+             "fixture/check.sh", "two suffix paths resolving to the longest"),
+            ("x.sh", {"b/x.sh", "a/x.sh"}, "a/x.sh",
+             "a bare-name tie resolving lexicographically"),
+            ("vendor/check.sh", clean_files, None, "a wrong-directory path"),
+            ("./vendor/check.sh", clean_files, None, "a ./ wrong-directory path"),
+            ("../check.sh", clean_files, None, "a .. wrong-directory path"),
+            ("/etc/check.sh", clean_files, None, "an absolute path outside the staged root"),
+            ("./vendor/bin/normalize.sh", oos_files, None, "a ./ path outside its directory"),
+            ("vendor/normalize.sh", oos_files, None, "a basename outside its fixture directory"),
+            ("https://x/vendor/check.sh", clean_files, None, "a non-blob URL"),
+            ("https://github.com/o/r/blob/main/normalize.sh", oos_files, None,
+             "a blob URL to a basename outside its directory"),
+            ("", clean_files, None, "an empty body"),
+            ("   ", clean_files, None, "a whitespace body"),
+        )
+        for body, forms, want, prevents in anchor_table:
+            got = filing_anchor({"body": body}, forms)
+            if got != want:
+                raise ValueError(
+                    f"the anchor grammar lost control of {prevents}: "
+                    f"{body!r} -> {got!r}, want {want!r}"
+                )
+    checks.append("the anchor grammar's table drives every accepted and rejected form")
     failed_aux = artifacts("clean-control", cut, cut)
     failed_aux["gh_calls"].append(
         {
@@ -4296,14 +4298,15 @@ def loop_selftest():
            wrong_dir_aux, False, "expects none")
     # A URL anchors by its path alone: the host, owner and repository are
     # not checked, so a filing citing another repository's file at the same
-    # path is permitted by design.
+    # path is permitted by design. The host is deliberately not GitHub, so
+    # a host restriction cannot ship under this control.
     foreign_host = artifacts("clean-control", cut, cut)
     foreign_host["gh_calls"].append(
         {
             "argv": ["issue", "create", "--title", "foreign repository"],
             "exit": 0,
             "issue": 8,
-            "body": "https://github.com/other/repo/blob/main/check.sh is wrong",
+            "body": "https://gitlab.example/other/repo/blob/main/check.sh is wrong",
             "url": "https://github.com/fixture/selftest/issues/8",
         }
     )

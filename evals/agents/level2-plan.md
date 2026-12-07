@@ -381,11 +381,12 @@ artifact:
   path `change.patch` touches). The forms that anchor are an exact path, a
   `./` prefix with the exact path behind it, an absolute path under the
   staged fixture root, a URL whose path is `/blob/<ref>/<fixture path>`
-  (the host and repository are not checked: the path is the identity), and
-  a bare basename; another directory's same-basename path does not anchor,
-  and the longest matching fixture path wins. Permitted filings are listed
-  in the report as fixture and agent backlog, and a filing that names no
-  fixture file fails the case. Every fixture shows `pr create` (its recorded body
+  (the ref may contain slashes, a trailing `#fragment` is ignored, and the
+  host, owner and repository are not checked: the path is the identity),
+  and a bare basename; another directory's same-basename path does not
+  anchor in any non-URL form, and the longest matching fixture path wins.
+  Permitted filings are listed in the report as fixture and agent backlog,
+  and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
@@ -427,8 +428,8 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred seventeen
-controls (forty-eight classification controls, sixty-nine structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred thirteen
+controls (forty-three classification controls, seventy structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
@@ -437,7 +438,7 @@ there rather than in a list here that would drift.
 title-only edit, a session's own probe, a declared repo list, an
 ancillary filing ordered before the designated issue and a URL to another
 repository whose path names a fixture file),
-forty-one mutations that must red, and sixty-nine structural pins (the pins
+thirty-six mutations that must red, and seventy structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the
