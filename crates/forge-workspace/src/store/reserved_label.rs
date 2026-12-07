@@ -2340,15 +2340,26 @@ fn rewrite_seat_text(text: &str) -> String {
                 ) {
                     continue;
                 }
-                // `in` is kept only where it completes the `lead-in`
-                // compound: the source bytes between the two words carry
-                // the hyphen. "The lead in this project" is the seat.
-                if next_lower.as_deref() == Some("in")
-                    && words
+                let article_before =
+                    previous.map(str::to_ascii_lowercase).is_some_and(|word| {
+                        matches!(
+                            word.as_str(),
+                            "the" | "a" | "an" | "this" | "that" | "these" | "those" | "his"
+                                | "her" | "its" | "their" | "our" | "my" | "your"
+                        )
+                    });
+                // `in` after an article or possessive is the seat noun and
+                // moves; introduced by nothing it is the imperative or a
+                // subject's verb ("Lead in a way that builds trust"), and a
+                // hyphen between the two words makes the `lead-in` compound.
+                // Only the noun case falls through.
+                if next_lower.as_deref() == Some("in") {
+                    let compound = words
                         .get(index + 1)
-                        .is_some_and(|(next_start, _)| text[*end..*next_start].contains('-'))
-                {
-                    continue;
+                        .is_some_and(|(next_start, _)| text[*end..*next_start].contains('-'));
+                    if compound || !article_before {
+                        continue;
+                    }
                 }
                 // A transitive verb takes an object: an imperative "Lead the
                 // port batch" at a sentence start, or a subject pronoun's
@@ -2980,6 +2991,10 @@ mod tests {
         assert_eq!(
             rewrite_seat_text("You are the lead in this project."),
             "You are the orchestrator in this project."
+        );
+        assert_eq!(
+            rewrite_seat_text("Lead in a way that builds trust."),
+            "Lead in a way that builds trust."
         );
         // Transitive and prepositional verbs keep their word.
         assert_eq!(
