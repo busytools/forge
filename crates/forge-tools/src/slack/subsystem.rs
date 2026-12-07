@@ -827,6 +827,10 @@ pub struct Slack {
     /// each stamp the marks they record with one, and a release carries the
     /// token its commit was given so it removes only its own marks.
     slack_delivery_tokens: std::sync::atomic::AtomicU64,
+    /// How many release calls this subsystem has made, so a host test can
+    /// assert a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
 impl Slack {
@@ -877,6 +881,8 @@ impl Slack {
             slack_user_id_retries: Mutex::new(BTreeMap::new()),
             slack_verification_started: std::sync::atomic::AtomicBool::new(false),
             slack_delivery_tokens: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            slack_delivery_releases: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1151,6 +1157,8 @@ impl Slack {
         messages: &[SlackMessage],
         token: Option<DeliveryToken>,
     ) {
+        #[cfg(any(test, feature = "testing"))]
+        self.slack_delivery_releases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
             let key = Self::slack_delivery_key(project, team_role, message);
@@ -1165,6 +1173,13 @@ impl Slack {
                 }
             }
         }
+    }
+
+    /// The number of release calls this subsystem has made, for a host test
+    /// that asserts a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn delivery_releases_for_test(&self) -> u64 {
+        self.slack_delivery_releases.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Hold a composed draft and hand back its id plus the receiver the

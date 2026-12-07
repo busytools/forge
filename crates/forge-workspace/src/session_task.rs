@@ -6693,6 +6693,11 @@ mod tests {
             workspace.take_parked_for_slot(&slot).slack.is_empty(),
             "the drain consumed the park; the dispatcher's Err is the only release",
         );
+        assert_eq!(
+            workspace.slack.delivery_releases_for_test(),
+            1,
+            "the park is handed back exactly once: the dispatcher's Err, never a local release",
+        );
     }
 
     /// **A drained park's marks are released when the task dies before the
@@ -8752,15 +8757,42 @@ mod tests {
         );
     }
 
+    /// **The ConnectionFailed handling itself clears the dead seat's session
+    /// id.** A later abort's liveness test reads the seat dead before any
+    /// release path runs, so it settles a hold locally instead of routing
+    /// into the session that is already gone (#3225, delta 7).
+    #[tokio::test]
+    async fn connection_failed_clears_the_seats_session_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "cf-clears-id");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.connected_once = true;
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+
+        let continues = task.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: forge_agent::client::SpawnFailureKind::Unclassified,
+        });
+
+        assert!(!continues, "ConnectionFailed terminates the task");
+        assert!(
+            task.domain.lock().session_id.is_none(),
+            "the dead seat's session id is cleared by the failure handling",
+        );
+    }
+
     /// **A handoff abort after the occupant's death settles the hold
     /// locally.** The seat's release clears the domain's `session_id` (the
     /// path `ConnectionFailed` calls), so the abort's liveness test is false
     /// and a prompt the failed replacement held ends with the dead-seat
     /// reason rather than being routed into a session that is already gone
     /// (#3225, D). The release is driven directly rather than through the
-    /// `ConnectionFailed` event because that event also clears the handoff
-    /// state as belonging to the dead occupant, which no abort could then
-    /// name; the release is the death path the branch reads.
+    /// `ConnectionFailed` event: that event gives the handoff its own ending
+    /// (it closes the adopted window and settles the hold) and clears the
+    /// session id, so an abort after it has nothing left to settle; the
+    /// release is the death path the branch reads.
     #[tokio::test]
     async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
         let dir = tempfile::tempdir().expect("tempdir");
