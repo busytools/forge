@@ -1874,7 +1874,7 @@ impl SessionTask {
         // to count. **By its words, not its source**: the read path counts
         // every non-synthetic user row whose text passes
         // `counts_as_successor_turn`, so a Forge kick is a turn here too.
-        let (cmd, count_at_dispatch, claim_at_dispatch) = match cmd {
+        let (cmd, count_at_dispatch, claim_at_dispatch, pre_recorded) = match cmd {
             Command::Prompt { key, text, attachments } => {
                 let uuid = forge_sdk::request_id::next_prompt_id();
                 let recorded = self.record_queued(&uuid, PromptSource::You, &text, &attachments);
@@ -1892,6 +1892,7 @@ impl SessionTask {
                         dispatch_id: None,
                     },
                     count,
+                    false,
                     false,
                 )
             }
@@ -1923,28 +1924,11 @@ impl SessionTask {
                 if !recorded && source != PromptSource::Forge {
                     self.emit_prompt_row(&text, &attachments, &uuid, source);
                 }
-                if !recorded {
-                    // **The carry may have recorded it anyway.** No frame
-                    // will settle that entry on a CLI that reports no start,
-                    // so it leaves the queue here and its card settles with
-                    // the row drawn above.
-                    let pre_recorded = {
-                        let mut guard = self.domain.lock();
-                        let present = guard.queued_prompt(&uuid).is_some();
-                        guard.drop_queued_prompt(&uuid);
-                        present
-                    };
-                    if pre_recorded {
-                        let (state, source_note) =
-                            forge_sent("this CLI reports no start, so the core drew it");
-                        self.emit(SessionUpdate::PromptLifecycle {
-                            key: self.key.clone(),
-                            uuid: uuid.clone(),
-                            state,
-                            source: source_note,
-                        });
-                    }
-                }
+                // **The carry may have recorded it anyway.** Its entry stays
+                // until the send returns: a CLI that reports no start
+                // settles it at the dispatch, and a failed send must end it
+                // unsent rather than leave a Sent card behind (#3225, M3).
+                let pre_recorded = !recorded && self.domain.lock().queued_prompt(&uuid).is_some();
                 let count = !recorded && handoff::counts_as_successor_turn(&text);
                 (
                     Command::PromptUnder { key, text, attachments, uuid, source, dispatch_id },
@@ -1954,9 +1938,10 @@ impl SessionTask {
                     // the claim settles there rather than waiting for a frame
                     // that never comes.
                     !recorded,
+                    pre_recorded,
                 )
             }
-            other => (other, false, false),
+            other => (other, false, false, false),
         };
         match cmd {
             Command::RespondPermission { key: _, tool_id, outcome } => {
@@ -2188,12 +2173,15 @@ impl SessionTask {
                     other,
                 ) {
                     let mut unstarted_claim = None;
+                    let mut unstarted_prompt = None;
                     let held = dispatched.as_deref().is_some_and(|uuid| {
                         let mut guard = self.domain.lock();
-                        let held = guard.queued_prompt(uuid).is_some();
+                        let queued = guard.queued_prompt(uuid).cloned();
+                        let held = queued.is_some();
                         guard.drop_queued_prompt(uuid);
                         if held {
                             unstarted_claim = guard.take_slack_claim(uuid);
+                            unstarted_prompt = queued;
                         }
                         held
                     });
@@ -2204,6 +2192,9 @@ impl SessionTask {
                     {
                         claim.release(&workspace);
                     }
+                    // A Forge prompt has no row of its own here: only the
+                    // lifecycle below is its carrier.
+                    let forge_source = failed.is_none();
                     if let Some((text, attachments, uuid, source)) = failed
                         && held
                     {
@@ -2223,6 +2214,31 @@ impl SessionTask {
                         self.emit(SessionUpdate::PromptLifecycle {
                             key: self.key.clone(),
                             uuid,
+                            state,
+                            source: origin,
+                        });
+                    }
+                    // **A pre-recorded carry that never reached the CLI
+                    // ends unsent.** Its row was drawn above only for a user
+                    // source, so the machinery's own prompt gets the
+                    // lifecycle alone: no start frame will ever come, and a
+                    // Sent card would say nothing ran (#3225, M3).
+                    if pre_recorded
+                        && forge_source
+                        && let Some(prompt) = unstarted_prompt
+                    {
+                        let (state, origin) = forge_not_sent(
+                            "the CLI could not be sent this prompt",
+                            "the dispatch to the agent failed",
+                        );
+                        self.record_queue_ending(
+                            &prompt.text,
+                            "the CLI could not be sent this prompt",
+                            prompt.source,
+                        );
+                        self.emit(SessionUpdate::PromptLifecycle {
+                            key: self.key.clone(),
+                            uuid: prompt.uuid,
                             state,
                             source: origin,
                         });
@@ -2254,6 +2270,26 @@ impl SessionTask {
                     // here, on the send that landed.
                     if claim_at_dispatch && let Some(uuid) = dispatched.as_deref() {
                         self.settle_slack_claim(uuid, true);
+                    }
+                    // **A pre-recorded carry leaves the queue now that the
+                    // send landed**, and its card settles as sent with it.
+                    if pre_recorded && let Some(uuid) = dispatched.as_deref() {
+                        let present = {
+                            let mut guard = self.domain.lock();
+                            let present = guard.queued_prompt(uuid).is_some();
+                            guard.drop_queued_prompt(uuid);
+                            present
+                        };
+                        if present {
+                            let (state, source_note) =
+                                forge_sent("this CLI reports no start, so the core drew it");
+                            self.emit(SessionUpdate::PromptLifecycle {
+                                key: self.key.clone(),
+                                uuid: uuid.to_owned(),
+                                state,
+                                source: source_note,
+                            });
+                        }
                     }
                 }
             }
@@ -7552,6 +7588,92 @@ mod tests {
             routed,
             vec!["slack-2".to_owned()],
             "the row answers the first prompt; the second is a different prompt",
+        );
+    }
+
+    /// **A pre-recorded carry signs off after the send, not before it.** On
+    /// a frame-less CLI the old path emitted Sent on the way in; a dispatch
+    /// that then failed left a Sent card while nothing ran. The entry stays
+    /// until the send returns, and a failure ends it unsent (#3225, M3).
+    #[tokio::test]
+    async fn a_pre_recorded_carry_that_fails_to_send_ends_unsent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "presend-fail");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().lifecycle_frames = Some(false);
+        task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
+
+        // No session id: the dispatch cannot reach a CLI.
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "[Forge] continue".to_owned(),
+            attachments: Vec::new(),
+            uuid: "carry-1".to_owned(),
+            source: PromptSource::Forge,
+            dispatch_id: None,
+        });
+
+        let mut sent = false;
+        let mut not_sent = false;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+            {
+                match state {
+                    crate::protocol::PromptState::Sent => sent = true,
+                    crate::protocol::PromptState::NotSent { .. } => not_sent = true,
+                    crate::protocol::PromptState::Queued => {}
+                }
+            }
+        }
+        assert!(!sent, "no Sent is emitted before the send returns");
+        assert!(not_sent, "the failed send ends the prompt unsent");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_none(),
+            "and the queue entry leaves",
+        );
+    }
+
+    /// **A pre-recorded carry settles Sent when the send lands.** The entry
+    /// leaves the queue and the card drains, once, on the send's success
+    /// (#3225, M3).
+    #[tokio::test]
+    async fn a_pre_recorded_carry_settles_sent_when_the_send_lands() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "presend-ok");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("the-session"));
+        task.domain.lock().lifecycle_frames = Some(false);
+        task.record_queued_for_carry("carry-1", PromptSource::You, "hello", &[]);
+
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "hello".to_owned(),
+            attachments: Vec::new(),
+            uuid: "carry-1".to_owned(),
+            source: PromptSource::You,
+            dispatch_id: None,
+        });
+
+        let mut sent = 0;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+            {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1, "the card settles sent once, on the landed send");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_none(),
+            "and the entry leaves with it",
         );
     }
 
