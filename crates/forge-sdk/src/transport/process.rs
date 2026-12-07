@@ -317,6 +317,9 @@ impl Subprocess {
     /// - [`Error::CliNotFound`] when the binary isn't on PATH or the given path
     ///   doesn't exist.
     /// - [`Error::CwdNotFound`] when `cwd` names a directory that isn't there.
+    /// - [`Error::McpServerNameConflict`] when one MCP server name is
+    ///   registered more than once (repeated in-process, or both in-process
+    ///   and external).
     /// - [`Error::Io`] for other spawn failures.
     pub async fn spawn(options: &Options) -> Result<Self, Error> {
         // Optional CLI-version guard. Runs `<binary> --version` once.

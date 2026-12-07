@@ -121,6 +121,18 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// One MCP server name is declared more than once: repeated within the
+    /// in-process servers, or present both in-process and external. Each
+    /// name is registered exactly once: in-process servers ride the
+    /// initialize declaration (`sdkMcpServers`), external ones ride
+    /// `--mcp-config`, and a name in two places would be announced twice
+    /// while one registration shadowed the other.
+    #[error("MCP server `{name}` is declared more than once; one name must have one registration")]
+    McpServerNameConflict {
+        /// The name declared more than once.
+        name: String,
+    },
+
     /// Wrapping `std::io::Error` for convenience.
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),

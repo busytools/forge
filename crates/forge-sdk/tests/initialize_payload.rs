@@ -47,6 +47,18 @@ async fn default_init_omits_conditional_fields() {
     );
 }
 
+/// In-process MCP servers are declared in the initialize body, the
+/// reference SDK's contract; the engine dials them over the control
+/// channel from this declaration alone (`--mcp-config` carries only
+/// external servers).
+#[tokio::test]
+async fn in_process_servers_ride_the_initialize_body() {
+    let server = forge_sdk::mcp::McpServerBuilder::new("forge", "0.1.0").build();
+    let req = capture_init(|b| b.mcp_server("forge", server)).await;
+    assert_eq!(req["sdkMcpServers"], serde_json::json!(["forge"]));
+    assert_eq!(req["sdkMcpServerConfigs"], serde_json::json!({"forge": {}}));
+}
+
 #[tokio::test]
 async fn exclude_dynamic_sections_via_preset_is_included() {
     use forge_sdk::SystemPromptKind;

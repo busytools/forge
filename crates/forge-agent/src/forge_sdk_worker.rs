@@ -1056,8 +1056,8 @@ fn init_data_of(msg: &forge_primitives::Message) -> Option<&serde_json::Value> {
 /// init that lacks the tools (a user toggled the server off) is never
 /// "healed" back on. The heal's OUTCOME is not checked here: init is
 /// emitted per user message, so a "next frame" may never come or may
-/// land inside the heal window; the re-add response itself carries the
-/// outcome (see `readd_sdk_mcp_servers`).
+/// land inside the heal window; the heal verifies its own result through
+/// `mcp_status` (see `readd_sdk_mcp_servers`).
 ///
 /// Detection depends on the boot init frame reaching this loop:
 /// `Client::spawn` swallows any pre-initialize init into its cached
@@ -1172,25 +1172,133 @@ fn record_reported_surface(
 /// request budget.
 const SDK_MCP_READD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long the heal's own `mcp_status` read may take. A status read is
+/// local bookkeeping for the engine, so ten seconds is generous; when it
+/// does not answer the heal records the surface as unverified rather than
+/// claiming a restore it did not observe.
+const SDK_MCP_HEAL_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One server's connection state, as the heal's record spells it.
+fn connection_status_word(status: forge_primitives::McpServerConnectionStatus) -> &'static str {
+    use forge_primitives::McpServerConnectionStatus;
+    match status {
+        McpServerConnectionStatus::Connected => "connected",
+        McpServerConnectionStatus::Failed => "failed",
+        McpServerConnectionStatus::NeedsAuth => "needs-auth",
+        McpServerConnectionStatus::Pending => "pending",
+        McpServerConnectionStatus::Disabled => "disabled",
+    }
+}
+
+/// One status row's state, as the heal's record spells it. A row that is
+/// not connected carries its own sentence when it has one, so a failed copy
+/// among duplicates loses nothing the single-row path keeps.
+fn status_fragment(row: &forge_primitives::McpServerStatus) -> String {
+    match row.status {
+        forge_primitives::McpServerConnectionStatus::Connected => {
+            format!("connected (tools={})", row.tools.as_ref().map_or(0, Vec::len))
+        }
+        other => {
+            let word = connection_status_word(other);
+            match row.error.as_deref().filter(|error| !error.is_empty()) {
+                Some(error) => format!("{word} ({})", error_excerpt(error)),
+                None => word.to_owned(),
+            }
+        }
+    }
+}
+
+/// What `mcp_status` still says is wrong with the re-added sdk servers:
+/// one sentence per server that is absent, not connected, connected with
+/// no tools, or reported by more than one row. Empty means the surface is
+/// back.
+///
+/// Every row carrying the name is inspected, not just the first: duplicate
+/// rows are exactly the state this heal exists to catch, because the rows
+/// shadow each other and a tool call can resolve to the wrong one. A
+/// duplicated name is therefore always a problem, and each row's own state
+/// is named so the record says which copy answered.
+///
+/// The re-add response's `added` list proves only that the engine accepted
+/// the dynamic set. The claude-headless port answers `added: ["forge"]`
+/// while a duplicate pending row shadows the connected one and every tool
+/// call answers "forge is not connected" (measured 2026-12-07), so a
+/// verification that stops at the echo reports tools the session cannot
+/// call.
+fn surface_problems(
+    status: &forge_primitives::McpStatusResponse,
+    server_names: &[String],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for name in server_names {
+        let rows: Vec<&forge_primitives::McpServerStatus> =
+            status.mcp_servers.iter().filter(|row| row.name == *name).collect();
+        if rows.is_empty() {
+            problems.push(format!("{name}: absent from mcp_status"));
+            continue;
+        }
+        if rows.len() > 1 {
+            let copies: Vec<String> = rows.iter().map(|row| status_fragment(row)).collect();
+            problems.push(format!("{name}: {} duplicate rows ({})", rows.len(), copies.join("; ")));
+            continue;
+        }
+        match rows[0].status {
+            forge_primitives::McpServerConnectionStatus::Connected => {
+                if rows[0].tools.as_ref().map_or(0, Vec::len) == 0 {
+                    problems.push(format!("{name}: connected with no tools"));
+                }
+            }
+            other => {
+                let word = connection_status_word(other);
+                match rows[0].error.as_deref().filter(|error| !error.is_empty()) {
+                    Some(error) => {
+                        problems.push(format!("{name}: {word} ({})", error_excerpt(error)));
+                    }
+                    None => problems.push(format!("{name}: {word}")),
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// A row's failure sentence, bounded for a log line: the first 200
+/// characters and a plain marker when it was cut.
+fn error_excerpt(error: &str) -> String {
+    const LIMIT: usize = 200;
+    if error.chars().count() <= LIMIT {
+        return error.to_owned();
+    }
+    let mut cut: String = error.chars().take(LIMIT).collect();
+    cut.push_str("...");
+    cut
+}
+
 /// Force the CLI to re-handshake every registered sdk MCP server by
-/// removing them from its dynamic set and adding them back. The CLI
-/// sends the re-add response only after the re-handshake completes, so
-/// the response is the outcome: `errors` empty plus a non-empty `added`
-/// means the tools are registered again. Every outcome logs here - a
-/// "next init frame" is no verification signal, since init is emitted
-/// per user message.
+/// removing them from its dynamic set and adding them back.
+///
+/// A clean re-add response is not the outcome: it proves the dynamic set
+/// was accepted, not that the session serves the tools. The outcome is
+/// read from `mcp_status` after the re-add - every server connected with
+/// a non-empty tool list - so a heal that did not restore the surface
+/// says so instead of reporting tools the session cannot call. Every
+/// outcome logs here; a "next init frame" is no verification signal,
+/// since init is emitted per user message.
 async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session_id: &str) {
     if let Err(err) =
         tokio::time::timeout(SDK_MCP_READD_TIMEOUT, client.mcp_set_servers(serde_json::json!({})))
             .await
     {
-        // The removal never landed, so the CLI-side dynamic set is
-        // untouched and the boot-time registration stands.
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            error = %err,
-            "sdk mcp tool heal: removal did not answer; boot-time registration kept"
+        // A timeout cannot say whether the removal landed: the engine may
+        // have applied it and lost only the answer, so the boot-time
+        // registration is a possibility, not a fact.
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_removal_kept",
+            &err.to_string(),
+            "sdk mcp tool heal: removal did not answer; boot-time registration may stand; \
+             the surface is unverified - restart the session if tools are still missing",
         );
         return;
     }
@@ -1206,49 +1314,144 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
     {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {
-            tracing::error!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                session_id = %session_id,
-                error = %err,
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_readd_failed",
+                &err.to_string(),
                 "sdk mcp tool heal: re-add failed after a landed removal; \
-                 the sdk servers are deregistered - restart the session"
+                 the sdk servers are deregistered - restart the session",
             );
             return;
         }
         Err(_) => {
-            tracing::error!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                session_id = %session_id,
-                "sdk mcp tool heal: re-add timed out after a landed removal; \
-                 the sdk servers are deregistered - restart the session"
+            // The abandoned control call is not cancelled: the engine
+            // answers mcp_set_servers only after the re-handshake, so the
+            // re-add can still land after this bound. Do not claim the
+            // servers are deregistered.
+            let message = format!(
+                "sdk mcp tool heal: re-add did not answer within {}s; the surface \
+                 is unverified - restart the session if tools are still missing",
+                SDK_MCP_READD_TIMEOUT.as_secs()
+            );
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_readd_timed_out",
+                &format!("no answer within {}s", SDK_MCP_READD_TIMEOUT.as_secs()),
+                &message,
             );
             return;
         }
     };
     for (name, message) in &response.errors {
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            server = %name,
-            error = %message,
-            "sdk mcp tool heal: server failed to re-handshake on re-add"
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_server_failed",
+            &format!("server {name}: {message}"),
+            // Factual only: mcp_status has not run yet, and this heal can
+            // still end restored. The unverified arm carries the restart
+            // instruction when the surface really is missing.
+            "sdk mcp tool heal: server failed to re-handshake on re-add",
         );
     }
     if response.added.is_empty() {
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            removed = ?response.removed,
-            "sdk mcp tool heal: re-add reported nothing added; tools not restored"
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_not_added",
+            &format!("removed: {:?}", response.removed),
+            "sdk mcp tool heal: re-add reported nothing added; \
+             the tools are still missing - restart the session",
         );
         return;
     }
-    tracing::info!(
-        target: crate::logging::targets::BRIDGE_LIFECYCLE,
-        session_id = %session_id,
-        added = ?response.added,
-        "sdk mcp tool heal: tools re-registered, outcome verified from the re-add response"
-    );
+    match tokio::time::timeout(SDK_MCP_HEAL_VERIFY_TIMEOUT, client.mcp_status()).await {
+        Ok(Ok(status)) => {
+            let problems = surface_problems(&status, server_names);
+            if problems.is_empty() {
+                tracing::info!(
+                    target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    event_name = "sdk_mcp_tool_heal_restored",
+                    outcome = "restored",
+                    session_id = %session_id,
+                    added = ?response.added,
+                    "sdk mcp tool heal: tools restored; mcp_status shows every sdk server \
+                     connected with tools"
+                );
+            } else {
+                log_heal_failure(
+                    client,
+                    session_id,
+                    "sdk_mcp_tool_heal_unverified",
+                    &problems.join("; "),
+                    "sdk mcp tool heal: the re-add answered added but mcp_status shows the \
+                     tools NOT restored; restart the session",
+                );
+            }
+        }
+        Ok(Err(error)) => {
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_unverified",
+                &error.to_string(),
+                "sdk mcp tool heal: the re-add landed but mcp_status failed; the surface \
+                 is unverified - restart the session if tools are still missing",
+            );
+        }
+        Err(_) => {
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_unverified",
+                &format!("no answer within {}s", SDK_MCP_HEAL_VERIFY_TIMEOUT.as_secs()),
+                "sdk mcp tool heal: the re-add landed but mcp_status did not answer; the \
+                 surface is unverified - restart the session if tools are still missing",
+            );
+        }
+    }
+}
+
+/// Record one heal failure. A client already told to disconnect belongs to
+/// a session that was replaced or torn down mid-heal - `disconnect_requested`
+/// is set by both the seat swap and a plain teardown/despawn - so its
+/// failure asks nobody to restart anything: it is a debug breadcrumb naming
+/// the disconnect, never a warning that outlives the session it describes.
+fn log_heal_failure(
+    client: &Client,
+    session_id: &str,
+    event_name: &'static str,
+    detail: &str,
+    message: &str,
+) {
+    // Engine-controlled strings end up in `detail`; bound them like the
+    // sibling status record does, so a long sentence cannot bloat the record.
+    let detail = error_excerpt(detail);
+    if client.disconnect_requested() {
+        let wording = format!(
+            "{message}; the client was disconnected during the heal; \
+             the session was replaced or torn down"
+        );
+        tracing::debug!(
+            target: crate::logging::targets::BRIDGE_LIFECYCLE,
+            event_name = event_name,
+            outcome = "disconnected",
+            session_id = %session_id,
+            detail = %detail,
+            message = %wording,
+        );
+    } else {
+        tracing::warn!(
+            target: crate::logging::targets::BRIDGE_LIFECYCLE,
+            event_name = event_name,
+            outcome = "failed",
+            session_id = %session_id,
+            detail = %detail,
+            message = %message,
+        );
+    }
 }
 
 /// Record any MCP server the init handshake reports as `failed`.
@@ -2537,6 +2740,206 @@ mod tests {
         assert!(
             super::sdk_servers_missing_tools(&empty, &["forge".to_owned()]),
             "a missing tools array hides every sdk server's tools"
+        );
+    }
+
+    /// Every wire status has its own word: a status the record cannot
+    /// spell would read as a generic failure and lose which one it was.
+    #[test]
+    fn every_connection_status_word_is_spelled() {
+        use forge_primitives::McpServerConnectionStatus as Status;
+        let cases = [
+            (Status::Connected, "connected"),
+            (Status::Failed, "failed"),
+            (Status::NeedsAuth, "needs-auth"),
+            (Status::Pending, "pending"),
+            (Status::Disabled, "disabled"),
+        ];
+        for (status, word) in cases {
+            assert_eq!(
+                super::connection_status_word(status),
+                word,
+                "the status row spells {status:?} as {word}"
+            );
+        }
+    }
+
+    fn status_row(
+        name: &str,
+        status: forge_primitives::McpServerConnectionStatus,
+        tools: usize,
+    ) -> forge_primitives::McpServerStatus {
+        forge_primitives::McpServerStatus {
+            name: name.to_owned(),
+            status,
+            tools: (tools > 0).then(|| {
+                (0..tools)
+                    .map(|index| forge_primitives::McpToolInfo {
+                        name: format!("tool-{index}"),
+                        description: None,
+                        annotations: None,
+                    })
+                    .collect()
+            }),
+            ..forge_primitives::McpServerStatus::default()
+        }
+    }
+
+    /// The heal's success signal is `mcp_status`, not the `mcp_set_servers`
+    /// echo: a re-add can answer `added: ["forge"]` while the row stays
+    /// pending (measured on the claude-headless port), so the echo alone
+    /// must never read as a restored surface.
+    #[test]
+    fn a_healed_surface_is_connected_with_tools() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Connected, 2)],
+        };
+        assert!(
+            super::surface_problems(&status, &["forge".to_owned()]).is_empty(),
+            "connected with tools is the healed surface"
+        );
+    }
+
+    #[test]
+    fn a_pending_row_is_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Pending, 0)],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: pending".to_owned()],
+            "a pending row means the tools are not served, whatever the re-add said"
+        );
+    }
+
+    #[test]
+    fn a_connected_row_with_no_tools_is_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Connected, 0)],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: connected with no tools".to_owned()],
+            "connected-but-empty is the abandoned-handshake shape"
+        );
+    }
+
+    /// A failed row's own sentence is what a reader acts on; the heal's
+    /// record carries it (bounded), not only the bare status word.
+    #[test]
+    fn a_failed_row_carries_its_own_error_sentence() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut row = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        row.error = Some("HTTP 401 Unauthorized".to_owned());
+        let status = McpStatusResponse { mcp_servers: vec![row] };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: failed (HTTP 401 Unauthorized)".to_owned()],
+        );
+    }
+
+    #[test]
+    fn a_long_failure_sentence_is_bounded_in_the_record() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut row = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        let sentence = "x".repeat(500);
+        row.error = Some(sentence);
+        let status = McpStatusResponse { mcp_servers: vec![row] };
+        let problems = super::surface_problems(&status, &["forge".to_owned()]);
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].starts_with("forge: failed (xxx"),
+            "the sentence is kept: {problems:?}"
+        );
+        assert!(problems[0].contains("...)"), "the sentence is bounded: {problems:?}");
+        assert!(
+            problems[0].chars().count() < 230,
+            "200 characters plus the prefix and marker: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_row_absent_from_the_status_is_a_problem() {
+        use forge_primitives::McpStatusResponse;
+        let status = McpStatusResponse { mcp_servers: Vec::new() };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: absent from mcp_status".to_owned()],
+            "a server the status does not know cannot be verified as healed"
+        );
+    }
+
+    /// Duplicate rows are the shadowing state itself: the first row must
+    /// not stand for the whole name, whichever copy comes first. Each
+    /// row's own state is named so the record says which copy answered.
+    #[test]
+    fn duplicate_rows_are_a_problem_connected_first() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+                status_row("forge", McpServerConnectionStatus::Pending, 0),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (connected (tools=2); pending)".to_owned()],
+            "a pending copy beside the connected one still shadows tool calls"
+        );
+    }
+
+    #[test]
+    fn duplicate_rows_are_a_problem_pending_first() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Pending, 0),
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (pending; connected (tools=2))".to_owned()],
+            "row order must not decide whether a duplicate is reported"
+        );
+    }
+
+    /// A failed copy among duplicates keeps its own sentence, as the
+    /// single-row path does.
+    #[test]
+    fn a_duplicate_failed_row_carries_its_error() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut failed = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        failed.error = Some("HTTP 401 Unauthorized".to_owned());
+        let status = McpStatusResponse {
+            mcp_servers: vec![failed, status_row("forge", McpServerConnectionStatus::Connected, 2)],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec![
+                "forge: 2 duplicate rows (failed (HTTP 401 Unauthorized); connected (tools=2))"
+                    .to_owned()
+            ],
+            "the failed copy's sentence is not lost"
+        );
+    }
+
+    #[test]
+    fn two_connected_duplicate_rows_are_still_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+                status_row("forge", McpServerConnectionStatus::Connected, 1),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (connected (tools=2); connected (tools=1))".to_owned()],
+            "two live copies disagree about the surface they serve"
         );
     }
 
@@ -5030,6 +5433,63 @@ mod tests {
         );
     }
 
+    /// The in-process server wiring is the only path a session's forge
+    /// tools take into the engine: with this loop gone every transcript
+    /// test stays green while the spawned session boots with zero tools.
+    #[test]
+    fn in_process_servers_reach_the_spawn_options() {
+        use crate::client::SessionLaunchSettings;
+        use forge_sdk::mcp::{McpServerBuilder, Tool, ToolInput, ToolOutput};
+        use std::path::Path;
+        use tokio::sync::mpsc;
+
+        struct NamedTool(&'static str);
+
+        #[async_trait::async_trait]
+        impl Tool for NamedTool {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn description(&self) -> &'static str {
+                "probe tool"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
+            }
+            async fn call(&self, _input: ToolInput) -> ToolOutput {
+                ToolOutput::text("ok")
+            }
+        }
+
+        let server = McpServerBuilder::new("forge", "0.0.0")
+            .tool(NamedTool("tasks__list"))
+            .tool(NamedTool("agents__whoami"))
+            .build();
+        let expected_tools: Vec<String> =
+            server.tool_names().into_iter().map(str::to_owned).collect();
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let launch = SessionLaunchSettings::default();
+        let options = super::build_options_with_callback(
+            "",
+            SessionId::Unassigned,
+            &launch,
+            event_tx,
+            fresh_pending(),
+            fresh_pending_questions(),
+            Arc::new(Mutex::new(String::new())),
+            vec![("forge".to_owned(), server)],
+            &super::AccountBinding { config_dir: Path::new("/cfg/x"), env: &HashMap::new() },
+        );
+        assert_eq!(options.mcp_servers.len(), 1, "one in-process server reaches the engine");
+        let (name, wired) = &options.mcp_servers[0];
+        assert_eq!(name, "forge", "the registered name reaches the engine");
+        assert_eq!(
+            wired.tool_names(),
+            expected_tools.iter().map(String::as_str).collect::<Vec<_>>(),
+            "the server's own tool list rides with it"
+        );
+    }
+
     /// The gate reads the registered server's own tool surface, not a
     /// parallel flag: a `forge` server carrying no agent tools must
     /// yield an append that never claims them.
@@ -5672,6 +6132,209 @@ mod tests_reader_terminal {
     async fn mock_client() -> (Client, forge_sdk::ClientEvents) {
         let opts = OptionsBuilder::new().binary(sdk_mock_binary()).build();
         Client::spawn(opts).await.expect("mock client spawns")
+    }
+
+    /// The control-request mock: the fixture that answers typed
+    /// `control_request`s, including `mcp_set_servers` and `mcp_status`.
+    fn control_mock_binary() -> String {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude_control.sh")
+            .to_owned()
+    }
+
+    /// Run the sdk MCP heal against the control mock with the given
+    /// `mcp_status` payload and answer the re-add with `added: ["forge"]`,
+    /// returning the events the heal logged.
+    async fn heal_events(status_json: &str) -> Vec<CaughtEvent> {
+        heal_events_with(status_json, r#"{"added":["forge"],"removed":[],"errors":{}}"#).await
+    }
+
+    /// The same with a pinned re-add echo, for the arms keyed on its shape.
+    async fn heal_events_with(status_json: &str, echo_json: &str) -> Vec<CaughtEvent> {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let status = dir.path().join("mcp-status.json");
+        std::fs::write(&status, status_json).expect("write the status payload");
+        let added = dir.path().join("mcp-set-servers.json");
+        std::fs::write(&added, echo_json).expect("write the re-add echo");
+        let opts = OptionsBuilder::new()
+            .binary(control_mock_binary())
+            .env("FORGED_MOCK_MCP_STATUS_FILE", status.to_string_lossy().into_owned())
+            .env("FORGED_MOCK_MCP_SET_SERVERS_FILE", added.to_string_lossy().into_owned())
+            .build();
+
+        let (client, _events) = Client::spawn(opts).await.expect("mock client spawns");
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::readd_sdk_mcp_servers(&client, &["forge".to_owned()], "s-1"),
+        )
+        .await
+        .expect("the heal returns");
+        drop(guard);
+        client.disconnect().await.expect("disconnect");
+        capture.0.lock().expect("capture").clone()
+    }
+
+    /// The heal's outcome is decided from `mcp_status`: the re-add echo
+    /// alone must never read as a restored surface.
+    #[tokio::test]
+    async fn the_heal_reports_restored_when_mcp_status_shows_the_tools() {
+        let events = heal_events(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+        )
+        .await;
+        let restored = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_restored"))
+            .unwrap_or_else(|| panic!("a connected row with tools is the restore arm: {events:?}"));
+        assert_eq!(restored.field("outcome"), Some("restored"));
+        assert!(
+            !events.iter().any(|event| event.level == tracing::Level::WARN),
+            "a verified restore logs no warning: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_heal_warns_when_mcp_status_shows_the_server_pending() {
+        let events = heal_events(r#"{"mcpServers":[{"name":"forge","status":"pending"}]}"#).await;
+        let warning = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
+            .unwrap_or_else(|| panic!("a pending row must warn: {events:?}"));
+        assert_eq!(
+            warning.level,
+            tracing::Level::WARN,
+            "a pending row is a warning, not information: {warning:?}"
+        );
+        assert_eq!(
+            warning.target,
+            crate::logging::targets::BRIDGE_LIFECYCLE,
+            "the record lands on the bridge lifecycle target: {warning:?}"
+        );
+        assert_eq!(warning.field("outcome"), Some("failed"));
+        assert!(
+            warning.field("message").is_some_and(|message| message.contains("NOT restored")),
+            "the warning says the surface was not restored: {warning:?}"
+        );
+        assert!(
+            warning.field("detail").is_some_and(|detail| detail.contains("forge: pending")),
+            "the warning names the row's own state: {warning:?}"
+        );
+    }
+
+    /// A re-add that reports nothing added is a failed arm of its own: the
+    /// heal says so and names the recovery step.
+    #[tokio::test]
+    async fn the_heal_records_a_re_add_that_added_nothing() {
+        let events = heal_events_with(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+            r#"{"added":[],"removed":[],"errors":{}}"#,
+        )
+        .await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_not_added"))
+            .unwrap_or_else(|| panic!("the empty re-add is recorded: {events:?}"));
+        assert_eq!(record.field("outcome"), Some("failed"));
+        assert!(
+            record.field("message").is_some_and(|message| message.contains("still missing")),
+            "the record carries its recovery step: {record:?}"
+        );
+    }
+
+    /// A status answer the typed response cannot parse is the unverified
+    /// arm, not a silent success.
+    #[tokio::test]
+    async fn the_heal_records_a_status_the_response_cannot_parse() {
+        let events = heal_events(r#"{"mcpServers":"not-a-list"}"#).await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
+            .unwrap_or_else(|| panic!("the unparseable status is recorded: {events:?}"));
+        assert_eq!(record.field("outcome"), Some("failed"));
+        assert!(
+            record.field("message").is_some_and(|message| message.contains("unverified")),
+            "the record says the surface is unverified: {record:?}"
+        );
+    }
+
+    /// An engine-controlled error sentence rides the heal record only
+    /// bounded, like the sibling status record's.
+    #[tokio::test]
+    async fn a_long_engine_error_is_bounded_in_the_heal_record() {
+        let long = "x".repeat(400);
+        let echo = format!(r#"{{"added":["forge"],"removed":[],"errors":{{"forge":"{long}"}}}}"#);
+        let events = heal_events_with(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+            &echo,
+        )
+        .await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_server_failed"))
+            .unwrap_or_else(|| panic!("the per-server failure is recorded: {events:?}"));
+        let detail = record.field("detail").expect("the record carries its detail");
+        assert!(detail.contains("..."), "a long detail is cut: {detail:?}");
+        assert!(
+            detail.chars().count() <= 210,
+            "the detail stays near the bound: {} chars",
+            detail.chars().count()
+        );
+        assert!(
+            detail.contains("server forge:"),
+            "the per-server record names the server and the engine's sentence: {detail:?}"
+        );
+        assert!(
+            record.field("message").is_some_and(|message| !message.contains("restart the session")),
+            "the per-server record stays factual; the unverified arm owns the restart \
+             instruction: {record:?}"
+        );
+    }
+
+    /// A heal that fails after the client was disconnected leaves a debug
+    /// breadcrumb, not a warning asking for a restart of a session that no
+    /// longer exists. The cause may be a seat swap or a plain teardown, so
+    /// the record words both.
+    #[tokio::test]
+    async fn a_heal_failing_after_a_disconnect_logs_at_debug() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let opts = OptionsBuilder::new().binary(control_mock_binary()).build();
+        let (client, _events) = Client::spawn(opts).await.expect("mock client spawns");
+        client.disconnect().await.expect("disconnect");
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::readd_sdk_mcp_servers(&client, &["forge".to_owned()], "s-1"),
+        )
+        .await
+        .expect("the heal returns");
+        drop(guard);
+        let events = capture.0.lock().expect("capture").clone();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.level == tracing::Level::WARN
+                    || event.level == tracing::Level::ERROR),
+            "an ended session is not warned about: {events:?}"
+        );
+        let breadcrumb = events
+            .iter()
+            .find(|event| event.field("outcome") == Some("disconnected"))
+            .unwrap_or_else(|| panic!("the failure is still recorded: {events:?}"));
+        assert_eq!(breadcrumb.level, tracing::Level::DEBUG);
+        assert!(
+            breadcrumb.field("message").is_some_and(|message| {
+                message.contains("disconnected during the heal")
+                    && message.contains("replaced or torn down")
+            }),
+            "the breadcrumb words both causes: {breadcrumb:?}"
+        );
     }
 
     /// A stream ERROR must surface as `AgentEvent::ConnectionFailed`
