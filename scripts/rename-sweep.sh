@@ -25,6 +25,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# **Fail closed.** Every check below reads `git grep`; outside a work tree,
+# or with git broken, those answer "no match" for a tree they never read,
+# which reads exactly like a clean scan. A gate that cannot read the tree is
+# a failure, not a pass.
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  printf 'FAIL the sweep must run inside a git work tree; refusing to report a clean scan\n'
+  exit 1
+fi
+
 self=':(exclude)scripts/rename-sweep.sh'
 
 control() {
@@ -81,14 +90,21 @@ fi
 check() {
   local label=$1
   shift
-  local out
+  local out rc=0
   out=$(git grep -n "$@" -- \
     "$self" \
     ':(exclude)crates/forge-test-harness/baselines' \
     ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
     ':(exclude)client/src/chat/units.ts' \
     ':(exclude)crates/forge-agent/src/userdata' \
-    ':(exclude)crates/forge-dictate' || true)
+    ':(exclude)crates/forge-dictate') || rc=$?
+  # git grep exits 0 on a match, 1 on none and 2 on an error. Only 1 is the
+  # clean answer; an error is a check that never read the tree.
+  if [ "$rc" -gt 1 ]; then
+    printf 'FAIL %s (git grep failed)\n%s\n' "$label" "$out"
+    fail=1
+    return
+  fi
   if [ -n "$out" ]; then
     printf 'FAIL %s\n%s\n' "$label" "$out"
     fail=1
@@ -105,29 +121,47 @@ check 'the old snake_case wire keys' \
   -E 'worker_status_changed|worker_spawn_failed_notice|close_worker|spawn_worker|despawn_worker'
 check 'the old wait and evidence keys' \
   -E 'lead_verified|lead_verification|kind: "lead"|WaitingKind::Lead'
+old_field_rc=0
 old_field=$(git grep -n 'live_workers' -- \
   "$self" \
   ':(exclude)crates/forge-test-harness/baselines' \
   ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
-  ':(exclude)crates/forge-server/src/transport.rs' || true)
-if [ -n "$old_field" ]; then
+  ':(exclude)crates/forge-server/src/transport.rs') || old_field_rc=$?
+if [ "$old_field_rc" -gt 1 ]; then
+  printf 'FAIL the old home payload field (git grep failed)\n%s\n' "$old_field"
+  fail=1
+elif [ -n "$old_field" ]; then
   printf 'FAIL the old home payload field\n%s\n' "$old_field"
   fail=1
 else
   printf 'ok   the old home payload field (transport.rs keeps the rename note)\n'
 fi
 
-files=$(git ls-files | grep -E '(^|/)(worker|lead)' || true)
-if [ -n "$files" ]; then
-  printf 'FAIL tracked files named worker or lead\n%s\n' "$files"
+files_rc=0
+files=$(git ls-files) || files_rc=$?
+if [ "$files_rc" -ne 0 ]; then
+  printf 'FAIL the tracked-file check (git ls-files failed)\n'
   fail=1
 else
-  printf 'ok   no tracked file named worker or lead\n'
+  files=$(printf '%s\n' "$files" | grep -E '(^|/)(worker|lead)' || true)
+  if [ -n "$files" ]; then
+    printf 'FAIL tracked files named worker or lead\n%s\n' "$files"
+    fail=1
+  else
+    printf 'ok   no tracked file named worker or lead\n'
+  fi
 fi
 
 printf '\nwhole-word remainder (review against 03 s2 and 04 s6):\n'
-git grep -nwE 'lead|leads|Lead|LEAD|worker|workers|Worker|WORKER' -- \
-  "$self" ':(exclude)crates/forge-test-harness/baselines' || true
+remainder_rc=0
+remainder=$(git grep -nwE 'lead|leads|Lead|LEAD|worker|workers|Worker|WORKER' -- \
+  "$self" ':(exclude)crates/forge-test-harness/baselines') || remainder_rc=$?
+if [ "$remainder_rc" -gt 1 ]; then
+  printf 'FAIL the whole-word remainder read (git grep failed)\n%s\n' "$remainder"
+  fail=1
+else
+  printf '%s\n' "$remainder"
+fi
 
 if [ "$fail" -ne 0 ]; then
   printf '\nrename sweep FAILED\n'
