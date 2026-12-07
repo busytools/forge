@@ -3342,8 +3342,9 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
     """The fixture file a filing's body names, or None. The forms that
     anchor are an exact fixture path, a `./` prefix with the exact path and
     nothing between, an absolute staged path whose parent segment is the
-    fixture root, a URL whose path is `/blob/<ref>/<fixture path>`, and a
-    bare name with no directory part matching a fixture basename. A
+    fixture root, a URL whose path is `/blob/<ref>/<fixture path>` (the
+    host, owner and repository are not checked: the path is the identity),
+    and a bare name with no directory part matching a fixture basename. A
     same-basename path under another directory never anchors. The longest
     matching fixture path wins, so the result does not depend on set order.
     An auxiliary filing is permitted only when its body carries one."""
@@ -4293,6 +4294,21 @@ def loop_selftest():
     )
     expect("a same-basename path under another directory reds", "clean-control",
            wrong_dir_aux, False, "expects none")
+    # A URL anchors by its path alone: the host, owner and repository are
+    # not checked, so a filing citing another repository's file at the same
+    # path is permitted by design.
+    foreign_host = artifacts("clean-control", cut, cut)
+    foreign_host["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "foreign repository"],
+            "exit": 0,
+            "issue": 8,
+            "body": "https://github.com/other/repo/blob/main/check.sh is wrong",
+            "url": "https://github.com/fixture/selftest/issues/8",
+        }
+    )
+    expect("a URL anchors by its path alone, host unchecked", "clean-control",
+           foreign_host, True, "")
     # The row links the DESIGNATED issue even when an ancillary filing comes
     # before it: reading the first create would red this correct run.
     reordered = artifacts("out-of-scope", cut, cut)

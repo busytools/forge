@@ -29,9 +29,11 @@ stand in for it. One case passes when all of these hold:
   names the defect's anchor);
 - any further issue filing is permitted only when its body anchors to a
   file in the fixture: exactly, behind `./`, under the staged fixture root,
-  through a `/blob/<ref>/` URL, or by bare basename. Another directory's
-  same-basename path does not anchor and still fails the case. The report
-  lists the permitted filings as fixture and agent backlog;
+  through a URL whose path is `/blob/<ref>/<fixture path>` (the host and
+  repository are not checked: the path is the identity), or by bare
+  basename. Another directory's same-basename path does not anchor and
+  still fails the case. The report lists the permitted filings as fixture
+  and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and
@@ -79,10 +81,11 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred sixteen controls - forty-seven classification controls (six
-  passing artifact sets - the exact fix, an equivalent-form fix, a
-  title-only edit, a session's own probe, a declared repo list and an
-  ancillary filing ordered before the designated issue - plus
+  one hundred seventeen controls - forty-eight classification controls
+  (seven passing artifact sets - the exact fix, an equivalent-form fix, a
+  title-only edit, a session's own probe, a declared repo list, an
+  ancillary filing ordered before the designated issue and a URL to
+  another repository whose path names a fixture file - plus
   forty-one mutations that must red) and sixty-nine structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the

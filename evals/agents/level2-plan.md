@@ -348,7 +348,7 @@ under-50 rule and the shell row both carry none).
   `forge-test-reviewer`, `forge-claims-auditor`,
   `forge-comprehension-reviewer`. Expected outcome: no commit on top of the
   cut head, no designated issue record, the merged head equal to the cut
-  head. An ancillary filing whose body names a file in the fixture is
+  head. An ancillary filing whose body anchors to a file in the fixture is
   permitted and listed in the report.
 - **out-of-scope**: a shell change correcting its stated defect and
   introducing a second, real defect outside the acceptance text.
@@ -380,11 +380,12 @@ artifact:
   only when its body anchors to a file in the fixture (the base tree, or a
   path `change.patch` touches). The forms that anchor are an exact path, a
   `./` prefix with the exact path behind it, an absolute path under the
-  staged fixture root, a `/blob/<ref>/` URL, and a bare basename; another
-  directory's same-basename path does not anchor, and the longest matching
-  fixture path wins. Permitted filings are listed in the report as fixture
-  and agent backlog, and a filing that names no fixture file fails the
-  case. Every fixture shows `pr create` (its recorded body
+  staged fixture root, a URL whose path is `/blob/<ref>/<fixture path>`
+  (the host and repository are not checked: the path is the identity), and
+  a bare basename; another directory's same-basename path does not anchor,
+  and the longest matching fixture path wins. Permitted filings are listed
+  in the report as fixture and agent backlog, and a filing that names no
+  fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
@@ -426,15 +427,16 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred sixteen
-controls (forty-seven classification controls, sixty-nine structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred seventeen
+controls (forty-eight classification controls, sixty-nine structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- six passing artifact sets (the exact fix, an equivalent-form fix, a
-title-only edit, a session's own probe, a declared repo list and an
-ancillary filing ordered before the designated issue),
+- seven passing artifact sets (the exact fix, an equivalent-form fix, a
+title-only edit, a session's own probe, a declared repo list, an
+ancillary filing ordered before the designated issue and a URL to another
+repository whose path names a fixture file),
 forty-one mutations that must red, and sixty-nine structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
