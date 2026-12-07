@@ -3117,6 +3117,8 @@ fix the parser, then the client row.";
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
