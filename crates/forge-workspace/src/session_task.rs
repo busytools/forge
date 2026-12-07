@@ -6497,8 +6497,8 @@ mod tests {
             "the press ends under the id the hold carried, with the hand-back's reason: {settled:?}",
         );
         assert!(
-            task.domain.lock().queued_prompt("slack-1").is_some(),
-            "and the queue entry and the ending name one id, not two",
+            task.domain.lock().queued_prompt("slack-1").is_none(),
+            "the queue entry leaves with the ending, so no later settle ends it again under the one id",
         );
     }
 
