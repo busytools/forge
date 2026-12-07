@@ -6744,6 +6744,52 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
+    /// **The drain releases its park's own commit, not a newer mark for the
+    /// same message.** The batch is parked on the lead slot under a
+    /// subscription's team role, and a later hand-off commits the same
+    /// message after the park. The drained prompt never starts, so its
+    /// teardown releases the park's token - and the newer mark survives
+    /// (#3225, F2).
+    #[tokio::test]
+    async fn a_drained_parks_release_leaves_a_newer_mark_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        let park_token =
+            workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
+        // A newer hand-off commits the same message after the park.
+        let newer = workspace.slack.slack_delivery_commit(
+            "forge",
+            Some("lead-role"),
+            std::slice::from_ref(&message),
+        );
+        assert_ne!(park_token, newer, "each commit mints its own token");
+
+        task.deliver_parked_slack(
+            &workspace,
+            vec![crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("lead-role".to_owned()),
+                messages: claimed,
+                token: park_token,
+            }],
+        );
+        // The routed prompt never starts: the task ends and releases the
+        // park's claim by its own token.
+        drop(task);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message]);
+        assert!(pending.is_empty(), "the newer mark survives the older batch's release");
+        assert!(held.is_empty(), "and nothing is left in flight");
+    }
+
     /// **A held prompt's failed route ends it once and gives its claim
     /// back.** The routed-then-reheld shape: the queue entry and the domain
     /// claim are the routed copy's, the window's hold carries none. When the
