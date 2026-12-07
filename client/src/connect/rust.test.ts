@@ -343,6 +343,30 @@ describe('what the shell is told', () => {
   });
 
   /**
+   * **A closed connection declares nothing.** Its socket id is nulled with
+   * it, so a destroyed page's late clear would otherwise cross as the
+   * no-instance ask and land on whatever connection is live.
+   */
+  it('sends no declaration from a closed connection', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') {
+        return Promise.resolve({ status: 'closed', generation: 1, greeting: null });
+      }
+      return Promise.resolve(undefined);
+    });
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('closed'));
+    invoke.mockClear();
+    connection.declare(subject, { review: false });
+    expect(invoke, 'a closed connection declared anyway').not.toHaveBeenCalledWith(
+      'client_declare',
+      expect.anything(),
+    );
+  });
+
+  /**
    * **A dial that never answered carries nothing it held.** The shell has no
    * connection, so every queued ask is a store whose read is never coming:
    * each is told the way a rejected invoke tells its subject, and the

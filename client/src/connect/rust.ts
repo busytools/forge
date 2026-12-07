@@ -1040,6 +1040,10 @@ class RustConnection implements Connection {
 
   /** The held declaration only: nothing on the wire, no store, no reader. */
   declare(what: Subject, options: { review: boolean }): void {
+    // **A closed connection declares nothing.** `end` nulls the socket, so a
+    // destroyed page's late clear would otherwise cross as the no-instance
+    // ask and land on whatever connection is live.
+    if (this.state === 'closed') return;
     // **The declaration names the page instance too.** It flips the shell's
     // held scope, which a reconnect reads back, so a replaced page's late
     // clear must not downgrade the live page's review read into an ordinary
