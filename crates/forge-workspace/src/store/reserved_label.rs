@@ -3527,6 +3527,130 @@ mod tests {
         assert!(applied_at(&db).expect("read the stamp").is_none(), "nothing landed");
     }
 
+    /// Every durable family with a residual seat label is a postcondition
+    /// failure: a plan that misses one rewrite leaves that family's row
+    /// naming the project seat, and the read-back names the table.
+    #[test]
+    fn a_residual_team_role_fails_the_postcondition() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "work",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": "orchestrator",
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+        let gotify_id = uuid::Uuid::new_v4();
+        seed_uuid_row(
+            &db,
+            GOTIFY_SUBS,
+            gotify_id,
+            &serde_json::to_vec(&serde_json::json!({
+                "id": gotify_id,
+                "project": "forge",
+                "team_role": "orchestrator",
+                "applications": [],
+                "min_priority": null,
+                "created_at": epoch_millis(),
+            }))
+            .expect("gotify bytes"),
+        );
+        let slack_id = uuid::Uuid::new_v4();
+        seed_uuid_row(
+            &db,
+            SLACK_SUBS,
+            slack_id,
+            &serde_json::to_vec(&serde_json::json!({
+                "id": slack_id,
+                "workspace": "ws",
+                "project": "forge",
+                "team_role": "orchestrator",
+                "target": {"Conversation": {"id": "C1", "name": "chan", "mode": "All"}},
+                "created_at": epoch_millis(),
+            }))
+            .expect("slack bytes"),
+        );
+        let thread_text = serde_json::to_string(&serde_json::json!({
+            "cursor": "100.1",
+            "generation": 0,
+            "edit_watermark": null,
+            "owners": [{"project": "forge", "team_role": "orchestrator"}],
+            "participants": [],
+            "participating": true,
+        }))
+        .expect("thread text");
+        seed_text_row(&db, SLACK_THREADS, "ws\u{0}C1\u{0}100.1", &thread_text);
+        seed_bytes(
+            &db,
+            SLACK_OWN_POST_OWNERS,
+            "ws\u{0}C1\u{0}100.9",
+            &serde_json::to_vec(&serde_json::json!({
+                "project": "forge",
+                "team_role": "orchestrator",
+            }))
+            .expect("own-post bytes"),
+        );
+        let chase = format!("forge\u{0}-\u{0}orchestrator\u{0}Unaccounted\u{0}{:040}", 0);
+        seed_bytes(
+            &db,
+            TASK_CHASES,
+            &chase,
+            &serde_json::to_vec(&serde_json::json!({
+                "task_id": null,
+                "subject": "orchestrator",
+                "project_name": "forge",
+                "rung": "Unaccounted",
+                "at": epoch_millis(),
+            }))
+            .expect("chase bytes"),
+        );
+
+        let snapshot = read_snapshot(&db).expect("snapshot");
+        let mut plan = build_plan(&snapshot, &projects()).expect("plan");
+        // Every family rewrite dropped, which is the half-written shape the
+        // read-back exists to refuse.
+        plan.crons.clear();
+        plan.gotify.clear();
+        plan.slack.clear();
+        plan.slack_threads.clear();
+        plan.slack_own_post_owners.clear();
+        plan.task_chases.clear();
+
+        let error = apply(&db, &plan).expect_err("the residual rows fail the postcondition");
+        let text = error.to_string();
+        for table in [
+            "crons:",
+            "subscriptions:",
+            "slack_subscriptions:",
+            "slack_threads:",
+            "slack_own_post_owners:",
+            "task_chases:",
+        ] {
+            assert!(text.contains(table), "{table} missing from: {text}");
+        }
+        assert!(
+            applied_at(&db).expect("read the stamp").is_none(),
+            "a failed postcondition must not stamp the migration"
+        );
+    }
+
     /// A postcondition the rewritten store cannot meet aborts before the
     /// version stamp: `apply` returns the error with its transaction
     /// uncommitted, so a boot that failed the check changes nothing.
