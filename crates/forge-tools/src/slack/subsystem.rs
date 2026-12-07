@@ -1137,10 +1137,13 @@ impl Slack {
 
     /// Give back a claim whose hand-off failed, so a later sweep retries it.
     ///
-    /// A caller that hands back a batch still in flight passes `None`: its
-    /// marks cannot have been replaced while it held them. A caller releasing
-    /// a *committed* batch passes the token its commit returned, and a mark
-    /// recorded after that batch is left alone (#3225, M1).
+    /// `None` gives back whatever mark is present, for a claim that never
+    /// committed: no token identifies "this claim's" hold, because a sweep's
+    /// re-ask of an in-flight mark re-stamps it with the asking sweep's
+    /// token, and the prompt not having run is what makes the removal right.
+    /// A caller releasing a *committed* batch passes the token its commit
+    /// returned, and a mark a later hand-off recorded for the same message is
+    /// then left alone (#3225, M1).
     pub fn slack_delivery_release(
         &self,
         project: &str,
