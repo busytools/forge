@@ -33,6 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ASSETS = ROOT / "crates" / "forge-workspace" / "src" / "agents"
+SKILL_ASSETS = ROOT / "crates" / "forge-workspace" / "src" / "skills"
 TABLE = ROOT / "crates" / "forge-workspace" / "src" / "agents.rs"
 MANIFEST = HERE / "manifest.json"
 FIXTURES = HERE / "fixtures"
@@ -133,15 +134,35 @@ def forbidden_name_in(text):
     return match.group(0) if match else None
 
 
+def shipped_skill_names():
+    """The skills forge ships: the assets under `src/skills/` plus the
+    pre-existing skills whose registry entries live in `handoff.rs` (and in
+    `skills_assets.rs` once the expanded registry lands)."""
+    names = {path.parent.name for path in SKILL_ASSETS.glob("forge-*/SKILL.md")}
+    registry = ROOT / "crates" / "forge-workspace" / "src" / "handoff.rs"
+    expanded = ROOT / "crates" / "forge-workspace" / "src" / "skills_assets.rs"
+    for source in (registry, expanded):
+        if source.exists():
+            names |= set(re.findall(r'ShippedSkill \{ name: "([a-z0-9-]+)"', source.read_text()))
+    return names
+
+
 def guidance_checks(manifest):
     """Shipped surfaces must not name a user-scope plugin or skill, and every
-    `forge-*` token they spell must be a shipped agent or a known compound."""
+    `forge-*` token they spell must be a shipped agent, a shipped skill or a
+    known compound."""
     ok = True
     known = {case["agent"] for case in manifest["cases"]}
+    # The charter and the always-on prompts route to shipped skills as well as
+    # shipped agents, so the shipped skill names are known names too.
+    known |= shipped_skill_names()
     worker = ROOT / "crates/forge-agent/src/forge_sdk_worker.rs"
     surfaces = [(path.name, path.read_text()) for path in sorted(ASSETS.glob("forge-*.md"))]
     surfaces.append(
-        ("lead_charter.md", (ROOT / "crates/forge-workspace/src/spawn/lead_charter.md").read_text())
+        (
+            "orchestrator_charter.md",
+            (ROOT / "crates/forge-workspace/src/spawn/orchestrator_charter.md").read_text(),
+        )
     )
     surfaces.extend(
         (f"forge_sdk_worker.rs constant {index}", text)
@@ -153,9 +174,12 @@ def guidance_checks(manifest):
             ok = fail(f"{name}: names a user-scope plugin or skill ({hit})")
         for token in set(re.findall(r"forge-[a-z0-9]+(?:-[a-z0-9]+)*", text)):
             if token not in known and token not in GUIDANCE_COMPOUNDS:
-                ok = fail(f"{name}: spells {token}, which is not a shipped agent")
+                ok = fail(f"{name}: spells {token}, which is not a shipped agent or skill")
     if ok:
-        print(f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin and only shipped agents")
+        print(
+            f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin "
+            "and only shipped agents and skills"
+        )
     return ok
 
 
@@ -167,10 +191,13 @@ def static_checks(manifest):
     ok = True
     files = sorted(asset.name for asset in ASSETS.glob("forge-*.md"))
     cases = manifest["cases"]
-    expected = sorted(f"{case['agent']}.md" for case in cases)
-    if files != expected:
-        missing = sorted(set(expected) - set(files))
-        extra = sorted(set(files) - set(expected))
+    # The manifest may carry several cases per agent (a smoke case plus the
+    # level 2 known-defect, clean-control and out-of-scope cases), so the
+    # asset comparison is over the SET of case agents, not one case each.
+    expected = {f"{case['agent']}.md" for case in cases}
+    if files != sorted(expected):
+        missing = sorted(expected - set(files))
+        extra = sorted(set(files) - expected)
         ok = fail(f"asset set and manifest disagree: missing={missing} extra={extra}")
     else:
         print(f"PASS: {len(files)} assets match the manifest")
@@ -510,7 +537,7 @@ def smoke(manifest, agents, timeout, keep):
         repeat, _ = catalogue(second_config, second_repo, timeout)
         if names is None or repeat is None:
             raise SystemExit("FAIL: no init catalogue came back from the CLI")
-        expected = sorted(case["agent"] for case in manifest["cases"])
+        expected = sorted({case["agent"] for case in manifest["cases"]})
         missing = sorted(set(expected) - set(names))
         if missing:
             raise SystemExit(f"FAIL: the init catalogue is missing {missing}")
@@ -556,10 +583,15 @@ def smoke(manifest, agents, timeout, keep):
                 print(f"      {problem}")
             if not passed:
                 failures += 1
-            (scorecard_dir / f"{case['agent']}.json").write_text(
+            # **The case, not the agent, names the scorecard.** An agent may
+            # carry a smoke case plus its known-defect, clean-control and
+            # out-of-scope cases; an agent-only name would overwrite the
+            # earlier scorecards with the last one.
+            case_id = f"{index:02d}-{case['agent']}.{case['kind']}"
+            (scorecard_dir / f"{case_id}.json").write_text(
                 json.dumps(summary[-1], indent=2) + "\n"
             )
-            (scorecard_dir / f"{case['agent']}.stream.jsonl").write_text(raw)
+            (scorecard_dir / f"{case_id}.stream.jsonl").write_text(raw)
         (scorecard_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(f"scorecards: {scorecard_dir}")
         if failures:

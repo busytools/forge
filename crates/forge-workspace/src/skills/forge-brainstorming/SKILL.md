@@ -1,0 +1,40 @@
+---
+name: forge-brainstorming
+description: "Turns an idea into an agreed direction - explores intent, requirements, edge cases and non-goals with the user, offers a mock when a UI is involved, and stress-tests the direction with hard questions before anything is built. Use when the user says brainstorm, 'let's design', 'I have an idea', 'what should we build' or 'grill me', or when a thread opens a feature or refactor track. Not for writing the spec (forge-spec) or the plan (forge-writing-plans), not for building (forge-build)."
+---
+
+# forge-brainstorming
+
+Not for writing the spec (forge-spec) or the plan (forge-writing-plans), not for building (forge-build).
+
+Board: the cut row's direction note and open questions.
+
+## Step 1
+
+Read the brief and the user's words; state the problem in one paragraph.
+
+writes: the problem statement.
+
+## Step 2
+
+Explore requirements, edge cases, non-goals and existing behaviour with the user, one question at a time.
+
+writes: the decision list.
+
+## Step 3
+
+Stress-test the direction: name the strongest objection, the failure mode and the cheaper alternative.
+
+writes: the open questions and their answers.
+
+## Step 4
+
+Offer a mock when a UI change is involved; a reviewable document goes through documents__hand_off.
+
+writes: the mock or the handed-off document.
+
+## Step 5
+
+Record the agreed direction and the open questions on the row.
+
+writes: the row's direction note.
