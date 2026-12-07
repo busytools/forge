@@ -105,16 +105,16 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_worker_subscription_survives_db_reopen() {
+    fn dynamic_thread_subscription_survives_db_reopen() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("db.redb");
 
-        let mut worker_sub = sub("forge");
-        worker_sub.team_role = Some("scratch".to_owned());
-        let id = worker_sub.id;
+        let mut thread_sub = sub("forge");
+        thread_sub.team_role = Some("scratch".to_owned());
+        let id = thread_sub.id;
         {
             let db = Db::open(&path).expect("open db");
-            insert(&db, &worker_sub).expect("insert");
+            insert(&db, &thread_sub).expect("insert");
         }
 
         // Reopen the store the way a forge restart does; the boot path in
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(
             restored[0].team_role.as_deref(),
             Some("scratch"),
-            "a dynamic worker's durable sub survives a restart with its label intact",
+            "a dynamic thread's durable sub survives a restart with its label intact",
         );
     }
 

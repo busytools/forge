@@ -50,10 +50,10 @@
     <span class="nm">{sleeping.length} asleep</span>
     <Chevron />
   </summary>
-  {#each sleeping as worker (worker.slot.label)}
-    <div class="wk" class:on={shown === worker.slot.label}>
-      <span class="dot {markOf(worker)}"></span>
-      <span class="nm">{worker.slot.label}</span>
+  {#each sleeping as thread (thread.slot.label)}
+    <div class="wk" class:on={shown === thread.slot.label}>
+      <span class="dot {markOf(thread)}"></span>
+      <span class="nm">{thread.slot.label}</span>
     </div>
   {/each}
 </details>

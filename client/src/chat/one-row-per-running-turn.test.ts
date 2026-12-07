@@ -18,7 +18,7 @@ import { fold, type Unit } from './units';
  * still gets the bar, and a turn that ends takes it back.
  */
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
 
 /** One assistant message carrying prose. */
@@ -144,7 +144,7 @@ function fakeConnection(held: Holding | null = null) {
       this.send({ kind: 'update', update });
     },
     /** A seat's own record, which is where the core's answer for a turn crosses. */
-    says(running: boolean, seat: SessionSlot = LEAD): void {
+    says(running: boolean, seat: SessionSlot = ORCHESTRATOR): void {
       this.send({
         kind: 'snapshot',
         subject: { session: seat },
@@ -172,7 +172,7 @@ const seatStore = (held: Holding) => ({
 
 const page = (turns: PageTurn[], cursor: string | null): ServerMessage => ({
   kind: 'page',
-  conversation: LEAD,
+  conversation: ORCHESTRATOR,
   turns,
   cursor,
 });
@@ -198,12 +198,12 @@ describe('one row per running turn', () => {
     // inside it. An assistant frame joins the turn above it, so the page here
     // is empty and the row is a frames-built turn (#2405).
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([], null));
 
-    server.update({ chat_appended: { key: LEAD, msg: said('working') } });
-    server.update({ chat_appended: { key: LEAD, msg: counted(50) } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('working') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(50) } });
 
     expect(newest(chat)?.live, 'the turn the frames opened is live').toBe(true);
     expect(bar(newest(chat)), 'the bar').toBe(true);
@@ -215,12 +215,12 @@ describe('one row per running turn', () => {
     // for it. The counters then arrive - `system` frames that draw nothing on
     // their own.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
 
-    server.update({ chat_appended: { key: LEAD, msg: counted(50) } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(50) } });
 
     expect(writing(newest(chat)), 'the row the page carried is the running turn').toBe(true);
     expect(bar(newest(chat)), 'the bar').toBe(true);
@@ -231,7 +231,7 @@ describe('one row per running turn', () => {
     // subscribed, so the page lands with nothing to read yet - and the
     // subscribe's own answer arrives a round trip behind it.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 
@@ -247,13 +247,13 @@ describe('one row per running turn', () => {
     // When the thought lands, the drawing frame joins the row the page carried
     // rather than opening a second one.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
-    server.update({ chat_appended: { key: LEAD, msg: counted(50) } });
-    server.update({ chat_appended: { key: LEAD, msg: said('the thought lands') } });
-    server.update({ chat_appended: { key: LEAD, msg: counted(50) } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(50) } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('the thought lands') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(50) } });
 
     const turns = get(chat.value).turns;
     expect(turns, 'one row, the one the page carried').toHaveLength(1);
@@ -270,7 +270,7 @@ describe('one row per running turn', () => {
     // page carries no result frame at all - so nothing in it is the turn being
     // written.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], '9'));
     server.says(true);
@@ -304,12 +304,12 @@ describe('one row per running turn', () => {
     // the running row keeps its clock and the words draw inside it. A row of
     // its own here puts two rows of one turn on the page, both counting.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
 
-    server.update({ chat_appended: { key: LEAD, msg: typed('now do this') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('now do this') } });
 
     const turns = get(chat.value).turns;
     expect(
@@ -333,14 +333,14 @@ describe('one row per running turn', () => {
     // arriving after its result landed must open the next turn's row rather
     // than be swallowed by the one that is over.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('first')] }], null));
 
-    server.update({ chat_appended: { key: LEAD, msg: typed('mine') } });
-    server.update({ chat_appended: { key: LEAD, msg: said('working') } });
-    server.update({ chat_appended: { key: LEAD, msg: ended() } });
-    server.update({ chat_appended: { key: LEAD, msg: typed('now do this') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('working') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('now do this') } });
 
     const turns = get(chat.value).turns;
     expect(
@@ -363,13 +363,13 @@ describe('one row per running turn', () => {
     // read while the live row exists carries the same prompt under
     // `source_uuid`, and that id is what keeps it one row rather than two.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], '9'));
     server.says(true);
-    server.update({ chat_appended: { key: LEAD, msg: forged('now do this', 'p1') } });
-    server.update({ chat_appended: { key: LEAD, msg: said('more') } });
-    server.update({ chat_appended: { key: LEAD, msg: ended() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: forged('now do this', 'p1') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('more') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
     expect(newest(chat)?.key, 'precondition: the words joined the running row').toBe('t1');
 
     // The row the fold cut is unnamed, as every turn of a transcript read is:
@@ -415,11 +415,11 @@ describe('one row per running turn', () => {
     // turn. Neither copy is read as the other: the reader's words are drawn
     // once per prompt, not once total and not twice for one.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine')] }], null));
     server.says(true);
-    server.update({ chat_appended: { key: LEAD, msg: forged('yes', '1') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: forged('yes', '1') } });
 
     server.send(
       page(
@@ -448,7 +448,7 @@ describe('one row per running turn', () => {
     // which a page read from the transcript is: each prompt opens its own
     // turn, and neither is read as the other.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine')] }], null));
     server.says(true);
@@ -477,13 +477,13 @@ describe('one row per running turn', () => {
 
   it('takes the bar back when the turn ends', () => {
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
     expect(writing(newest(chat)), 'precondition: the bar is up').toBe(true);
 
-    server.update({ chat_appended: { key: LEAD, msg: ended() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
 
     expect(writing(newest(chat)), 'the result ended the turn').toBe(false);
     expect(bar(newest(chat)), 'so the bar is gone').toBe(false);
@@ -502,17 +502,17 @@ describe('one row per running turn', () => {
    */
   it('opens the next turn once the record ends a turn the frames built', () => {
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([], null));
-    server.update({ chat_appended: { key: LEAD, msg: typed('mine') } });
-    server.update({ chat_appended: { key: LEAD, msg: began() } });
-    server.update({ chat_appended: { key: LEAD, msg: said('working') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: began() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('working') } });
     expect(bar(newest(chat)), 'precondition: the bar is up').toBe(true);
 
     server.says(false);
-    server.update({ chat_appended: { key: LEAD, msg: typed('next') } });
-    server.update({ chat_appended: { key: LEAD, msg: said('the next answer') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('next') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('the next answer') } });
 
     expect(
       get(chat.value).turns.map((turn) => turn.key),
@@ -529,13 +529,13 @@ describe('one row per running turn', () => {
     // goes, and the refresh's own page cannot bring it back.
     const peer = typed('[Message id=m-1 from agent x] do the thing');
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([], null));
-    server.update({ chat_appended: { key: LEAD, msg: peer } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: peer } });
     expect(bar(newest(chat)), 'precondition: the peer row opened a live turn').toBe(true);
 
-    server.update({ turn_error: { key: LEAD } });
+    server.update({ turn_error: { key: ORCHESTRATOR } });
 
     expect(bar(newest(chat)), 'the failed dispatch left no turn running').toBe(false);
 
@@ -553,9 +553,9 @@ describe('one row per running turn', () => {
     // turn, so nothing else can say the bar is over.
     const server = fakeConnection({
       running: true,
-      updates: [{ chat_appended: { key: LEAD, msg: failed() } }],
+      updates: [{ chat_appended: { key: ORCHESTRATOR, msg: failed() } }],
     });
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 
@@ -568,7 +568,7 @@ describe('one row per running turn', () => {
     // life of the connection - so the store is the only thing that can say, and
     // it has the last answer stepped by every frame since.
     const server = fakeConnection({ running: true });
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 
@@ -580,7 +580,7 @@ describe('one row per running turn', () => {
     // page, built from the live conversation, so it repeats the turn the
     // client already holds under the same key.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], '9'));
     server.says(true);
@@ -598,12 +598,12 @@ describe('one row per running turn', () => {
     // reach: the `init` the CLI re-fires at the head of every turn says a turn
     // has begun, and the row the page carried is where it draws.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     expect(writing(newest(chat)), 'precondition: nothing is running yet').toBe(false);
 
-    server.update({ chat_appended: { key: LEAD, msg: began() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: began() } });
 
     expect(writing(newest(chat)), 'the init opened a turn').toBe(true);
     expect(bar(newest(chat)), 'and the bar draws on the row it landed in').toBe(true);
@@ -614,9 +614,9 @@ describe('one row per running turn', () => {
     // those frames can end the turn the snapshot had running.
     const server = fakeConnection({
       running: true,
-      updates: [{ chat_appended: { key: LEAD, msg: ended() } }],
+      updates: [{ chat_appended: { key: ORCHESTRATOR, msg: ended() } }],
     });
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 
@@ -633,10 +633,10 @@ describe('one row per running turn', () => {
     // all, and the snapshot answers instead.
     const server = fakeConnection({
       running: true,
-      updates: [{ chat_appended: { key: LEAD, msg: ended() } }],
+      updates: [{ chat_appended: { key: ORCHESTRATOR, msg: ended() } }],
       dropped: 3,
     });
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 
@@ -647,13 +647,13 @@ describe('one row per running turn', () => {
     // `turn_error` names a dispatch that failed, not the seat's turn: the
     // record still has one in flight, so the bar stays.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
     expect(writing(newest(chat)), 'precondition: the bar is up').toBe(true);
 
-    server.update({ turn_error: { key: LEAD } });
+    server.update({ turn_error: { key: ORCHESTRATOR } });
 
     expect(writing(newest(chat)), "the dispatch failure did not end the seat's turn").toBe(true);
   });
@@ -662,13 +662,13 @@ describe('one row per running turn', () => {
     // A snapshot taken while the turn ran can land after the result did. The
     // row carries the frame it ended on, and nothing puts the bar back.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
     expect(writing(newest(chat)), 'precondition: the bar is up').toBe(true);
 
-    server.update({ chat_appended: { key: LEAD, msg: ended() } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
     expect(writing(newest(chat)), 'the result ends the turn').toBe(false);
 
     server.says(true);
@@ -681,7 +681,7 @@ describe('one row per running turn', () => {
     // answer says the next turn is running - and a row whose own frames carry
     // its end is over whatever the seat says.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working'), failed()] }], null));
     server.says(true);
@@ -695,13 +695,13 @@ describe('one row per running turn', () => {
     // A `/new` under a seat that was running: what answered for the old
     // occupant says nothing about the one that took the seat.
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
     server.says(true);
     expect(writing(newest(chat)), 'precondition: the bar is up').toBe(true);
 
-    server.update({ session_replaced: { key: LEAD, session_id: 'new' } });
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     server.send(page([{ key: 'n1', messages: [typed('mine'), said('an old answer')] }], null));
 
     expect(writing(newest(chat)), 'nothing about the new occupant is known yet').toBe(false);
@@ -709,7 +709,7 @@ describe('one row per running turn', () => {
 
   it('ignores another seat answer', () => {
     const server = fakeConnection();
-    const chat = new Chat(server.connection, LEAD);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
     server.send(page([{ key: 't1', messages: [typed('mine'), said('working')] }], null));
 

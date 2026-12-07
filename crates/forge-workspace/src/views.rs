@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use crate::target::ProjectKey;
 
 /// One project from the catalog plus its sessions, sorted last-
-/// activity descending. `sessions[0]` is the lead. Empty `sessions`
+/// activity descending. `sessions[0]` is the orchestrator. Empty `sessions`
 /// means the project has no on-disk history yet.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProjectView {

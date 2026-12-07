@@ -15,10 +15,10 @@ pub use forge_primitives::ProjectKey;
 /// What [`crate::Workspace::get_agent_handle`] should hand back.
 #[derive(Clone, Debug)]
 pub enum SessionTarget {
-    /// The lead of the fallback project: the alphabetically-first
+    /// The orchestrator of the fallback project: the alphabetically-first
     /// project overall.
     Default,
-    /// Open the lead of the project whose `name` matches the given
+    /// Open the orchestrator of the project whose `name` matches the given
     /// string in `forge.toml`. Errors with `ProjectNotFound` if no
     /// such name exists.
     Named(String),
@@ -27,14 +27,14 @@ pub enum SessionTarget {
     /// and by `Workspace::spawn_session`.
     Session(SessionSlot),
     /// Spawn a FRESH session in `slot`'s project, bypassing the
-    /// lead-resume path. Used by the workers MCP so a worker is always
+    /// orchestrator-resume path. Used by the threads MCP so a thread is always
     /// a brand-new session, not a resume of the project's existing
-    /// lead. The caller has already recorded the id it minted for the
+    /// orchestrator. The caller has already recorded the id it minted for the
     /// slot, so the child adopts exactly that one.
     ///
     /// `cwd` is the tree the fresh session runs in when the spawn
     /// pointed it somewhere other than the project's own path (a
-    /// worker's own `cwd`); `None` is the project path, exactly as
+    /// thread's own `cwd`); `None` is the project path, exactly as
     /// before.
     FreshInProject { slot: SessionSlot, cwd: Option<std::path::PathBuf> },
 }

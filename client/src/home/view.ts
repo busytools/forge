@@ -84,7 +84,7 @@ export interface TaskCell {
   artifact: string | null;
 }
 
-/** One row: the same shape for a lead and for a worker. */
+/** One row: the same shape for an orchestrator and for a thread. */
 export interface Row {
   slot: { org: string; project: string; label: string };
   state: RowState;
@@ -92,10 +92,10 @@ export interface Row {
   /** The branch and the count, from the seat's own tree. */
   place: { branch: string | null; files: string | null };
   /**
-   * The seat's own tree, home-shortened, when the worker runs somewhere
-   * other than its project's directory. The row names it so a worker a lead
-   * pointed at a sibling repo reads as expected rather than as a worker
-   * whose branch and directory do not match its project's.
+   * The seat's own tree, home-shortened, when the thread runs somewhere
+   * other than its project's directory. The row names it so a thread the
+   * orchestrator pointed at a sibling repo reads as expected rather than as
+   * a thread whose branch and directory do not match its project's.
    */
   tree: string | null;
   /**
@@ -132,10 +132,10 @@ export interface Row {
   engine: EngineName | null;
 }
 
-/** One project's rows: the lead, and its workers under it. */
+/** One project's rows: the orchestrator, and its threads under it. */
 export interface ProjectRows {
-  lead: Row;
-  workers: Row[];
+  orchestrator: Row;
+  threads: Row[];
   /** Whether anything has ever started here, which is what a refusal needs. */
   started: boolean;
   /** The project's waits on the person, which its mark counts and its popover lists. */
@@ -193,15 +193,15 @@ export interface FleetViewRow {
   /** Where the board control opens: the project's own board. */
   href: string;
   /**
-   * Where the row ITSELF opens: the project's lead in chat. The whole row's
-   * area is this link - the way in before the fleet row replaced the
+   * Where the row ITSELF opens: the project's orchestrator in chat. The whole
+   * row's area is this link - the way in before the fleet row replaced the
    * per-seat rows, kept - and the controls with targets of their own (each
    * seat, the board) ride above it. A project with no live seat still reads
    * its own slot: the session page there draws its start, and the row's
    * click begins it, the way-in the rail of the view this client replaced
    * gave a sleeping seat.
    */
-  leadHref: string;
+  orchestratorHref: string;
   /** The strongest seat state, drawn with the same `Mark` a seat row uses. */
   state: RowState;
   /** The project's decision waits, which its mark lists and its popover draws. */
@@ -315,14 +315,16 @@ export function fleetRows(wire: HomeWire): FleetViewRow[] {
       }
     }
     const org = project?.project.org ?? orgOf(wire, row.project);
-    // The lead is the row's own target; a project between lead sessions still
-    // reads its slot, where the session page draws its start.
-    const lead = seats.find((seat) => seat.label === 'lead');
+    // The orchestrator is the row's own target; a project between
+    // orchestrator sessions still reads its slot, where the session page
+    // draws its start.
+    const orchestrator = seats.find((seat) => seat.label === 'orchestrator');
     return {
       org,
       name: row.project,
       href: hrefFor({ name: 'board', org, project: row.project }),
-      leadHref: lead?.href ?? hrefForSlot({ org, project: row.project, label: 'lead' }),
+      orchestratorHref:
+        orchestrator?.href ?? hrefForSlot({ org, project: row.project, label: 'orchestrator' }),
       state: strongest,
       waits: row.attention,
       restart,
@@ -330,7 +332,7 @@ export function fleetRows(wire: HomeWire): FleetViewRow[] {
       gate: project === undefined ? null : gateLine(project.work.gate),
       seats,
       lastActivity,
-      live: row.live_workers,
+      live: row.live_threads,
       slots: row.slots,
       queue: row.queue,
       // A project that cannot start says so on its own row: the refusal
@@ -1001,7 +1003,7 @@ function firstArtifact(task: Task): string | null {
  *
  * Picking by position instead would show whatever the store happened to
  * return first, which is insertion order within a run and key order across a
- * restart: a label reused by a new worker can hold the last occupant's
+ * restart: a label reused by a new thread can hold the last occupant's
  * finished task, and the row would show it under a state column saying
  * running.
  */
@@ -1017,9 +1019,10 @@ function taskFor(tasks: Task[], label: string): Task | null {
  * One agent's row, from the snapshot and nothing else.
  *
  * `place` and `gate` come from the SEAT's own `work` and never the project's:
- * `ProjectWire.work` is one read built from the lead's seat, so drawing it on
- * a worker's row puts the project's branch under the worker's name - and
- * `main` there reads as the worker's branch rather than as something missing.
+ * `ProjectWire.work` is one read built from the orchestrator's seat, so
+ * drawing it on a thread's row puts the project's branch under the thread's
+ * name - and `main` there reads as the thread's branch rather than as
+ * something missing.
  * `null` is a seat forge holds no directory for, which draws the blank rather
  * than borrowing a tree it is not in.
  */
@@ -1085,9 +1088,9 @@ function dormantState(lastRan: WireTime | null): RowState {
  * never run, which is the whole point of the project's own `work`.
  */
 function dormantRow(wire: ProjectWire, lastRan: WireTime | null, waits: AttentionRow[]): Row {
-  const mine = waits.filter((wait) => wait.owner === 'lead');
+  const mine = waits.filter((wait) => wait.owner === 'orchestrator');
   return {
-    slot: { org: wire.project.org, project: wire.project.name, label: 'lead' },
+    slot: { org: wire.project.org, project: wire.project.name, label: 'orchestrator' },
     state: dormantState(lastRan),
     name: wire.project.name,
     place: placeOf(wire.work),
@@ -1115,7 +1118,7 @@ export function restartLine(attempt: number, attempts: number | null): string {
 }
 
 /**
- * One project's rows: its lead, and its workers under it.
+ * One project's rows: its orchestrator, and its threads under it.
  *
  * Exported because the session page's rail draws the same rows. The rail
  * groups the projects by the strongest state among their rows and keeps them
@@ -1149,18 +1152,20 @@ export function projectRows(
     null,
   );
 
-  // A project's row is its lead, and both pages name it for the project: the
-  // lead's label is its identity, not what the row is called here.
+  // A project's row is its orchestrator, and both pages name it for the
+  // project: the orchestrator's label is its identity, not what the row is
+  // called here.
   const waits = wire.fleet.find((fleet) => fleet.project === project.name)?.attention ?? [];
   const [head, ...rest] = seats;
-  const lead =
+  const orchestrator =
     head === undefined
       ? dormantRow(row, lastRan, waits)
       : rowOf(head, project.name, rows, wire.unseen, waits);
   // Every started row draws its own seat's tree, which is the read the ROW
-  // carries: the project's `work` is the lead's seat whatever row it lands on.
-  const workers = rest.map((agent) => rowOf(agent, agent.label, rows, wire.unseen, waits));
-  return { lead, workers, started: head !== undefined, waits };
+  // carries: the project's `work` is the orchestrator's seat whatever row it
+  // lands on.
+  const threads = rest.map((agent) => rowOf(agent, agent.label, rows, wire.unseen, waits));
+  return { orchestrator, threads, started: head !== undefined, waits };
 }
 
 /** Read the snapshot into the shape the markup wants. */
@@ -1171,9 +1176,9 @@ export function homeView(wire: HomeWire, address: string): HomeView {
     fleet: fleetRows(wire),
     fleetRefused,
     header: {
-      // A failed seat is not up: a crashed lead keeps its roster row until
-      // a reader is shown it, and counting it would name an agent that is
-      // not running.
+      // A failed seat is not up: a crashed orchestrator keeps its roster row
+      // until a reader is shown it, and counting it would name an agent that
+      // is not running.
       liveAgents: wire.agents.filter((agent) => agent.lifecycle !== 'Failed').length,
       tasks: fleetRefused === null ? wire.fleet.reduce((total, row) => total + row.rows, 0) : null,
       projects: wire.projects.length,

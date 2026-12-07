@@ -17,7 +17,7 @@
      the --tokens, .dot (all nine state marks), .ring (the work mark),
      .kv, .bar (a usage bar).
      The rail's own footer (.rfoot) and the two folds in it (details.gfold
-     for the asleep heading, details.sfold for a project's sleeping workers)
+     for the asleep heading, details.sfold for a project's sleeping threads)
      are the session page's, and so is the seat's id cell (.sid) that took
      the slot the account chip left.
      New here, and the shape the pages after this should take:
@@ -294,7 +294,7 @@
     flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   /* The engine a seat runs, marked only when the server states one (the
      non-default `cli` engine): a small chip after the name on the project's
-     row and on the worker's. Its text is the engine's own name and its title
+     row and on the thread's. Its text is the engine's own name and its title
      names the engine, so the state never rests on colour alone; a row on the
      built-in forge engine, and a seat nothing has launched yet, draw nothing
      at all. */
@@ -345,7 +345,7 @@
   .wk:hover { background: rgba(27,33,48,.4); border-radius: 0 8px 8px 0; }
   .wk .nm { font-family: var(--mono); font-size: var(--fs-data); color: var(--muted);
     flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* A project's sleeping workers, behind one row that counts them. */
+  /* A project's sleeping threads, behind one row that counts them. */
   details.sfold > summary { list-style: none; cursor: pointer; }
   details.sfold > summary::-webkit-details-marker { display: none; }
   details.sfold > summary .nm { color: var(--dim); }
@@ -358,7 +358,7 @@
     padding: 0 10px 6px 34px; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
   .why.bad { color: var(--bad); }
-  /* The tree a worker runs in: the worker's own row, hung under its name (34px
+  /* The tree a thread runs in: the thread's own row, hung under its name (34px
      of row inset + the dot + the gap), a little under the sub-row's size, and
      sliding left on hover to show the part of a long path the rail cut. */
   .why.where { font-size: 12px; padding-left: 51px; container-type: inline-size; }
@@ -1780,8 +1780,8 @@
       <!-- A failed turn wears the same failure shape, carried until the
            seat is opened: the row says a turn died that the reader has not
            been shown, where the lifecycle's own failure stays until it
-           recovers. No fade, and the line is the seat's own - a worker's
-           draws under the worker, the way every failure is kept apart. -->
+           recovers. No fade, and the line is the seat's own - a thread's
+           draws under the thread, the way every failure is kept apart. -->
       <div class="pj">
         <div class="pr"><span class="dot-slot"><span class="dot failed"></span></span><span class="nm">home-inverter</span>
           <span class="org">Personal</span>
@@ -1811,9 +1811,9 @@
         <div class="pr"><span class="dot-slot"><span class="dot live"></span></span><span class="nm">granite-core</span>
           <span class="org">Granite</span>
           <button class="x" type="button" title="close">&#10005;</button></div>
-        <!-- A failure is not shared: a worker's diagnostic draws under the
-             worker's own row, dim as the terminal's sub-row draws it - on the
-             project's line it would read as the lead having failed. -->
+        <!-- A failure is not shared: a thread's diagnostic draws under the
+             thread's own row, dim as the terminal's sub-row draws it - on the
+             project's line it would read as the orchestrator having failed. -->
         <div class="wk"><span class="dot failed" style="width:8px;height:8px;flex:0 0 8px"></span>
           <span class="nm">canary</span><button class="x" type="button" title="close">&#10005;</button></div>
         <div class="why">connection to claude subprocess failed</div>
@@ -1854,7 +1854,7 @@
 
       <!-- A project running the CLI: the chip after the name is the engine
            the seat's last launch resolved, on the project's own row and on
-           each of its workers'. A row on the built-in forge engine, and a
+           each of its threads'. A row on the built-in forge engine, and a
            seat nothing has launched yet, draw no chip at all. -->
       <div class="pj">
         <div class="pr"><span class="dot-slot"><span class="dot live"></span></span>
@@ -1868,7 +1868,7 @@
           <button class="x" type="button" title="close">&#10005;</button></div>
       </div>
 
-      <!-- An idle lead: the 7px orange dot, the smallest mark the rail draws,
+      <!-- An idle orchestrator: the 7px orange dot, the smallest mark the rail draws,
            in the one-size slot - its name reads at the same x as the rings
            and triangles above it. -->
       <div class="pj">
@@ -1882,8 +1882,8 @@
           <button class="x" type="button" title="close">&#10005;</button></div>
         <div class="wk"><span class="dot unseen" style="width:8px;height:8px;flex:0 0 8px"></span>
           <span class="nm">em-dash-sweep</span><button class="x" type="button" title="close">&#10005;</button></div>
-        <!-- A worker a lead pointed at a tree of its own: the tree draws on
-             the dim sub-row a failure uses, so the worker's name stays whole
+        <!-- A thread an orchestrator pointed at a tree of its own: the tree draws on
+             the dim sub-row a failure uses, so the thread's name stays whole
              on its own line and this is the quiet line under it saying where
              it runs. -->
         <div class="wk"><span class="dot unseen" style="width:8px;height:8px;flex:0 0 8px"></span>
@@ -2132,13 +2132,13 @@
             seat: Busytools/forge/server-browser<br>
             cwd: /Users/you/Projects/forge<br>
             branch: worktree-server-browser @ 84369aae<br>
-            role: worker, charter opens: You build the cut.<br>
+            role: thread, charter opens: You build the cut.<br>
             uncommitted: none<br>
             PART 1 captured at the swap: the branch and HEAD above are the state at this moment, not a promise about now.<br>
             record: ~/.claude/projects/&#8230;/9cfe315c.jsonl<br>
             &nbsp;&nbsp;&nbsp;&nbsp;session 9cfe315c-&#8230;<br>
             &nbsp;&nbsp;&nbsp;&nbsp;anything this brief does not carry is in that transcript, not guessed<br>
-            &nbsp;&nbsp;&nbsp;&nbsp;live state is queried, not printed: the board (tasks__list), workers (agents__list), crons (cron__list), files (git status)</p>
+            &nbsp;&nbsp;&nbsp;&nbsp;live state is queried, not printed: the board (tasks__list), threads (agents__list), crons (cron__list), files (git status)</p>
             <p>PART 2: JUDGMENT (written by the session that is handing over)<br>
             note: round-1 item 7; configure_encoding missing, spawn args wired.<br>
             decisions still governing: keep the vendored driver at 1.49 - the 1.50 bump changes the selector API.<br>
@@ -2230,9 +2230,9 @@ Set `service_key` per environment in the bot's own config.</pre>
                never wears .mine, and a long one opens on the whole of what it
                said. -->
           <details class="leaf nudge">
-            <summary><svg class="ic gl"><use href="#i-tasks"/></svg><span class="tn">task board: worker etsy-datadome holds no row - feed it or despawn it.</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <summary><svg class="ic gl"><use href="#i-tasks"/></svg><span class="tn">task board: thread etsy-datadome holds no row - feed it or despawn it.</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body"><div class="prose">
-              <p>task board: worker etsy-datadome holds no row - feed it or despawn it.</p>
+              <p>task board: thread etsy-datadome holds no row - feed it or despawn it.</p>
             </div></div>
           </details>
 
@@ -2247,12 +2247,12 @@ Set `service_key` per environment in the bot's own config.</pre>
                opens onto the skill itself, which is what anyone opening it
                wants to read. -->
           <details class="leaf">
-            <summary><svg class="ic gl ok"><use href="#i-skill"/></svg><span class="tn">review-loop &#183; PR #1204</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <summary><svg class="ic gl ok"><use href="#i-skill"/></svg><span class="tn">forge-review-loop &#183; PR #1204</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body"><div class="prose">
-              <h2>review-loop</h2>
+              <h2>forge-review-loop</h2>
               <p>Run parallel reviewers over the diff, each on its own axis, and drive every finding to resolution.</p>
               <ul>
-                <li>round three ends the ordinary rounds; the lead presents the state, then one final round - anything still open returns to plan</li>
+                <li>round three ends the ordinary rounds; the thread presents the state, then one final round - anything still open returns to plan</li>
               </ul>
             </div></div>
           </details>
@@ -2626,15 +2626,15 @@ docs: The sprite a row draws, by the class it belongs to.</div>
             <summary><svg class="ic gl ok"><use href="#i-tasks"/></svg><span class="tn">tasks</span><span class="fam-fig">2 in flight</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">
               <div class="fam-list">
-                <div class="fam-item"><span class="fam-id">t-11</span><span class="fam-state info">in progress</span><span class="fam-sub">Merge peers and workers into agents</span><span class="fam-when">lead &#183; 1d</span></div>
+                <div class="fam-item"><span class="fam-id">t-11</span><span class="fam-state info">in progress</span><span class="fam-sub">Merge peers and threads into agents</span><span class="fam-when">orchestrator &#183; 1d</span></div>
                 <div class="fam-item"><span class="fam-id">t-12</span><span class="fam-state dim">pending</span><span class="fam-sub">Tool cards for the MCP families</span><span class="fam-when">unclaimed</span></div>
               </div>
             </div>
           </details>
           <details class="leaf">
-            <summary><svg class="ic gl ok"><use href="#i-tasks"/></svg><span class="tn">Wire the review notice into the chat</span><span class="fam-chip info">in progress</span><span class="fam-fig">owner lead</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <summary><svg class="ic gl ok"><use href="#i-tasks"/></svg><span class="tn">Wire the review notice into the chat</span><span class="fam-chip info">in progress</span><span class="fam-fig">owner orchestrator</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">
-              <div class="fam-meta"><span class="lb">changed</span>status<span class="sep">&#183;</span><span class="lb">owner</span>lead<span class="sep">&#183;</span><span class="lb">estimate</span>2h<span class="sep">&#183;</span><span class="lb">updated</span>2026-10-06 09:30</div>
+              <div class="fam-meta"><span class="lb">changed</span>status<span class="sep">&#183;</span><span class="lb">owner</span>orchestrator<span class="sep">&#183;</span><span class="lb">estimate</span>2h<span class="sep">&#183;</span><span class="lb">updated</span>2026-10-06 09:30</div>
             </div>
           </details>
           <!-- A claim reads as the record it took: the same shape as an
@@ -2832,11 +2832,11 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           </details>
           <details class="leaf">
             <summary><svg class="ic mk"><use href="#i-badge"/></svg><span class="tn"><span class="k">whoami</span> &#183; where this session sits</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="pbody"><div class="kv"><span class="k">org</span><span class="v">Busytools</span></div><div class="kv"><span class="k">project</span><span class="v">forge</span></div><div class="kv"><span class="k">label</span><span class="v">lead</span></div><div class="kv"><span class="k">path</span><span class="v">~/Projects/forge</span></div><div class="kv"><span class="k">status</span><span class="v">running</span></div></div></div>
+            <div class="body"><div class="pbody"><div class="kv"><span class="k">org</span><span class="v">Busytools</span></div><div class="kv"><span class="k">project</span><span class="v">forge</span></div><div class="kv"><span class="k">label</span><span class="v">orchestrator</span></div><div class="kv"><span class="k">path</span><span class="v">~/Projects/forge</span></div><div class="kv"><span class="k">status</span><span class="v">running</span></div></div></div>
           </details>
           <details class="leaf">
             <summary><svg class="ic mk"><use href="#i-users"/></svg><span class="tn"><span class="k">list</span> &#183; who you can send to</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
-            <div class="body"><div class="pbody"><div class="kv"><span class="k">lead</span><span class="v">forge &#183; this session</span></div><div class="kv"><span class="k">steward</span><span class="v">forge &#183; picking up the render half &#183; running</span></div><div class="kv"><span class="k">lead</span><span class="v">companies &#183; another project</span></div></div></div>
+            <div class="body"><div class="pbody"><div class="kv"><span class="k">orchestrator</span><span class="v">forge &#183; this session</span></div><div class="kv"><span class="k">steward</span><span class="v">forge &#183; picking up the render half &#183; running</span></div><div class="kv"><span class="k">orchestrator</span><span class="v">companies &#183; another project</span></div></div></div>
           </details>
 
           <details class="leaf">
@@ -2879,15 +2879,15 @@ docs: The sprite a row draws, by the class it belongs to.</div>
                 <div class="fam-ctx">mcp__forge__agents__send_message: { body: 'message', target: 'address' },</div>
                 <div class="fam-turns">
                   <div class="fam-turn you"><span class="fam-au">you</span>Reading this fresh - is the reply thread-only?</div>
-                  <div class="fam-turn"><span class="fam-au">worker</span>Right - that is the shipped shape.</div>
+                  <div class="fam-turn"><span class="fam-au">thread</span>Right - that is the shipped shape.</div>
                 </div>
               </div>
             </div>
           </details>
           <details class="leaf">
-            <summary><svg class="ic gl ok"><use href="#i-gauge"/></svg><span class="tn">worker capacity</span><span class="fam-meter"><span class="fam-f" style="width:50%"></span></span><span class="fam-chip">2 live</span><span class="fam-chip dim">cap 4 &#183; forge.toml</span><span class="fam-fig">2 free</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <summary><svg class="ic gl ok"><use href="#i-gauge"/></svg><span class="tn">thread capacity</span><span class="fam-meter"><span class="fam-f" style="width:50%"></span></span><span class="fam-chip">2 live</span><span class="fam-chip dim">cap 4 &#183; forge.toml</span><span class="fam-fig">2 free</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
             <div class="body">
-              <div class="fam-meta"><span class="lb">project</span>forge<span class="sep">&#183;</span><span class="lb">cap source</span>max_workers</div>
+              <div class="fam-meta"><span class="lb">project</span>forge<span class="sep">&#183;</span><span class="lb">cap source</span>max_threads</div>
             </div>
           </details>
           <details class="leaf">
@@ -3877,7 +3877,7 @@ branch main, nothing to commit</div>
   <p class="note"><b>Every narrative state speaks in the composer's band.</b> A seat coming up,
   its first page still out, a command in flight, a compaction and a handoff all take the
   composer's body with one line, the same sweep and only the text changing; the column draws
-  none of them. A worker's <span class="mono">not running</span> takes the same body but draws
+  none of them. A thread's <span class="mono">not running</span> takes the same body but draws
   no sweep, because a stop is not progress. The read wait holds the body like the rest: there
   is nothing to type into until the page arrives. A row the column already holds - a send
   carried across a reload, or one the takeover bar sent - still draws above as the reader's
@@ -3911,7 +3911,7 @@ branch main, nothing to commit</div>
     asleep), forge's commands, then the doings. An ask on the user keeps its
     seat's group and rides the line as a count, because the palette draws no
     mark of its own. The walk starts on the
-    current project's lead, so Cmd+K then Enter lands there; typing filters
+    current project's orchestrator, so Cmd+K then Enter lands there; typing filters
     across every group. A coarse pointer reaches the same palette through
     the magnifier drawn beside the chip - the desktop header does not carry
     it.</p>
@@ -3926,7 +3926,7 @@ branch main, nothing to commit</div>
       </div>
       <div class="rows">
         <div class="grp">wants you</div>
-        <button type="button" class="it sel"><span class="dot needs"></span><span class="nm">lead<span class="kbd">current</span></span><span class="what">forge &#183; needs you</span></button>
+        <button type="button" class="it sel"><span class="dot needs"></span><span class="nm">orchestrator<span class="kbd">current</span></span><span class="what">forge &#183; needs you</span></button>
         <div class="grp">working</div>
         <button type="button" class="it"><span class="dot live"></span><span class="nm">builder</span><span class="what">forge &#183; working &#183; 1 wait</span></button>
         <div class="grp">asleep</div>

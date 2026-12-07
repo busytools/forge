@@ -40,7 +40,7 @@ import { DEFAULT_AXES } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
 import WordsHarness from './WordsHarness.svelte';
 
-const SEAT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SEAT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 /** How long a press must be held before it is the settings door rather than a take. */
 const HOLD_MS = 450;
 

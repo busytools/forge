@@ -3,9 +3,9 @@
 //!
 //! Before this helper the two facades each carried their own walk over
 //! `list_projects()` and disagreed: one required the caller to be the
-//! project's lead session, the other walked both `live_workers` and
+//! project's orchestrator session, the other walked both `live_threads` and
 //! the catalog. The stricter walk was the buggy one (#298 Cause 1) -
-//! a worker could not resolve its own identity. This helper
+//! a thread could not resolve its own identity. This helper
 //! consolidates the lookup so both facades see the same answer.
 
 use std::path::PathBuf;
@@ -24,17 +24,17 @@ pub(crate) struct CallerContext {
     pub project_name: String,
     pub project_org: String,
     pub project_path: PathBuf,
-    /// The project's lead slot. Always known: a project's lead is named
+    /// The project's orchestrator slot. Always known: a project's orchestrator is named
     /// by the triple its spawn stated, not by whichever catalog row
     /// currently happens to look like one.
-    pub lead: SessionSlot,
-    /// Whether an agent is pooled for that lead slot right now.
-    pub lead_running: bool,
-    /// True when `caller` itself IS the project's lead session.
-    pub is_lead: bool,
-    /// The caller's worker label when it is a live worker, else `None`
-    /// (a lead or other session). Stamps + scopes a caller's crons.
-    pub worker_label: Option<String>,
+    pub orchestrator: SessionSlot,
+    /// Whether an agent is pooled for that orchestrator slot right now.
+    pub orchestrator_running: bool,
+    /// True when `caller` itself IS the project's orchestrator session.
+    pub is_orchestrator: bool,
+    /// The caller's thread label when it is a live thread, else `None`
+    /// (an orchestrator or other session). Stamps + scopes a caller's crons.
+    pub thread_label: Option<String>,
 }
 
 /// Resolve a caller's project context: the project the caller's slot
@@ -56,39 +56,39 @@ fn caller_context_in_view(
     if caller.org() != view.org || caller.project() != view.name {
         return None;
     }
-    let live = ws.list_live_workers(&view.key);
-    let worker_label = live.iter().find(|w| w.slot == *caller).map(|w| w.label.clone());
-    let is_lead = worker_label.is_none() && caller.is_lead();
-    let lead = SessionSlot::lead(&view.org, &view.name);
-    let lead_running = ws.session_is_pooled(&lead);
+    let live = ws.list_live_threads(&view.key);
+    let thread_label = live.iter().find(|w| w.slot == *caller).map(|w| w.label.clone());
+    let is_orchestrator = thread_label.is_none() && caller.is_orchestrator();
+    let orchestrator = SessionSlot::orchestrator(&view.org, &view.name);
+    let orchestrator_running = ws.session_is_pooled(&orchestrator);
     Some(CallerContext {
         project_key: view.key.clone(),
         project_name: view.name.clone(),
         project_org: view.org.clone(),
         project_path: view.path.clone(),
-        lead,
-        lead_running,
-        is_lead,
-        worker_label,
+        orchestrator,
+        orchestrator_running,
+        is_orchestrator,
+        thread_label,
     })
 }
 
 #[cfg(all(test, feature = "test-helpers"))]
 mod tests {
     use super::*;
-    use crate::WorkerEntry;
-    use forge_primitives::WorkerLiveness;
+    use crate::ThreadEntry;
+    use forge_primitives::ThreadLiveness;
     use std::time::SystemTime;
 
-    fn worker_entry(slot: SessionSlot) -> WorkerEntry {
-        WorkerEntry {
+    fn thread_entry(slot: SessionSlot) -> ThreadEntry {
+        ThreadEntry {
             label: "reviewer".into(),
             charter: "review the diff".into(),
             slot,
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("me", "myproj"),
+            spawned_by: SessionSlot::orchestrator("me", "myproj"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -100,8 +100,8 @@ mod tests {
     fn fixture() -> (std::sync::Arc<Workspace>, ProjectView, SessionSlot, SessionSlot) {
         let (ws, _rx) = Workspace::testing_stub();
         let key = ProjectKey::new("myproj".to_owned());
-        let lead = SessionSlot::lead("me", "myproj");
-        let worker = SessionSlot::worker("me", "myproj", "reviewer");
+        let orchestrator = SessionSlot::orchestrator("me", "myproj");
+        let thread = SessionSlot::thread("me", "myproj", "reviewer");
         let view = ProjectView::new_for_test_with_org(
             key.clone(),
             "myproj",
@@ -111,32 +111,35 @@ mod tests {
             Vec::new(),
             vec![],
         );
-        ws.insert_live_worker(&key, worker_entry(worker.clone()));
-        (ws, view, lead, worker)
+        ws.insert_live_thread(&key, thread_entry(thread.clone()));
+        (ws, view, orchestrator, thread)
     }
 
     #[test]
-    fn caller_context_resolves_worker_as_non_lead() {
-        let (ws, view, lead, worker) = fixture();
-        let cx = caller_context_in_view(&ws, &view, &worker)
-            .expect("worker caller resolves to its project");
+    fn caller_context_resolves_thread_as_non_orchestrator() {
+        let (ws, view, orchestrator, thread) = fixture();
+        let cx = caller_context_in_view(&ws, &view, &thread)
+            .expect("thread caller resolves to its project");
         assert_eq!(cx.project_name, "myproj");
         assert_eq!(cx.project_org, "me");
         assert_eq!(cx.project_key.as_str(), "myproj");
-        assert!(!cx.is_lead, "worker is not the lead");
-        assert_eq!(cx.worker_label.as_deref(), Some("reviewer"), "a live worker carries its label");
-        assert_eq!(cx.lead, lead, "the project's lead slot is named by the triple");
-        assert!(!cx.lead_running, "no lead is pooled in this fixture");
+        assert!(!cx.is_orchestrator, "thread is not the orchestrator");
+        assert_eq!(cx.thread_label.as_deref(), Some("reviewer"), "a live thread carries its label");
+        assert_eq!(
+            cx.orchestrator, orchestrator,
+            "the project's orchestrator slot is named by the triple"
+        );
+        assert!(!cx.orchestrator_running, "no orchestrator is pooled in this fixture");
     }
 
     #[test]
-    fn caller_context_resolves_lead_as_lead() {
-        let (ws, view, lead, _) = fixture();
-        let cx =
-            caller_context_in_view(&ws, &view, &lead).expect("lead caller resolves to its project");
-        assert!(cx.is_lead, "lead caller flagged as lead");
-        assert_eq!(cx.worker_label, None, "a lead has no worker label");
-        assert_eq!(cx.lead, lead);
+    fn caller_context_resolves_orchestrator_as_orchestrator() {
+        let (ws, view, orchestrator, _) = fixture();
+        let cx = caller_context_in_view(&ws, &view, &orchestrator)
+            .expect("orchestrator caller resolves to its project");
+        assert!(cx.is_orchestrator, "orchestrator caller flagged as orchestrator");
+        assert_eq!(cx.thread_label, None, "an orchestrator has no thread label");
+        assert_eq!(cx.orchestrator, orchestrator);
     }
 
     /// A caller whose slot names another project (or none) is not a
@@ -144,22 +147,22 @@ mod tests {
     #[test]
     fn caller_context_returns_none_for_an_unrelated_caller() {
         let (ws, view, _, _) = fixture();
-        let elsewhere = SessionSlot::worker("someone-else", "otherproj", "reviewer");
+        let elsewhere = SessionSlot::thread("someone-else", "otherproj", "reviewer");
         assert!(
             caller_context_in_view(&ws, &view, &elsewhere).is_none(),
             "a caller under another project must return None",
         );
     }
 
-    /// The lead is named by the project's own triple, so the answer does
+    /// The orchestrator is named by the project's own triple, so the answer does
     /// not depend on which catalog rows happen to be on disk: a project
-    /// with no lead transcript still has a lead slot.
+    /// with no orchestrator transcript still has an orchestrator slot.
     #[test]
-    fn caller_context_names_the_lead_slot_with_no_catalog_rows() {
+    fn caller_context_names_the_orchestrator_slot_with_no_catalog_rows() {
         let (ws, _rx) = Workspace::testing_stub();
         let key = ProjectKey::new("myproj".to_owned());
-        let worker = SessionSlot::worker("me", "myproj", "reviewer");
-        ws.insert_live_worker(&key, worker_entry(worker.clone()));
+        let thread = SessionSlot::thread("me", "myproj", "reviewer");
+        ws.insert_live_thread(&key, thread_entry(thread.clone()));
         let view = ProjectView::new_for_test_with_org(
             key,
             "myproj",
@@ -170,7 +173,7 @@ mod tests {
             vec![],
         );
 
-        let cx = caller_context_in_view(&ws, &view, &worker).expect("worker resolves");
-        assert_eq!(cx.lead, SessionSlot::lead("me", "myproj"));
+        let cx = caller_context_in_view(&ws, &view, &thread).expect("thread resolves");
+        assert_eq!(cx.orchestrator, SessionSlot::orchestrator("me", "myproj"));
     }
 }

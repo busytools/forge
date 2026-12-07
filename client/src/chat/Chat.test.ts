@@ -65,12 +65,15 @@ vi.mock('../perf', () => ({
   noteConversationOpened: openedMark,
   notePainted: paintedMark,
   noteScrollMove: scrollMark,
+  // The conversation's own window machinery writes through this; a factory
+  // without it throws the first time a case reaches it.
+  noteChatMove: vi.fn(),
 }));
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A second seat in the same project, which a switch moves the column to. */
-const W1: SessionSlot = { ...LEAD, label: 'w1' };
+const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
 
 /** The column's own measure, as the drawn mark carries it. */
 interface ColumnMeasure {
@@ -103,7 +106,7 @@ function columnMeasure(mark: typeof drawnMark): ColumnMeasure | undefined {
 }
 
 /** The seat key the pinned-row store is read under, which is what the composer draws from. */
-const PIN = subjectKey({ session: LEAD });
+const PIN = subjectKey({ session: ORCHESTRATOR });
 
 /**
  * A connection a test drives by hand.
@@ -156,7 +159,7 @@ function stub() {
     },
     /** The page the server would answer `more` with. */
     answer(turns: unknown[], cursor: string | null = null): void {
-      this.send({ kind: 'page', conversation: LEAD, turns, cursor });
+      this.send({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor });
     },
     /**
      * The seat's record as a visited seat already holds it: the store's
@@ -211,7 +214,7 @@ let app: Record<string, unknown> | null = null;
 function draw(props: Record<string, unknown>, server: ReturnType<typeof stub>): void {
   app = mount(Chat, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection, ...props },
+    props: { slot: ORCHESTRATOR, connection: server.connection, ...props },
   });
   flushSync();
 }
@@ -358,11 +361,14 @@ const settledFrame = (uuid = 'r1', total = 12.5): unknown => ({
 /** A frame arriving on the seat, which is how a turn opens. */
 const appended = (msg: unknown): ServerMessage => ({
   kind: 'update',
-  update: { chat_appended: { key: LEAD, msg } },
+  update: { chat_appended: { key: ORCHESTRATOR, msg } },
 });
 
 /** The core saying the turn is over, which is what asks for the page that settles it. */
-const ended = (): ServerMessage => ({ kind: 'update', update: { turn_complete: { key: LEAD } } });
+const ended = (): ServerMessage => ({
+  kind: 'update',
+  update: { turn_complete: { key: ORCHESTRATOR } },
+});
 
 afterEach(async () => {
   // One page per test: the column is read off the document, so a mount left
@@ -455,7 +461,11 @@ describe('the chat column as it draws', () => {
     // exports, and the test drives the switch through them.
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: { ...LEAD, label: 'w1' } },
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
@@ -469,7 +479,7 @@ describe('the chat column as it draws', () => {
     flushSync();
     server.send({
       kind: 'update',
-      update: { chat_appended: { key: LEAD, msg: say('arrived while away') } },
+      update: { chat_appended: { key: ORCHESTRATOR, msg: say('arrived while away') } },
     });
 
     const asked = server.asks.filter((ask) => ask.kind === 'more').length;
@@ -513,19 +523,23 @@ describe('the chat column as it draws', () => {
     const server = stub();
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: { ...LEAD, label: 'w1' } },
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
 
-    server.answer([{ key: 't1', messages: [say('the lead said this')] }]);
-    expect(drawn(), 'precondition: the first seat drew').toContain('the lead said this');
+    server.answer([{ key: 't1', messages: [say('the orchestrator said this')] }]);
+    expect(drawn(), 'precondition: the first seat drew').toContain('the orchestrator said this');
 
     column.flip();
     flushSync();
 
     expect(drawn(), 'the column kept drawing the conversation of the seat it left').not.toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
     // And the new seat's own state is what draws, not a blank page: the
     // column is there, it does not claim the seat is empty, and the read wait
@@ -619,7 +633,9 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [prose('armed the watch', 'a1')] }]);
     flushSync();
 
-    const held = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }));
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
     if (held === undefined) throw new Error('the column opened no conversation');
     const turns = (): number => {
       let count = 0;
@@ -631,7 +647,7 @@ describe('the chat column as it draws', () => {
 
     server.send({
       kind: 'update',
-      update: { chat_appended: { key: LEAD, msg: completed('call_bg', 't-cmd') } },
+      update: { chat_appended: { key: ORCHESTRATOR, msg: completed('call_bg', 't-cmd') } },
     });
     await painted();
 
@@ -643,7 +659,7 @@ describe('the chat column as it draws', () => {
     // The work the completion woke draws in the turn it opened.
     server.send({
       kind: 'update',
-      update: { chat_appended: { key: LEAD, msg: prose('the watch ended', 'a-work') } },
+      update: { chat_appended: { key: ORCHESTRATOR, msg: prose('the watch ended', 'a-work') } },
     });
     await painted();
     expect(drawn(), "the turn's own work draws").toContain('the watch ended');
@@ -660,7 +676,9 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [prose('armed the watch', 'a1')] }]);
     flushSync();
 
-    const held = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }));
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
     if (held === undefined) throw new Error('the column opened no conversation');
     const turns = (): number => {
       let count = 0;
@@ -669,7 +687,7 @@ describe('the chat column as it draws', () => {
       return count;
     };
     const send = async (msg: unknown): Promise<void> => {
-      server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg } } });
+      server.send({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg } } });
       await painted();
     };
 
@@ -716,10 +734,12 @@ describe('the chat column as it draws', () => {
     server.answer([]);
     flushSync();
 
-    const held = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }));
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
     if (held === undefined) throw new Error('the column opened no conversation');
     const send = async (msg: unknown): Promise<void> => {
-      server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg } } });
+      server.send({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg } } });
       await painted();
     };
 
@@ -772,7 +792,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({}, server);
     server.answer([]);
-    server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg: call } } });
+    server.send({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg: call } } });
     await painted();
 
     const row = document.querySelector<HTMLDetailsElement>('details.leaf');
@@ -787,10 +807,10 @@ describe('the chat column as it draws', () => {
     expect(drawn(), 'and the reader own words drew above it').toContain('go');
   });
 
-  it('leaves the wake to the band rather than drawing a lead as one nothing runs', () => {
-    // A lead's page dispatches the spawn on open, so this state is a wait
-    // with a keeper. **The composer's band carries the waking line**, so the
-    // column draws neither it nor the worker's refusal.
+  it('leaves the wake to the band rather than drawing an orchestrator as one nothing runs', () => {
+    // An orchestrator's page dispatches the spawn on open, so this state is a
+    // wait with a keeper. **The composer's band carries the waking line**, so
+    // the column draws neither it nor the thread's refusal.
     const server = stub();
     draw({ waking: true, reason: 'no model declared' }, server);
 
@@ -805,19 +825,19 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({ spawning: true }, server);
 
-    expect(drawn(), 'the spawn in flight drew the worker refusal').not.toContain('not running');
+    expect(drawn(), 'the spawn in flight drew the thread refusal').not.toContain('not running');
     expect(drawn(), 'the column kept the waking line').not.toContain('Waking up agent...');
   });
 
-  it('draws no refusal for a worker seat the core is spawning', () => {
-    // The roster can name a WORKER Spawning (its lead's spawn), and the
-    // not-running refusal there would read as a dead seat at the moment it is
-    // coming up - the inner arm has to answer for any spawning seat, not
-    // only a lead.
+  it('draws no refusal for a thread seat the core is spawning', () => {
+    // The roster can name a THREAD Spawning (its orchestrator's spawn), and
+    // the not-running refusal there would read as a dead seat at the moment it
+    // is coming up - the inner arm has to answer for any spawning seat, not
+    // only an orchestrator.
     const server = stub();
-    draw({ spawning: true, slot: { ...LEAD, label: 'w1' } }, server);
+    draw({ spawning: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);
 
-    expect(drawn(), 'a spawning worker drew the refusal').not.toContain('not running');
+    expect(drawn(), 'a spawning thread drew the refusal').not.toContain('not running');
   });
 
   it('draws the history a coming-up seat already holds', () => {
@@ -855,10 +875,10 @@ describe('the chat column as it draws', () => {
   });
 
   it('leaves a seat with no session behind it to the band, like the wake', () => {
-    // **One place for every narrative state.** The worker's stop used to be
+    // **One place for every narrative state.** The thread's stop used to be
     // the column's; it is the band's now, so the column draws no copy of it.
     const server = stub();
-    draw({ waking: true, slot: { ...LEAD, label: 'w1' } }, server);
+    draw({ waking: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);
 
     expect(drawn(), 'the column kept a stop the band carries').not.toContain('not running');
   });
@@ -997,7 +1017,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({}, server);
     server.answer([], null);
-    server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg: call } } });
+    server.send({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg: call } } });
     await painted();
 
     const leaf = document.querySelector('details.leaf');
@@ -1051,7 +1071,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({}, server);
     server.answer([], null);
-    server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg: edit } } });
+    server.send({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg: edit } } });
     await painted();
 
     const leaf = document.querySelector('details.leaf');
@@ -1141,7 +1161,10 @@ describe('the chat column as it draws', () => {
     ]);
     // The instance's own frame lands in the newest turn, which is NOT the one
     // its dispatch drew in.
-    server.send({ kind: 'update', update: { chat_appended: { key: LEAD, msg: inLaterTurn } } });
+    server.send({
+      kind: 'update',
+      update: { chat_appended: { key: ORCHESTRATOR, msg: inLaterTurn } },
+    });
     await painted();
 
     const row = document.querySelector('details[data-sg="toolu_task"]');
@@ -1171,7 +1194,7 @@ describe('the chat column as it draws', () => {
       kind: 'update',
       update: {
         chat_appended: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           msg: {
             type: 'user',
             uuid: 'u-live',
@@ -1253,7 +1276,7 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 'turn-mid', messages: [frame('a-mid', 100)] }]);
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: true } },
     });
     flushSync();
@@ -1277,7 +1300,7 @@ describe('the chat column as it draws', () => {
     // frame to say.
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: true } },
     });
     server.answer([{ key: RESUME_KEY, messages: RESUME }], 'c1');
@@ -1414,7 +1437,7 @@ describe('the chat column as it draws', () => {
 
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1436,7 +1459,7 @@ describe('the chat column as it draws', () => {
 
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1456,7 +1479,7 @@ describe('the chat column as it draws', () => {
     await painted();
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1484,7 +1507,7 @@ describe('the chat column as it draws', () => {
 
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1507,7 +1530,7 @@ describe('the chat column as it draws', () => {
       kind: 'update',
       update: {
         chat_appended: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           msg: {
             type: 'user',
             uuid: 'u-queued',
@@ -1521,7 +1544,9 @@ describe('the chat column as it draws', () => {
     await painted();
     server.send({
       kind: 'update',
-      update: { prompt_queued: { key: LEAD, uuid: 'u-queued', source: 'you', text: 'let me in' } },
+      update: {
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'u-queued', source: 'you', text: 'let me in' },
+      },
     });
     await painted();
 
@@ -1545,7 +1570,7 @@ describe('the chat column as it draws', () => {
       kind: 'update',
       update: {
         chat_appended: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           msg: {
             type: 'user',
             uuid: 'u-measured',
@@ -1562,7 +1587,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'update',
       update: {
-        prompt_queued: { key: LEAD, uuid: 'u-measured', source: 'you', text: 'measure me' },
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'u-measured', source: 'you', text: 'measure me' },
       },
     });
     await painted();
@@ -1588,7 +1613,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'update',
       update: {
-        prompt_queued: { key: LEAD, uuid: 'u-fresh', source: 'you', text: 'draw me fresh' },
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'u-fresh', source: 'you', text: 'draw me fresh' },
       },
     });
     await painted();
@@ -1597,7 +1622,9 @@ describe('the chat column as it draws', () => {
     // The drain opens the turn.
     server.send({
       kind: 'update',
-      update: { prompt_lifecycle: { key: LEAD, uuid: 'u-fresh', state: 'sent', source: 'cli' } },
+      update: {
+        prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'u-fresh', state: 'sent', source: 'cli' },
+      },
     });
     await painted();
 
@@ -1618,7 +1645,11 @@ describe('the chat column as it draws', () => {
     const server = stub();
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: { ...LEAD, label: 'w1' } },
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
@@ -1754,7 +1785,7 @@ describe('the chat column as it draws', () => {
     });
     const appended = (msg: unknown): ServerMessage => ({
       kind: 'update',
-      update: { chat_appended: { key: LEAD, msg } },
+      update: { chat_appended: { key: ORCHESTRATOR, msg } },
     });
     const server = stub();
     draw({}, server);
@@ -1823,7 +1854,7 @@ describe('the chat column as it draws', () => {
     // mounted column shares - so a mock that stopped matching would show up
     // here rather than silently leaving the guard above unarmed.
     const server = stub();
-    const chat = new HandedChat(server.connection, LEAD);
+    const chat = new HandedChat(server.connection, ORCHESTRATOR);
     const seen: Conversation[] = [];
     chat.value.subscribe((value) => seen.push(value));
     chat.start();
@@ -1917,7 +1948,7 @@ describe('the arrival mark', () => {
       await painted();
       server.send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { turn_in_flight: false } },
       });
       flushSync();
@@ -2055,7 +2086,7 @@ describe('the arrival mark', () => {
       server.answer([turn('t0')]);
       server.send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { turn_in_flight: true } },
       });
       await painted();
@@ -2088,7 +2119,11 @@ describe('the arrival mark', () => {
       const server = stub();
       const column = mount(SeatSwitch, {
         target: document.body,
-        props: { connection: server.connection, first: LEAD, second: { ...LEAD, label: 'w1' } },
+        props: {
+          connection: server.connection,
+          first: ORCHESTRATOR,
+          second: { ...ORCHESTRATOR, label: 'w1' },
+        },
       }) as unknown as { flip: () => void };
       app = column;
       flushSync();
@@ -2139,7 +2174,7 @@ describe('the arrival mark', () => {
       draw({}, server);
       server.send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { turn_in_flight: true } },
       });
       await painted();
@@ -2385,7 +2420,11 @@ describe('the drawn mark', () => {
     openedMark.mockClear();
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: { ...LEAD, label: 'w1' } },
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
@@ -2393,7 +2432,7 @@ describe('the drawn mark', () => {
     expect(
       openedMark,
       'taking a seat on is the conversation opening, marked where it happens',
-    ).toHaveBeenCalledWith(LEAD);
+    ).toHaveBeenCalledWith(ORCHESTRATOR);
     expect(drawnMark, 'nothing is drawn before a page lands').not.toHaveBeenCalled();
 
     server.answer([turn('t1')]);
@@ -2428,7 +2467,7 @@ describe('the drawn mark', () => {
 
     server.send({
       kind: 'page',
-      conversation: { ...LEAD, label: 'w1' },
+      conversation: { ...ORCHESTRATOR, label: 'w1' },
       turns: [turn('t2')],
       cursor: null,
     });
@@ -2460,7 +2499,7 @@ describe('the drawn mark', () => {
     paintedMark.mockClear();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.answer([turn('t1')]);
@@ -2492,7 +2531,7 @@ describe('the drawn mark', () => {
       kind: 'update',
       update: {
         chat_appended: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           msg: {
             type: 'user',
             uuid: 'u-held',
@@ -2504,7 +2543,9 @@ describe('the drawn mark', () => {
     await painted();
     server.send({
       kind: 'update',
-      update: { prompt_queued: { key: LEAD, uuid: 'u-held', source: 'you', text: 'held words' } },
+      update: {
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'u-held', source: 'you', text: 'held words' },
+      },
     });
     await painted();
 
@@ -2743,7 +2784,7 @@ describe('a list that mounted and drew no rows', () => {
     setMeasured(1_005, 1_005);
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: W1 },
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
     }) as unknown as { flip: () => void };
     app = column;
     flushSync();
@@ -2854,7 +2895,7 @@ describe('the store seed and the seat read', () => {
   /** One conversation frame as the store holds it, which is what a replay reads. */
   const held = (text: string): SessionUpdate => ({
     chat_appended: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       msg: {
         type: 'assistant',
         uuid: `held-${text}`,
@@ -2868,7 +2909,7 @@ describe('the store seed and the seat read', () => {
     setMeasured(1_005, 1_005);
     // Two rows, so the landing's own fill is satisfied: what `server.asks`
     // holds is then what the seed itself asked, which is nothing.
-    server.seed(LEAD, { conversation: { turns: [turn('t1'), turn('t2')], cursor: 'c1' } });
+    server.seed(ORCHESTRATOR, { conversation: { turns: [turn('t1'), turn('t2')], cursor: 'c1' } });
     draw({}, server);
 
     expect(document.querySelector('[data-t]')?.getAttribute('data-t'), 'the store seed draws').toBe(
@@ -2900,7 +2941,7 @@ describe('the store seed and the seat read', () => {
 
     server.send({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { conversation: { turns: [turn('t1')], cursor: 'c1' } },
     });
     await painted();
@@ -2920,7 +2961,7 @@ describe('the store seed and the seat read', () => {
   it('asks for the page when the store record holds no turns', async () => {
     const server = stub();
     setMeasured(1_005, 1_005);
-    server.seed(LEAD, { conversation: { turns: [], cursor: null } });
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
     draw({}, server);
 
     expect(
@@ -2929,7 +2970,7 @@ describe('the store seed and the seat read', () => {
     ).toHaveLength(1);
     expect(server.asks[0], 'and the ask is the newest page of this seat').toMatchObject({
       kind: 'more',
-      conversation: LEAD,
+      conversation: ORCHESTRATOR,
       before: null,
     });
 
@@ -2950,7 +2991,7 @@ describe('the store seed and the seat read', () => {
   it('asks for the page when the store was refused', () => {
     const server = stub();
     setMeasured(1_005, 1_005);
-    server.seedRefused(LEAD, 'this forge would not answer');
+    server.seedRefused(ORCHESTRATOR, 'this forge would not answer');
     draw({}, server);
 
     expect(
@@ -2959,7 +3000,7 @@ describe('the store seed and the seat read', () => {
     ).toHaveLength(1);
     expect(server.asks[0], 'and the ask is the newest page of this seat').toMatchObject({
       kind: 'more',
-      conversation: LEAD,
+      conversation: ORCHESTRATOR,
       before: null,
     });
   });
@@ -2972,7 +3013,7 @@ describe('the store seed and the seat read', () => {
   it('asks nothing for a store whose read has not answered', () => {
     const server = stub();
     setMeasured(1_005, 1_005);
-    server.openStore(LEAD);
+    server.openStore(ORCHESTRATOR);
     draw({}, server);
 
     expect(server.asks, 'the read in flight is the answer').toHaveLength(0);
@@ -2986,8 +3027,8 @@ describe('the store seed and the seat read', () => {
   it('replays the frames the store held after its page', async () => {
     const server = stub();
     setMeasured(1_005, 1_005);
-    server.seed(LEAD, { conversation: { turns: [turn('t1')], cursor: 'c1' } });
-    server.hold(LEAD, held('said after the record'));
+    server.seed(ORCHESTRATOR, { conversation: { turns: [turn('t1')], cursor: 'c1' } });
+    server.hold(ORCHESTRATOR, held('said after the record'));
     draw({}, server);
     await painted();
 
@@ -3003,7 +3044,7 @@ describe('the store seed and the seat read', () => {
     const server = stub();
     setMeasured(1_005, 1_005);
     server.seedStore(
-      LEAD,
+      ORCHESTRATOR,
       { conversation: { turns: [turn('t1'), turn('t2')], cursor: 'c1' } },
       [held('the dropped stretch')],
       1,

@@ -107,7 +107,7 @@ export interface RailGroup {
   projects: RailProject[];
 }
 
-/** One project in the rail: its own row, its workers, and why it is here. */
+/** One project in the rail: its own row, its threads, and why it is here. */
 export interface RailProject {
   name: string;
   org: string;
@@ -116,8 +116,8 @@ export interface RailProject {
    * another project.
    *
    * A label rather than a flag, because the mark is on one row: a project's
-   * own row is its lead and a worker's row is its own label, so a row compares
-   * against this and exactly one of them matches.
+   * own row is its orchestrator and a thread's row is its own label, so a
+   * row compares against this and exactly one of them matches.
    */
   shown: string | null;
   /** The raw stamp of how long since it last wrote, which the Age cell reads
@@ -127,10 +127,10 @@ export interface RailProject {
   row: Row;
   /** The project's decision waits, which its own row's mark lists. */
   waits: AttentionRow[];
-  /** The workers it draws, which are the ones awake. */
-  workers: Row[];
+  /** The threads it draws, which are the ones awake. */
+  threads: Row[];
   /**
-   * The sleeping workers one row of theirs hides, empty when there are none:
+   * The sleeping threads one row of theirs hides, empty when there are none:
    * a reader working in a live project is not working in the seats beside it
    * that have gone to sleep. Carried whole rather than as a count, because the
    * row that hides them is the row that opens them.
@@ -169,8 +169,8 @@ export interface PaletteRow {
   text?: string;
   /** Which doing a doing row runs. */
   doing?: 'peek' | 'copy' | 'close';
-  /** The current project's lead, which is where the cursor starts. */
-  lead?: boolean;
+  /** The current project's orchestrator, which is where the cursor starts. */
+  orchestrator?: boolean;
   /** A seat row's dot class, in the home's own vocabulary. */
   mark?: string;
 }
@@ -218,9 +218,9 @@ function paletteWord(row: AgentRow, unseen: SessionSlot[]): string {
  * **The palette's rows**: the fleet grouped its own way - the seats that
  * want a person, the ones working, the ones asleep - then forge's commands,
  * then the doings. Every seat's state is searchable in its detail line, the
- * current project's lead carries `lead` (where the cursor starts, so Cmd+K
- * then Enter lands on it), and a command row's `text` is exactly what the
- * composer sends.
+ * current project's orchestrator carries `orchestrator` (where the cursor
+ * starts, so Cmd+K then Enter lands on it), and a command row's `text` is
+ * exactly what the composer sends.
  */
 export function paletteRows(wire: HomeWire, slot: SessionSlot): PaletteSection[] {
   const unseen = wire.unseen;
@@ -260,8 +260,10 @@ export function paletteRows(wire: HomeWire, slot: SessionSlot): PaletteSection[]
       // A project's identity is (org, name): two orgs sharing a project name
       // would otherwise both wear the chip, and Enter would land in the wrong
       // one.
-      lead:
-        row.slot.org === slot.org && row.slot.project === slot.project && row.slot.label === 'lead',
+      orchestrator:
+        row.slot.org === slot.org &&
+        row.slot.project === slot.project &&
+        row.slot.label === 'orchestrator',
       mark: railMark(stateOf(row, unseen)),
     };
   };
@@ -374,9 +376,9 @@ export interface GitStrip {
   /** The toggle's own line: the branch, how far it runs, what moved and
    *  whether the tree is dirty - or where the tree is not. */
   label: string;
-  /** What the tree IS - the project's, a worker's worktree, or the name of a
-   *  tree a lead pointed a worker at - which is the first thing a reader
-   *  looking at a fleet needs to know. */
+  /** What the tree IS - the project's, a thread's worktree, or the name of a
+   *  tree an orchestrator pointed a thread at - which is the first thing a
+   *  reader looking at a fleet needs to know. */
   head: string;
   /** The branch's chain ahead of its default, when it has one: each commit
    *  with the files it changed and when it landed, and the range's own
@@ -534,8 +536,8 @@ export function railMark(state: RowState): string {
  * The mark a rail row wears: a seat this client has just closed reads as
  * settling until the core finishes shutting it down (#1712), and every other
  * row wears its own state's mark. Every drawer of a row goes through this -
- * the rail's lead row, a project's sleeping rows and the summary that folds
- * them - so the three cannot drift apart.
+ * the rail's orchestrator row, a project's sleeping rows and the summary that
+ * folds them - so the three cannot drift apart.
  */
 export function rowMark(row: Row, closing: (slot: SessionSlot) => boolean): string {
   return closing(row.slot) ? 'off settling' : railMark(row.state);
@@ -558,9 +560,9 @@ export function foldMark(marks: readonly string[]): string | null {
  * projects the roster declares.
  *
  * Counted from the seats rather than from the rows the rail draws, so a
- * project filtered out of a group is still counted. **A failed lead is not
- * up**: the roster names a crashed seat's row until a reader is shown it,
- * and counting it would call a project live while its agent is down.
+ * project filtered out of a group is still counted. **A failed orchestrator
+ * is not up**: the roster names a crashed seat's row until a reader is shown
+ * it, and counting it would call a project live while its agent is down.
  */
 export function fleetCount(home: HomeWire): string {
   const live = home.projects.filter((row) =>
@@ -568,7 +570,7 @@ export function fleetCount(home: HomeWire): string {
       (agent) =>
         agent.slot.org === row.project.org &&
         agent.slot.project === row.project.name &&
-        agent.slot.label === 'lead' &&
+        agent.slot.label === 'orchestrator' &&
         agent.lifecycle !== 'Failed',
     ),
   ).length;
@@ -605,7 +607,8 @@ export interface SeatState {
    */
   pendingDepth: number;
   mark: string;
-  /** What the header calls the seat: a lead is its project, a worker its label. */
+  /** What the header calls the seat: an orchestrator is its project, a
+   *  thread its label. */
   name: string;
 }
 
@@ -620,14 +623,14 @@ export interface SeatState {
 /**
  * Whether the seat's name needs its org to be unambiguous.
  *
- * **The org shows only where the fleet makes the name ambiguous.** A lead's
- * name is its project's and a worker's is its own label ({@link seatState}),
- * and neither is unique across orgs - two `forge` projects under different
- * orgs share one word - so the header qualifies the name exactly then, and
- * nowhere else (#1707).
+ * **The org shows only where the fleet makes the name ambiguous.** An
+ * orchestrator's name is its project's and a thread's is its own label
+ * ({@link seatState}), and neither is unique across orgs - two `forge`
+ * projects under different orgs share one word - so the header qualifies the
+ * name exactly then, and nowhere else (#1707).
  */
 export function orgNeeded(home: HomeWire, slot: SessionSlot): boolean {
-  const name = slot.label === 'lead' ? slot.project : slot.label;
+  const name = slot.label === 'orchestrator' ? slot.project : slot.label;
   return home.projects.some(
     (entry) => entry.project.name === name && entry.project.org !== slot.org,
   );
@@ -649,9 +652,9 @@ export function seatState(home: HomeWire, slot: SessionSlot): SeatState {
     // one prompt the composer may be drawing rather than zero.
     pendingDepth: row?.pending_depth ?? 1,
     mark: railMark(row === undefined ? { kind: 'never-started' } : stateOf(row, home.unseen)),
-    // A lead's row is its project, the way the home names it; a worker's is
-    // its own label.
-    name: slot.label === 'lead' ? slot.project : slot.label,
+    // An orchestrator's row is its project, the way the home names it; a
+    // thread's is its own label.
+    name: slot.label === 'orchestrator' ? slot.project : slot.label,
   };
 }
 
@@ -755,7 +758,7 @@ function permClass(mode: string): string {
  *
  * The fallback word follows the split in the view this client replaced: a
  * failed row it held no text for read "spawn failed" there (its sub-row
- * existed only on a failed worker), while a seat waiting on sign-in draws no
+ * existed only on a failed thread), while a seat waiting on sign-in draws no
  * sub-row at all and keeps the client's own words.
  */
 export function failedLine(row: Row): string | null {
@@ -784,27 +787,29 @@ export function failedLine(row: Row): string | null {
  * The reason line: what a person has to do about this project, in the row's
  * own words rather than a second vocabulary for the same asks.
  *
- * A project whose worker is held reads as held, whether or not its lead is the
- * one held, so the workers are searched beside the lead. A failure is not
- * shared that way: it stays on the seat that failed, drawn on that seat's own
- * row ({@link failedLine}), so the project's line is the lead's alone.
+ * A project whose thread is held reads as held, whether or not its
+ * orchestrator is the one held, so the threads are searched beside the
+ * orchestrator. A failure is not shared that way: it stays on the seat that
+ * failed, drawn on that seat's own row ({@link failedLine}), so the
+ * project's line is the orchestrator's alone.
  */
-function whyOf(lead: Row, workers: Row[]): { line: string; bad: boolean } | null {
-  for (const row of [lead, ...workers]) {
+function whyOf(orchestrator: Row, threads: Row[]): { line: string; bad: boolean } | null {
+  for (const row of [orchestrator, ...threads]) {
     if (row.pending !== null) {
       return { line: PENDING_WORDS[row.pending], bad: false };
     }
   }
-  // **A heal in progress is not a failure.** The lead's line says what forge
-  // is doing, in the quiet tone the drawing gives it, rather than the project
-  // line wearing the failure colour for a seat that is coming back.
-  // **A heal in progress is not a failure.** The lead's line says what forge
-  // is doing, in the quiet tone the drawing gives it, rather than the project
-  // line wearing the failure colour for a seat that is coming back.
-  if (lead.heal !== null) {
-    return { line: restartLine(lead.heal.attempt, lead.heal.attempts), bad: false };
+  // **A heal in progress is not a failure.** The orchestrator's line says
+  // what forge is doing, in the quiet tone the drawing gives it, rather than
+  // the project line wearing the failure colour for a seat that is coming
+  // back.
+  if (orchestrator.heal !== null) {
+    return {
+      line: restartLine(orchestrator.heal.attempt, orchestrator.heal.attempts),
+      bad: false,
+    };
   }
-  const failed = failedLine(lead);
+  const failed = failedLine(orchestrator);
   return failed === null ? null : { line: failed, bad: true };
 }
 
@@ -846,8 +851,8 @@ export function railGroups(
   }));
 
   for (const entry of home.projects) {
-    const { lead, workers, waits } = projectRows(home, entry, board);
-    const all = [lead, ...workers];
+    const { orchestrator, threads, waits } = projectRows(home, entry, board);
+    const all = [orchestrator, ...threads];
     const rankOfRow = (row: Row): number =>
       closing(row.slot) ? 2 : rankOf(row.state, row.pending);
     // A decision wait is a mark on the row, never a rank (the maintainer, 2026-11-03):
@@ -857,7 +862,7 @@ export function railGroups(
     const rank = all.reduce((best, row) => Math.min(best, rankOfRow(row)), 2);
     const group = groups[rank];
     if (group === undefined) continue;
-    const sleeping = workers.filter((row) => rankOfRow(row) === 2);
+    const sleeping = threads.filter((row) => rankOfRow(row) === 2);
     const shown =
       entry.project.org === current.org && entry.project.name === current.project
         ? current.label
@@ -867,26 +872,27 @@ export function railGroups(
       name: entry.project.name,
       org: entry.project.org,
       shown,
-      age: whenOf(lead),
+      age: whenOf(orchestrator),
       asleep: rank === 2,
-      row: lead,
+      row: orchestrator,
       waits,
-      workers: workers.filter((row) => rankOfRow(row) !== 2),
+      threads: threads.filter((row) => rankOfRow(row) !== 2),
       sleeping,
-      // A closing seat writes on no line: the lead's whole line goes with it,
-      // and a closing worker is out of both searches.
-      why: closing(lead.slot)
+      // A closing seat writes on no line: the orchestrator's whole line goes
+      // with it, and a closing thread is out of both searches.
+      why: closing(orchestrator.slot)
         ? null
         : whyOf(
-            lead,
-            workers.filter((row) => !closing(row.slot)),
+            orchestrator,
+            threads.filter((row) => !closing(row.slot)),
           ),
     });
     // The rows the heading hides when it folds: the project's own row and
-    // every worker under it, drawn or folded.
+    // every thread under it, drawn or folded.
     if (group.hidden !== null) {
-      group.hidden += 1 + workers.length;
-      group.mark = foldMark([lead, ...workers].map((row) => rowMark(row, closing))) ?? group.mark;
+      group.hidden += 1 + threads.length;
+      group.mark =
+        foldMark([orchestrator, ...threads].map((row) => rowMark(row, closing))) ?? group.mark;
       // A wait behind a fold is a mark the reader cannot see, so the fold
       // opens itself - the rule the seat the page is showing already keeps.
       if (waits.length > 0) group.holds = true;
@@ -979,11 +985,11 @@ export function gitStrip(
 }
 
 /**
- * What the tree IS: a worker a lead pointed at another tree carries that
- * tree's own name, so it reads as its tree beside its project's siblings;
- * a worker's worktree names itself off the path the worktrees live under;
- * everything else is the seat's own tree - the project's when the seat is
- * the lead, a worker's otherwise.
+ * What the tree IS: a thread an orchestrator pointed at another tree carries
+ * that tree's own name, so it reads as its tree beside its project's
+ * siblings; a thread's worktree names itself off the path the worktrees live
+ * under; everything else is the seat's own tree - the project's when the seat
+ * is the orchestrator, a thread's otherwise.
  */
 function headOf(scanCwd: string, slot: SessionSlot, tree: string | null): string {
   if (tree !== null) return tree;
@@ -993,14 +999,14 @@ function headOf(scanCwd: string, slot: SessionSlot, tree: string | null): string
     const name = scanCwd.slice(at + marker.length).replace(/\/+$/, '');
     return name === '' ? 'a worktree' : `worktree \u{b7} ${name}`;
   }
-  return slot.label === 'lead' ? "the project's tree" : "a worker's tree";
+  return slot.label === 'orchestrator' ? "the project's tree" : "a thread's tree";
 }
 
 /**
- * The seat's own tree on the home's snapshot, when the worker runs in one
+ * The seat's own tree on the home's snapshot, when the thread runs in one
  * of its own: the name a row draws where it has to say where the seat is.
- * `null` for a lead, for a worker in its project's tree, and for a seat the
- * server cannot place.
+ * `null` for an orchestrator, for a thread in its project's tree, and for a
+ * seat the server cannot place.
  */
 export function seatTree(home: HomeWire, slot: SessionSlot): string | null {
   const key = subjectKey({ session: slot });
@@ -1381,10 +1387,11 @@ function money(amount: unknown): string {
  */
 export function taskRows(tasks: Task[], slot: SessionSlot): TaskStripRow[] {
   // The seat's own slice, scoped the way the view this client replaced scoped
-  // its TASKS section: a lead takes the top-level rows - its campaign board -
-  // and a worker only the rows it owns. The whole set stays the home's read.
+  // its TASKS section: an orchestrator takes the top-level rows - its
+  // campaign board - and a thread only the rows it owns. The whole set stays
+  // the home's read.
   const mine =
-    slot.label === 'lead'
+    slot.label === 'orchestrator'
       ? tasks.filter((task) => task.parent === null)
       : tasks.filter((task) => task.owner?.label === slot.label);
   // The order the view this client replaced kept: a running row, then a wait,
@@ -1451,11 +1458,11 @@ export interface SeatScheduleRow {
 /**
  * The project's schedules, as the seat's strip row draws them.
  *
- * **Ownership is `team_role`**: a cron names the worker label it was created
- * by, and `None` targets the project lead - so the lead's page reads the None
- * set and a worker's page reads its own label's, the same rule the connector
- * row beside it applies. The countdown reads against the page's one clock, so
- * the caller re-reads as that clock moves.
+ * **Ownership is `team_role`**: a cron names the thread label it was created
+ * by, and `None` targets the project orchestrator - so the orchestrator's
+ * page reads the None set and a thread's page reads its own label's, the
+ * same rule the connector row beside it applies. The countdown reads against
+ * the page's one clock, so the caller re-reads as that clock moves.
  */
 export function seatScheduleRows(
   board: BoardWire | null,
@@ -1464,7 +1471,9 @@ export function seatScheduleRows(
 ): SeatScheduleRow[] {
   const crons = boardProjectOf(board, slot)?.crons ?? [];
   const mine = crons.filter((cron) =>
-    slot.label === 'lead' ? (cron.team_role ?? null) === null : cron.team_role === slot.label,
+    slot.label === 'orchestrator'
+      ? (cron.team_role ?? null) === null
+      : cron.team_role === slot.label,
   );
   return mine.map((cron) => ({
     id: cron.id,
@@ -1538,11 +1547,12 @@ interface RowConnectorViews {
 /**
  * One seat's own connector subscriptions, as a row draws them.
  *
- * **Ownership is `team_role`**: a subscription names the worker label it
- * belongs to, and `None` targets the project lead - so the lead's page reads
- * the None set and a worker's page reads its own label's, and neither shows
- * the other's. The sets ride the project's board row (all of the project's,
- * both owners in one list), which is why the seat filter happens here.
+ * **Ownership is `team_role`**: a subscription names the thread label it
+ * belongs to, and `None` targets the project orchestrator - so the
+ * orchestrator's page reads the None set and a thread's page reads its own
+ * label's, and neither shows the other's. The sets ride the project's board
+ * row (all of the project's, both owners in one list), which is why the seat
+ * filter happens here.
  */
 export interface SeatConnectorRow {
   /** Which connector the row belongs to: its glyph names it at a glance. */
@@ -1569,7 +1579,7 @@ export function seatConnectorRows(
   const live = connectorsLiveness(home);
   const mine = <T extends { team_role: string | null }>(subs: T[]): T[] =>
     subs.filter((sub) =>
-      slot.label === 'lead' ? sub.team_role === null : sub.team_role === slot.label,
+      slot.label === 'orchestrator' ? sub.team_role === null : sub.team_role === slot.label,
     );
 
   const rows: SeatConnectorRow[] = [];

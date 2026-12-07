@@ -155,7 +155,7 @@ mod tests {
     fn a_field_absent_team_role_deserializes_to_none() {
         // A record an old forge wrote (before team_role existed) has no
         // team_role key at all. The decode relies on it defaulting to a
-        // lead cron; the round-trip tests only prove None -> no-key -> None,
+        // orchestrator cron; the round-trip tests only prove None -> no-key -> None,
         // so pin the field-absent -> None direction against a hand-authored
         // blob that never carried the key.
         let blob = serde_json::json!({
@@ -169,6 +169,6 @@ mod tests {
         let entry: CronEntry =
             serde_json::from_value(blob).expect("a field-absent record deserializes");
         assert_eq!(entry.id, CronId::from("legacy"));
-        assert_eq!(entry.team_role, None, "a field-absent team_role is a lead cron");
+        assert_eq!(entry.team_role, None, "a field-absent team_role is an orchestrator cron");
     }
 }

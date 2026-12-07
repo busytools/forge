@@ -5,11 +5,13 @@ user token. A user token acts in exactly one workspace, so create one app per
 workspace and install it as the person forge should act as: every message,
 edit, reaction and upload forge sends appears as that user.
 
-forge reaches Slack over the Web API by polling. The manifest below also turns
-on Socket Mode and a user-event subscription; forge does not consume either
-yet. The app-level token is not part of the manifest: it is a separate
-`xapp-` credential generated in the app's settings, and only the Socket Mode
-transport forge has not shipped yet would need it.
+forge receives Slack events over Socket Mode when the entry names an
+app-level token, and reaches the Web API for everything it sends or reads.
+Polling stays on either way: a socket delivers only while it is connected, and
+Slack does not replay events after a disconnect, so the sweep is the backfill
+for whatever a disconnection or a restart missed, and for a message whose
+handling failed. A delete or a reaction has no backfill: it exists only in its
+event, so a failed handling of one is lost.
 
 ## Create the app
 
@@ -27,6 +29,10 @@ transport forge has not shipped yet would need it.
 4. Open the app's **OAuth & Permissions** page and copy the **User OAuth
    Token**. It starts with `xoxp-`. That is the token forge reads, not a bot
    token (`xoxb-`).
+5. Open **Basic Information**, find **App-Level Tokens**, and generate one
+   with the `connections:write` scope. It starts with `xapp-`. This is the
+   credential that opens the Socket Mode connection; it acts for the app, not
+   the user, so it can read nothing else.
 
 ```yaml
 display_information:
@@ -62,7 +68,6 @@ oauth_config:
       - users.profile:read
       - users:read
 settings:
-  # For a Socket Mode transport forge has not shipped yet: not consumed today.
   event_subscriptions:
     user_events:
       - message.channels
@@ -70,10 +75,16 @@ settings:
       - message.im
       - message.mpim
       - reaction_added
-  # For a Socket Mode transport forge has not shipped yet: not consumed today.
+      - reaction_removed
   socket_mode_enabled: true
   token_rotation_enabled: false
 ```
+
+Edits and deletes arrive as subtypes of the four `message.*` events, so they
+need no subscription of their own: `message_changed` carries an edit and
+`message_deleted` a delete. An app installed before `reaction_removed` was in
+this manifest keeps delivering added reactions; reinstall the app to receive
+removals.
 
 `token_rotation_enabled` stays off because forge reads a static token from
 `forge.toml` and has no refresh path; with rotation on, Slack would expire a
@@ -104,7 +115,7 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 | `users:read` | `users.info`, `users.list` | author names, `slack__user`, `slack__users` |
 | `pins:read` | `pins.list` | `slack__pins` |
 | `identify` | `auth.test` | the boot identity proof behind `slack__me` |
-| `reactions:read` | none yet | the `reaction_added` subscription above; no Web API call in the current tree uses it |
+| `reactions:read` | none | the `reaction_added` and `reaction_removed` subscriptions above; no Web API call reads reactions, so this scope is only what the events require |
 | `users.profile:read` | none yet | Slack's profile read (`users.profile.get`, `team.profile.get`); forge reads author names through `users.info` and `users.list` under `users:read` |
 
 `identify` is added automatically to a user-token app; it is the legacy scope
@@ -127,14 +138,17 @@ token:
 [[slack]]
 workspace = "Work Slack"
 token = "xoxp-..."
+app_token = "xapp-..."
 
 [[slack]]
 workspace = "Service Alerts"
 token = "xoxp-..."
+# No app_token: this workspace is polling-only.
 ```
 
-The token sits in `forge.toml` in cleartext at the file's own permissions, so
-anyone who can read that file can act as that user in Slack.
+The tokens sit in `forge.toml` in cleartext at the file's own permissions, so
+anyone who can read that file can act as that user in Slack and open that
+app's socket.
 
 A session acts in the workspace its project binds. An org binds one for all
 its projects, and a project can bind its own:
@@ -170,7 +184,7 @@ bound to <org>/<project>; add [orgs.slack] workspace = "<label>" to the org, or
 on a subscription id and answers `no subscription with id <id> in this
 project` when the project has none.
 
-An entry's `workspace` and `token`, and its `poll_seconds` and
+An entry's `workspace`, `token` and `app_token`, and its `poll_seconds` and
 `dm_poll_seconds`, are read once at start. Adding, renaming or removing an
 entry, changing its label or token, and re-minting a token in place all take
 effect only after forge restarts; `thread_idle_days` and `stale_after_hours`
@@ -204,6 +218,14 @@ with no subscription.
 Once a workspace has a subscription or a followed thread, forge starts a pump
 for it:
 
+- with an `app_token`, a Socket Mode connection opens and stays open. A
+  message, edit, delete or reaction that arrives on it is handed to the
+  subscription that wants it as soon as Slack sends it - typically within a
+  second or two. Deletes and reactions reach the session this way and through
+  no other path: polling cannot see either. An edit also arrives here, and
+  the sweep can see one whose message is still inside the page it reads. The
+  connection redials with bounded backoff when Slack closes it, and nothing
+  is replayed after a disconnect, so the sweeps below stay as the backfill;
 - a named conversation is swept on `poll_seconds`;
 - with a DM target subscribed, every other DM in the workspace is swept on
   `dm_poll_seconds` - a DM a conversation subscription already names stays on
@@ -232,8 +254,8 @@ of the user's own conversations, shows in `slack__list` as subscribed; a public
 channel the user never joined has no row there, though the sweep reads it and
 the followed thread's replies reach the subscribers who followed it.
 
-Subscriptions from the lead and from durable workers are stored and survive a
-restart; one created by an ad-hoc worker with no persisted row lives in memory
+Subscriptions from the orchestrator and from durable threads are stored and survive a
+restart; one created by an ad-hoc thread with no persisted row lives in memory
 only, and is gone at the next start. Followed threads are stored durably too.
 
 Every write is held for the person's approval before it is sent, because the
@@ -255,6 +277,18 @@ An installed token answers `"ok": true` with the `team`, `team_id`, `user`,
 wrong or revoked; `"error": "missing_scope"` names the scope the app still
 lacks.
 
+The app-level token answers the same way through `apps.connections.open`,
+which mints a websocket URL:
+
+```bash
+export SLACK_APP_TOKEN=xapp-...
+curl -sS -H "Authorization: Bearer $SLACK_APP_TOKEN" -X POST https://slack.com/api/apps.connections.open
+```
+
+A `"ok": true` with a `"url"` means Socket Mode will connect. A token without
+the `connections:write` scope answers `missing_scope`; a token from another
+app answers `invalid_auth`.
+
 Forge side, in a session whose project is bound to the workspace, `slack__me`
 answers the same identity: the `[[slack]]` label, the team, the user and the
 user id. At boot forge makes the same `auth.test` call and logs
@@ -262,7 +296,15 @@ user id. At boot forge makes the same `auth.test` call and logs
 `slack auth.test failed` and is retried in the background. Until the user id
 resolves, the conversation sweep, the DM sweep, the mention search and the
 thread probe all keep ticking but skip their passes, so the background sweeps
-deliver nothing.
+deliver nothing. The socket connects regardless, but it delivers no event
+until the id resolves: its mention matching and its own-message checks both
+read it.
+
+With an `app_token`, the socket logs `slack_socket_connected` when it is open
+and `slack_socket_reconnecting` with the reason and the retry delay when it
+closes. A failed `apps.connections.open` logs `slack_socket_open_failed` with
+Slack's error - `invalid_auth` for a wrong or revoked app token,
+`missing_scope` for one without `connections:write`.
 
 The boot log is at `<app-support>/logs/forge.log`, which is
 `~/Library/Application Support/forge/logs/forge.log` on macOS, or at the path

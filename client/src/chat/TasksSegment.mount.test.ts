@@ -42,7 +42,7 @@ const TASKS: TaskStripRow[] = [
     status: 'in_progress',
     display: 'Landing the schedules row',
     subject: 'Land the schedules row',
-    owner: 'lead',
+    owner: 'orchestrator',
     meta: 'in progress \u{b7} 2h',
   },
   {
@@ -265,7 +265,7 @@ describe("the tasks row's interaction state machine", () => {
       rows()[0]?.querySelector('.nm')?.classList.contains('lead'),
       'and takes the row, so a long subject elides instead of pushing the owner out',
     ).toBe(true);
-    expect(rows()[0]?.querySelector('.n')?.textContent?.trim()).toBe('lead');
+    expect(rows()[0]?.querySelector('.n')?.textContent?.trim()).toBe('orchestrator');
     expect(rows()[1]?.querySelector('.wait'), 'waiting wears the bars').not.toBeNull();
     // **A mark's class is a claim until the sheet draws it.** The wait span
     // existed with no rule at all, so it drew nothing while the row above it

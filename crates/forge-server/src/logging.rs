@@ -146,6 +146,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
     bridge.lifecycle=debug,\
+    sdk.reader=debug,\
     agent.env_git=debug,\
     forge_agent::env::config_watch=debug,\
     forge_server=debug,\
@@ -488,6 +489,17 @@ mod tests {
         // regresses the always-on debug coverage we ship for triage.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("app.input=debug"));
         assert!(DEFAULT_LOG_DIRECTIVES.contains("bridge.lifecycle=debug"));
+        // `sdk.reader` carries the control reader's own bookkeeping - a
+        // cancelled dispatch and, since round 1's demotion off WARN, an
+        // answer for an abandoned request. They are `debug` and land
+        // nowhere without the directive, which is how the record stayed
+        // unreadable despite existing.
+        let reader_target = "sdk.reader=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == reader_target),
+            "the reader's cancelled and abandoned control records stay readable \
+             ({reader_target}): {DEFAULT_LOG_DIRECTIVES}",
+        );
         // `agent.env_git` is the target whose records were demoted out of
         // WARN; dropping it from this set would silence the git probe miss
         // entirely, which is the state the levels moved away from.
@@ -752,7 +764,7 @@ mod tests {
     #[test]
     fn the_handoff_brief_line_emits_under_the_default_directives() {
         let record = forge_primitives::HandoffRecord {
-            slot: forge_primitives::SessionSlot::lead("Busytools", "forge"),
+            slot: forge_primitives::SessionSlot::orchestrator("Busytools", "forge"),
             from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
             to: "4b21e0a7-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
             reason: forge_primitives::HandoffReason::Manual,
@@ -763,7 +775,7 @@ mod tests {
             brief: forge_primitives::HandoffBrief {
                 ground_truth: vec![forge_primitives::HandoffSection {
                     label: "seat".to_owned(),
-                    lines: vec!["Busytools/forge/lead".to_owned()],
+                    lines: vec!["Busytools/forge/orchestrator".to_owned()],
                 }],
                 judgment: vec![forge_primitives::HandoffSection {
                     label: "note".to_owned(),

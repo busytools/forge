@@ -334,8 +334,8 @@ mod tests {
 
     use super::*;
 
-    fn lead() -> SessionSlot {
-        SessionSlot::lead("Busytools", "forge")
+    fn orchestrator() -> SessionSlot {
+        SessionSlot::orchestrator("Busytools", "forge")
     }
 
     /// A chat ask's target: the seat, and not the board.
@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn a_tapped_notification_names_its_seat_once() {
         let (_dir, seats) = store();
-        seats.record(7, &seated(lead()));
-        assert_eq!(seats.take(7), Some(seated(lead())));
+        seats.record(7, &seated(orchestrator()));
+        assert_eq!(seats.take(7), Some(seated(orchestrator())));
         assert_eq!(seats.take(7), None, "the seat is taken once");
     }
 
@@ -364,8 +364,8 @@ mod tests {
     #[test]
     fn a_wait_tap_remembers_the_board() {
         let (_dir, seats) = store();
-        seats.record(11, &TapTarget { seat: lead(), board: true });
-        assert_eq!(seats.take(11), Some(TapTarget { seat: lead(), board: true }));
+        seats.record(11, &TapTarget { seat: orchestrator(), board: true });
+        assert_eq!(seats.take(11), Some(TapTarget { seat: orchestrator(), board: true }));
     }
 
     /// **An entry posted by a build that did not know the board flag still
@@ -375,9 +375,12 @@ mod tests {
     fn an_entry_without_the_board_flag_still_names_its_seat() {
         let (_dir, seats) = store();
         std::fs::create_dir_all(&seats.dir).expect("this test's own dir");
-        std::fs::write(seats.file(7), br#"{"org":"Busytools","project":"forge","label":"lead"}"#)
-            .expect("this test's own file");
-        assert_eq!(seats.peek(7), Some(seated(lead())));
+        std::fs::write(
+            seats.file(7),
+            br#"{"org":"Busytools","project":"forge","label":"orchestrator"}"#,
+        )
+        .expect("this test's own file");
+        assert_eq!(seats.peek(7), Some(seated(orchestrator())));
     }
 
     /// A launch no notification opened names nothing.
@@ -392,7 +395,7 @@ mod tests {
     #[test]
     fn a_corrupt_entry_is_taken_and_names_nothing() {
         let (_dir, seats) = store();
-        seats.record(7, &seated(lead()));
+        seats.record(7, &seated(orchestrator()));
         std::fs::write(seats.file(7), b"not a seat").expect("this test's own file");
         assert_eq!(seats.take(7), None);
         assert!(!seats.file(7).exists(), "the unreadable entry was left behind");
@@ -403,10 +406,10 @@ mod tests {
     #[test]
     fn a_read_leaves_the_seat_for_the_page() {
         let (_dir, seats) = store();
-        seats.record(7, &seated(lead()));
-        assert_eq!(seats.peek(7), Some(seated(lead())), "the warm report reads the seat");
-        assert_eq!(seats.peek(7), Some(seated(lead())), "and leaves it where it was");
-        assert_eq!(seats.take(7), Some(seated(lead())), "so the page still gets it");
+        seats.record(7, &seated(orchestrator()));
+        assert_eq!(seats.peek(7), Some(seated(orchestrator())), "the warm report reads the seat");
+        assert_eq!(seats.peek(7), Some(seated(orchestrator())), "and leaves it where it was");
+        assert_eq!(seats.take(7), Some(seated(orchestrator())), "so the page still gets it");
         assert_eq!(seats.peek(7), None, "and only the take removes it");
     }
 
@@ -415,11 +418,11 @@ mod tests {
     #[test]
     fn each_notification_keeps_its_own_seat() {
         let (_dir, seats) = store();
-        let worker = SessionSlot::worker("Busytools", "forge", "w1");
-        seats.record(7, &seated(lead()));
-        seats.record(8, &seated(worker.clone()));
-        assert_eq!(seats.take(8), Some(seated(worker)));
-        assert_eq!(seats.take(7), Some(seated(lead())));
+        let thread = SessionSlot::thread("Busytools", "forge", "w1");
+        seats.record(7, &seated(orchestrator()));
+        seats.record(8, &seated(thread.clone()));
+        assert_eq!(seats.take(8), Some(seated(thread)));
+        assert_eq!(seats.take(7), Some(seated(orchestrator())));
     }
 
     /// **The litter is bounded by the notification's own life**: a seat no
@@ -428,7 +431,7 @@ mod tests {
     #[test]
     fn a_raise_drops_seats_no_notification_can_name() {
         let (_dir, seats) = store();
-        seats.record(1, &seated(lead()));
+        seats.record(1, &seated(orchestrator()));
         let stale = seats.file(1);
         let old = SystemTime::now() - KEEP - Duration::from_secs(1);
         std::fs::File::options()
@@ -438,10 +441,10 @@ mod tests {
             .set_modified(old)
             .expect("an entry this test owns");
 
-        seats.record(2, &seated(lead()));
+        seats.record(2, &seated(orchestrator()));
 
         assert!(!stale.exists(), "an expired seat was kept");
-        assert_eq!(seats.take(2), Some(seated(lead())), "the raise dropped its own entry");
+        assert_eq!(seats.take(2), Some(seated(orchestrator())), "the raise dropped its own entry");
     }
 
     /// **One activity launch answers once**: a page reload is not a launch,
@@ -459,12 +462,16 @@ mod tests {
     #[test]
     fn a_reload_answers_nothing_and_leaves_the_seat() {
         let (_dir, seats) = store();
-        seats.record(7, &seated(lead()));
+        seats.record(7, &seated(orchestrator()));
         assert_eq!(answered(false, Some(&seats), Some(7)), None, "a reload is not the launch");
-        assert_eq!(seats.peek(7), Some(seated(lead())), "and a reload does not take the seat");
+        assert_eq!(
+            seats.peek(7),
+            Some(seated(orchestrator())),
+            "and a reload does not take the seat"
+        );
         assert_eq!(
             answered(true, Some(&seats), Some(7)),
-            Some(seated(lead())),
+            Some(seated(orchestrator())),
             "the launch's own ask still answers it",
         );
     }
@@ -475,20 +482,23 @@ mod tests {
     #[test]
     fn a_launch_that_names_no_tap_still_arms_the_latch() {
         let (_dir, seats) = store();
-        seats.record(7, &seated(lead()));
+        seats.record(7, &seated(orchestrator()));
         // The launcher starts the app: the first ask names no tap.
         assert_eq!(asked(&Ask { id: None, launch: 51 }, Some(&seats)), None);
         // A warm tap then opens the seat from the store without taking it ...
-        assert_eq!(seats.peek(7), Some(seated(lead())), "the warm report left the seat");
+        assert_eq!(seats.peek(7), Some(seated(orchestrator())), "the warm report left the seat");
         // ... and a reload in the same activity asks again, now naming the tap.
         assert_eq!(
             asked(&Ask { id: Some(7), launch: 51 }, Some(&seats)),
             None,
             "a reload after a warm tap must not open the seat",
         );
-        assert_eq!(seats.peek(7), Some(seated(lead())), "and must not take it either");
+        assert_eq!(seats.peek(7), Some(seated(orchestrator())), "and must not take it either");
         // The next activity launch is the launch that answers it.
-        assert_eq!(asked(&Ask { id: Some(7), launch: 52 }, Some(&seats)), Some(seated(lead())));
+        assert_eq!(
+            asked(&Ask { id: Some(7), launch: 52 }, Some(&seats)),
+            Some(seated(orchestrator()))
+        );
     }
 
     /// **Two notifications of one run never share an id**, or the second

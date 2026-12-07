@@ -1,5 +1,5 @@
 {
-  "slot": { "org": "TestOrg", "project": "forge", "label": "lead" },
+  "slot": { "org": "TestOrg", "project": "forge", "label": "orchestrator" },
   "older": {
     "key": "2026-09-29T08:52:10.400Z",
     "messages": [
@@ -946,7 +946,7 @@
       "status": "in_progress",
       "display": "Redesigning the session page's rows",
       "subject": "Redesign the session page against the TUI's structure",
-      "owner": "lead",
+      "owner": "orchestrator",
       "meta": "in progress · 2h"
     },
     {
@@ -954,7 +954,7 @@
       "status": "blocked",
       "display": "Decide the subagent card's collapse rule",
       "subject": "Decide the subagent card's collapse rule",
-      "owner": "lead",
+      "owner": "orchestrator",
       "meta": "blocked on a design call"
     },
     {

@@ -204,7 +204,7 @@ describe('the items a page of turns becomes', () => {
         },
       ],
     };
-    const rows = chatRows(turns(1), () => [run('lead', 200), call], 1, 100);
+    const rows = chatRows(turns(1), () => [run('orchestrator', 200), call], 1, 100);
     // The call lands in the second item, which is the one a dispatch jump
     // must reach. The drawn mark is `call-` and the row's key, which is what
     // `Call.svelte` writes.

@@ -312,14 +312,14 @@ async function stubForge(
         socket.send(JSON.stringify({ kind: 'snapshot', subject: 'home', data: wire }));
       }
     },
-    /** Remove a seat, as a lead's cascade or another view's despawn does. */
+    /** Remove a seat, as an orchestrator's cascade or another view's despawn does. */
     remove(seat: SessionSlot, spawnedBy: SessionSlot) {
       for (const socket of server.clients) {
         socket.send(
           JSON.stringify({
             kind: 'update',
             update: {
-              worker_status_changed: {
+              thread_status_changed: {
                 action: 'removed',
                 status: { slot: seat, spawned_by: spawnedBy },
               },
@@ -778,10 +778,10 @@ describe('the shell at launch', () => {
    * and this one must not be.
    */
   it('does not move off a route the app was addressed at', async () => {
-    await openAt('/session/Busytools/forge/lead', '::::');
+    await openAt('/session/Busytools/forge/orchestrator', '::::');
 
     expect(location.pathname, 'a launch rewrote the address it was opened at').toBe(
-      '/session/Busytools/forge/lead',
+      '/session/Busytools/forge/orchestrator',
     );
     expect(drawn(), 'the door is what a session route draws when nothing answers').toContain(
       'is not an address',
@@ -798,16 +798,20 @@ describe('the shell at launch', () => {
   it('never moves the reader when a document is handed over', async () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
-    await openAt('/session/TestOrg/proj/lead', forge.address);
+    await openAt('/session/TestOrg/proj/orchestrator', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
 
-    forge.handOff({ org: 'TestOrg', project: 'proj', label: 'lead' }, '/proj/docs/a.md', false);
+    forge.handOff(
+      { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
+      '/proj/docs/a.md',
+      false,
+    );
     // The claim is that the route did NOT move, so this is a window rather
     // than a wait on anything.
     await quiet();
 
     expect(location.pathname, 'the raise does not move the reader by itself').toBe(
-      '/session/TestOrg/proj/lead',
+      '/session/TestOrg/proj/orchestrator',
     );
     expect(drawn(), 'and the viewer never opened').not.toContain('Opening /proj/docs/a.md');
   });
@@ -825,7 +829,7 @@ describe('the shell at launch', () => {
     try {
       const forge = await stubForge({ mark: null, theme: null, font: null });
       forges.push(forge);
-      await openAt('/session/TestOrg/proj/lead', forge.address);
+      await openAt('/session/TestOrg/proj/orchestrator', forge.address);
       await until(() => forge.homeReads() >= 1, 'the launch to take');
 
       const shown: string[] = [];
@@ -843,13 +847,13 @@ describe('the shell at launch', () => {
       }
       vi.stubGlobal('Notification', Note);
 
-      const lead = homeWire.agents[0];
-      if (lead === undefined) throw new Error('the fixture carries no lead row');
+      const orchestrator = homeWire.agents[0];
+      if (orchestrator === undefined) throw new Error('the fixture carries no orchestrator row');
       // The launch's own read seeded the fixture's ask, so this is a NEW one:
       // the shown seat while it is looked at is not news, and the blur is.
       forge.home({
         ...homeWire,
-        agents: [{ ...lead, pending: 'question', pending_depth: 1, pending_seq: 1 }],
+        agents: [{ ...orchestrator, pending: 'question', pending_depth: 1, pending_seq: 1 }],
       });
       await quiet();
       expect(shown, 'the seat on screen is not news while it is looked at').toEqual([]);
@@ -1093,7 +1097,7 @@ describe('the shell at launch', () => {
     localStorage.setItem(boot, '<boot-id>');
     const forge = await stubForge({ font: 'system' });
     forges.push(forge);
-    await openAt('/session/TestOrg/proj/lead', forge.address);
+    await openAt('/session/TestOrg/proj/orchestrator', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
     expect(localStorage.getItem(take), 'the same run keeps the take').toBe('3');
 
@@ -1106,7 +1110,7 @@ describe('a shell that is torn down', () => {
   /**
    * **The connection is the shell's, so it goes when the shell does.** A
    * connection left behind keeps reconnecting to the forge it lost - and every
-   * failed attempt reports to the console, which is a worker still writing
+   * failed attempt reports to the console, which is a thread still writing
    * while the run is closing it.
    */
   it('leaves no socket behind', async () => {
@@ -1380,24 +1384,27 @@ describe('a seat removed under the reader', () => {
       label,
       lifecycle,
     });
-    const wire: HomeWire = { ...homeWire, agents: [row('lead', 'Running'), row('w1', 'Running')] };
+    const wire: HomeWire = {
+      ...homeWire,
+      agents: [row('orchestrator', 'Running'), row('w1', 'Running')],
+    };
     const W1: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
-    const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
     // The close, as the rail makes it; the handle never crosses the stub.
-    closeSeat({ dispatch: () => null } as unknown as Connection, wire, W1, LEAD);
+    closeSeat({ dispatch: () => null } as unknown as Connection, wire, W1, ORCHESTRATOR);
     expect(closingSeat(W1), 'the close left no mark to clear').toBe(true);
 
-    forge.home({ ...wire, agents: [row('lead', 'Running'), row('w1', 'Sleeping')] });
+    forge.home({ ...wire, agents: [row('orchestrator', 'Running'), row('w1', 'Sleeping')] });
     await until(() => !closingSeat(W1), 'the landed mark to clear');
     expect(closingSeat(W1), 'a home read left the landed mark standing').toBe(false);
   });
 
   /**
    * The other door onto a landing: the reader closed nothing, but the seat
-   * they are on went - a lead's cascade releasing the workers under it, a
+   * they are on went - an orchestrator's cascade releasing the threads under it, a
    * despawn from another view. The view this client replaced answered with
-   * its `WorkerStatusChanged` handler, and this is the client's: without it
+   * its `ThreadStatusChanged` handler, and this is the client's: without it
    * the reader sits on a seat with nothing behind it.
    */
   it('moves the reader off a seat the core removes under them', async () => {
@@ -1405,17 +1412,17 @@ describe('a seat removed under the reader', () => {
     forges.push(forge);
     await openAt('/session/TestOrg/proj/w1', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    expect(location.pathname, 'the fixture did not land on the worker').toBe(
+    expect(location.pathname, 'the fixture did not land on the thread').toBe(
       '/session/TestOrg/proj/w1',
     );
 
     const W1: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
-    const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-    forge.remove(W1, LEAD);
-    await landed('/session/TestOrg/proj/lead');
+    const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+    forge.remove(W1, ORCHESTRATOR);
+    await landed('/session/TestOrg/proj/orchestrator');
 
     expect(location.pathname, 'the reader was left on a seat with nothing behind it').toBe(
-      '/session/TestOrg/proj/lead',
+      '/session/TestOrg/proj/orchestrator',
     );
   });
 
@@ -1428,7 +1435,7 @@ describe('a seat removed under the reader', () => {
    */
   it('releases the subscription of a seat the fleet no longer holds', async () => {
     const W1: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
-    const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt(`/session/${W1.org}/${W1.project}/${W1.label}`, forge.address);
@@ -1449,7 +1456,7 @@ describe('a seat removed under the reader', () => {
     await until(() => asks('subscribe') === 1, "the seat's first subscribe");
     expect(asks('subscribe'), 'the page never subscribed the seat').toBe(1);
 
-    forge.remove(W1, LEAD);
+    forge.remove(W1, ORCHESTRATOR);
     await until(() => asks('unsubscribe') === 1, "the removed seat's release");
     // A second release has nothing to wait on, so this is a window.
     await quiet();
@@ -1459,59 +1466,59 @@ describe('a seat removed under the reader', () => {
 
   /**
    * **The door a close made in ANOTHER view opens** (#1930): no removal lands
-   * for the seat's own row - a released lead is simply gone from the roster
+   * for the seat's own row - a released orchestrator is simply gone from the roster
    * later - so the release announcement is the only word the reader gets. It
    * marks the row and moves the reader off the seat, exactly as the removal
-   * path does for a worker.
+   * path does for a thread.
    */
   it('moves the reader off a seat the core announces a release for', async () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/session/TestOrg/proj/w1', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    expect(location.pathname, 'the fixture did not land on the worker').toBe(
+    expect(location.pathname, 'the fixture did not land on the thread').toBe(
       '/session/TestOrg/proj/w1',
     );
 
     const W1: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
     forge.release(W1);
-    await landed('/session/TestOrg/proj/lead');
+    await landed('/session/TestOrg/proj/orchestrator');
 
     // The mark the frame leaves is the rail's own business, pinned where the
     // sets are driven directly (close.test.ts, rail.test.ts); what the SHELL
     // owes is the landing, and without it the reader sits on a seat with
     // nothing behind it.
     expect(location.pathname, 'the reader was left on a seat that is going away').toBe(
-      '/session/TestOrg/proj/lead',
+      '/session/TestOrg/proj/orchestrator',
     );
   });
 
   /**
-   * **The released LEAD is the case the click path needed a whole-project
-   * mark for.** `removedLanding` prefers a seat's own project lead, and for
-   * a released lead that preference is the released seat itself - so a
+   * **The released ORCHESTRATOR is the case the click path needed a whole-project
+   * mark for.** `removedLanding` prefers a seat's own project orchestrator, and
+   * for a released orchestrator that preference is the released seat itself - so a
    * landing that consulted only the click's set left the reader exactly
    * where they were, and once the roster caught up the page read as "start
-   * this project" and re-spawned the lead that was just closed.
+   * this project" and re-spawned the orchestrator that was just closed.
    */
-  it('moves the reader off a lead the core announces a release for', async () => {
+  it('moves the reader off an orchestrator the core announces a release for', async () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
-    await openAt('/session/TestOrg/proj/lead', forge.address);
+    await openAt('/session/TestOrg/proj/orchestrator', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    expect(location.pathname, 'the fixture did not land on the lead').toBe(
-      '/session/TestOrg/proj/lead',
+    expect(location.pathname, 'the fixture did not land on the orchestrator').toBe(
+      '/session/TestOrg/proj/orchestrator',
     );
 
-    forge.release({ org: 'TestOrg', project: 'proj', label: 'lead' });
+    forge.release({ org: 'TestOrg', project: 'proj', label: 'orchestrator' });
     await landed('/');
 
     // The walk may not offer the released seat and the fixture leaves no
     // other live row, so the reader lands on the home - any route other than
-    // the lead's is the point, and this one is exact.
+    // the orchestrator's is the point, and this one is exact.
     expect(
       location.pathname,
-      'the reader stayed on the lead that is going away, where the page re-spawns it',
+      'the reader stayed on the orchestrator that is going away, where the page re-spawns it',
     ).toBe('/');
   });
 
@@ -1532,7 +1539,7 @@ describe('a seat removed under the reader', () => {
 
     forge.remove(
       { org: 'TestOrg', project: 'proj', label: 'w1' },
-      { org: 'TestOrg', project: 'proj', label: 'lead' },
+      { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
     );
     // The claim is that the reader did NOT move, so this is a window.
     await quiet();
@@ -1549,8 +1556,8 @@ describe('a seat removed under the reader', () => {
  * the chat beside them is current.
  */
 describe('entering the home (#2955)', () => {
-  const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-  const LEAD_PATH = `/session/${LEAD.org}/${LEAD.project}/${LEAD.label}`;
+  const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+  const ORCHESTRATOR_PATH = `/session/${ORCHESTRATOR.org}/${ORCHESTRATOR.project}/${ORCHESTRATOR.label}`;
 
   /**
    * Move the route the way a Back/forward does, and wait for the router to
@@ -1572,16 +1579,18 @@ describe('entering the home (#2955)', () => {
   it('does not re-read on an entry, from a deep link or a seat return', async () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
-    await openAt(LEAD_PATH, forge.address);
+    await openAt(ORCHESTRATOR_PATH, forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    expect(location.pathname, 'the launch moved off the route it was addressed at').toBe(LEAD_PATH);
+    expect(location.pathname, 'the launch moved off the route it was addressed at').toBe(
+      ORCHESTRATOR_PATH,
+    );
     expect(forge.homeReads(), 'a deep-link boot read the home twice').toBe(1);
 
     await moveTo('/', 'forge');
     await quiet();
     expect(forge.homeReads(), 'the entry asked for a home read').toBe(1);
 
-    await moveTo(LEAD_PATH, LEAD.project);
+    await moveTo(ORCHESTRATOR_PATH, ORCHESTRATOR.project);
     await moveTo('/', 'forge');
     await quiet();
     expect(forge.homeReads(), 'the seat return asked for a home read').toBe(1);
@@ -1597,7 +1606,7 @@ describe('entering the home (#2955)', () => {
     forges.push(forge);
     await openAt('/', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    await moveTo(LEAD_PATH, LEAD.project);
+    await moveTo(ORCHESTRATOR_PATH, ORCHESTRATOR.project);
 
     forge.drop();
     await until(() => forge.homeReads() >= 2, 'the reconnect to re-ask the home');

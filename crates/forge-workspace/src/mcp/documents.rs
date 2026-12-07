@@ -89,7 +89,7 @@ the reader decides this call, so never pre-ask the same decision in chat first."
 
 /// What a session spawned without `review` reads instead, before it calls:
 /// the hand-off works and the reader may still review, but the review is
-/// the lead's to read, so the plain description would promise it back. The
+/// the orchestrator's to read, so the plain description would promise it back. The
 /// paragraphs it shares with `DESCRIPTION` change in both.
 const DESCRIPTION_WITHOUT_REVIEW: &str = "\
 Hand the reader a document from this session's working tree, or from one of \
@@ -105,7 +105,7 @@ one of the project's `document_roots` in `forge.toml`. Set `reviewable` \
 to ask the reader for a review of it: they open it, comment on lines \
 and answer, and their review is filed under the document's own scope. \
 This session was spawned without the `review` MCP family, so you cannot \
-read it back; the answer names the review's id and scope, which your lead \
+read it back; the answer names the review's id and scope, which your orchestrator \
 reads with review__get. A PDF always opens read-only. **The answer is \
 approve or send feedback**: feedback means revise the document, hand it \
 off again, and keep handing it off until the reader approves; approval \
@@ -239,7 +239,7 @@ impl HandOffTool {
 
     /// The review a finish filed, named the way this session can act on it:
     /// the id and scope plus the call that reads it back, or - for a
-    /// session spawned without the family - the lead it hands the scope to.
+    /// session spawned without the family - the orchestrator it hands the scope to.
     fn review_line(review_available: bool, resolved: &str, review_id: Option<&str>) -> String {
         let Some(review_id) = review_id else {
             return String::new();
@@ -254,7 +254,7 @@ impl HandOffTool {
             format!(
                 " Their comments are filed as the review {review_id} under the document's own \
                  scope, {scope}. This session was spawned without the `review` MCP family, so \
-                 you cannot read them back - hand your lead the review id and scope above, \
+                 you cannot read them back - hand your orchestrator the review id and scope above, \
                  which it reads with review__get."
             )
         }
@@ -414,7 +414,7 @@ mod tests {
 
     /// A session spawned without the `review` family can hand a reviewable
     /// document off, but it cannot read the review back. Its answer names
-    /// the family it lacks and routes the scope to its lead instead of
+    /// the family it lacks and routes the scope to its orchestrator instead of
     /// sending it to a `review__get` it does not have.
     #[tokio::test]
     async fn a_hand_off_from_a_session_without_review_names_the_family_it_lacks() {
@@ -435,7 +435,10 @@ mod tests {
             text.contains("spawned without the `review` MCP family"),
             "the answer names the family the session lacks: {text}",
         );
-        assert!(text.contains("your lead"), "and routes the scope to the lead: {text}");
+        assert!(
+            text.contains("your orchestrator"),
+            "and routes the scope to the orchestrator: {text}"
+        );
         assert!(
             !text.contains("read them back with review__get and pass that scope"),
             "it must not send a session without review to read them itself: {text}",

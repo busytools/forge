@@ -3,11 +3,11 @@
 use crate::mcp::peers::types::PeerStatus;
 
 /// The reserved spelling for a project's own agent - the same one the
-/// worker and cron paths already resolve a slot with.
-pub use forge_primitives::LEAD_LABEL;
+/// thread and cron paths already resolve a slot with.
+pub use forge_primitives::ORCHESTRATOR_LABEL;
 
 /// A seat named the way forge names one: the `(org, project, label)`
-/// slot, with `lead` reserved for a project's own agent.
+/// slot, with `orchestrator` reserved for a project's own agent.
 ///
 /// Only [`AgentTarget::parse`] builds one, so a target that reaches a
 /// tool always names a project configured under the org it claims.
@@ -50,7 +50,7 @@ impl AgentTarget {
             }
         }
         let label = match label {
-            None => LEAD_LABEL,
+            None => ORCHESTRATOR_LABEL,
             Some(label) if label.trim().is_empty() => {
                 return Err(TargetError::Malformed { component: "label" });
             }
@@ -75,7 +75,7 @@ impl AgentTarget {
         &self.project
     }
 
-    /// Label naming the seat within the project; `lead` for the project
+    /// Label naming the seat within the project; `orchestrator` for the project
     /// agent itself.
     pub fn label(&self) -> &str {
         &self.label
@@ -108,7 +108,7 @@ mod tests {
     fn a_target_without_a_label_is_the_projects_agent() {
         let target = AgentTarget::parse(&configured_projects(), "acme", "core", None)
             .expect("core is configured under acme");
-        assert_eq!(target.label(), LEAD_LABEL);
+        assert_eq!(target.label(), ORCHESTRATOR_LABEL);
     }
 
     #[test]

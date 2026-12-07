@@ -45,8 +45,8 @@ const line: Notice = { kind: 'line', tone: 'bad', text: 'no input device is avai
 /** A record from a server older than the generation field. */
 const older: Notice = { kind: 'landed', text: 'this read is the whole input', truncated: false };
 
-const SEAT = 'session:Busytools/forge/lead';
-const ELSEWHERE = 'session:Busytools/forge/worker';
+const SEAT = 'session:Busytools/forge/orchestrator';
+const ELSEWHERE = 'session:Busytools/forge/thread';
 
 describe('a landing', () => {
   /**

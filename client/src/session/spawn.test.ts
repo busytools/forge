@@ -12,7 +12,7 @@ import type { SessionSlot } from '../wire/types';
 import { closeSeat, forgetClosed } from './close';
 import SpawnHarness from './SpawnHarness.svelte';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /**
  * A store for one subscription, still waiting for its answer.
@@ -32,7 +32,7 @@ function held(): Store {
     unexpected: [],
   });
   return {
-    subject: { session: LEAD },
+    subject: { session: ORCHESTRATOR },
     value,
     snapshot: () => null,
     updates: () => [],
@@ -93,13 +93,13 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
   return { connection, sent };
 }
 
-/** The fixture's home with the lead row kept or dropped, which is a seat that
- * is up or one nothing is running. */
-function home(lead: boolean): HomeWire {
-  return { ...homeWire, agents: lead ? homeWire.agents : [] };
+/** The fixture's home with the orchestrator row kept or dropped, which is a
+ * seat that is up or one nothing is running. */
+function home(orchestrator: boolean): HomeWire {
+  return { ...homeWire, agents: orchestrator ? homeWire.agents : [] };
 }
 
-/** The fixture's home with its lead row in the lifecycle named. */
+/** The fixture's home with its orchestrator row in the lifecycle named. */
 function homeAs(lifecycle: HomeWire['agents'][number]['lifecycle'], died = false): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
@@ -119,7 +119,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-function openWith(wire: HomeWire, slot: SessionSlot = LEAD) {
+function openWith(wire: HomeWire, slot: SessionSlot = ORCHESTRATOR) {
   const { connection, sent } = recording();
   app = mount(SpawnHarness, {
     target: document.body,
@@ -129,17 +129,17 @@ function openWith(wire: HomeWire, slot: SessionSlot = LEAD) {
   return { sent, page: () => (app as unknown as { page: { home: HomeWire } }).page };
 }
 
-function open(withLead: boolean, slot: SessionSlot = LEAD) {
+function open(withLead: boolean, slot: SessionSlot = ORCHESTRATOR) {
   return openWith(home(withLead), slot);
 }
 
-describe("starting a project's lead from its own page", () => {
+describe("starting a project's orchestrator from its own page", () => {
   /**
    * The rail's click is a link to the seat, and a seat nothing is running
    * behind used to draw "not running" and start nothing. The same click in
    * the view this client replaced spawned the project; so does landing here.
    */
-  it('asks the core to start a lead nothing is running behind', () => {
+  it('asks the core to start an orchestrator nothing is running behind', () => {
     const { sent } = open(false);
 
     expect(sent, 'one ask, for the project the seat names').toEqual([
@@ -158,14 +158,14 @@ describe("starting a project's lead from its own page", () => {
   });
 
   /**
-   * A project's lead is the one seat the core can start by name: a worker is
-   * spawned by the lead that owns it, so a worker seat with nothing behind it
+   * A project's orchestrator is the one seat the core can start by name: a
+   * thread is spawned by the orchestrator that owns it, so a thread seat with nothing behind it
    * asks for nothing rather than for a spawn the core cannot place.
    */
-  it('asks for nothing when the seat is a worker', () => {
-    const { sent } = open(false, { ...LEAD, label: 'implementer' });
+  it('asks for nothing when the seat is a thread', () => {
+    const { sent } = open(false, { ...ORCHESTRATOR, label: 'implementer' });
 
-    expect(sent, 'only a lead is a spawn the core can place').toEqual([]);
+    expect(sent, 'only an orchestrator is a spawn the core can place').toEqual([]);
   });
 
   /**
@@ -190,14 +190,14 @@ describe("starting a project's lead from its own page", () => {
   });
 
   /**
-   * A named lead the roster has landed asleep is the same wake (#1704's rule:
+   * A named orchestrator the roster has landed asleep is the same wake (#1704's rule:
    * opening the page starts it), and the page's own words promise the spawn -
    * so the ask goes rather than the words standing over nothing.
    */
-  it('asks the core to start a lead the roster names asleep', () => {
+  it('asks the core to start an orchestrator the roster names asleep', () => {
     const { sent } = openWith(homeAs('Sleeping'));
 
-    expect(sent, 'a sleeping lead was opened and nothing asked').toEqual([
+    expect(sent, 'a sleeping orchestrator was opened and nothing asked').toEqual([
       {
         command: {
           spawn_project: { project_name: 'proj', launch_settings: {} },
@@ -206,22 +206,22 @@ describe("starting a project's lead from its own page", () => {
     ]);
   });
 
-  it('asks the core to start a lead the roster names logged out', () => {
+  it('asks the core to start an orchestrator the roster names logged out', () => {
     const { sent } = openWith(homeAs('LoggedOut'));
 
-    expect(sent, 'a logged-out lead was opened and nothing asked').toHaveLength(1);
+    expect(sent, 'a logged-out orchestrator was opened and nothing asked').toHaveLength(1);
   });
 
   /**
-   * A lead whose session DIED is the third wake: the failure on its row is
+   * An orchestrator whose session DIED is the third wake: the failure on its row is
    * a crash the reader has not been shown, and the page is where it comes
    * back - and the respawn is not silent, since the row carried the failure
    * and the recovery announces itself.
    */
-  it('asks the core to start a lead whose session died', () => {
+  it('asks the core to start an orchestrator whose session died', () => {
     const { sent } = openWith(homeAs('Failed', true));
 
-    expect(sent, 'a lead that died is a seat to start again').toEqual([
+    expect(sent, 'an orchestrator that died is a seat to start again').toEqual([
       {
         command: {
           spawn_project: { project_name: 'proj', launch_settings: {} },
@@ -235,7 +235,7 @@ describe("starting a project's lead from its own page", () => {
    * config failure stays parked with its reason rather than being woken in
    * a loop, which is what the recorded death tells apart.
    */
-  it('asks for nothing at a lead that only failed to start', () => {
+  it('asks for nothing at an orchestrator that only failed to start', () => {
     const { sent } = openWith(homeAs('Failed', false));
 
     expect(sent, 'a spawn failure is not a wake').toEqual([]);
@@ -265,8 +265,8 @@ describe("starting a project's lead from its own page", () => {
    */
   it('asks for nothing at a seat this client just closed', () => {
     const wire = homeAs('Sleeping');
-    const moved = closeSeat({ dispatch: () => null } as unknown as Connection, wire, LEAD, {
-      ...LEAD,
+    const moved = closeSeat({ dispatch: () => null } as unknown as Connection, wire, ORCHESTRATOR, {
+      ...ORCHESTRATOR,
       label: 'w1',
     });
     expect(moved, 'the close never went').toBe(true);

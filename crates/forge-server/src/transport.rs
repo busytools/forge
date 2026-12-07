@@ -399,10 +399,21 @@ pub mod wire;
 /// numbers, which is what makes a mixed install visible.
 /// `baselines/socket/43/` is the record a v43 server emitted.
 ///
+/// **v44 is the orchestrator/thread rename.** The project seat's reserved
+/// label becomes `orchestrator`; the task wait kind serializes as
+/// `"orchestrator"` and the evidence claim as `orchestrator_verified`; the
+/// view verb `workers` becomes `threads`; the home payload's `live_workers`
+/// becomes `live_threads`; the capacity `cap_source` reads `max_threads`;
+/// and the command and event snake_case keys follow their variants
+/// (`spawn_thread`, `despawn_thread`, `close_thread`,
+/// `thread_status_changed`, `thread_spawn_failed_notice`). New and resumed
+/// sessions carry the `forge:thread:` transcript tag. `baselines/socket/44/`
+/// is the record a v44 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 43;
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

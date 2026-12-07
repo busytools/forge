@@ -159,20 +159,37 @@ fn report_participating_thread_drop(
 type SlackThreadKey = (String, String, String);
 
 /// What the delivery-claim map remembers about one (destination, message).
+///
+/// **Every mark carries the token of the hand-off that recorded it.** A
+/// release names the token its own commit was given and removes a mark only
+/// while that token still matches, so a batch dropped late cannot remove a
+/// mark a later hand-off recorded for the same message (#3225, M1).
 enum DeliveryMark {
     /// Claimed by a hand-off in flight; its outcome is not known yet.
-    InFlight(Instant),
+    InFlight(Instant, DeliveryToken),
     /// Handed over by a completed (or parked) hand-off.
-    Delivered(Instant),
+    Delivered(Instant, DeliveryToken),
 }
 
 impl DeliveryMark {
     fn at(&self) -> Instant {
         match self {
-            Self::InFlight(at) | Self::Delivered(at) => *at,
+            Self::InFlight(at, _) | Self::Delivered(at, _) => *at,
+        }
+    }
+
+    fn token(&self) -> DeliveryToken {
+        match self {
+            Self::InFlight(_, token) | Self::Delivered(_, token) => *token,
         }
     }
 }
+
+/// The identity a claimed or committed delivery batch carries, so its release
+/// can tell its own marks from one a later hand-off recorded for the same
+/// message. Minted monotonically per subsystem; never reused within a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryToken(u64);
 
 /// Where the subsystem emits its updates and reaches the two host actions
 /// that are not a wire frame of its own.
@@ -229,8 +246,8 @@ pub trait SlackStore: Send + Sync {
     /// **Nothing is inserted for a row that is gone**, which is the same
     /// guard [`Self::update_thread`] gives a followed thread: a name heal
     /// that read the durable set before an unsubscribe and wrote after it
-    /// would resurrect the removed record, and for a worker-owned row the
-    /// next boot's delivery would fall through to the lead - exactly what
+    /// would resurrect the removed record, and for a thread-owned row the
+    /// next boot's delivery would fall through to the orchestrator - exactly what
     /// the teardown exists to prevent.
     ///
     /// The host runs `update` under its database mutex, so `update` must
@@ -492,12 +509,12 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 const PARTICIPATING_IDLE_FACTOR: u64 = 4;
 
 /// The dedupe key for a delivered Slack message: one destination is
-/// (project, owner, conversation, ts, edited), so a lead and a worker in
+/// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
 /// one project never starve each other as "already delivered". The edit ts
 /// is part of the identity because an edit keeps the message's own `ts`:
 /// without it a correction reads as a re-run of the delivery it corrects and
 /// never reaches the session.
-pub type SlackDeliveryKey = (String, Option<String>, String, String, Option<String>);
+pub type SlackDeliveryKey = (String, Option<String>, String, String, Option<String>, String);
 
 /// The age of a Slack `ts` in whole days, read from its seconds prefix.
 /// The fraction is cursor precision, not calendar precision; the coarse
@@ -510,6 +527,17 @@ fn thread_idle_days(cursor: &str) -> u64 {
         .unwrap_or_default();
     let cursor_secs: u64 = cursor.split('.').next().and_then(|secs| secs.parse().ok()).unwrap_or(0);
     now.saturating_sub(cursor_secs) / SECONDS_PER_DAY
+}
+
+/// One running workspace pump: the signal that stops it, the task that runs
+/// it, and the generation that identifies this instance. **Liveness belongs
+/// to a pump instance, not to a label**: a write is accepted only from the
+/// generation the registry currently holds, and a pump a stop removed can
+/// never write again.
+struct SlackPump {
+    shutdown: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+    generation: u64,
 }
 
 /// One client per configured workspace, keyed by its label.
@@ -590,6 +618,12 @@ pub fn validate_configs(configs: &[SlackConfig]) -> Result<(), String> {
         if config.token.trim().is_empty() {
             return Err(format!("slack workspace '{label}' has an empty token"));
         }
+        if config.app_token.as_deref().is_some_and(|token| token.trim().is_empty()) {
+            return Err(format!(
+                "slack workspace '{label}' has an empty app_token; remove the key for a \
+                 polling-only workspace"
+            ));
+        }
         // A zero interval is a spin, not a preference: refuse it by name
         // rather than silently raising it, so the setting is corrected.
         if config.poll_seconds == 0 {
@@ -669,10 +703,28 @@ pub struct Slack {
     /// workspace's pump sweeps. Durable ones are also persisted through the
     /// store and reloaded here at boot.
     slack_subs: Mutex<Vec<SlackSubscription>>,
-    /// Shutdown handles for the running Slack pumps, one per workspace
-    /// label. Slack has a pump per `[[slack]]` entry where Gotify has a
-    /// single server and a single handle.
-    slack_subsystem: Mutex<BTreeMap<String, oneshot::Sender<()>>>,
+    /// The running Slack pumps, one per workspace label, each with the
+    /// signal that stops it and its task. Slack has a pump per `[[slack]]`
+    /// entry where Gotify has a single server and a single handle. The task
+    /// handle is kept so a pump that died can be replaced rather than
+    /// blocking its label for the life of the process.
+    slack_subsystem: Mutex<BTreeMap<String, SlackPump>>,
+    /// The counter that mints a pump instance's generation. A label's next
+    /// pump never shares its predecessor's generation, so a late liveness
+    /// write from the predecessor is refused rather than drawn.
+    slack_pump_generation: std::sync::atomic::AtomicU64,
+    /// How many pumps this subsystem has ever spawned. The start/stop tests
+    /// read it to prove two concurrent starts spawn one task, not two.
+    slack_pump_spawns: std::sync::atomic::AtomicU64,
+    /// How many pump clients this subsystem has built. The start tests read
+    /// it to prove a start over a live pump builds none.
+    slack_client_builds: std::sync::atomic::AtomicU64,
+    /// A test probe run inside the start's critical section, between the
+    /// registry checks and the spawn. It pins that the window holds the
+    /// registry lock: a start that split the lock there would let a second
+    /// start interleave, and the probe's `try_lock` would succeed.
+    #[cfg(test)]
+    slack_start_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Per-workspace pump liveness for the Inspector's SLACK section.
     /// Keyed by label for the same reason.
     slack_connected: Mutex<BTreeMap<String, bool>>,
@@ -771,6 +823,14 @@ pub struct Slack {
     /// Set the first time [`Slack::start_slack_verification`] runs.
     /// Subsequent calls early-return to avoid spawning duplicate probes.
     slack_verification_started: std::sync::atomic::AtomicBool,
+    /// The counter that mints a delivery batch's token. A claim and a commit
+    /// each stamp the marks they record with one, and a release carries the
+    /// token its commit was given so it removes only its own marks.
+    slack_delivery_tokens: std::sync::atomic::AtomicU64,
+    /// How many release calls this subsystem has made, so a host test can
+    /// assert a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
 impl Slack {
@@ -793,6 +853,11 @@ impl Slack {
             http: seams.http,
             slack_subs: Mutex::new(subscriptions),
             slack_subsystem: Mutex::new(BTreeMap::new()),
+            slack_pump_generation: std::sync::atomic::AtomicU64::new(0),
+            slack_pump_spawns: std::sync::atomic::AtomicU64::new(0),
+            slack_client_builds: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            slack_start_probe: Mutex::new(None),
             slack_connected: Mutex::new(BTreeMap::new()),
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
@@ -815,6 +880,9 @@ impl Slack {
             slack_load_failed: std::sync::atomic::AtomicBool::new(load_failed),
             slack_user_id_retries: Mutex::new(BTreeMap::new()),
             slack_verification_started: std::sync::atomic::AtomicBool::new(false),
+            slack_delivery_tokens: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            slack_delivery_releases: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -925,7 +993,7 @@ impl Slack {
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
-    /// persist through the store; ephemeral ad-hoc-worker ones stay in
+    /// persist through the store; ephemeral ad-hoc-thread ones stay in
     /// memory only and drop on restart.
     pub fn add_slack_subscription(&self, sub: SlackSubscription, durable: bool) {
         let project = sub.project.clone();
@@ -945,21 +1013,30 @@ impl Slack {
     }
 
     /// The dedupe key for one message handed to one destination. The owner
-    /// is part of it: a lead and a worker in one project are two
+    /// is part of it: an orchestrator and a thread in one project are two
     /// destinations, and one key would starve the second as "already
     /// delivered". The edit ts is part of it too: a correction is a new
-    /// delivery, while a sweep re-run is not.
-    fn slack_delivery_key(
+    /// delivery, while a sweep re-run is not. **The kind is part of it
+    /// because a notice about a message carries that message's `ts`**:
+    /// without it a reaction or a delete on a message already delivered
+    /// would read as the message itself and be dropped as seen.
+    pub(crate) fn slack_delivery_key(
         project: &str,
         team_role: Option<&str>,
         message: &SlackMessage,
     ) -> SlackDeliveryKey {
+        let kind = match (&message.reaction, message.deleted) {
+            (Some(reaction), _) => format!("reaction:{}:{}", reaction.name, reaction.added),
+            (None, true) => "deleted".to_owned(),
+            (None, false) => "message".to_owned(),
+        };
         (
             project.to_owned(),
             team_role.map(str::to_owned),
             message.conversation.clone(),
             message.ts.clone(),
             message.edited.clone(),
+            kind,
         )
     }
 
@@ -982,57 +1059,127 @@ impl Slack {
         messages: Vec<SlackMessage>,
     ) -> (Vec<SlackMessage>, Vec<String>) {
         let mut seen = self.slack_recently_delivered.lock();
-        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
+        let token = self.next_delivery_token();
         let mut claimed = Vec::new();
         let mut held = Vec::new();
         for message in messages {
             let key = Self::slack_delivery_key(project, team_role, &message);
             match seen.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(DeliveryMark::InFlight(Instant::now()));
+                    entry.insert(DeliveryMark::InFlight(Instant::now(), token));
                     claimed.push(message);
                 }
-                std::collections::hash_map::Entry::Occupied(entry) => {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
                     // **Another hand-off holds this message right now.** Its
                     // outcome is unknown, which is not "already delivered".
-                    if matches!(entry.get(), DeliveryMark::InFlight(_)) {
+                    //
+                    // **The ask refreshes the hold.** A replacement window
+                    // can outlive `DELIVERY_REMEMBER`, and a sweep still
+                    // asking about a message it holds is the proof the hold
+                    // is live: the mark moves to now so the prune below
+                    // keeps it, and no sweep re-claims what a successor is
+                    // still going to run (#3225, M1).
+                    if matches!(entry.get(), DeliveryMark::InFlight(..)) {
+                        entry.insert(DeliveryMark::InFlight(Instant::now(), token));
                         held.push(message.ts);
                     }
                 }
             }
         }
+        // **Prune after the asks, never before them.** A mark this pass
+        // refreshed is a live hold; pruning first would have re-claimed the
+        // very message the window is waiting to run. An entry nobody asked
+        // about for the whole remember window is still let go, so a delivery
+        // that leaked without a settle path bounds itself.
+        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
         (claimed, held)
+    }
+
+    /// Mint the token the next claim or commit stamps its marks with.
+    fn next_delivery_token(&self) -> DeliveryToken {
+        DeliveryToken(
+            self.slack_delivery_tokens
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1),
+        )
+    }
+
+    /// Age every delivery mark by `age`, so a test can cross
+    /// `DELIVERY_REMEMBER` without sleeping.
+    #[cfg(test)]
+    pub(crate) fn age_delivery_marks_for_test(&self, age: Duration) {
+        let mut seen = self.slack_recently_delivered.lock();
+        for mark in seen.values_mut() {
+            let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            let token = mark.token();
+            *mark = match mark {
+                DeliveryMark::InFlight(..) => DeliveryMark::InFlight(at, token),
+                DeliveryMark::Delivered(..) => DeliveryMark::Delivered(at, token),
+            };
+        }
     }
 
     /// Record that a claimed batch was handed over: its marks become
     /// delivered, so a later sweep's re-run is a repeat rather than a fresh
-    /// delivery.
+    /// delivery. The answer is the token those marks now carry, which the
+    /// park stores so a release of this batch can never remove a mark a later
+    /// hand-off recorded for the same message (#3225, M1).
     pub fn slack_delivery_commit(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
-    ) {
+    ) -> DeliveryToken {
+        let token = self.next_delivery_token();
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
             seen.insert(
                 Self::slack_delivery_key(project, team_role, message),
-                DeliveryMark::Delivered(Instant::now()),
+                DeliveryMark::Delivered(Instant::now(), token),
             );
         }
+        token
     }
 
     /// Give back a claim whose hand-off failed, so a later sweep retries it.
+    ///
+    /// `None` gives back whatever mark is present, for a claim that never
+    /// committed: no token identifies "this claim's" hold, because a sweep's
+    /// re-ask of an in-flight mark re-stamps it with the asking sweep's
+    /// token, and the prompt not having run is what makes the removal right.
+    /// A caller releasing a *committed* batch passes the token its commit
+    /// returned, and a mark a later hand-off recorded for the same message is
+    /// then left alone (#3225, M1).
     pub fn slack_delivery_release(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        token: Option<DeliveryToken>,
     ) {
+        #[cfg(any(test, feature = "testing"))]
+        self.slack_delivery_releases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
-            seen.remove(&Self::slack_delivery_key(project, team_role, message));
+            let key = Self::slack_delivery_key(project, team_role, message);
+            match token {
+                None => {
+                    seen.remove(&key);
+                }
+                Some(token) => {
+                    if seen.get(&key).is_some_and(|mark| mark.token() == token) {
+                        seen.remove(&key);
+                    }
+                }
+            }
         }
+    }
+
+    /// The number of release calls this subsystem has made, for a host test
+    /// that asserts a batch is handed back exactly once.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn delivery_releases_for_test(&self) -> u64 {
+        self.slack_delivery_releases.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Hold a composed draft and hand back its id plus the receiver the
@@ -1110,10 +1257,10 @@ impl Slack {
             .insert(draft.id, ParkedSlackDraft { owner: seat.clone(), draft, sender });
     }
 
-    /// Remove every Slack subscription the worker `label` owns in
-    /// `project`, from the active set and the store. Worker teardown calls
-    /// this so a despawned worker cannot strand records - and so a delivery
-    /// for it does not fall through to the lead.
+    /// Remove every Slack subscription the thread `label` owns in
+    /// `project`, from the active set and the store. Thread teardown calls
+    /// this so a despawned thread cannot strand records - and so a delivery
+    /// for it does not fall through to the orchestrator.
     pub fn remove_slack_subscriptions_for_worker(&self, project: &str, label: &str) {
         let removed: Vec<SlackSubscription> = {
             let mut subs = self.slack_subs.lock();
@@ -1128,11 +1275,11 @@ impl Slack {
             removed
         };
 
-        // The participant half comes first and runs even when the worker
+        // The participant half comes first and runs even when the thread
         // held no subscription: a participant row outlives subscriptions,
         // and a delivery addressed to a dead label falls through to the
-        // lead, which is the one thing teardown must never cause. Every
-        // workspace is scanned because a participant-only worker has no
+        // orchestrator, which is the one thing teardown must never cause. Every
+        // workspace is scanned because a participant-only thread has no
         // subscription naming where it joined.
         let gone =
             SlackThreadOwner { project: project.to_owned(), team_role: Some(label.to_owned()) };
@@ -1153,7 +1300,7 @@ impl Slack {
             }
             let _ = workspaces.insert(sub.workspace.clone());
         }
-        // The worker's subscriptions are all gone by now, so the
+        // The thread's subscriptions are all gone by now, so the
         // alive-set prune drops exactly its ownership, and the cursor
         // clear drops the cursors nothing covers any more.
         for sub in &removed {
@@ -1481,11 +1628,11 @@ impl Slack {
         }
         // One guarded update per record, keyed by id: the row is re-read
         // inside the host's lock and written only if it is still there. An
-        // ephemeral ad-hoc-worker subscription has no durable row, so it is
+        // ephemeral ad-hoc-thread subscription has no durable row, so it is
         // never promoted; and a row an unsubscribe took between the memory
         // update above and this write is not re-inserted, which for a
-        // worker-owned row would resurrect it at the next boot and let its
-        // delivery fall through to the lead.
+        // thread-owned row would resurrect it at the next boot and let its
+        // delivery fall through to the orchestrator.
         for sub in &updated {
             let mut update = |stored: &mut SlackSubscription| {
                 if let SlackSubscriptionTarget::Conversation { id, name: stored_name, .. } =
@@ -2494,7 +2641,7 @@ impl Slack {
     }
 
     /// Watch `conversation` because a mention arrived in it, owned by
-    /// whoever subscribes to mentions in that workspace - not the lead,
+    /// whoever subscribes to mentions in that workspace - not the orchestrator,
     /// and not whichever session happens to be active. `All` mode is
     /// deliberate: pulled into a conversation by a mention, the agent
     /// should see what is said next rather than only the next mention.
@@ -2695,8 +2842,8 @@ impl Slack {
     }
 
     /// Remove the subscription `id` in `project` only when its owner
-    /// matches `owner` (`None` = a lead subscription, `Some(label)` =
-    /// that worker's), from both the active set and the store.
+    /// matches `owner` (`None` = an orchestrator subscription, `Some(label)` =
+    /// that thread's), from both the active set and the store.
     /// Returns the row as it stood (`None` when nothing matched). Backs
     /// the owner-scoped `slack__unsubscribe` so a caller removes only
     /// what it subscribed.
@@ -2818,8 +2965,8 @@ impl Slack {
     /// deleting a row left with neither owners nor participants. Teardown's
     /// counterpart to [`Self::prune_slack_threads`]: a participant outlives
     /// its subscriptions by design, so removing subscriptions alone would
-    /// keep a despawned worker's threads delivering - and delivery for a
-    /// dead label falls through to the project lead.
+    /// keep a despawned thread's Slack threads delivering - and delivery for a
+    /// dead label falls through to the project orchestrator.
     fn strip_thread_participant(&self, workspace: &str, owner: &SlackThreadOwner) {
         if !self.store.available() {
             return;
@@ -2831,7 +2978,7 @@ impl Slack {
                 workspace,
                 project = %owner.project,
                 team_role = ?owner.team_role,
-                "reading Slack threads at worker teardown failed; its participation may be stranded",
+                "reading Slack threads at thread teardown failed; its participation may be stranded",
             );
             return;
         };
@@ -2864,7 +3011,7 @@ impl Slack {
                     conversation,
                     parent = %parent_ts,
                     %error,
-                    "dropping a despawned worker's participation failed; its threads may still deliver to the lead",
+                    "dropping a despawned thread's participation failed; its Slack threads may still deliver to the orchestrator",
                 );
                 continue;
             }
@@ -3068,12 +3215,33 @@ impl Slack {
 
     /// Start one pump per configured workspace that has something to watch:
     /// a subscription, or a followed thread that outlived one. Idempotent
-    /// per workspace, and a no-op with no `[[slack]]` entry.
+    /// per workspace, and a no-op with no `[[slack]]` entry. **A start from
+    /// outside a runtime is a no-op too** (a synchronous test calls the
+    /// pump-side writers without one): a pump cannot exist without a task
+    /// to run it.
     pub fn start_slack_subsystem(self: &Arc<Self>) {
         if self.clients.is_empty() {
             return;
         }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         for label in self.clients.labels() {
+            // **The watch decision, the replacement check and the handle's
+            // insertion are one critical section.** A concurrent stop that
+            // read "idle" before this start observed the subscription would
+            // otherwise remove the handle this start just inserted, leaving
+            // a live subscription with no pump; two starts racing one label
+            // would both spawn; and a pump that died must be replaceable
+            // rather than blocking the label forever.
+            let mut guard = self.slack_subsystem.lock();
+            if let Some(existing) = guard.get(&label) {
+                if !existing.task.is_finished() {
+                    continue;
+                }
+                // A pump that finished on its own is reaped under the same
+                // lock that mints its replacement's generation, so its late
+                // writes can never land on the new instance's label.
+                guard.remove(&label);
+            }
             // A workspace is worth a pump when it has something to watch: a
             // subscription, or a followed thread that outlived its
             // subscription. A participant row keeps delivery alive with no
@@ -3082,14 +3250,30 @@ impl Slack {
             if !subscribed && self.slack_followed_conversations(&label).is_empty() {
                 continue;
             }
-            let mut guard = self.slack_subsystem.lock();
-            if guard.contains_key(&label) {
+            // **A client is built only on the path that will actually
+            // spawn.** Building one is a reqwest client plus a synchronous
+            // CA-bundle read, and the pump-side writers call start once per
+            // handed message; behind the registry check, a live pump costs
+            // them nothing.
+            #[cfg(test)]
+            if let Some(probe) = self.slack_start_probe.lock().clone() {
+                probe();
+            }
+            let host: Arc<dyn SlackHost> = Arc::new(SlackSubsystemHost::new(self));
+            // **A pump that cannot build its client must not leave a handle
+            // behind.** The pump refuses to start without one, and its own
+            // map entry would then read as running forever; the check is
+            // made before the entry exists.
+            if let Err(error) = host.client(&label, REQUEST_TIMEOUT) {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_pump_without_client",
+                    workspace = %label,
+                    %error,
+                    "no client for this workspace; its pump stays down",
+                );
                 continue;
             }
-            let (shutdown_tx, shutdown_rx) = oneshot::channel();
-            guard.insert(label.clone(), shutdown_tx);
-            drop(guard);
-
             let (poll_seconds, dm_poll_seconds) = {
                 let config = self.config.read();
                 let entry = config.iter().find(|config| config.workspace.trim() == label.as_str());
@@ -3099,14 +3283,22 @@ impl Slack {
                 // every pass), and zero is refused at load.
                 pump_intervals(entry)
             };
-            let host: Arc<dyn SlackHost> = Arc::new(SlackSubsystemHost::new(self));
-            tokio::spawn(crate::slack::run_workspace_pump(
+            let (shutdown_tx, shutdown_rx) = oneshot::channel();
+            let generation =
+                self.slack_pump_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            self.slack_pump_spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Spawning under the lock is safe: the pump's first work reaches
+            // the Slack's own locks, never this map's.
+            let task = runtime.spawn(crate::slack::run_workspace_pump(
                 host,
-                label,
+                label.clone(),
                 poll_seconds,
                 dm_poll_seconds,
+                generation,
                 shutdown_rx,
             ));
+            guard.insert(label.clone(), SlackPump { shutdown: shutdown_tx, task, generation });
+            drop(guard);
         }
     }
 
@@ -3116,30 +3308,39 @@ impl Slack {
     /// must not keep another's pump alive - nor leave its own running with
     /// nothing to watch.
     pub fn stop_slack_subsystem_if_idle(&self) {
-        let running: Vec<String> = self.slack_subsystem.lock().keys().cloned().collect();
-        let idle_labels: Vec<String> = running
-            .into_iter()
-            .filter(|label| {
-                let subscribed = self.slack_subs.lock().iter().any(|sub| sub.workspace == *label);
+        // **The idle decision, the removal, the stop signal and the liveness
+        // write are one critical section**, the same one a start holds: a
+        // start that observed a subscription either inserted its handle
+        // before this pass (which then sees the subscription and keeps it)
+        // or runs after it (and finds no handle to duplicate). The oneshot
+        // send is non-blocking, so it is safe under the lock - and sending
+        // after the release would leave a window where a start inserts a
+        // second pump while the old one is still running. **The removal is
+        // what revokes the old generation**: from here its liveness writes
+        // are refused by the registry check, so the "disconnected" written
+        // below cannot be undone by a pass still in flight.
+        {
+            let mut handles = self.slack_subsystem.lock();
+            let running: Vec<String> = handles.keys().cloned().collect();
+            for label in running {
+                let subscribed = self.slack_subs.lock().iter().any(|sub| sub.workspace == label);
                 // A followed thread outlives its subscription, so the
                 // workspace stays pumped while one exists (#2877).
-                !subscribed && self.slack_followed_conversations(label).is_empty()
-            })
-            .collect();
-        if idle_labels.is_empty() {
-            return;
+                if subscribed || !self.slack_followed_conversations(&label).is_empty() {
+                    continue;
+                }
+                if let Some(pump) = handles.remove(&label) {
+                    let _ = pump.shutdown.send(());
+                    self.slack_connected.lock().insert(label, false);
+                }
+            }
         }
-        let handles: Vec<_> = {
-            let mut handles = self.slack_subsystem.lock();
-            idle_labels.iter().filter_map(|label| handles.remove(label)).collect()
-        };
-        for handle in handles {
-            let _ = handle.send(());
-        }
-        let mut connected = self.slack_connected.lock();
-        for label in &idle_labels {
-            connected.insert(label.clone(), false);
-        }
+        // **A replacement may overlap the stopping pump briefly.** A start
+        // that lands after this pass inserts a fresh pump while the old one
+        // is still unwinding its in-flight pass; both may spend API calls
+        // for a moment. The overlap is accepted - it is bounded by one
+        // pass, and the generation check keeps the old instance from
+        // writing anything the registry will draw.
     }
 
     /// `(label, failure)` pairs whose failed author lookup has not been
@@ -3182,6 +3383,26 @@ impl Slack {
         ))
     }
 
+    /// The Socket Mode credential for the pump, or `None` when the entry
+    /// names no `app_token`: an app token is the switch between polling-only
+    /// and push, and an entry without one keeps the sweep as its only path.
+    fn socket_client(
+        &self,
+        workspace: &str,
+        timeout: Duration,
+    ) -> Result<Option<Arc<dyn crate::slack::SocketApi>>, String> {
+        let app_token = {
+            let config = self.config.read();
+            config
+                .iter()
+                .find(|config| config.workspace.trim() == workspace)
+                .and_then(|config| config.app_token.clone())
+        };
+        let Some(app_token) = app_token else { return Ok(None) };
+        let http = (self.http)(timeout)?;
+        Ok(Some(Arc::new(crate::slack::SlackSocketClient::new(http, app_token))))
+    }
+
     /// A ready API for the pump: the host's HTTP factory with this call's
     /// timeout, and the workspace's own token.
     fn pump_client(&self, workspace: &str, timeout: Duration) -> Result<Arc<dyn SlackApi>, String> {
@@ -3194,6 +3415,7 @@ impl Slack {
                 .token
                 .clone()
         };
+        self.slack_client_builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let http = (self.http)(timeout)?;
         Ok(Arc::new(SlackClient::new(http, token)))
     }
@@ -3273,6 +3495,15 @@ impl SlackHost for SlackSubsystemHost {
     fn client(&self, workspace: &str, timeout: Duration) -> Result<Arc<dyn SlackApi>, String> {
         let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
         slack.pump_client(workspace, timeout)
+    }
+
+    fn socket_api(
+        &self,
+        workspace: &str,
+        timeout: Duration,
+    ) -> Result<Option<Arc<dyn crate::slack::SocketApi>>, String> {
+        let slack = self.0.upgrade().ok_or("the slack subsystem is gone")?;
+        slack.socket_client(workspace, timeout)
     }
 
     fn user_id(&self, workspace: &str) -> Option<String> {
@@ -3743,11 +3974,31 @@ impl SlackHost for SlackSubsystemHost {
     ) {
         let Some(slack) = self.0.upgrade() else { return };
         slack.follow_slack_thread(workspace, conversation, parent_ts, &owner, since);
+        // **A followed row is work, and work starts its pump.** The pump-side
+        // writer runs beside the stop/start handshake, so a stop that judged
+        // the workspace idle between this row's write and here must not
+        // leave it with no pump: start re-checks under the registry lock and
+        // is a no-op when a pump already runs, the same way `join_slack_thread`
+        // covers the seat's own join.
+        slack.start_slack_subsystem();
     }
 
     fn set_connected(&self, workspace: &str, connected: bool) {
         let Some(slack) = self.0.upgrade() else { return };
         slack.slack_connected.lock().insert(workspace.to_owned(), connected);
+    }
+
+    fn set_connected_if_current(&self, workspace: &str, generation: u64, connected: bool) {
+        let Some(slack) = self.0.upgrade() else { return };
+        // **Liveness belongs to a pump instance, not to a label.** The pump
+        // map is the registry: the write lands only while the entry still
+        // holds this generation, and a stop removes the entry under this
+        // same lock. A stopping pump's in-flight pass therefore cannot draw
+        // the workspace connected again.
+        let pumps = slack.slack_subsystem.lock();
+        if pumps.get(workspace).is_some_and(|pump| pump.generation == generation) {
+            slack.slack_connected.lock().insert(workspace.to_owned(), connected);
+        }
     }
 
     fn name_conversation(&self, workspace: &str, conversation: &str, name: &str) {
@@ -3757,12 +4008,20 @@ impl SlackHost for SlackSubsystemHost {
 
     fn auto_subscribe(&self, workspace: &str, message: &SlackMessage) -> bool {
         let Some(slack) = self.0.upgrade() else { return false };
-        slack.auto_subscribe_slack_conversation(
+        let added = slack.auto_subscribe_slack_conversation(
             workspace,
             &message.conversation,
             &message.ts,
             Some(&message.conversation_label),
-        )
+        );
+        if added {
+            // **A new subscription is work, and work starts its pump.** A
+            // stop that judged the workspace idle between this add and here
+            // must not leave the subscription with no pump; start re-checks
+            // under the registry lock.
+            slack.start_slack_subsystem();
+        }
+        added
     }
 
     fn own_post_by(
@@ -3821,6 +4080,7 @@ mod tests {
         SlackConfig {
             workspace: workspace.to_owned(),
             token: token.to_owned(),
+            app_token: None,
             poll_seconds: 30,
             dm_poll_seconds: 150,
             thread_idle_days: 14,
@@ -3948,11 +4208,13 @@ mod tests {
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// One interleaved follow: the thread row it lands on and the owner it
@@ -4936,6 +5198,396 @@ mod tests {
         (SlackSubsystemHost::new(&h.slack), Arc::clone(&h.slack), h.store)
     }
 
+    /// A subsystem whose workspace client is a fake, so a started pump never
+    /// reaches the network.
+    fn slack_with_fake_client() -> Arc<Slack> {
+        slack_with_fake_client_config(vec![cfg("acme", "xoxp-test")])
+    }
+
+    fn slack_with_fake_client_config(config: Vec<SlackConfig>) -> Arc<Slack> {
+        let clients = Arc::new(SlackWorkspaces {
+            clients: {
+                let mut clients = BTreeMap::new();
+                clients.insert(
+                    "acme".to_owned(),
+                    Arc::new(CountingApi::default()) as Arc<dyn SlackApi>,
+                );
+                clients
+            },
+        });
+        let store = Arc::new(TestStore::present());
+        let emit = Arc::new(TestEmit::answering());
+        let sink = Arc::new(TestSink::default());
+        let http: Arc<PumpHttp> = Arc::new(|_timeout| Ok(reqwest::Client::new()));
+        Arc::new(Slack::new(
+            clients,
+            config,
+            Vec::new(),
+            false,
+            SlackSeams {
+                store: Arc::clone(&store) as Arc<dyn SlackStore>,
+                emit: Arc::clone(&emit) as Arc<dyn SlackEmit>,
+                sink: Arc::clone(&sink) as Arc<dyn AskSink>,
+                http,
+            },
+        ))
+    }
+
+    /// **A pump that died is replaceable.** The map keeps the task handle,
+    /// so a start over a finished entry spawns a fresh pump instead of
+    /// skipping the label for the life of the process.
+    #[tokio::test]
+    async fn a_finished_pump_is_replaced_on_start() {
+        let slack = slack_with_fake_client();
+        // A finished task stands in for a pump that died.
+        let finished = tokio::spawn(async {});
+        while !finished.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let (shutdown, _rx) = oneshot::channel();
+        slack
+            .slack_subsystem
+            .lock()
+            .insert("acme".to_owned(), SlackPump { shutdown, task: finished, generation: 0 });
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        slack.start_slack_subsystem();
+        {
+            let pumps = slack.slack_subsystem.lock();
+            let pump = pumps.get("acme").expect("a fresh pump replaced the finished one");
+            assert!(!pump.task.is_finished(), "the replacement is a live task");
+        }
+        // Cleanup: signal the replacement and clear the map.
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **A concurrent start and stop leave exactly one pump or none.** The
+    /// watch decision, the replacement check and the mutation share one
+    /// lock, so an unsubscribe landing mid-start cannot leave a live
+    /// subscription with no pump, and two starts cannot spawn twice. The
+    /// pump is driven by a fake client that never reaches the network.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_concurrent_start_and_stop_leave_one_pump_or_none() {
+        let slack = slack_with_fake_client();
+        // **The assertion is instance identity, not map membership.** The
+        // map holds one entry per label whatever happens, so a count cannot
+        // fail; a generation reused by two instances, or a finished entry
+        // left behind, can.
+        let mut seen_generations: Vec<u64> = Vec::new();
+        // A start with a subscription always spawns one live pump, so the
+        // identity assertions below are exercised even if every race round
+        // is won by the stop.
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        slack.start_slack_subsystem();
+        {
+            let pumps = slack.slack_subsystem.lock();
+            let pump = pumps.get("acme").expect("the start spawned a pump");
+            assert!(!pump.task.is_finished(), "the spawned pump is live");
+            seen_generations.push(pump.generation);
+        }
+        // A stop with nothing left to watch leaves no pump and no connected
+        // glyph.
+        slack.slack_subs.lock().clear();
+        slack.stop_slack_subsystem_if_idle();
+        assert!(slack.slack_subsystem.lock().is_empty(), "the stop removed the pump");
+        assert_ne!(
+            slack.slack_connected.lock().get("acme"),
+            Some(&true),
+            "a stopped label is never drawn connected",
+        );
+        for _ in 0..50 {
+            slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+            let starter = Arc::clone(&slack);
+            let stopper = Arc::clone(&slack);
+            let start = tokio::spawn(async move { starter.start_slack_subsystem() });
+            let stop = tokio::spawn(async move {
+                stopper.slack_subs.lock().clear();
+                stopper.stop_slack_subsystem_if_idle();
+            });
+            let _ = start.await;
+            let _ = stop.await;
+            let entry = slack
+                .slack_subsystem
+                .lock()
+                .get("acme")
+                .map(|pump| (pump.generation, pump.task.is_finished()));
+            match entry {
+                Some((generation, finished)) => {
+                    assert!(!finished, "a finished pump is reaped, never left in the map");
+                    assert!(
+                        !seen_generations.contains(&generation),
+                        "two pump instances must not share a generation ({generation})",
+                    );
+                    seen_generations.push(generation);
+                }
+                None => {
+                    // A stop that won with nothing left to watch leaves no
+                    // pump and never a connected glyph.
+                    assert_ne!(
+                        slack.slack_connected.lock().get("acme"),
+                        Some(&true),
+                        "a label with no pump is never drawn connected",
+                    );
+                }
+            }
+            // Reset for the next round: signal any pump and clear the map.
+            let drained: Vec<SlackPump> = {
+                let mut pumps = slack.slack_subsystem.lock();
+                std::mem::take(&mut *pumps).into_values().collect()
+            };
+            for pump in drained {
+                let _ = pump.shutdown.send(());
+            }
+        }
+        assert!(!seen_generations.is_empty(), "the race started pumps at least once");
+    }
+
+    /// **A stopped pump can never write liveness again.** The registry
+    /// accepts a write only from the generation it currently holds; a stop
+    /// removes the entry under the same lock that writes "disconnected", so
+    /// an in-flight pass's late success is refused rather than drawn.
+    #[tokio::test]
+    async fn a_stopped_pumps_liveness_write_is_refused() {
+        let slack = slack_with_fake_client();
+        let host = SlackSubsystemHost::new(&slack);
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        slack.start_slack_subsystem();
+        let revoked =
+            slack.slack_subsystem.lock().get("acme").expect("the start spawned a pump").generation;
+        // The stop removes the entry and writes "disconnected" under the
+        // pump lock.
+        slack.slack_subs.lock().clear();
+        slack.stop_slack_subsystem_if_idle();
+        assert_eq!(
+            slack.slack_connected.lock().get("acme"),
+            Some(&false),
+            "the stop writes the disconnected glyph",
+        );
+        // The in-flight pass returns Ok after the stop and tries to draw the
+        // workspace connected with the revoked generation.
+        host.set_connected_if_current("acme", revoked, true);
+        assert_eq!(
+            slack.slack_connected.lock().get("acme"),
+            Some(&false),
+            "a stopped pump can never write liveness again",
+        );
+        // A replacement mints a fresh generation, and its write lands.
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        slack.start_slack_subsystem();
+        let current =
+            slack.slack_subsystem.lock().get("acme").expect("the replacement started").generation;
+        assert_ne!(current, revoked, "a replacement never shares its predecessor's generation");
+        host.set_connected_if_current("acme", current, true);
+        assert_eq!(
+            slack.slack_connected.lock().get("acme"),
+            Some(&true),
+            "the current generation writes liveness",
+        );
+        // **The refusal holds in the replacement direction too**: once a
+        // replacement is installed, the old instance's write is refused even
+        // though the label has a pump again - a presence-only check would
+        // let it through.
+        host.set_connected_if_current("acme", revoked, false);
+        assert_eq!(
+            slack.slack_connected.lock().get("acme"),
+            Some(&true),
+            "an old generation cannot overwrite its replacement's liveness",
+        );
+        // Cleanup: signal the replacement and clear the map.
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **A pump-side auto-subscribe starts its pump.** The auto-subscribe
+    /// runs beside the stop/start handshake: with no pump (an idle stop
+    /// already happened), the add must leave a live pump for the label, not
+    /// a subscription nobody sweeps.
+    #[tokio::test]
+    async fn a_pump_side_auto_subscribe_starts_the_pump() {
+        let slack = slack_with_fake_client();
+        let host = SlackSubsystemHost::new(&slack);
+        // The mention subscriber the auto-subscribe takes its owner from;
+        // added directly, so nothing has started a pump yet.
+        let mut mentions = sub_for("forge", None);
+        mentions.target = SlackSubscriptionTarget::Mentions;
+        slack.add_slack_subscription(mentions, true);
+        slack.stop_slack_subsystem_if_idle();
+        assert!(slack.slack_subsystem.lock().is_empty(), "no pump is running");
+        let message = message("C1", "100.1");
+        assert!(
+            host.auto_subscribe("acme", &message),
+            "the mention adds a conversation subscription"
+        );
+        let pumps = slack.slack_subsystem.lock();
+        let pump = pumps.get("acme").expect("the pump-side add started the pump");
+        assert!(!pump.task.is_finished(), "the started pump is live");
+        drop(pumps);
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **A pump-side thread follow starts its pump.** A followed row is the
+    /// only work some workspaces have; the follow must not leave it with no
+    /// pump after an idle stop.
+    #[tokio::test]
+    async fn a_pump_side_thread_follow_starts_the_pump() {
+        let slack = slack_with_fake_client();
+        let host = SlackSubsystemHost::new(&slack);
+        assert!(slack.slack_subsystem.lock().is_empty(), "no pump is running");
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1765000000.000000",
+            SlackThreadOwner { project: "forge".to_owned(), team_role: None },
+            &recent_ts(),
+        );
+        let pumps = slack.slack_subsystem.lock();
+        let pump = pumps.get("acme").expect("the pump-side follow started the pump");
+        assert!(!pump.task.is_finished(), "the started pump is live");
+        drop(pumps);
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **Two concurrent starts spawn one pump.** The count is of spawned
+    /// tasks, not map slots: the map holds one entry per label whatever
+    /// happens, so a slot cannot show a double spawn. **This test's limit**:
+    /// it cannot force the check-to-insert interleaving itself - the lock
+    /// spans that window by construction - so the window is pinned by
+    /// `the_start_check_and_insert_hold_the_registry_lock` below.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_concurrent_starts_spawn_one_pump() {
+        let slack = slack_with_fake_client();
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        let before = slack.slack_pump_spawns.load(std::sync::atomic::Ordering::SeqCst);
+        let first = Arc::clone(&slack);
+        let second = Arc::clone(&slack);
+        let one = tokio::spawn(async move { first.start_slack_subsystem() });
+        let two = tokio::spawn(async move { second.start_slack_subsystem() });
+        let _ = one.await;
+        let _ = two.await;
+        let after = slack.slack_pump_spawns.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after - before, 1, "two concurrent starts spawn exactly one pump");
+        let pumps = slack.slack_subsystem.lock();
+        assert_eq!(pumps.len(), 1, "one entry per label");
+        assert!(!pumps.get("acme").expect("the pump").task.is_finished(), "the pump is live");
+        drop(pumps);
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **The check-to-insert window holds the registry lock.** The probe
+    /// runs inside the start's critical section, between the liveness/work
+    /// decision and the spawn; if the start released the lock there, a
+    /// second start could interleave and the probe's `try_lock` would
+    /// succeed. This pins the atomicity at the point the code could be
+    /// split, which the concurrent test cannot force.
+    #[tokio::test]
+    async fn the_start_check_and_insert_hold_the_registry_lock() {
+        let slack = slack_with_fake_client();
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        let probed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&probed);
+        let weak = Arc::downgrade(&slack);
+        *slack.slack_start_probe.lock() = Some(Arc::new(move || {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let slack = weak.upgrade().expect("the subsystem is alive");
+            assert!(
+                slack.slack_subsystem.try_lock().is_none(),
+                "the start's check-to-insert window must hold the registry lock",
+            );
+        }));
+        slack.start_slack_subsystem();
+        assert!(probed.load(std::sync::atomic::Ordering::SeqCst), "the probe ran inside start");
+        *slack.slack_start_probe.lock() = None;
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **A start over a live pump builds no client.** The pump-side writers
+    /// call start once per handed message; the client build (a reqwest
+    /// client plus a CA-bundle read) must sit behind the registry check, so
+    /// a live pump costs them nothing.
+    #[tokio::test]
+    async fn a_start_over_a_live_pump_builds_no_client() {
+        let slack = slack_with_fake_client();
+        let mut mentions = sub_for("forge", None);
+        mentions.target = SlackSubscriptionTarget::Mentions;
+        slack.add_slack_subscription(mentions, true);
+        slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
+        slack.start_slack_subsystem();
+        assert_eq!(slack.slack_subsystem.lock().len(), 1, "the first start spawned");
+        let builds = slack.slack_client_builds.load(std::sync::atomic::Ordering::SeqCst);
+        let host = SlackSubsystemHost::new(&slack);
+        // The two pump-side writers, both on the delivery hot path.
+        host.follow_thread(
+            "acme",
+            "C1",
+            "1765000000.000000",
+            SlackThreadOwner { project: "forge".to_owned(), team_role: None },
+            &recent_ts(),
+        );
+        let message = message("C2", "100.1");
+        assert!(host.auto_subscribe("acme", &message), "the mention adds C2");
+        assert_eq!(
+            slack.slack_client_builds.load(std::sync::atomic::Ordering::SeqCst),
+            builds,
+            "a live pump costs the pump-side writers no client build",
+        );
+        assert_eq!(slack.slack_subsystem.lock().len(), 1, "still one pump");
+        let drained: Vec<SlackPump> = {
+            let mut pumps = slack.slack_subsystem.lock();
+            std::mem::take(&mut *pumps).into_values().collect()
+        };
+        for pump in drained {
+            let _ = pump.shutdown.send(());
+        }
+    }
+
+    /// **An unbuildable client is refused before the handle exists.** A
+    /// clients-map label with no `[[slack]]` entry makes `pump_client` fail;
+    /// the start must not leave a map entry that reads as running forever.
+    #[tokio::test]
+    async fn an_unbuildable_client_is_refused_before_the_handle() {
+        let slack = slack_with_fake_client_config(Vec::new());
+        slack.add_slack_subscription(sub_for_conversation("acme", None, "C1"), true);
+        slack.start_slack_subsystem();
+        assert!(
+            slack.slack_subsystem.lock().is_empty(),
+            "no handle is inserted for a workspace whose client cannot build",
+        );
+    }
+
     /// **The shared listing is one walk a minute per workspace.** Both
     /// sweeps and every tool call that names a conversation read the same
     /// directory; the cache answers inside the TTL and walks again after.
@@ -5072,13 +5724,13 @@ mod tests {
         assert_eq!(walk.pages, 1, "the next walk is a real walk");
     }
 
-    /// A worker's draft must not surface in the lead's dock prompt: the
+    /// A thread's draft must not surface in the orchestrator's dock prompt: the
     /// approval is answered by whoever will read the reply, and the agent
     /// waiting on the oneshot is the one that asked.
     #[test]
     fn a_draft_is_addressed_to_the_session_that_asked() {
         let h = harness();
-        let asked = SessionSlot::worker("TestOrg", "forge", "worker");
+        let asked = SessionSlot::thread("TestOrg", "forge", "thread");
         let _held = h.slack.register_slack_draft(&asked, draft("acme", "C1"));
 
         let mut announced = Vec::new();
@@ -5090,7 +5742,7 @@ mod tests {
         assert_eq!(
             announced,
             vec![asked.clone()],
-            "the draft is addressed to the worker that asked, never the lead",
+            "the draft is addressed to the thread that asked, never the orchestrator",
         );
         assert_eq!(
             h.sink.noted.lock().as_slice(),
@@ -5218,8 +5870,8 @@ mod tests {
     #[test]
     fn another_session_cannot_answer_a_draft_it_was_not_addressed() {
         let h = harness();
-        let asker = SessionSlot::worker("TestOrg", "forge", "worker");
-        let other = SessionSlot::lead("TestOrg", "forge");
+        let asker = SessionSlot::thread("TestOrg", "forge", "thread");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
         let (id, _decision) = h.slack.register_slack_draft(&asker, draft("acme", "C1"));
 
         assert!(
@@ -5242,7 +5894,7 @@ mod tests {
     #[test]
     fn the_ask_source_reports_the_held_draft() {
         let h = harness();
-        let seat = SessionSlot::worker("TestOrg", "forge", "worker");
+        let seat = SessionSlot::thread("TestOrg", "forge", "thread");
         let draft = draft("acme", "C1");
         let id = draft.id;
         let (_held, _receiver) = h.slack.register_slack_draft(&seat, draft);
@@ -5264,7 +5916,7 @@ mod tests {
     }
 
     /// The auto-subscription lands on whoever asked to be told about
-    /// mentions - not the lead, and not whichever session happens to be
+    /// mentions - not the orchestrator, and not whichever session happens to be
     /// active.
     #[test]
     fn the_auto_subscription_lands_on_the_mention_subscriptions_owner() {
@@ -5338,6 +5990,8 @@ mod tests {
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         };
         assert!(host.auto_subscribe("acme", &message), "the mention subscribes the conversation");
 
@@ -5414,9 +6068,9 @@ mod tests {
         assert_eq!(named.get("beta"), Some(&None), "the other workspace's record is untouched");
     }
 
-    /// An ephemeral ad-hoc-worker subscription is in memory only by design,
+    /// An ephemeral ad-hoc-thread subscription is in memory only by design,
     /// so healing its name must not write it to the store and resurrect it
-    /// on the next boot under a worker label that is gone.
+    /// on the next boot under a thread label that is gone.
     #[test]
     fn naming_an_ephemeral_conversation_does_not_persist_it() {
         let h = harness();
@@ -5488,19 +6142,23 @@ mod tests {
     #[test]
     fn a_worker_cannot_remove_another_owners_subscription() {
         let h = harness();
-        let lead = sub_for("forge", None);
-        h.slack.add_slack_subscription(lead.clone(), true);
+        let orchestrator = sub_for("forge", None);
+        h.slack.add_slack_subscription(orchestrator.clone(), true);
 
         assert!(
-            h.slack.remove_slack_subscription_owned_by("forge", lead.id, Some("tester")).is_none(),
-            "a worker must not remove the lead's subscription",
+            h.slack
+                .remove_slack_subscription_owned_by("forge", orchestrator.id, Some("tester"))
+                .is_none(),
+            "a thread must not remove the orchestrator's subscription",
         );
         assert_eq!(
             h.slack.slack_subscriptions_for_project("forge").len(),
             1,
             "a refused removal removes nothing",
         );
-        assert!(h.slack.remove_slack_subscription_owned_by("forge", lead.id, None).is_some());
+        assert!(
+            h.slack.remove_slack_subscription_owned_by("forge", orchestrator.id, None).is_some()
+        );
         assert!(h.slack.slack_subscriptions_for_project("forge").is_empty());
     }
 
@@ -5521,6 +6179,49 @@ mod tests {
             err.contains("acme") && err.contains("empty token"),
             "the error has to name the workspace and the missing credential, got: {err}",
         );
+    }
+
+    #[test]
+    fn an_empty_app_token_is_refused_and_absent_means_polling_only() {
+        let empty =
+            vec![SlackConfig { app_token: Some(String::new()), ..cfg("acme", "xoxp-test") }];
+        let err =
+            validate_configs(&empty).expect_err("an empty app token would fail every connection");
+        assert!(
+            err.contains("acme") && err.contains("empty app_token"),
+            "the error names the workspace and the key: {err}",
+        );
+        validate_configs(&[cfg("acme", "xoxp-test")])
+            .expect("no app token is a polling-only workspace, not a mistake");
+    }
+
+    /// A notice about a message carries that message's `ts`, so its key has
+    /// to differ from the message's own: a reaction or a delete arriving
+    /// after the message was delivered must not read as the message itself
+    /// and be dropped as already seen.
+    #[test]
+    fn a_notice_keys_differently_from_its_message() {
+        let message = message("D1", "100.1");
+        let reaction = SlackMessage {
+            reaction: Some(forge_primitives::slack::SlackReaction {
+                name: "eyes".to_owned(),
+                added: true,
+            }),
+            ..message.clone()
+        };
+        let removed = SlackMessage {
+            reaction: Some(forge_primitives::slack::SlackReaction {
+                name: "eyes".to_owned(),
+                added: false,
+            }),
+            ..message.clone()
+        };
+        let deleted = SlackMessage { deleted: true, ..message.clone() };
+        let key = |message: &SlackMessage| Slack::slack_delivery_key("acme", None, message);
+        assert_eq!(key(&message), key(&message.clone()), "the same message keys the same");
+        assert_ne!(key(&message), key(&reaction), "a reaction is not the message");
+        assert_ne!(key(&reaction), key(&removed), "an added and a removed reaction differ");
+        assert_ne!(key(&message), key(&deleted), "a delete is not the message");
     }
 
     #[test]
@@ -5723,9 +6424,9 @@ mod tests {
     /// stored row the next time a per-call listing is taken, standing in for
     /// an unsubscribe landing between the old heal's read of the durable set
     /// and its write. The guarded update never takes that read, so it cannot
-    /// resurrect the row; the two-call heal could, and a worker-owned row
+    /// resurrect the row; the two-call heal could, and a thread-owned row
     /// resurrected at the next boot is a delivery that falls through to the
-    /// lead.
+    /// orchestrator.
     ///
     /// The listing count pins the shape: the guarded heal takes the durable
     /// read zero times. The resurrection branch below is the two-call
@@ -7091,9 +7792,9 @@ mod tests {
         );
     }
 
-    /// Worker teardown removes that worker's subscriptions - and only
+    /// Thread teardown removes that thread's subscriptions - and only
     /// its own - from the active set, and prunes its thread rows in the
-    /// same pass, so a delivery for it cannot fall through to the lead.
+    /// same pass, so a delivery for it cannot fall through to the orchestrator.
     #[test]
     fn worker_teardown_removes_its_subscriptions_and_threads_only() {
         let (host, slack, _store) = host_with_c1_subscriber("forge", Some("a"));
@@ -7115,9 +7816,9 @@ mod tests {
         );
     }
 
-    /// A despawned worker's PARTICIPATION goes with it, even when it held no
+    /// A despawned thread's PARTICIPATION goes with it, even when it held no
     /// subscription at all. A participant outlives subscriptions, and
-    /// delivery for a dead label falls through to the project lead, which is
+    /// delivery for a dead label falls through to the project orchestrator, which is
     /// the one thing teardown must never cause - so the label is stripped
     /// from participants on the path that used to return early.
     #[tokio::test]
@@ -7125,7 +7826,7 @@ mod tests {
         let h = harness();
         let parent = recent_ts();
         let seat = owner("forge", Some("a"));
-        // Joining writes the row and starts the pump; the worker never
+        // Joining writes the row and starts the pump; the thread never
         // subscribed to anything.
         h.slack.join_slack_thread("acme", "C1", &parent, &seat, &parent);
 
@@ -7133,7 +7834,7 @@ mod tests {
 
         assert!(
             h.slack.slack_followed_threads("acme", "C1").is_empty(),
-            "the despawned worker's participation is gone, and the row with it",
+            "the despawned thread's participation is gone, and the row with it",
         );
     }
 
@@ -7229,6 +7930,38 @@ mod tests {
         );
     }
 
+    /// **A held mark does not age out while a sweep still asks.** A
+    /// replacement window can outlive the remember time; the sweep's ask
+    /// refreshes the hold, so the message is not claimed again behind a
+    /// successor that will run it (#3225, M1).
+    #[test]
+    fn a_held_mark_refreshes_on_every_ask() {
+        let h = harness();
+        let held_message = message("C1", "200.1");
+        let batch = || vec![held_message.clone()];
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
+
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "the ask refreshes a live hold instead of re-claiming it");
+        assert_eq!(held, vec!["200.1".to_owned()], "and the caller still learns the ts is held");
+
+        // **An abandoned hold still ages out.** A different batch's ask does
+        // not touch this mark, so the claim that follows takes the message
+        // again rather than stranding it in flight forever.
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, vec![message("C2", "300.1")]).0.len(),
+            1,
+            "an ask for another message prunes the untouched mark",
+        );
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
+            1,
+            "so the lapsed message is claimable again",
+        );
+    }
+
     #[test]
     fn a_redelivered_message_is_claimed_once() {
         let h = harness();
@@ -7249,11 +7982,45 @@ mod tests {
         assert!(held.is_empty(), "which is delivered, not held");
 
         // A failed hand-off gives the claim back, so the sweep retries it.
-        h.slack.slack_delivery_release("forge", None, &batch());
+        h.slack.slack_delivery_release("forge", None, &batch(), None);
         assert_eq!(
             h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
             1,
             "a released claim is retried, not lost",
+        );
+    }
+
+    /// **A stale release cannot remove a mark a later hand-off recorded.** A
+    /// parked batch committed under one token is dropped late, after a sweep
+    /// has re-claimed the same message and committed it under a new token;
+    /// the stale release names its own token and must leave the newer mark
+    /// alone (#3225, M1).
+    #[test]
+    fn a_stale_release_leaves_a_newer_mark_alone() {
+        let h = harness();
+        let message = message("C1", "210.1");
+        let batch = || vec![message.clone()];
+
+        let first = h.slack.slack_delivery_commit("forge", None, &batch());
+        // The batch is dropped, and a sweep re-claims and commits it anew.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
+        let second = h.slack.slack_delivery_commit("forge", None, &batch());
+        assert_ne!(first, second, "each commit mints its own token");
+
+        // The dropped batch's late release names the old token.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
+        assert!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.is_empty(),
+            "the newer mark survives the stale release",
+        );
+
+        // The newer batch's own release still gives the mark back.
+        h.slack.slack_delivery_release("forge", None, &batch(), Some(second));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
+            1,
+            "and its own token releases it",
         );
     }
 
@@ -7298,7 +8065,8 @@ mod tests {
         let age = MENTION_OVERLAP + Duration::from_secs(MENTION_POLL_SECONDS);
         let at = std::time::Instant::now().checked_sub(age).expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            *mark = DeliveryMark::Delivered(at);
+            let token = mark.token();
+            *mark = DeliveryMark::Delivered(at, token);
         }
 
         assert!(
@@ -7328,7 +8096,8 @@ mod tests {
             .checked_sub(Duration::from_secs(35 * 60))
             .expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            *mark = DeliveryMark::Delivered(at);
+            let token = mark.token();
+            *mark = DeliveryMark::Delivered(at, token);
         }
 
         assert!(
@@ -7365,7 +8134,7 @@ mod tests {
         );
     }
 
-    /// A lead and a worker in one project are two destinations: one
+    /// An orchestrator and a thread in one project are two destinations: one
     /// delivery must never mark the other as already done.
     #[test]
     fn a_delivery_to_one_owner_never_dedupes_another_owners() {
@@ -7376,7 +8145,7 @@ mod tests {
         assert_eq!(
             h.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]).0.len(),
             1,
-            "the worker's delivery is its own, never the lead's duplicate",
+            "the thread's delivery is its own, never the orchestrator's duplicate",
         );
     }
 
@@ -7734,19 +8503,21 @@ mod tests {
         h.slack.add_slack_subscription(sub_for_conversation("forge", Some("tester"), "C1"), true);
         h.slack.set_slack_watermark("acme", "C1", "100.0");
 
-        let lead_id = h
+        let orchestrator_id = h
             .slack
             .slack_subscriptions_for_project("forge")
             .into_iter()
             .find(|sub| sub.team_role.is_none())
-            .expect("the lead's subscription")
+            .expect("the orchestrator's subscription")
             .id;
-        assert!(h.slack.remove_slack_subscription_owned_by("forge", lead_id, None).is_some());
+        assert!(
+            h.slack.remove_slack_subscription_owned_by("forge", orchestrator_id, None).is_some()
+        );
 
         assert_eq!(
             h.store.watermark("acme", "C1"),
             Some("100.0".to_owned()),
-            "the worker still watches C1, so its pending window survives",
+            "the thread still watches C1, so its pending window survives",
         );
     }
 

@@ -78,9 +78,9 @@ pub enum RepoGate {
 /// the Inspector pane's GIT section. Branch info is folded in here
 /// so a single polled scan covers everything the renderer needs.
 ///
-/// `worktree` and `branch_ahead` are independent: a worker on a
+/// `worktree` and `branch_ahead` are independent: a thread on a
 /// topic branch with uncommitted edits surfaces both layers, while
-/// the lead on `main` with a clean tree surfaces neither.
+/// the orchestrator on `main` with a clean tree surfaces neither.
 ///
 /// `repo_gate` makes the repo-vs-scanner-failure states exclusive at
 /// the type level. The remaining cross-field invariant the scanner

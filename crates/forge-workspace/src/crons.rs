@@ -2,7 +2,7 @@
 //!
 //! The subsystem owns the durable schedule set and the policy over it; the
 //! workspace owns what every host owns - the redb store, the update fanout,
-//! the project catalogue, the worker registry, the supervisor's tick and the
+//! the project catalogue, the thread registry, the supervisor's tick and the
 //! delivery path into a session - and the two meet here.
 //!
 //! [`CronPorts`] implements [`CronStore`], [`CronEmit`] and [`CronHost`];
@@ -88,7 +88,7 @@ impl CronStore for CronPorts {
 
 impl CronEmit for CronPorts {
     fn schedules_changed(&self, project: &str, crons: &[CronEntry]) {
-        // The frame routes on the project's lead seat. A name no project
+        // The frame routes on the project's orchestrator seat. A name no project
         // carries has no seat to route on and announces nothing.
         let Some(workspace) = self.host_workspace() else {
             tracing::debug!(
@@ -99,7 +99,7 @@ impl CronEmit for CronPorts {
             );
             return;
         };
-        let Some(key) = workspace.lead_slot_for_project(project) else {
+        let Some(key) = workspace.orchestrator_slot_for_project(project) else {
             tracing::debug!(
                 target: "forge_workspace::crons",
                 event_name = "cron_schedules_changed_unroutable",
@@ -147,7 +147,7 @@ impl forge_tools::cron::facade::CronFacadeHost for Workspace {
         let cx = crate::mcp::caller_context::caller_context(self, caller)?;
         Some(forge_tools::cron::facade::CronCaller {
             project_name: cx.project_name,
-            worker_label: cx.worker_label,
+            worker_label: cx.thread_label,
         })
     }
 }
@@ -232,10 +232,10 @@ impl Workspace {
         self.cron.remove_cron_owned_by(project_name, id, label)
     }
 
-    /// Remove worker `label`'s crons in `project_key` from the in-memory set
+    /// Remove thread `label`'s crons in `project_key` from the in-memory set
     /// and the store. The key is the workspace's catalogue; the schedule set
     /// is the subsystem's.
-    pub(crate) fn delete_crons_for_worker(&self, project_key: &ProjectKey, label: &str) {
+    pub(crate) fn delete_crons_for_thread(&self, project_key: &ProjectKey, label: &str) {
         let Some(project_name) =
             self.list_projects().into_iter().find(|v| v.key == *project_key).map(|v| v.name)
         else {
@@ -243,7 +243,7 @@ impl Workspace {
                 target: "forge_workspace::crons",
                 project = %project_key.as_str(),
                 label = %label,
-                "could not resolve a project name at worker teardown; its crons may be stranded",
+                "could not resolve a project name at thread teardown; its crons may be stranded",
             );
             return;
         };

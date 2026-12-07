@@ -373,8 +373,8 @@ export interface Connection {
  * reply-less on every native client.
  */
 export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
-  'spawn_worker',
-  'despawn_worker',
+  'spawn_thread',
+  'despawn_thread',
   'upsert_review_thread',
   'delete_review_thread',
   'submit_review',
@@ -422,7 +422,7 @@ const ATTACH_BOUND_MS = 30_000;
 
 /** The bound this command gets, or `null` for a despawn. */
 export function replyBoundFor(variant: string, bound: number): number | null {
-  if (variant === 'despawn_worker') return null;
+  if (variant === 'despawn_thread') return null;
   // **The vault unlock is network work** - prelogin, login and sync against
   // the user's Vaultwarden - so the command bound would report a failure
   // while the session unlocked anyway. The server task carries the same

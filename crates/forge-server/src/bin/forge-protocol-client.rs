@@ -17,13 +17,13 @@
 //! ```text
 //! # a comment
 //! subscribe home
-//! subscribe session Busytools/forge/lead
-//! more Busytools/forge/lead 10
-//! commit_diff Busytools/forge/lead 4f6870839
-//! file_content Busytools/forge/lead crates/forge-server/src/lib.rs
-//! file_content Busytools/forge/lead crates/forge-server/src/lib.rs 4f6870839
-//! command {"prompt": {"key": {"org": "Busytools", "project": "forge", "label": "lead"}, "text": "hello", "attachments": []}}
-//! ask {"submit_review": {"project": "forge", "branch": "main", "summary": null, "thread_ids": [], "origin": {"org": "Busytools", "project": "forge", "label": "lead"}}}
+//! subscribe session Busytools/forge/orchestrator
+//! more Busytools/forge/orchestrator 10
+//! commit_diff Busytools/forge/orchestrator 4f6870839
+//! file_content Busytools/forge/orchestrator crates/forge-server/src/lib.rs
+//! file_content Busytools/forge/orchestrator crates/forge-server/src/lib.rs 4f6870839
+//! command {"prompt": {"key": {"org": "Busytools", "project": "forge", "label": "orchestrator"}, "text": "hello", "attachments": []}}
+//! ask {"submit_review": {"project": "forge", "branch": "main", "summary": null, "thread_ids": [], "origin": {"org": "Busytools", "project": "forge", "label": "orchestrator"}}}
 //! ```
 //!
 //! `ask` is `command` with a reply asked for, so the awaited `Reply` path is

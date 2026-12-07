@@ -20,8 +20,8 @@ import { boxed } from './testing/props.svelte';
  * failed row, or one wired to a command other than the close the row's seat
  * takes.
  */
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const THREAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
 const ELSEWHERE: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'other' };
 
 /** The rail's clock, as the production page hands it down: the fixture's
@@ -83,28 +83,28 @@ function recording(): Connection {
   };
 }
 
-/** The fixture's lead as a spawn that never came up. */
-function failedLead(): HomeWire {
+/** The fixture's orchestrator as a spawn that never came up. */
+function failedOrchestrator(): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
-  const lead: AgentRow = {
+  const orchestrator: AgentRow = {
     ...template,
-    slot: LEAD,
+    slot: ORCHESTRATOR,
     lifecycle: 'Failed',
     reason: 'the account was rate limited',
     died: false,
     failed_turn: null,
     pending: null,
   };
-  return { ...homeWire, agents: [lead] };
+  return { ...homeWire, agents: [orchestrator] };
 }
 
 describe('the rail on a failed project row', () => {
-  it('sends the lead close when its chip is pressed', () => {
+  it('sends the orchestrator close when its chip is pressed', () => {
     app = mount(Rail, {
       target: document.body,
       props: {
-        home: failedLead(),
+        home: failedOrchestrator(),
         current: ELSEWHERE,
         now: NOW,
         connection: recording(),
@@ -117,19 +117,19 @@ describe('the rail on a failed project row', () => {
     chip?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSync();
 
-    expect(acted, 'the press sent something other than the lead close').toEqual([
-      { close_session: { session_key: LEAD } },
+    expect(acted, 'the press sent something other than the orchestrator close').toEqual([
+      { close_session: { session_key: ORCHESTRATOR } },
     ]);
   });
 });
 
 /**
- * The fixture's lead and one worker, each on the engine given.
+ * The fixture's orchestrator and one thread, each on the engine given.
  *
  * `engine` is the value the seat's last launch resolved, which the server
  * carries on the agent row; `null` is a seat holding no launch record.
  */
-function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire {
+function engines(orchestrator: AgentRow['engine'], thread: AgentRow['engine']): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
   const seat = (slot: SessionSlot, label: string, engine: AgentRow['engine']): AgentRow => ({
@@ -142,7 +142,10 @@ function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire
     failed_turn: null,
     engine,
   });
-  return { ...homeWire, agents: [seat(LEAD, 'lead', lead), seat(WORKER, 'w1', worker)] };
+  return {
+    ...homeWire,
+    agents: [seat(ORCHESTRATOR, 'orchestrator', orchestrator), seat(THREAD, 'w1', thread)],
+  };
 }
 
 /** The engine chips the rail drew, as their visible words. */
@@ -159,24 +162,25 @@ describe('the rail on a seat running a named engine', () => {
    * engine's own name, and skipped for an absent one. The table covers both
    * engines on both rows, and the absent engine on each.
    */
-  const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
-    { lead: 'cli', worker: 'cli', drawn: ['CLI', 'CLI'] },
-    { lead: 'forge', worker: 'forge', drawn: ['Forge', 'Forge'] },
-    { lead: null, worker: null, drawn: [] },
-    { lead: 'cli', worker: 'forge', drawn: ['CLI', 'Forge'] },
-    { lead: 'forge', worker: 'cli', drawn: ['Forge', 'CLI'] },
-    { lead: null, worker: 'cli', drawn: ['CLI'] },
-    { lead: 'cli', worker: null, drawn: ['CLI'] },
-    { lead: 'forge', worker: null, drawn: ['Forge'] },
-    { lead: null, worker: 'forge', drawn: ['Forge'] },
-  ];
+  const cases: { orchestrator: AgentRow['engine']; thread: AgentRow['engine']; drawn: string[] }[] =
+    [
+      { orchestrator: 'cli', thread: 'cli', drawn: ['CLI', 'CLI'] },
+      { orchestrator: 'forge', thread: 'forge', drawn: ['Forge', 'Forge'] },
+      { orchestrator: null, thread: null, drawn: [] },
+      { orchestrator: 'cli', thread: 'forge', drawn: ['CLI', 'Forge'] },
+      { orchestrator: 'forge', thread: 'cli', drawn: ['Forge', 'CLI'] },
+      { orchestrator: null, thread: 'cli', drawn: ['CLI'] },
+      { orchestrator: 'cli', thread: null, drawn: ['CLI'] },
+      { orchestrator: 'forge', thread: null, drawn: ['Forge'] },
+      { orchestrator: null, thread: 'forge', drawn: ['Forge'] },
+    ];
 
-  for (const { lead, worker, drawn } of cases) {
-    it(`marks a lead on ${lead} and a worker on ${worker} as ${drawn.join(' ') || 'nothing'}`, () => {
+  for (const { orchestrator, thread, drawn } of cases) {
+    it(`marks an orchestrator on ${orchestrator} and a thread on ${thread} as ${drawn.join(' ') || 'nothing'}`, () => {
       app = mount(Rail, {
         target: document.body,
         props: {
-          home: engines(lead, worker),
+          home: engines(orchestrator, thread),
           current: ELSEWHERE,
           now: NOW,
           connection: recording(),
@@ -194,7 +198,7 @@ describe('the rail on a seat running a named engine', () => {
 /** A wait at a second, as the wire carries it. */
 const at = (secs: number) => ({ secs_since_epoch: secs, nanos_since_epoch: 0 });
 
-/** The fixture's lead and a worker, neither holding a prompt, over three waits. */
+/** The fixture's orchestrator and a thread, neither holding a prompt, over three waits. */
 function waiting(waits: AttentionRow[]): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
@@ -209,11 +213,11 @@ function waiting(waits: AttentionRow[]): HomeWire {
   });
   return {
     ...homeWire,
-    agents: [seat(LEAD, 'lead'), seat(WORKER, 'w1')],
+    agents: [seat(ORCHESTRATOR, 'orchestrator'), seat(THREAD, 'w1')],
     fleet: [
       {
         project: 'proj',
-        live_workers: 2,
+        live_threads: 2,
         slots: 2,
         queue: 0,
         waiting_on_user: waits.length,
@@ -228,14 +232,14 @@ function waiting(waits: AttentionRow[]): HomeWire {
 const WAITS: AttentionRow[] = [
   {
     task: 't1',
-    owner: 'lead',
+    owner: 'orchestrator',
     subject: 'the parser',
     words: 'sign this off',
     at: at(5),
   },
   {
     task: 't2',
-    owner: 'lead',
+    owner: 'orchestrator',
     subject: 'the schema',
     words: 'pick one',
     at: at(9),
@@ -265,7 +269,7 @@ describe('the rail on a project holding decision waits', () => {
 
     const project = mark(3);
     expect(project, 'the project row carries all three waits').not.toBeNull();
-    expect(mark(1), "and the worker's own row carries its one").not.toBeNull();
+    expect(mark(1), "and the thread's own row carries its one").not.toBeNull();
     // The wait is a mark, not a lift (the maintainer, 2026-11-03): two idle seats keep
     // the project in working, and the marks above are the whole of it.
     expect(
@@ -279,8 +283,8 @@ describe('the rail on a project holding decision waits', () => {
       item.textContent?.replace(/\s+/g, ' ').trim(),
     );
     expect(items, 'the popover lists one item per wait, each with its seat, ask and age').toEqual([
-      'lead now the parser sign this off',
-      'lead now the schema pick one',
+      'orchestrator now the parser sign this off',
+      'orchestrator now the schema pick one',
       'w1 now the tests look at these',
     ]);
     expect(
@@ -303,7 +307,7 @@ describe('the rail on a project holding decision waits', () => {
     };
     // A page on another project, so nothing but the wait can open the fold:
     // the seat the page shows opens it by the rail's other rule.
-    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'lead' };
+    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'orchestrator' };
     app = mount(Rail, {
       target: document.body,
       props: { home: sleeping, current: elsewhere, now: NOW, connection: recording() },

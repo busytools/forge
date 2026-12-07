@@ -52,30 +52,61 @@ fn row_key(chase: &TaskChase) -> String {
 /// time on the board rather than with the board's own rows.
 pub fn append(db: &Db, chases: &[TaskChase]) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(TASK_CHASES)?;
-        for chase in chases {
-            let key = row_key(chase);
-            let bucket = bucket_key(
-                &chase.project_name,
-                chase.task_id.as_ref(),
-                chase.subject.as_deref(),
-                chase.rung,
-            );
-            // Collected before anything is removed: the range borrows the
-            // table, and a key cannot be removed under a live iterator.
-            let mut stale = Vec::new();
-            for entry in table.range(bucket.as_str()..key.as_str())? {
-                let (held, _) = entry?;
-                stale.push(held.value().to_owned());
-            }
-            for old in stale {
-                table.remove(old.as_str())?;
-            }
-            let value = serde_json::to_vec(chase).context("serialize chase")?;
-            table.insert(key.as_str(), value.as_slice())?;
+    append_in(&txn, chases)?;
+    txn.commit()?;
+    Ok(())
+}
+
+/// Append `chases` in a caller-opened transaction, so an ask can ride a
+/// larger atomic write (a chase's park lands with the row it parks).
+pub(crate) fn append_in(txn: &redb::WriteTransaction, chases: &[TaskChase]) -> anyhow::Result<()> {
+    let mut table = txn.open_table(TASK_CHASES)?;
+    for chase in chases {
+        let key = row_key(chase);
+        let bucket = bucket_key(
+            &chase.project_name,
+            chase.task_id.as_ref(),
+            chase.subject.as_deref(),
+            chase.rung,
+        );
+        // Collected before anything is removed: the range borrows the
+        // table, and a key cannot be removed under a live iterator.
+        let mut stale = Vec::new();
+        for entry in table.range(bucket.as_str()..key.as_str())? {
+            let (held, _) = entry?;
+            stale.push(held.value().to_owned());
         }
+        for old in stale {
+            table.remove(old.as_str())?;
+        }
+        let value = serde_json::to_vec(chase).context("serialize chase")?;
+        table.insert(key.as_str(), value.as_slice())?;
     }
+    Ok(())
+}
+
+/// Park a row and log the chase that asks about it in one transaction:
+/// the row, its status transition and the ask land together, so a killed
+/// or failed write leaves none of them rather than a park no escalation
+/// can follow.
+pub(crate) fn append_park(
+    db: &Db,
+    task: &forge_primitives::tasks::Task,
+    transition: &forge_primitives::tasks::TaskTransition,
+    chase: &TaskChase,
+) -> anyhow::Result<()> {
+    #[cfg(test)]
+    if db.fail_park_writes.load(std::sync::atomic::Ordering::Relaxed) {
+        anyhow::bail!("park write failure injected for a test");
+    }
+    let txn = db.database().begin_write()?;
+    super::tasks::upsert_in(&txn, task)?;
+    #[cfg(test)]
+    if db.fail_park_after_upsert.load(std::sync::atomic::Ordering::Relaxed) {
+        anyhow::bail!("park failure injected after the row upsert for a test");
+    }
+    super::task_history::append_in(&txn, std::slice::from_ref(transition))?;
+    append_in(&txn, std::slice::from_ref(chase))?;
     txn.commit()?;
     Ok(())
 }
@@ -163,6 +194,66 @@ mod tests {
         }
     }
 
+    /// A park and its ask are one write: the row, its transition and the
+    /// chase entry all read back, so none of them can land alone.
+    #[test]
+    fn a_park_and_its_ask_land_together() {
+        let dir = tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let task = forge_primitives::tasks::Task {
+            id: TaskId::from("t-1"),
+            project_name: "forge".to_owned(),
+            subject: "subject t-1".to_owned(),
+            active_form: None,
+            detail: None,
+            status: forge_primitives::tasks::TaskStatus::Waiting,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner: None,
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: None,
+            version: 1,
+            archived_at: None,
+            created_at: at,
+            updated_at: at,
+        };
+        let transition = forge_primitives::tasks::TaskTransition {
+            task_id: TaskId::from("t-1"),
+            project_name: "forge".to_owned(),
+            from: Some(forge_primitives::tasks::TaskStatus::InProgress),
+            to: forge_primitives::tasks::TaskStatus::Waiting,
+            at,
+            by: forge_primitives::tasks::By::System,
+        };
+
+        append_park(
+            &db,
+            &task,
+            &transition,
+            &chase(Some("t-1"), "forge", ChaseRung::EstimateNudge, 200),
+        )
+        .expect("the park and its ask land");
+
+        let stored = super::super::tasks::list(&db).expect("tasks read");
+        assert_eq!(stored.len(), 1, "the parked row is on the store");
+        assert_eq!(stored[0].status, forge_primitives::tasks::TaskStatus::Waiting);
+        let history = super::super::task_history::list_for_project(&db, "forge").expect("history");
+        assert_eq!(history.len(), 1, "the park's transition is on the store");
+        assert_eq!(history[0].to, forge_primitives::tasks::TaskStatus::Waiting);
+        let chases = list_for_project(&db, "forge").expect("chases");
+        assert_eq!(chases.len(), 1, "the ask is on the store");
+        assert_eq!(chases[0].rung, ChaseRung::EstimateNudge);
+    }
+
     /// A subject's older firings are dead weight once a newer one exists:
     /// a held state appends one every cadence window, and the newest alone
     /// answers a "fired since" question.
@@ -219,7 +310,7 @@ mod tests {
 
         forget(&db, "forge", ChaseRung::Unaccounted, None, Some("w-1")).expect("forget");
         let forge = list_for_project(&db, "forge").expect("list");
-        assert_eq!(forge.len(), 1, "the cleared worker's firing is gone: {forge:?}");
+        assert_eq!(forge.len(), 1, "the cleared thread's firing is gone: {forge:?}");
         assert_eq!(forge[0].subject.as_deref(), Some("w-2"), "the held one stays");
     }
 
@@ -252,9 +343,9 @@ mod tests {
         );
     }
 
-    /// Two workers named by one sweep share an instant, so the label is
+    /// Two threads named by one sweep share an instant, so the label is
     /// part of the key: without it the second write would overwrite the
-    /// first and one worker's naming would vanish from the log.
+    /// first and one thread's naming would vanish from the log.
     #[test]
     fn two_seat_level_chases_at_one_instant_both_survive() {
         let dir = tempdir().expect("tempdir");

@@ -473,7 +473,7 @@ mod tests {
     /// makes the frames a client receives fewer than the frames the CLI sent.
     #[tokio::test]
     async fn a_run_of_token_appends_leaves_as_one_frame_carrying_their_sum() {
-        let seat = SessionSlot::lead("Org", "forge");
+        let seat = SessionSlot::orchestrator("Org", "forge");
         let mut sink = Recording::default();
 
         // Two blocks' worth, so the last running value is not the total: the
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(span, 3, "and carries how many of the seat's numbers it stands for");
         assert_eq!(
             describe(&sent(&sink)[0].update),
-            "lead: 30 running, 280 grown",
+            "orchestrator: 30 running, 280 grown",
             "carrying the last arrival's running value and the deltas summed",
         );
         assert_eq!(
@@ -540,8 +540,8 @@ mod tests {
     /// estimates out of each other's rows.
     #[tokio::test]
     async fn only_consecutive_token_appends_for_one_seat_merge() {
-        let seat = SessionSlot::lead("Org", "forge");
-        let elsewhere = SessionSlot::lead("Org", "other");
+        let seat = SessionSlot::orchestrator("Org", "forge");
+        let elsewhere = SessionSlot::orchestrator("Org", "other");
         let mut sink = Recording::default();
 
         flush(
@@ -561,10 +561,10 @@ mod tests {
         assert_eq!(
             said,
             [
-                "lead: 200 running, 200 grown",
-                "lead: cancelled",
-                "lead: 30 running, 80 grown",
-                "lead: 10 running, 10 grown",
+                "orchestrator: 200 running, 200 grown",
+                "orchestrator: cancelled",
+                "orchestrator: 30 running, 80 grown",
+                "orchestrator: 10 running, 10 grown",
             ],
             "the run the cancelled frame interrupted, and another seat's counter, both stay whole",
         );

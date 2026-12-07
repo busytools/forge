@@ -60,7 +60,7 @@ for it instead of an indent. Where it is proposed to go, per surface:
 - **The chat's turn**, where it already is.
 - **The composer's dock**, where prompt requests queue behind one another
   and the queue is a short run.
-- **The home's worker rows**, as an option rather than a change: the
+- **The home's thread rows**, as an option rather than a change: the
   indent under a project says the hierarchy already, and the home has a
   drawing it is measured against. A spine there would be a redraw, not a
   device reaching a new place.

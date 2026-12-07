@@ -1,16 +1,17 @@
 /**
  * Closing a seat from the rail, and where the reader lands after it.
  *
- * The two gestures of the view this client replaced: a worker's row closed
- * that worker through `close_worker`, a project's row closed its lead through
- * `close_session` (which the core cascades to the project's live workers).
- * The worker's command is not interchangeable with the lead's - on a
- * worker's slot the lead's command only releases the session and leaves
- * the row reading Running - so which one a row sends is the row's own.
+ * The two gestures of the view this client replaced: a thread's row closed
+ * that thread through `close_thread`, a project's row closed its orchestrator
+ * through `close_session` (which the core cascades to the project's live
+ * threads). The thread's command is not interchangeable with the
+ * orchestrator's - on a thread's slot the orchestrator's command only
+ * releases the session and leaves the row reading Running - so which one a
+ * row sends is the row's own.
  *
  * And the other half that view had: a seat REMOVED under the reader - by a
  * cascade, by another view's despawn - is not somewhere to leave them, so
- * [`watchRemovals`] lands them the way its `WorkerStatusChanged` handler
+ * [`watchRemovals`] lands them the way its `ThreadStatusChanged` handler
  * did.
  */
 
@@ -35,8 +36,9 @@ function keyOf(slot: SessionSlot): string {
  *
  * The view this client replaced knew a closed seat was gone because it
  * dropped the bucket itself, in the same breath as the click; a client's
- * roster is a read that lands later, so for a moment a closed lead still
- * reads as live and the cascade's removals would land the reader back on it.
+ * roster is a read that lands later, so for a moment a closed orchestrator
+ * still reads as live and the cascade's removals would land the reader back
+ * on it.
  *
  * **Reactive, because the rail draws the mark**: a row whose seat is closing
  * says so until the roster lands, so the set is read during render and has
@@ -69,11 +71,12 @@ export function closingSeat(slot: SessionSlot): boolean {
  * Forget the closed seats the roster has caught up with, so the set stays
  * small and a project started again later is not suppressed by an old mark.
  *
- * **Caught up means arrived, not only gone**: a closed worker's label stays
+ * **Caught up means arrived, not only gone**: a closed thread's label stays
  * in the roster - it lands there asleep rather than vanishing - so the mark
  * has to drop when the seat reads asleep too, and a row that says "going to
- * sleep" goes as the row itself goes quiet. (A closed LEAD is the other
- * shape: `home.agents` stops naming it, so its mark goes by the first arm.)
+ * sleep" goes as the row itself goes quiet. (A closed ORCHESTRATOR is the
+ * other shape: `home.agents` stops naming it, so its mark goes by the first
+ * arm.)
  *
  * **A failed row is caught up too**: a seat whose session died keeps its
  * roster row - the failure is the durable trace - so a close over one would
@@ -104,16 +107,17 @@ export function forgetClosed(home: HomeWire): void {
  * not one this view has closed or the core has announced a release for.
  *
  * A landing on a seat with nothing behind it is a failure twice over: the
- * page for such a seat draws a refusal, or - for a lead the roster no
- * longer names - reads as "start this project" and spawns it, so what
+ * page for such a seat draws a refusal, or - for an orchestrator the roster
+ * no longer names - reads as "start this project" and spawns it, so what
  * looked like a close would have started something instead.
  *
- * **Both closing sets count, and the wire one is what makes a released LEAD
- * unreachable.** The roster is a read that lags the release, so it still
- * names the seat as live for the seconds the teardown takes; consulting only
- * the click's set sends the reader - off a worker, or off the released lead
- * itself, which `removedLanding` prefers - onto a seat that is going away,
- * and the page left there re-spawns it once the roster catches up.
+ * **Both closing sets count, and the wire one is what makes a released
+ * ORCHESTRATOR unreachable.** The roster is a read that lags the release, so
+ * it still names the seat as live for the seconds the teardown takes;
+ * consulting only the click's set sends the reader - off a thread, or off the
+ * released orchestrator itself, which `removedLanding` prefers - onto a seat
+ * that is going away, and the page left there re-spawns it once the roster
+ * catches up.
  */
 function behind(home: HomeWire, slot: SessionSlot): boolean {
   const key = keyOf(slot);
@@ -123,24 +127,24 @@ function behind(home: HomeWire, slot: SessionSlot): boolean {
       keyOf(agent.slot) === key &&
       agent.lifecycle !== 'Sleeping' &&
       agent.lifecycle !== 'LoggedOut' &&
-      // A failed lead has no session behind it - a spawn that never came up,
-      // or a session that died and nothing brought back - so landing a
-      // close's walk on one would hand the reader a page that is about to
-      // start the very project it was leaving.
+      // A failed orchestrator has no session behind it - a spawn that never
+      // came up, or a session that died and nothing brought back - so
+      // landing a close's walk on one would hand the reader a page that is
+      // about to start the very project it was leaving.
       agent.lifecycle !== 'Failed',
   );
 }
 
 /** The command that closes `slot`, or `null` when this roster cannot address it. */
 export function closeCommand(home: HomeWire, slot: SessionSlot): Command | null {
-  if (slot.label === 'lead') {
+  if (slot.label === 'orchestrator') {
     return { close_session: { session_key: slot } };
   }
   const project = home.projects.find(
     (row) => row.project.org === slot.org && row.project.name === slot.project,
   );
   if (project === undefined) return null;
-  return { close_worker: { project_key: project.project.key, label: slot.label } };
+  return { close_thread: { project_key: project.project.key, label: slot.label } };
 }
 
 /** Every seat the rail draws that has a session behind it, in its drawn order. */
@@ -151,7 +155,7 @@ function liveSlots(home: HomeWire, slot: SessionSlot): SessionSlot[] {
     .flatMap((group) =>
       group.projects.flatMap((project) => [
         project.row.slot,
-        ...project.workers.map((row) => row.slot),
+        ...project.threads.map((row) => row.slot),
         ...project.sleeping.map((row) => row.slot),
       ]),
     )
@@ -175,51 +179,57 @@ function walk(home: HomeWire, closed: SessionSlot): Route {
 /**
  * Where the reader lands after closing `slot`, read from the marks in force.
  *
- * A worker's close lands on its lead, the seat that owns it; one with no
- * live lead lands on the walk's next live row, so a close never hands the
- * reader a seat with nothing behind it.
+ * A thread's close lands on its orchestrator, the seat that owns it; one
+ * with no live orchestrator lands on the walk's next live row, so a close
+ * never hands the reader a seat with nothing behind it.
  *
- * **A lead's close is read from the top of the rail.** The walk starts a
- * closed row it cannot find among the live ones at the rail's first live
- * row, and [`closeSeat`] has marked the whole closing project before this
- * runs (the cascade), so that first row is the first one outside the close,
- * and the home is the answer when none is left.
+ * **An orchestrator's close is read from the top of the rail.** The walk
+ * starts a closed row it cannot find among the live ones at the rail's first
+ * live row, and [`closeSeat`] has marked the whole closing project before
+ * this runs (the cascade), so that first row is the first one outside the
+ * close, and the home is the answer when none is left.
  */
 export function closeLanding(home: HomeWire, slot: SessionSlot): Route {
-  const lead: SessionSlot = { org: slot.org, project: slot.project, label: 'lead' };
-  if (slot.label !== 'lead' && behind(home, lead)) {
-    return { name: 'session', slot: lead };
+  const orchestrator: SessionSlot = {
+    org: slot.org,
+    project: slot.project,
+    label: 'orchestrator',
+  };
+  if (slot.label !== 'orchestrator' && behind(home, orchestrator)) {
+    return { name: 'session', slot: orchestrator };
   }
   return walk(home, slot);
 }
 
 /**
  * Where the reader lands when `slot` is removed under them: its spawning
- * lead when that still has a session behind it, else the walk's next live
- * row, else the home.
+ * orchestrator when that still has a session behind it, else the walk's next
+ * live row, else the home.
  *
- * The lead is the first answer the view this client replaced gave for a
- * removed worker, and the walk is why it runs second - a cascade removes a
- * lead and its workers together, so the lead is often the seat that just went.
+ * The orchestrator is the first answer the view this client replaced gave
+ * for a removed thread, and the walk is why it runs second - a cascade
+ * removes an orchestrator and its threads together, so the orchestrator is
+ * often the seat that just went.
  */
 export function removedLanding(
   home: HomeWire,
   slot: SessionSlot,
   spawnedBy: SessionSlot | null,
 ): Route {
-  const lead = spawnedBy ?? { org: slot.org, project: slot.project, label: 'lead' };
-  if (behind(home, lead)) return { name: 'session', slot: lead };
+  const orchestrator = spawnedBy ?? { org: slot.org, project: slot.project, label: 'orchestrator' };
+  if (behind(home, orchestrator)) return { name: 'session', slot: orchestrator };
   return walk(home, slot);
 }
 
-/** The seat a `worker_status_changed` update removed, and the lead that spawned it. */
+/** The seat a `thread_status_changed` update removed, and the orchestrator that
+ *  spawned it. */
 export function removedSeat(
   message: ServerMessage,
 ): { seat: SessionSlot; spawnedBy: SessionSlot | null } | null {
   if (message.kind !== 'update') return null;
   const update = message.update;
   if (typeof update === 'string') return null;
-  const payload = update['worker_status_changed'];
+  const payload = update['thread_status_changed'];
   if (payload === null || typeof payload !== 'object') return null;
   const held = payload as { action?: unknown; status?: unknown };
   if (held.action !== 'removed') return null;
@@ -248,10 +258,10 @@ function asSlot(value: unknown): SessionSlot | null {
  * Watch for seats the core removes under the reader.
  *
  * A close made here already lands the reader (`closeSeat`); this is the
- * other door - a lead's cascade releasing the workers under it, a despawn
- * from another view, anything that takes the seat the page is showing with
- * no click here. The caller decides what to do with each removal; what the
- * view this client replaced did is [`removedLanding`].
+ * other door - an orchestrator's cascade releasing the threads under it, a
+ * despawn from another view, anything that takes the seat the page is
+ * showing with no click here. The caller decides what to do with each
+ * removal; what the view this client replaced did is [`removedLanding`].
  */
 export function watchRemovals(
   connection: Connection,
@@ -298,11 +308,11 @@ export function watchReleases(
 /**
  * Close `slot` and, when the reader was on it, move them off it.
  *
- * Moving off is not a nicety: a closed lead leaves the roster, and a lead
- * seat absent from the roster is what the page reads as "start this
- * project" - staying on it would re-spawn the seat seconds after closing
- * it. A close elsewhere leaves the reader where they are, and one that
- * never went moves nobody.
+ * Moving off is not a nicety: a closed orchestrator leaves the roster, and
+ * an orchestrator seat absent from the roster is what the page reads as
+ * "start this project" - staying on it would re-spawn the seat seconds after
+ * closing it. A close elsewhere leaves the reader where they are, and one
+ * that never went moves nobody.
  */
 export function closeSeat(
   connection: Connection,
@@ -325,11 +335,11 @@ export function closeSeat(
   // Marked before the landing: the walk must not offer the seat that is
   // being closed, whatever the roster still says about it.
   closedHere.add(keyOf(slot));
-  // **A lead's close takes its whole project with it** (#1703): the core
-  // cascades `close_session` to the project's live workers, and marking them
-  // here - not in the landing - is what also covers a reader standing
+  // **An orchestrator's close takes its whole project with it** (#1703): the
+  // core cascades `close_session` to the project's live threads, and marking
+  // them here - not in the landing - is what also covers a reader standing
   // elsewhere in the project, whose move arrives through `removedLanding`.
-  if (slot.label === 'lead') {
+  if (slot.label === 'orchestrator') {
     for (const agent of home.agents) {
       if (agent.slot.org !== slot.org || agent.slot.project !== slot.project) continue;
       if (agent.lifecycle === 'Sleeping' || agent.lifecycle === 'LoggedOut') continue;

@@ -135,6 +135,26 @@ const AGENTS: &[ShippedAgent] = &[
         contents: include_str!("agents/forge-shell-reviewer.md"),
     },
     ShippedAgent {
+        name: "forge-makefile-reviewer",
+        file: "forge-makefile-reviewer.md",
+        contents: include_str!("agents/forge-makefile-reviewer.md"),
+    },
+    ShippedAgent {
+        name: "forge-math-reviewer",
+        file: "forge-math-reviewer.md",
+        contents: include_str!("agents/forge-math-reviewer.md"),
+    },
+    ShippedAgent {
+        name: "forge-performance-reviewer",
+        file: "forge-performance-reviewer.md",
+        contents: include_str!("agents/forge-performance-reviewer.md"),
+    },
+    ShippedAgent {
+        name: "forge-safety-critical-reviewer",
+        file: "forge-safety-critical-reviewer.md",
+        contents: include_str!("agents/forge-safety-critical-reviewer.md"),
+    },
+    ShippedAgent {
         name: "forge-ci-reviewer",
         file: "forge-ci-reviewer.md",
         contents: include_str!("agents/forge-ci-reviewer.md"),
@@ -262,7 +282,7 @@ mod tests {
 
     /// The catalogue this release ships. A change here is a decision about
     /// the portfolio, not a typo fix.
-    const EXPECTED: [&str; 26] = [
+    const EXPECTED: [&str; 30] = [
         "forge-claims-auditor",
         "forge-ci-reviewer",
         "forge-comprehension-reviewer",
@@ -274,6 +294,9 @@ mod tests {
         "forge-go-concurrency-reviewer",
         "forge-go-errors-reviewer",
         "forge-incident-diagnoser",
+        "forge-makefile-reviewer",
+        "forge-math-reviewer",
+        "forge-performance-reviewer",
         "forge-readiness-reviewer",
         "forge-release-auditor",
         "forge-requirements-writer",
@@ -281,6 +304,7 @@ mod tests {
         "forge-rust-api-reviewer",
         "forge-rust-concurrency-reviewer",
         "forge-rust-soundness-reviewer",
+        "forge-safety-critical-reviewer",
         "forge-security-reviewer",
         "forge-shell-reviewer",
         "forge-source-researcher",
@@ -295,7 +319,7 @@ mod tests {
     /// table must fail the checks below rather than pass them vacuously.
     fn agents() -> &'static [ShippedAgent] {
         let agents = shipped_agents();
-        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 26-agent set");
+        assert_eq!(agents.len(), EXPECTED.len(), "the shipped catalogue is not the 30-agent set");
         agents
     }
 
@@ -329,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_ships_the_twenty_six_agent_types() {
+    fn the_catalogue_ships_the_thirty_agent_types() {
         let mut names: Vec<&str> = agents().iter().map(|agent| agent.name).collect();
         names.sort_unstable();
         let mut expected = EXPECTED.to_vec();
@@ -438,7 +462,7 @@ mod tests {
                 agent.name,
             );
         }
-        assert_eq!(checked, 20, "twenty per-change review lenses carry the provenance ask");
+        assert_eq!(checked, 24, "twenty-four per-change review lenses carry the provenance ask");
     }
 
     #[test]

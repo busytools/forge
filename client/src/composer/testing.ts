@@ -17,7 +17,7 @@ import { SubjectStreams } from '../wire/apply';
 import { DEFAULT_SETTINGS, type ClientSettings, type SessionSlot } from '../wire/types';
 import type { ComposerProps, ComposerRecord, SeatRead } from './view';
 
-export const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+export const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A record with nothing in it, which is the seat the tests start from. */
 export function record(over: Partial<ComposerRecord> = {}): ComposerRecord {
@@ -183,7 +183,7 @@ export function settingsWriteAsk(over: Record<string, unknown> = {}): unknown {
       id: '0192e1c0-0000-7000-8000-0000000000bb',
       edits: [
         {
-          key: 'orgs.Default.projects.forge.max_workers',
+          key: 'orgs.Default.projects.forge.max_threads',
           current: 2,
           proposed: 4,
           unset: false,

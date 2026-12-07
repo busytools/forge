@@ -442,7 +442,7 @@ mod decode_launch_settings_tests {
         let value = serde_json::json!({
             "settings": { "model": "haiku" },
             "agent_progress_summaries": true,
-            "charter": "worker charter",
+            "charter": "thread charter",
             "extra_args": [["disallowedTools", "Bash"]],
         });
         let decoded = decode_launch_settings(value).expect("the stamped settings decode");
@@ -452,7 +452,7 @@ mod decode_launch_settings_tests {
             "the stamped settings survive the decode"
         );
         assert_eq!(decoded.agent_progress_summaries, Some(true));
-        assert_eq!(decoded.charter.as_deref(), Some("worker charter"));
+        assert_eq!(decoded.charter.as_deref(), Some("thread charter"));
         assert_eq!(
             decoded.extra_args,
             vec![("disallowedTools".to_owned(), Some("Bash".to_owned()))],

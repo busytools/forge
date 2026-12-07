@@ -80,7 +80,7 @@ impl PermissionMode {
     }
 
     /// Human-readable display name, used in a session's mode answer and the
-    /// worker's tool text.
+    /// thread's tool text.
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Ask => "Ask",

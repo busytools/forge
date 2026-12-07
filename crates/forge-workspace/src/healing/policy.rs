@@ -12,7 +12,7 @@ use crate::config::SessionsConfig;
 /// the death is heal-eligible.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SeatFacts {
-    /// A project lead, or a worker with a registry row. An ad-hoc session
+    /// A project orchestrator, or a thread with a registry row. An ad-hoc session
     /// has no row, so it is the user's to wake.
     pub durable: bool,
     /// The seat was up before this death. A first spawn or connection

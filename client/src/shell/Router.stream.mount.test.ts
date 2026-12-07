@@ -27,8 +27,8 @@ import { coversHome } from '../wire/fleet';
 import type { SessionSlot } from '../wire/types';
 import RouteHost from '../testing/RouteHost.svelte';
 
-const FIRST: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const SECOND: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'worker' };
+const FIRST: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const SECOND: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
 
 let app: Record<string, unknown> | null = null;
 

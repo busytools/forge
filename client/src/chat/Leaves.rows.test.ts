@@ -134,7 +134,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seat: {
           org: 'Busytools',
           project: 'forge',
-          label: 'lead',
+          label: 'orchestrator',
           path: '/tmp/forge',
           status: 'running',
         },
@@ -146,7 +146,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
@@ -160,7 +160,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
           },
           {
             org: 'Gateway',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'gateway-backend',
             what: 'another project',
             liveness: '',
@@ -179,7 +179,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
     expect(drawn, "and a project that is not the reader's says that").toContain('another project');
   });
 
-  it('draws an agent row as two facts and a worker row as three', () => {
+  it('draws an agent row as two facts and a thread row as three', () => {
     // A project's own agent has no activity to report, so its row carries the
     // seat and what it is for - and a row that printed the third clause
     // unconditionally ended in a dangling separator.
@@ -191,7 +191,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
@@ -214,7 +214,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
       'forge \u{b7} this session',
     );
     expect(values[0], 'with nothing dangling after it').not.toContain('this session \u{b7}');
-    expect(values[1], "and the worker's keeps its activity").toContain(
+    expect(values[1], "and the thread's keeps its activity").toContain(
       'forge \u{b7} review the diff \u{b7} idle',
     );
   });
@@ -240,13 +240,13 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
   });
 
   /**
-   * **Every project's own agent is labelled `lead`**, so the ordinary
+   * **Every project's own agent is labelled `orchestrator`**, so the ordinary
    * unfiltered `list` - the documented health check - carries two rows with
    * that word. Their key is asserted where the refusal lives: a duplicate key
    * is the client runtime's, so `Leaves.mount.test.ts` is the file that throws
    * for it. This one pins what the rows draw.
    */
-  it('draws a list whose rows share the word lead', () => {
+  it('draws a list whose rows share the word orchestrator', () => {
     const drawn = drawOpen([
       {
         id: 'm-1',
@@ -255,14 +255,14 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
           },
           {
             org: 'Gateway',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'gateway-backend',
             what: 'another project',
             liveness: '',
@@ -271,7 +271,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
       },
     ]);
 
-    expect(drawn.match(/>lead</g)?.length, 'both rows drew').toBe(2);
+    expect(drawn.match(/>orchestrator</g)?.length, 'both rows drew').toBe(2);
     expect(drawn, 'under their own projects').toContain('gateway-backend');
   });
 

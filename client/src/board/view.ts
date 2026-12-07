@@ -29,7 +29,8 @@ export interface BoardCardView {
   children: { id: string; label: string }[];
   status: TaskStatus;
   owner: string | null;
-  /** The owner picker's initial: `lead` is one person here, so one letter. */
+  /** The owner picker's initial: `orchestrator` is one person here, so one
+   *  letter. */
   initials: string;
   /** The measure line's own words: worked, against the estimate where it has one. */
   time: string;
@@ -157,7 +158,7 @@ export interface WaitingView {
   id: string;
   subject: string;
   owner: string | null;
-  /** The verify gate, or a question the worker raised. */
+  /** The verify gate, or a question the thread raised. */
   verification: boolean;
   /** The ask's kind; `null` for a look and for a row written before the
    *  record - both answer by their own door. */
@@ -267,8 +268,8 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
           ? { label: `on ${wait.on ?? 'another row'}`, tone: 'warn' }
           : wait.kind === 'resource'
             ? { label: 'waiting on a resource', tone: 'warn' }
-            : wait.kind === 'lead'
-              ? { label: 'waiting on the lead', tone: 'warn' }
+            : wait.kind === 'orchestrator'
+              ? { label: 'waiting on the orchestrator', tone: 'warn' }
               : // A kind this client is older than keeps a chip rather than
                 // vanishing: a server adding a kind is drawn plainly until
                 // this page learns its words (the skew rule's fallback).
@@ -292,7 +293,8 @@ function chipsOf(row: BoardRow, nowSecs: number): BoardCardView['chips'] {
     );
   }
   if (marks.in_review) chips.push({ label: 'in review', tone: 'blue' });
-  if ((task.attested ?? null) !== null) chips.push({ label: 'lead attested', tone: 'blue' });
+  if ((task.attested ?? null) !== null)
+    chips.push({ label: 'orchestrator attested', tone: 'blue' });
   if (marks.to_close) chips.push({ label: 'to close', tone: 'blue' });
   if (task.reserved === 'user') chips.push({ label: 'reserved for you', tone: 'dim' });
   return chips;
@@ -324,18 +326,18 @@ export function waitSentence(task: Task): string {
   }
   if (wait.kind === 'dependency') return `Waiting on ${wait.on ?? 'another row'}.`;
   if (wait.kind === 'resource') return 'Waiting on a resource.';
-  if (wait.kind === 'lead') return "Waiting on the lead's answer.";
+  if (wait.kind === 'orchestrator') return "Waiting on the orchestrator's answer.";
   return 'Waiting.';
 }
 
 /**
- * The ask a waiting row states, in its own words: a lead wait's question,
- * else the wait's own detail, else the row's. Empty when the row states
- * none, so the caller can fall back to the state's sentence.
+ * The ask a waiting row states, in its own words: an orchestrator wait's
+ * question, else the wait's own detail, else the row's. Empty when the row
+ * states none, so the caller can fall back to the state's sentence.
  */
 export function waitAskWords(task: Task): string {
   const wait = task.waiting_on;
-  const question = wait?.kind === 'lead' ? (wait.question?.trim() ?? '') : '';
+  const question = wait?.kind === 'orchestrator' ? (wait.question?.trim() ?? '') : '';
   if (question !== '') return question;
   const waitDetail = wait?.detail?.trim() ?? '';
   if (waitDetail !== '') return waitDetail;
@@ -516,7 +518,7 @@ export function boardView(
           entry.task.waiting_on?.verification === true ? null : (entry.task.request?.kind ?? null),
         options: entry.task.request?.options ?? [],
         teachingClass: entry.task.request?.class ?? null,
-        // The ask leads with a lead wait's question, else the wait's own
+        // The ask leads with an orchestrator wait's question, else the wait's own
         // detail, else the row's - a look parks with no wait detail, and its
         // ask is the row's own words - else the state's sentence. A blank
         // detail is no detail: a send-back that once appended nothing must

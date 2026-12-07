@@ -35,7 +35,7 @@ export type Family =
  * is tasks), so a family added on the server arrives here by being named.
  *
  * `agents__handoff` is the one exception, named in `forgeFamilyOf`: its verb
- * ends a seat rather than acting on a worker, so its family is `handoff`.
+ * ends a seat rather than acting on a thread, so its family is `handoff`.
  */
 export type ForgeFamily =
   | 'agents'
@@ -80,8 +80,8 @@ const FORGE_FAMILIES = new Set<string>([
 export function forgeFamilyOf(name: string): ForgeFamily | null {
   const parts = mcpParts(name);
   if (parts === null || parts.server !== 'forge') return null;
-  // **The handoff is its own family, not a worker call.** `agents__handoff`
-  // ends a seat: a row that says `workers` describes the wrong thing, and the
+  // **The handoff is its own family, not a thread call.** `agents__handoff`
+  // ends a seat: a row that says `threads` describes the wrong thing, and the
   // handoff mark is its own.
   if (parts.tool === 'agents__handoff') return 'handoff';
   const cut = parts.tool.indexOf('__');

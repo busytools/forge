@@ -2785,14 +2785,14 @@
             const settleUntil = Date.now() + 1000;
             const hold = () => {
               settle();
-              if (Date.now() < settleUntil) setTimeout(hold, 120);
+              if (Date.now() < settleUntil) later(hold, 120);
             };
-            setTimeout(hold, 400);
+            later(hold, 400);
             return;
           }
-          if (Date.now() < until) setTimeout(chase, 60);
+          if (Date.now() < until) later(chase, 60);
         };
-        setTimeout(chase, 0);
+        later(chase, 0);
       } else if (held.cursor === null) {
         // The real top: the dispatch is not in this conversation at all.
         asking = false;
@@ -2817,6 +2817,29 @@
       return;
     }
     if (!loadOlder(MORE_TURNS)) asking = false;
+  });
+
+  /**
+   * The reveal chase's timers, kept so the column can clear them.
+   *
+   * **A chase otherwise outlives the column it was started on**: it runs on a
+   * wall-clock budget of seconds, and an unmount mid-chase leaves it firing
+   * into a document that may be gone - the jsdom suite caught exactly that as
+   * an unhandled timeout from a page teardown. Every step is registered here
+   * and cleared with the column.
+   */
+  const chaseTimers: ReturnType<typeof setTimeout>[] = [];
+  function later(step: () => void, ms: number): void {
+    const id = setTimeout(() => {
+      const at = chaseTimers.indexOf(id);
+      if (at >= 0) chaseTimers.splice(at, 1);
+      step();
+    }, ms);
+    chaseTimers.push(id);
+  }
+  $effect(() => () => {
+    for (const id of chaseTimers) clearTimeout(id);
+    chaseTimers.length = 0;
   });
 
   // A reader at the end FOLLOWS the newest turn: that is what the end of a
@@ -3446,8 +3469,9 @@
   <div class="conv">
     <!-- **Every narrative hold is the composer band's**, one draw with only
          the text changing: a seat coming up says so there, on either side of
-         the roster noticing (a spawn the core is running, or the lead's own
-         this page dispatched), and a worker's seat with no spawn coming says
+         the roster noticing (a spawn the core is running, or the
+         orchestrator's own this page dispatched), and a thread's seat with
+         no spawn coming says
          `not running` there too. This column draws nothing for either state.
          **A wake with history in hand draws the history instead** (the maintainer,
          2026-10-12): the server answers a sleeping seat's own transcript, so

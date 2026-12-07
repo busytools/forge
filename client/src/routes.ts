@@ -48,7 +48,8 @@ export type Route =
   | { name: 'review'; slot: SessionSlot }
   /** The seat's files: the tree, the read-only reader, and the comments
    *  dropped on what was read. A sub-path of the seat, because the tree
-   *  follows the seat - a worker's own worktree, the lead's checkout. */
+   *  follows the seat - a thread's own worktree, the orchestrator's
+   *  checkout. */
   | { name: 'files'; slot: SessionSlot }
   /**
    * The share sheet: the files another app shared with forge, waiting for a
@@ -187,7 +188,7 @@ export function hrefForSlot(slot: SessionSlot): string {
 }
 
 /**
- * The tab's title: the project of the seat being shown, then a worker's own
+ * The tab's title: the project of the seat being shown, then a thread's own
  * label. A slot's project is already the name `forge.toml` declares, so it
  * crosses as it stands; everywhere else keeps the plain `forge`.
  */
@@ -198,12 +199,12 @@ export function titleFor(route: Route): string {
   if (route.name === 'board') return `forge \u{b7} ${route.project}`;
   if (route.name === 'review') {
     const { project, label } = route.slot;
-    const seat = label === 'lead' ? project : `${project} \u{b7} ${label}`;
+    const seat = label === 'orchestrator' ? project : `${project} \u{b7} ${label}`;
     return `${seat} \u{b7} review`;
   }
   if (route.name === 'files') {
     const { project, label } = route.slot;
-    const seat = label === 'lead' ? project : `${project} \u{b7} ${label}`;
+    const seat = label === 'orchestrator' ? project : `${project} \u{b7} ${label}`;
     return `${seat} \u{b7} files`;
   }
   if (route.name === 'doc') {
@@ -215,7 +216,7 @@ export function titleFor(route: Route): string {
   }
   if (route.name !== 'session') return 'forge';
   const { project, label } = route.slot;
-  return label === 'lead' ? project : `${project} \u{b7} ${label}`;
+  return label === 'orchestrator' ? project : `${project} \u{b7} ${label}`;
 }
 
 /**

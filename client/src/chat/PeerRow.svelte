@@ -8,8 +8,9 @@
   import { firstLine, joinedLine } from './text';
   import type { PeerCard, PeerRow as PeerRowKind } from './units';
 
-  /** A peer row's title, in the three parts the row draws: lead, name, tail. */
-  type DrawnTitle = { lead: string; name: string; tail: string };
+  /** A peer row's title, in the three parts the row draws: opening, name,
+   *  tail. */
+  type DrawnTitle = { opening: string; name: string; tail: string };
 
   /**
    * One peer card, as its own row: the direction, the counterparty and the
@@ -54,15 +55,15 @@
   function titleOf(card: PeerCard): DrawnTitle {
     switch (card.row) {
       case 'sent':
-        return { lead: 'sent to', name: card.peer, tail: firstLine(card.body) };
+        return { opening: 'sent to', name: card.peer, tail: firstLine(card.body) };
       case 'arrived':
-        return { lead: 'from', name: card.peer, tail: firstLine(card.body) };
+        return { opening: 'from', name: card.peer, tail: firstLine(card.body) };
       case 'failed':
-        return { lead: '', name: card.peer, tail: `failed to deliver: ${card.body}` };
+        return { opening: '', name: card.peer, tail: `failed to deliver: ${card.body}` };
       case 'whoami':
-        return { lead: '', name: 'whoami', tail: 'where this session sits' };
+        return { opening: '', name: 'whoami', tail: 'where this session sits' };
       case 'list':
-        return { lead: '', name: 'list', tail: 'who you can send to' };
+        return { opening: '', name: 'list', tail: 'who you can send to' };
     }
   }
 
@@ -73,7 +74,7 @@
   <summary>
     <Icon name={markOf(card.row)} class="mk" />
     <span class="tn" class:warn={card.row === 'failed'}>
-      {#if title.lead !== ''}<span class="dir">{title.lead}</span>{/if}<span class="k"
+      {#if title.opening !== ''}<span class="dir">{title.opening}</span>{/if}<span class="k"
         >{title.name}</span
       >
       <!-- The row's line is the preview with its inline marks rendered,
@@ -119,8 +120,8 @@
           </div>
         {/if}
         <!-- Keyed by the slot, not the label: every project's own agent
-             is labelled `lead`, so an unfiltered list would key two rows
-             to one name and stop the whole turn drawing at mount. -->
+             is labelled `orchestrator`, so an unfiltered list would key two
+             rows to one name and stop the whole turn drawing at mount. -->
         {#each card.seats as seat (`${seat.org}/${seat.project}/${seat.label}`)}
           <div class="kv">
             <span class="k">{seat.label}</span>

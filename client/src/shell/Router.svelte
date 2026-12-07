@@ -156,7 +156,7 @@
   }
 
   // The tab's name follows what is on screen: forge at the home, the seat's
-  // project on a session, and its label too when it is a worker's.
+  // project on a session, and its label too when it is a thread's.
   //
   // **And the frame probe learns where the page is** (perf.ts): every
   // record it writes names the surface and the seat it was measured on, so
@@ -185,9 +185,9 @@
     if (!dictate) return;
     // Every page whose boxes carry a mic: the session's composer, the review
     // page's two halves, the document viewer, and the files page - whose
-    // comment, reply, edit and summary boxes all wear one (the lead's gate,
-    // 2026-10-17: the files route was missing and its first press opened a
-    // device under the box).
+    // comment, reply, edit and summary boxes all wear one (the orchestrator's
+    // gate, 2026-10-17: the files route was missing and its first press
+    // opened a device under the box).
     let seat: string | null = null;
     if (
       route.name === 'session' ||
@@ -386,8 +386,8 @@
 {:else if route.name === 'files'}
   {#if connection !== null}
     <!-- The page subscribes the seat itself, as the review page does: its
-         tree follows the seat - a worker's worktree, the lead's checkout -
-         and its states belong to it. -->
+         tree follows the seat - a thread's worktree, the orchestrator's
+         checkout - and its states belong to it. -->
     <Files {connection} slot={route.slot} dictation={dictate} />
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />

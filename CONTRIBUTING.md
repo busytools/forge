@@ -17,7 +17,8 @@ we can agree the direction before you write it.
 just check
 ```
 
-That is `cargo fmt --check`, the Unicode punctuation gate, the book's
+That is `cargo fmt --check`, the Unicode punctuation gate, the
+orchestrator/thread rename sweep (`rename-sweep`), the book's
 client-page word-count gate, the scripts' own tests, the shipped agent
 definitions' static gate (`agent-evals-static`), the shell crate's
 rustfmt check (`client-tauri-fmt`), the
@@ -52,10 +53,10 @@ web-image-check`.
 
 The gate for a pull request is CI: its jobs run the same step set, plus
 `install config: check and installed binary`. Push the branch and watch the
-run. No worker runs `just check`, `just check-serial`, `just check-delta`
+run. No thread runs `just check`, `just check-serial`, `just check-delta`
 or `just check-feature-configs` - the recipes take no machine-wide lock any
 more (removed 2026-11-29, so several may run beside each other, with the one
-exception below), but a worker running the full gate would only duplicate CI
+exception below), but a thread running the full gate would only duplicate CI
 while it waits. A maintainer may run them. `just check` runs its four independent groups
 concurrently - the fast checks, the Rust workspace, the client web steps
 and the shell crate's steps - capped by `FORGE_CHECK_JOBS` (default 4; set

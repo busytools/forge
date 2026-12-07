@@ -102,7 +102,7 @@ mod tests {
     /// lands.
     #[test]
     fn the_failure_notice_carries_the_stamp_a_clock_starts_from() {
-        let slot = SessionSlot::new("TestOrg", "forge", "lead");
+        let slot = SessionSlot::new("TestOrg", "forge", "orchestrator");
         let update = notice(&slot, WrappedKind::DeliveryFailureNotice, "companies");
 
         let before = time::OffsetDateTime::now_utc();
@@ -134,7 +134,7 @@ mod tests {
     /// the answer the running turn was still writing.
     #[test]
     fn only_a_delivery_failure_notice_forges_a_row() {
-        let slot = SessionSlot::new("TestOrg", "forge", "lead");
+        let slot = SessionSlot::new("TestOrg", "forge", "orchestrator");
         let updates = [
             SessionUpdate::GotifyNotificationAppended {
                 key: slot.clone(),
@@ -154,7 +154,7 @@ mod tests {
                 uuid: "cap-slack".to_owned(),
             },
             notice(&slot, WrappedKind::Message, "terminal-cleanups"),
-            notice(&slot, WrappedKind::WorkerSpawnFailedNotice, "builder"),
+            notice(&slot, WrappedKind::ThreadSpawnFailedNotice, "builder"),
         ];
         for update in &updates {
             assert!(
@@ -164,7 +164,7 @@ mod tests {
         }
         // The same stream carries the whole fleet, so the notice addressed to
         // another seat forges nothing here either.
-        let elsewhere = SessionSlot::new("OtherOrg", "forge", "lead");
+        let elsewhere = SessionSlot::new("OtherOrg", "forge", "orchestrator");
         assert!(
             delivery_turn(
                 &notice(&slot, WrappedKind::DeliveryFailureNotice, "companies"),
@@ -182,7 +182,7 @@ mod tests {
     fn the_failure_notice_forges_prose_the_parser_reads_back() {
         use crate::envelope::PeerInboundKind;
 
-        let slot = SessionSlot::new("TestOrg", "forge", "lead");
+        let slot = SessionSlot::new("TestOrg", "forge", "orchestrator");
         let update = notice(&slot, WrappedKind::DeliveryFailureNotice, "companies");
 
         let (turn, source) =
@@ -215,7 +215,7 @@ mod tests {
     /// depend on a view. The forger records the drift it cannot fix.
     #[test]
     fn prose_that_does_not_read_as_an_envelope_is_recorded() {
-        let slot = SessionSlot::new("TestOrg", "forge", "lead");
+        let slot = SessionSlot::new("TestOrg", "forge", "orchestrator");
         // A `]` in the name ends the header before the failure clause, which
         // is the one way this producer can hand over a prose the parser
         // rejects.
@@ -234,7 +234,7 @@ mod tests {
                     && fields.contains(r#"source="peer_envelope""#)
                     && fields.contains(r#"org="TestOrg""#)
                     && fields.contains(r#"project="forge""#)
-                    && fields.contains(r#"label="lead""#)
+                    && fields.contains(r#"label="orchestrator""#)
             }),
             "an unreadable forge is recorded against the notice that produced it, \
              naming the seat that lost the words: {events:?}",

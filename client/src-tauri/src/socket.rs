@@ -1179,7 +1179,7 @@ fn variant_of(command: &Value) -> Option<&str> {
 /// the files again.
 fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
     match variant_of(command) {
-        Some("despawn_worker") => None,
+        Some("despawn_thread") => None,
         Some("file_upload_end") => Some(Duration::from_secs(120)),
         // **The direct vault unlock is network work**: prelogin, login and
         // sync against the user's Vaultwarden, so the shipping bound would
@@ -3300,7 +3300,7 @@ pub(crate) mod tests {
     async fn forwards_a_document_read_with_its_seat_and_flags() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "org": "Busytools", "project": "forge", "label": "lead" });
+        let seat = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
 
         socket.read_document(seat.clone(), "docs/readme.md".to_owned(), true);
 
@@ -3339,9 +3339,8 @@ pub(crate) mod tests {
     /// refusals line up across the two implementations.
     #[test]
     fn a_seat_keys_by_its_slot() {
-        let seat =
-            json!({ "session": { "org": "Busytools", "project": "forge", "label": "lead" } });
-        assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}lead");
+        let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
+        assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}orchestrator");
         assert_eq!(subject_key(&json!("home")), "home");
     }
 
@@ -3355,7 +3354,10 @@ pub(crate) mod tests {
             let socket = socket.clone();
             async move {
                 socket
-                    .browser_view(json!({ "org": "a", "project": "b", "label": "lead" }), None)
+                    .browser_view(
+                        json!({ "org": "a", "project": "b", "label": "orchestrator" }),
+                        None,
+                    )
                     .await
             }
         });
@@ -3396,7 +3398,10 @@ pub(crate) mod tests {
             let socket = socket.clone();
             async move {
                 socket
-                    .browser_view(json!({ "org": "a", "project": "b", "label": "lead" }), Some(2))
+                    .browser_view(
+                        json!({ "org": "a", "project": "b", "label": "orchestrator" }),
+                        Some(2),
+                    )
                     .await
             }
         });
@@ -3428,7 +3433,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .terminal_view(
-                        json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+                        json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
                         None,
                         Some(80),
                         Some(24),
@@ -3468,7 +3473,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .terminal_view(
-                        json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+                        json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
                         Some(3),
                         None,
                         None,
@@ -3498,11 +3503,13 @@ pub(crate) mod tests {
         let asking = tokio::spawn({
             let socket = socket.clone();
             async move {
-                socket.browser_tabs(json!({ "org": "a", "project": "b", "label": "lead" })).await
+                socket
+                    .browser_tabs(json!({ "org": "a", "project": "b", "label": "orchestrator" }))
+                    .await
             }
         });
         let sent = stub.heard_until(|v| v["kind"] == "browser_tabs").await;
-        assert_eq!(sent["seat"]["label"], "lead", "the seat crosses with the ask");
+        assert_eq!(sent["seat"]["label"], "orchestrator", "the seat crosses with the ask");
         let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
         stub.say
             .send(json!({
@@ -3517,7 +3524,9 @@ pub(crate) mod tests {
         let refused = tokio::spawn({
             let socket = socket.clone();
             async move {
-                socket.browser_tabs(json!({ "org": "a", "project": "b", "label": "lead" })).await
+                socket
+                    .browser_tabs(json!({ "org": "a", "project": "b", "label": "orchestrator" }))
+                    .await
             }
         });
         let sent = stub.heard_until(|v| v["kind"] == "browser_tabs").await;
@@ -4079,7 +4088,8 @@ pub(crate) mod tests {
     async fn a_seat_frame_carries_the_review_scope() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } });
+        let seat =
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } });
 
         socket.subscribe(seat.clone(), false, true);
         let opened = stub.heard_until(|v| v["kind"] == "subscribe").await;
@@ -4100,13 +4110,15 @@ pub(crate) mod tests {
         let (socket, _rx) = connected(&stub).await;
         socket.subscribe(json!("home"), true, false);
         socket.subscribe(
-            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } }),
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } }),
             true,
             false,
         );
         let _ = stub.heard_until(|v| v["kind"] == "subscribe" && v["what"] == json!("home")).await;
         let _ = stub
-            .heard_until(|v| v["kind"] == "subscribe" && v["what"]["session"]["label"] == "lead")
+            .heard_until(|v| {
+                v["kind"] == "subscribe" && v["what"]["session"]["label"] == "orchestrator"
+            })
             .await;
 
         stub.kill.send(()).expect("the stub drops its connections");
@@ -4169,7 +4181,8 @@ pub(crate) mod tests {
     async fn a_relist_on_a_fresh_connection_asks_once() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } });
+        let seat =
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } });
 
         socket.relist(seat.clone(), true, false);
         let asked = stub.heard_until(|v| v["kind"] == "subscribe").await;
@@ -4188,7 +4201,7 @@ pub(crate) mod tests {
     async fn a_showing_crosses_as_its_own_frame() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "org": "TestOrg", "project": "proj", "label": "lead" });
+        let seat = json!({ "org": "TestOrg", "project": "proj", "label": "orchestrator" });
 
         socket.showing(Some(seat.clone()));
         let shown = stub.heard_until(|v| v["kind"] == "showing").await;
@@ -4273,7 +4286,7 @@ pub(crate) mod tests {
         // The answer really landed before the second ask goes out.
         let _ = event_of(&mut rx, "message").await;
         socket.subscribe(
-            json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+            json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
             true,
             false,
         );
@@ -4284,7 +4297,7 @@ pub(crate) mod tests {
         let refused = event_of(&mut rx, "refused").await;
         let SocketEvent::Refused { key, .. } = refused else { unreachable!("filtered") };
         assert_eq!(
-            key, "session:a\u{0}b\u{0}lead",
+            key, "session:a\u{0}b\u{0}orchestrator",
             "the refusal lands on the ask that is really outstanding, not the answered one"
         );
     }
@@ -4413,7 +4426,7 @@ pub(crate) mod tests {
         // that beats it is what the caller reads.
         let waiting = tokio::spawn({
             let socket = socket.clone();
-            async move { socket.dispatch(json!({ "spawn_worker": {} }), true).await }
+            async move { socket.dispatch(json!({ "spawn_thread": {} }), true).await }
         });
         // **The frame really on the wire** before the close lands on it -
         // awaiting the stub's own read, not a sleep whose margin is a coin
@@ -4484,7 +4497,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .dispatch(
-                        json!({ "spawn_worker": { "project_key": "proj", "label": "w1" } }),
+                        json!({ "spawn_thread": { "project_key": "proj", "label": "w1" } }),
                         true,
                     )
                     .await
@@ -4537,7 +4550,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .dispatch(
-                        json!({ "despawn_worker": { "project_key": "proj", "label": "w1" } }),
+                        json!({ "despawn_thread": { "project_key": "proj", "label": "w1" } }),
                         true,
                     )
                     .await
@@ -4969,7 +4982,7 @@ pub(crate) mod tests {
         assert_eq!(reply_bound_for(&end, bound), Some(Duration::from_secs(120)));
         let begin = json!({ "file_upload_begin": { "key": {}, "files": [] } });
         assert_eq!(reply_bound_for(&begin, bound), Some(bound));
-        let despawn = json!({ "despawn_worker": {} });
+        let despawn = json!({ "despawn_thread": {} });
         assert_eq!(reply_bound_for(&despawn, bound), None);
         // The unlock's network work gets the vault's own bound, not the
         // shipping one; a shorter one draws a false failure on a slow unlock.

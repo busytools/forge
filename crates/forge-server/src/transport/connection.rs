@@ -4418,7 +4418,7 @@ fn mark_patches(
 /// own frame.** `diff` and the review placements ride `WorkChanged`; the
 /// review rows ride a review turn's tally (`ReviewActivityNotice`) and a
 /// review store write (`ReviewsChanged`); `/resume`'s list rides another
-/// non-worker session's occupant and the boot catalog; `composer` rides
+/// non-thread session's occupant and the boot catalog; `composer` rides
 /// `MachineTurn`, the resolved machine the handoff and a compaction both
 /// feed. A variant that carries none of them leaves the seat alone, which is
 /// what keeps a token append from buying a seat encode.
@@ -4477,17 +4477,17 @@ fn seat_slices_moved(
             held.stamp = Some(moved_stamp);
             moved
         }
-        // **A lead's `/resume` list is the project's catalog group.** The
-        // mirror that fills it runs for a non-worker session's occupant
+        // **An orchestrator's `/resume` list is the project's catalog group.** The
+        // mirror that fills it runs for a non-thread session's occupant
         // change, so another seat's connect moves this seat's list - and so
         // does the boot scan landing, which switches the list from a
         // directory scan to the catalog.
-        SessionUpdate::CatalogLoaded => seat.is_lead(),
+        SessionUpdate::CatalogLoaded => seat.is_orchestrator(),
         SessionUpdate::Connected { key, cwd, .. }
         | SessionUpdate::SessionReplaced { key, cwd, .. } => {
             key != seat
-                && seat.is_lead()
-                && surface.workers().lookup(key).is_none()
+                && seat.is_orchestrator()
+                && surface.threads().lookup(key).is_none()
                 && surface.cwd_for_session(seat).is_some_and(|tree| tree == Path::new(cwd))
         }
         // **A fresh session becomes a jump at its first transcript, not at
@@ -4499,8 +4499,8 @@ fn seat_slices_moved(
         | SessionUpdate::TurnCancelled { key }
         | SessionUpdate::TurnError { key, .. } => {
             key != seat
-                && seat.is_lead()
-                && surface.workers().lookup(key).is_none()
+                && seat.is_orchestrator()
+                && surface.threads().lookup(key).is_none()
                 && surface.cwd_for_session(seat).is_some_and(|cwd| {
                     surface.cwd_for_session(key).as_deref() == Some(cwd.as_path())
                 })
@@ -5650,8 +5650,8 @@ fn dispatch_answering(
     // the core's own sentence rather than this layer's opinion of it.
     //
     // A reply-carrying command takes a sender the wire deliberately does not
-    // carry, and each carries its OWN reply type - a spawned worker answers
-    // with a `WorkerSpawnReply`, a despawn with a `DespawnResult`, the review
+    // carry, and each carries its OWN reply type - a spawned thread answers
+    // with a `ThreadSpawnReply`, a despawn with a `DespawnResult`, the review
     // writes with a `bool` and a `ReviewSet`, and a biometric release with the
     // blob. So the channel is built per arm and handed to the shared helper
     // with its own receiver: one channel cannot carry several answers. **A
@@ -5660,7 +5660,7 @@ fn dispatch_answering(
     // workspace answers nobody, and the client waits for ever (measured live
     // on the delete, 2026-10-17).
     match command {
-        Command::SpawnWorker {
+        Command::SpawnThread {
             project_key,
             label,
             charter,
@@ -5676,7 +5676,7 @@ fn dispatch_answering(
             ..
         } => {
             let (tx, rx) = oneshot::channel();
-            let command = Command::SpawnWorker {
+            let command = Command::SpawnThread {
                 project_key,
                 label,
                 charter,
@@ -5693,9 +5693,9 @@ fn dispatch_answering(
             };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::DespawnWorker { project_key, label, force, .. } => {
+        Command::DespawnThread { project_key, label, force, .. } => {
             let (tx, rx) = oneshot::channel();
-            let command = Command::DespawnWorker { project_key, label, force, respond: Some(tx) };
+            let command = Command::DespawnThread { project_key, label, force, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
         Command::UpsertReviewThread { project, branch, thread, origin, sent_words, .. } => {
@@ -5952,8 +5952,8 @@ fn dispatched(me: u64, command: &Command) {
 fn answers_through_a_reply(command: &Command) -> bool {
     matches!(
         command,
-        Command::SpawnWorker { .. }
-            | Command::DespawnWorker { .. }
+        Command::SpawnThread { .. }
+            | Command::DespawnThread { .. }
             | Command::UpsertReviewThread { .. }
             | Command::DeleteReviewThread { .. }
             | Command::SubmitReview { .. }
@@ -6163,7 +6163,7 @@ mod tests {
         // A page_ms alone overruns the fraction of a millisecond this open
         // spans, which is the double count in miniature.
         let report = OpenReport {
-            seat: Some(forge_primitives::SessionSlot::lead("TestOrg", "proj")),
+            seat: Some(forge_primitives::SessionSlot::orchestrator("TestOrg", "proj")),
             peer: "127.0.0.1:9".parse().expect("a socket address"),
             open_at: std::time::Instant::now(),
             queue_ms: 0.0,
@@ -6176,7 +6176,7 @@ mod tests {
             },
         };
         let write = FrameWrite { bytes: 0, prep_ms: 0.0, write_ms: 0.0, waited: false };
-        let events = logged(|| log_open(&report, &write, "TestOrg/proj/lead"));
+        let events = logged(|| log_open(&report, &write, "TestOrg/proj/orchestrator"));
         let (_, fields) = events
             .iter()
             .find(|(_, fields)| fields.contains("event_name=\"session_open\""))
@@ -6193,7 +6193,7 @@ mod tests {
     /// the reason unattached and the second view learns nothing.
     #[test]
     fn every_held_dock_refusal_names_its_own_operation() {
-        let key = forge_workspace::SessionSlot::lead("Org", "proj");
+        let key = forge_workspace::SessionSlot::orchestrator("Org", "proj");
         let id = uuid::Uuid::nil();
         assert_eq!(
             refusal_tag(&DispatchError::NoDraftWaiting { key: key.clone(), id }),
@@ -6299,7 +6299,7 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let transport = a_transport(fleet.workspace());
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
         upsert(&transport, &seat, "something else");
@@ -6323,7 +6323,7 @@ mod tests {
         let (workspace, _updates) =
             forge_workspace::Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         let transport = a_transport(workspace);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
         upsert(&transport, &seat, "spoken words");
@@ -6465,7 +6465,7 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let transport = a_transport(fleet.workspace());
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
         let submit = |summary: &str| {
@@ -6508,7 +6508,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
 
@@ -7375,7 +7375,7 @@ mod tests {
         // cannot be answered before the frames queued ahead of it have run,
         // so once this seat's snapshot lands the refused claim has been
         // handled - no yield counting.
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Subscribe {
@@ -7701,7 +7701,7 @@ mod tests {
         // queued before the showing lands; the showing is the observable
         // proof that the read half served inbound while the frame was in
         // flight.
-        let seat = lead();
+        let seat = orchestrator();
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
@@ -7908,7 +7908,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -7953,7 +7953,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, peer_in) = mpsc::unbounded_channel();
         let (writing, stuck) = oneshot::channel();
         let mut socket = ClientSocket::new(
@@ -8086,7 +8086,7 @@ mod tests {
                 wedge: WRITE_BOUND * 10,
             }));
         let peer = attached_from();
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, inbound) = mpsc::unbounded_channel();
         let progress = Arc::new(Progress::new());
         let settings = crate::transport::settings_channel();
@@ -8164,7 +8164,7 @@ mod tests {
                 wedge: WRITE_BOUND * 10,
             }));
         let peer = attached_from();
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, inbound) = mpsc::unbounded_channel();
         let (outbound, _from_server) = mpsc::unbounded_channel();
         // The greeting path rather than the supervisor alone: the ending is
@@ -8881,7 +8881,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let handed = {
             let ws = fleet.workspace();
             let seat = seat.clone();
@@ -9015,7 +9015,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
             "type": "user",
             "uuid": "tool-result-1",
@@ -9078,7 +9078,7 @@ mod tests {
     /// leave every ending naming nobody while each suite stayed green.
     #[test]
     fn an_answer_is_stamped_with_the_connection_that_sent_it() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let id = uuid::Uuid::from_u128(7);
         let answer = |client| forge_primitives::browser::HandOffAnswer {
             ending: forge_primitives::browser::HandOffEnding::Feedback,
@@ -9108,7 +9108,7 @@ mod tests {
     /// to draw.
     #[test]
     fn only_its_own_takes_updates_are_heard() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let mine = SessionUpdate::DictateStarted {
             key: seat.clone(),
             floor_db: -50.0,
@@ -9143,7 +9143,7 @@ mod tests {
     /// that still draws it (#1886).
     #[test]
     fn a_new_claim_resets_before_the_older_take_ends() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let mut streaming = Streaming::default();
         streaming.claim(&seat);
         streaming.stamp(&seat, 1);
@@ -9172,7 +9172,7 @@ mod tests {
     /// with is what tells the two ends apart.
     #[test]
     fn a_stale_end_leaves_a_newer_claim() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let mut streaming = Streaming::default();
         streaming.claim(&seat);
         streaming.stamp(&seat, 1);
@@ -9198,7 +9198,7 @@ mod tests {
     /// a live take under the seat keeps its entry (#1880).
     #[test]
     fn a_refusal_never_retires_a_claim() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let mut streaming = Streaming::default();
         streaming.claim(&seat);
 
@@ -9230,7 +9230,7 @@ mod tests {
     /// the message.
     #[test]
     fn a_frame_is_the_samples_its_own_connection_sent() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }], read_aloud: false };
         assert_eq!(
             frame_route(&payload(&[16384]), &streaming),
@@ -9268,7 +9268,7 @@ mod tests {
     /// reason, so the record says which way it was not a frame.
     #[test]
     fn a_binary_message_that_is_not_a_frame_is_refused_by_its_reason() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }], read_aloud: false };
         assert_eq!(
             frame_route(&[], &streaming),
@@ -9293,7 +9293,7 @@ mod tests {
 
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = crate::surface::ViewSurface::new(Arc::clone(&workspace));
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
         // The document's own review, seeded under the scope key the answer
         // derives from the read's path - and a second document's, which must
         // NOT ride this one's answer.
@@ -9731,13 +9731,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(80);
         fleet
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -9750,7 +9750,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
         // The row the page above stopped at, by id alone: what a walk hands
@@ -9822,7 +9822,7 @@ mod tests {
             "[server]\nmore_page_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows: Vec<String> = (0..12)
             .map(|at| {
                 format!(
@@ -9836,7 +9836,7 @@ mod tests {
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -9849,7 +9849,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
         let below = forge_primitives::TranscriptAnchor { row: "u8".to_owned(), offset: None };
         let BelowFloor::Page(page) = rows_below_floor(&state, &seat, &cwd, Some(below), 8).await
@@ -9886,7 +9886,7 @@ mod tests {
             "[server]\nmore_page_cap_kb = 0\ntool_record_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let mut rows = transcript_rows(80);
         // Turn 23 carries a record past the 1 KB cap, inside the page below
         // the anchor.
@@ -9916,7 +9916,7 @@ mod tests {
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -9929,7 +9929,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
         let below = forge_primitives::TranscriptAnchor { row: "u25".to_owned(), offset: None };
         let BelowFloor::Page(page) = rows_below_floor(&state, &seat, &cwd, Some(below), 4).await
@@ -9969,13 +9969,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(TURNS);
         fleet
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -10002,7 +10002,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
         let boundary = boundary_of(&held.lock()).expect("the window carries rows");
@@ -10070,13 +10070,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(ROWS);
         fleet
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -10093,7 +10093,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
         let boundary = boundary_of(&held.lock()).expect("the window carries rows");
@@ -10156,8 +10156,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         // **Arm one: a forged row at the front, and a real row just under it.**
         // The seed is sized so the count cut's next landing is the frame right
@@ -10233,7 +10233,7 @@ mod tests {
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -10314,8 +10314,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         // The seed sizes the count cut's next landing for the first append,
         // the same construction the forged-row arm uses.
@@ -10384,13 +10384,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(TURNS);
         fleet
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &rows.iter().map(String::as_str).collect::<Vec<_>>(),
             )
             .expect("the session's transcript");
@@ -10413,7 +10413,7 @@ mod tests {
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
 
         let mut below = Some(boundary_of(&held.lock()).expect("the window carries rows"));
@@ -10738,8 +10738,8 @@ mod tests {
             .expect("the message goes");
     }
 
-    fn lead() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "proj")
+    fn orchestrator() -> SessionSlot {
+        SessionSlot::orchestrator("TestOrg", "proj")
     }
 
     /// **A reloaded cron row carries its block, not just the prompt.** A
@@ -10780,7 +10780,7 @@ mod tests {
         let cron_row = r#"{"type":"user","uuid":"p-cron","message":{"role":"user","content":[{"type":"text","text":"summarise overnight CI"}]}}"#;
         let after_row = r#"{"type":"assistant","uuid":"a-after","message":{"id":"m-after","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"done"}]}}"#;
         fleet
-            .seed_transcript("TestOrg", "proj", "lead", &[cron_row, after_row])
+            .seed_transcript("TestOrg", "proj", "orchestrator", &[cron_row, after_row])
             .expect("the fired prompt's row and the one after it");
         // The byte the second row starts at: the first row and its newline.
         let below_the_second_row = format!("r:{}:a-after", cron_row.len() + 1);
@@ -10789,7 +10789,7 @@ mod tests {
         // through `seed_from_transcript` -> `ViewSurface::conversation`, which
         // is the production read this case exists for: a test that inserted
         // the copy itself would pass with the production attach deleted.
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -10923,14 +10923,17 @@ mod tests {
             .expect("the fleet builds");
         // The row the CLI persisted: its own id, the prompt's words.
         let cli_row = r#"{"type":"user","uuid":"cli-own-id","message":{"role":"user","content":[{"type":"text","text":"the absorbed sweep"}]}}"#;
-        fleet.seed_transcript("TestOrg", "proj", "lead", &[cli_row]).expect("the CLI's own row");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &[cli_row])
+            .expect("the CLI's own row");
         // This process drew the prompt under its own id, so the read re-keys
         // the row before the attach looks it up.
-        fleet
-            .workspace()
-            .seed_test_delivered_prompts(&lead(), &[("forge_prompt_cron_2", "the absorbed sweep")]);
+        fleet.workspace().seed_test_delivered_prompts(
+            &orchestrator(),
+            &[("forge_prompt_cron_2", "the absorbed sweep")],
+        );
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -10991,10 +10994,10 @@ mod tests {
         let queued_row = r#"{"type":"attachment","uuid":"cli-queued-row","attachment":{"type":"queued_command","prompt":"the absorbed sweep","commandMode":"prompt","source_uuid":"forge_prompt_cron_3"}}"#;
         let taken_row = r#"{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","timestamp":"2026-11-29T03:00:10.000Z","sessionId":"s1","content":"the absorbed sweep"}"#;
         fleet
-            .seed_transcript("TestOrg", "proj", "lead", &[queued_row, taken_row])
+            .seed_transcript("TestOrg", "proj", "orchestrator", &[queued_row, taken_row])
             .expect("the queued attachment row and the start that serves it");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11031,7 +11034,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11069,7 +11072,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
         subscribed(&to_server, &slot);
@@ -11120,11 +11123,11 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         // **A mark is drawn on a row**, so the seat needs an agent: the home
         // lists a project's agents, and a seat nothing has started is not
         // among them - its diamond would have nowhere to appear.
-        fleet.install_agent("TestOrg", "proj", "lead");
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
         arm_diamond(&state, &slot);
@@ -11141,7 +11144,9 @@ mod tests {
         );
         assert!(
             barrier["unseen"].as_array().is_some_and(|unseen| {
-                unseen.iter().any(|held| held["label"] == "lead" && held["project"] == "proj")
+                unseen
+                    .iter()
+                    .any(|held| held["label"] == "orchestrator" && held["project"] == "proj")
             }),
             "a showing with no read served spent the diamond: {barrier}",
         );
@@ -11180,7 +11185,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
 
         let Driven { to_server: first, written: first_written, driven: first_driven, .. } =
             connection(&state);
@@ -11243,14 +11248,14 @@ mod tests {
     async fn a_connection_that_switched_seats_does_not_detach_the_old_one_twice() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let first = lead();
-        let second = SessionSlot::worker("TestOrg", "proj", "w1");
+        let first = orchestrator();
+        let second = SessionSlot::thread("TestOrg", "proj", "w1");
         // Both seats have to be answerable, because a showing only spends
         // once its seat is actually watched - and a refused subscribe never
-        // watches one. A worker needs its fleet row as well as an agent: the
-        // roster resolves its cwd from the live worker entry.
-        fleet.install_agent("TestOrg", "proj", "lead");
-        fleet.add_worker("TestOrg", "proj", "w1").expect("the worker row");
+        // watches one. A thread needs its fleet row as well as an agent: the
+        // roster resolves its cwd from the live thread entry.
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
+        fleet.add_worker("TestOrg", "proj", "w1").expect("the thread row");
         fleet.install_agent("TestOrg", "proj", "w1");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
 
@@ -11501,7 +11506,7 @@ mod tests {
         // The seat on screen before the wedge, so the record can be held to
         // naming it: a wedge that named no seat would leave a reader with a
         // connection number and nothing to act on.
-        let slot = lead();
+        let slot = orchestrator();
         showing(&to_server, Some(slot.clone()));
         until(
             || progress.showing_seat().as_ref() == Some(&slot),
@@ -11513,7 +11518,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -11576,7 +11581,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -11694,7 +11699,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, progress, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11713,11 +11718,11 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         // **A mark is drawn on a row**, so the seat needs an agent: the home's
         // `unseen` is filtered by the roster, and a diamond with no row to sit
         // on is not in the record at all.
-        fleet.install_agent("TestOrg", "proj", "lead");
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         // A turn finished on a seat nothing is attached to: the diamond.
@@ -12019,7 +12024,7 @@ mod tests {
         }
 
         fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
 
         until(
             || {
@@ -12098,7 +12103,7 @@ mod tests {
             detail: None,
             status: forge_primitives::tasks::TaskStatus::Waiting,
             kind: forge_primitives::tasks::TaskKind::Finite,
-            owner: Some(SessionSlot::worker("TestOrg", project, "w1")),
+            owner: Some(SessionSlot::thread("TestOrg", project, "w1")),
             parent: None,
             waiting_on: Some(forge_primitives::tasks::Waiting {
                 kind: Some(forge_primitives::tasks::WaitingKind::User),
@@ -12142,19 +12147,19 @@ mod tests {
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let Driven { to_server, written, driven, .. } = connection(&state);
         // **A second seat is on the base**, so "only the moved one crosses"
-        // is a claim the fixture can fail: this lead holds no ask and is
+        // is a claim the fixture can fail: this orchestrator holds no ask and is
         // registered before the first read.
         fleet.workspace().seed_test_prompt_queue(
-            &SessionSlot::lead("TestOrg", "proj-two"),
+            &SessionSlot::orchestrator("TestOrg", "proj-two"),
             forge_workspace::PendingInteractionKind::Permission,
             0,
         );
         subscribed_home(&to_server, &written).await;
 
         // The parking is the seat's own state, and the update is what marks
-        // the home; the lead's row appears with it because the seat now holds
+        // the home; the orchestrator's row appears with it because the seat now holds
         // an ask.
-        let seat = lead();
+        let seat = orchestrator();
         fleet.workspace().seed_test_prompt_queue(
             &seat,
             forge_workspace::PendingInteractionKind::Permission,
@@ -12174,7 +12179,7 @@ mod tests {
         assert_eq!(agents.len(), 1, "only the moved seat crosses");
         assert_eq!(agents[0]["op"], "set");
         assert_eq!(agents[0]["id"]["project"], "proj", "the seat's slot is the entry's id");
-        assert_eq!(agents[0]["id"]["label"], "lead");
+        assert_eq!(agents[0]["id"]["label"], "orchestrator");
         assert_eq!(agents[0]["record"]["pending"], json!("permission"));
         assert_eq!(agents[0]["record"]["pending_depth"], json!(1));
         assert_eq!(agents[0]["record"]["pending_seq"], json!(1));
@@ -12209,7 +12214,7 @@ mod tests {
         // One project's row moves and the other's does not, so the entry
         // count is a claim the fixture can fail.
         fleet.seed_task(waited_task("proj", "t-wait", "sign this off"));
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
 
         until(
             || !patches_of(&written, &Subject::Home).is_empty(),
@@ -12316,7 +12321,7 @@ mod tests {
         subscribed_home(&to_server, &written).await;
 
         fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
         // The mark is set by the frame above; the release lands before the
         // coalescing window closes.
         to_server
@@ -12422,7 +12427,7 @@ mod tests {
     /// that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
-        let slot = lead();
+        let slot = orchestrator();
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
@@ -12543,18 +12548,18 @@ mod tests {
         assert!(watching.patches_due.is_some(), "the re-read is scheduled");
     }
 
-    /// **`/resume`'s list moves on the boot scan landing, for a lead only.**
-    /// A lead's list is the project's catalog group; a worker's is its own
+    /// **`/resume`'s list moves on the boot scan landing, for an orchestrator only.**
+    /// An orchestrator's list is the project's catalog group; a thread's is its own
     /// directory, which no catalog fills.
     #[tokio::test]
-    async fn the_boot_catalogs_landing_dirts_a_lead_seat_and_not_a_worker() {
+    async fn the_boot_catalogs_landing_dirts_an_orchestrator_seat_and_not_a_thread() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
         let surface = fleet.surface();
         let mut watching = Watching::default();
-        let worker = SessionSlot::worker("TestOrg", "proj", "w");
-        for seat in [&lead(), &worker] {
+        let thread = SessionSlot::thread("TestOrg", "proj", "w");
+        for seat in [&orchestrator(), &thread] {
             watching.subjects.push(Subject::Session(seat.clone()));
             watching.streams.insert(
                 Subject::Session(seat.clone()),
@@ -12569,21 +12574,21 @@ mod tests {
         mark_patches(&surface, &mut watching, &SessionUpdate::CatalogLoaded, Instant::now());
 
         assert!(
-            watching.dirty.contains(&Subject::Session(lead())),
-            "the boot catalog's landing left the lead's resume list stale",
+            watching.dirty.contains(&Subject::Session(orchestrator())),
+            "the boot catalog's landing left the orchestrator's resume list stale",
         );
         assert!(
-            !watching.dirty.contains(&Subject::Session(worker)),
-            "a worker's resume list is its own directory, which no catalog fills",
+            !watching.dirty.contains(&Subject::Session(thread)),
+            "a thread's resume list is its own directory, which no catalog fills",
         );
     }
 
-    /// **Another session's turn moves a lead's `/resume` list.** A fresh
+    /// **Another session's turn moves an orchestrator's `/resume` list.** A fresh
     /// session's catalog row is filtered out until its transcript is on disk,
     /// so the row appears at its first turn - and a turn on the seat itself
     /// moves none of the four slices.
     #[tokio::test]
-    async fn another_sessions_turn_dirts_the_lead_in_the_same_tree() {
+    async fn another_sessions_turn_dirts_the_orchestrator_in_the_same_tree() {
         // Two projects declared on ONE directory: the second seat stands in
         // for another client's session in the same tree, which is what the
         // resume catalogue groups by.
@@ -12609,9 +12614,9 @@ mod tests {
         );
         let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
-        watching.subjects.push(Subject::Session(lead()));
+        watching.subjects.push(Subject::Session(orchestrator()));
         watching.streams.insert(
-            Subject::Session(lead()),
+            Subject::Session(orchestrator()),
             StreamRecord {
                 version: StreamVersion(1),
                 projection: serde_json::Value::Null,
@@ -12619,20 +12624,20 @@ mod tests {
             },
         );
 
-        // The other project's lead finishing a turn: the same tree, so the
+        // The other project's orchestrator finishing a turn: the same tree, so the
         // list gains its session's row.
         mark_patches(
             &surface,
             &mut watching,
             &SessionUpdate::TurnComplete {
-                key: SessionSlot::lead("OtherOrg", "other"),
+                key: SessionSlot::orchestrator("OtherOrg", "other"),
                 terminal_reason: None,
             },
             Instant::now(),
         );
         assert!(
-            watching.dirty.contains(&Subject::Session(lead())),
-            "another session's first turn left the lead's resume list stale",
+            watching.dirty.contains(&Subject::Session(orchestrator())),
+            "another session's first turn left the orchestrator's resume list stale",
         );
         watching.dirty.clear();
 
@@ -12641,11 +12646,11 @@ mod tests {
         mark_patches(
             &surface,
             &mut watching,
-            &SessionUpdate::TurnComplete { key: lead(), terminal_reason: None },
+            &SessionUpdate::TurnComplete { key: orchestrator(), terminal_reason: None },
             Instant::now(),
         );
         assert!(
-            !watching.dirty.contains(&Subject::Session(lead())),
+            !watching.dirty.contains(&Subject::Session(orchestrator())),
             "a turn on the seat itself dirtied it",
         );
     }
@@ -12657,7 +12662,7 @@ mod tests {
     /// once the seed has landed.
     #[test]
     fn a_mark_during_a_read_is_kept_for_the_seed() {
-        let slot = lead();
+        let slot = orchestrator();
         let subject = Subject::Session(slot.clone());
         let at = Instant::now();
 

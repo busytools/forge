@@ -235,8 +235,8 @@ pub struct BrowserService {
     /// owner went can tell the difference.
     live: Mutex<HashSet<SessionSlot>>,
     /// **Seats the workspace has said ended.** A sweep rebuilds `live` from
-    /// configuration, which still lists every project's lead, so a closed
-    /// lead would come back with it; this set is what the sweep cannot
+    /// configuration, which still lists every project's orchestrator, so a closed
+    /// orchestrator would come back with it; this set is what the sweep cannot
     /// re-add. A successor clears its slot by warming or by its first call.
     ended_slots: Mutex<HashSet<SessionSlot>>,
     /// Which tab each attached viewer is looking at, so a detach knows what
@@ -881,10 +881,10 @@ impl BrowserService {
         *applied = generation;
         let ended = {
             let mut ended = self.ended_slots.lock().unwrap_or_else(PoisonError::into_inner);
-            // **A seat the sweep did not see is gone for good** (a worker's
+            // **A seat the sweep did not see is gone for good** (a thread's
             // label is unique per spawn), so its tombstone is dropped. A
             // configured seat the sweep still lists keeps its tombstone:
-            // that is what stops a closed lead coming back.
+            // that is what stops a closed orchestrator coming back.
             ended.retain(|seat| seats.contains(seat));
             ended.clone()
         };
@@ -4366,7 +4366,7 @@ enum HostEnd {
     Closed,
     /// Forge stopped.
     Stopped,
-    /// A lead session ended it through the end-host door.
+    /// An orchestrator session ended it through the end-host door.
     Requested,
 }
 
@@ -6326,7 +6326,7 @@ fn dead_host_answer(profile: &Profile, host: DeadHost, why: &str) -> String {
         DeadHost::Shared { pid, port, holders, wedged: false } => format!(
             "the browser host (pid {pid}, port {port}, profile {}) is in use by {}, so it was left \
              running rather than ended: {why}. Call browser_tabs to see the tabs, or try again \
-             once it closes the tab it holds; its project's lead can end it now with \
+             once it closes the tab it holds; its project's orchestrator can end it now with \
              browser_end_host.",
             profile.dir.display(),
             holders_words(&holders),
@@ -6334,7 +6334,7 @@ fn dead_host_answer(profile: &Profile, host: DeadHost, why: &str) -> String {
         DeadHost::Shared { pid, port, holders, wedged: true } => format!(
             "the browser host (pid {pid}, port {port}, profile {}) stopped answering and holds \
              {}, so it was left running rather than ended: {why}. The idle clock releases it once \
-             nothing touches the profile, or its project's lead can end it now with \
+             nothing touches the profile, or its project's orchestrator can end it now with \
              browser_end_host.",
             profile.dir.display(),
             holders_words(&holders),
@@ -7035,7 +7035,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.files.send_replace(Some(BrowserFileAsk { id: 4, tab: 1, multiple: false }));
@@ -7061,7 +7061,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 2, multiple: false }));
@@ -7080,7 +7080,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -7132,7 +7132,7 @@ mod tests {
     async fn a_tab_listing_asks_the_driver_nothing() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::default();
         driver.push_target("T1");
         let seen = driver.clone();
@@ -7166,7 +7166,7 @@ mod tests {
     async fn a_page_call_selects_by_target_without_listing() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::default();
         driver.push_target("T1");
         let seen = driver.clone();
@@ -7204,7 +7204,7 @@ mod tests {
     async fn a_listing_refreshes_its_rows_from_the_browser() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::with_blank("T1");
         let seen = driver.clone();
         service.install_fake(&seat, driver).await;
@@ -7332,7 +7332,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -7370,7 +7370,7 @@ mod tests {
     async fn a_fresh_driver_that_still_times_out_ends_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("T1");
         let replaced = successor.clone();
@@ -7457,21 +7457,24 @@ mod tests {
     async fn a_timeout_on_a_host_another_session_holds_is_refused_not_ended() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
         let replaced = successor.clone();
         service
-            .install_fake_with_successor(&lead, wedged.clone(), move || {
+            .install_fake_with_successor(&orchestrator, wedged.clone(), move || {
                 Arc::new(replaced.clone()) as Arc<dyn crate::driver::TabDriver>
             })
             .await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead's tab");
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator's tab");
         seen.push_target("T2");
         successor.push_target("T2");
-        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's tab");
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's tab");
         let profile = service.find("O/default").await.expect("the profile");
         assert_eq!(
             profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).numbers(),
@@ -7496,13 +7499,13 @@ mod tests {
         successor.timeout_every_select();
 
         let first = service
-            .call(&lead, "browser_snapshot", json!({}))
+            .call(&orchestrator, "browser_snapshot", json!({}))
             .await
             .expect_err("a mute listing drops its driver for the next call");
         assert!(first.contains("the driver did not answer"), "{first}");
         assert!(!first.contains("is in use by"), "the first mute is not a refusal: {first}");
         let refused = service
-            .call(&lead, "browser_snapshot", json!({}))
+            .call(&orchestrator, "browser_snapshot", json!({}))
             .await
             .expect_err("a fresh driver that still times out refuses the caller");
         assert!(refused.contains("O/p/w"), "the holder is named: {refused}");
@@ -7530,7 +7533,7 @@ mod tests {
     async fn a_timeout_ends_a_host_the_caller_alone_holds_with_several_tabs() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let (drove, ring) = install_test_host(&profile, 9).await;
@@ -7572,26 +7575,26 @@ mod tests {
     async fn a_tab_whose_seat_ended_still_keeps_its_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let (drove, ring) = install_test_host(&profile, 9).await;
         profile
             .tabs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .adopt(1, worker.clone(), "T1", "", "")
-            .expect("the worker's tab");
+            .adopt(1, thread.clone(), "T1", "", "")
+            .expect("the thread's tab");
         // The seat is gone; its tab is still a page, and the sweep that
         // closes it has not run yet.
-        service.session_ended(&worker);
+        service.session_ended(&thread);
         *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = Some(drove);
         let why = crate::driver::did_not_answer("browser_snapshot", Duration::from_secs(90));
         let refused = service
             .after_failure(
                 &profile,
-                &lead,
+                &orchestrator,
                 Driven {
                     generation: drove.generation,
                     pid: drove.pid,
@@ -7622,22 +7625,22 @@ mod tests {
     async fn a_wedged_shared_host_is_left_to_the_idle_clock() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let (drove, ring) = install_test_host(&profile, 9).await;
         profile
             .tabs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .adopt(1, worker.clone(), "T1", "", "")
-            .expect("the worker's tab");
+            .adopt(1, thread.clone(), "T1", "", "")
+            .expect("the thread's tab");
 
         let refused = service
             .after_failure(
                 &profile,
-                &lead,
+                &orchestrator,
                 Driven {
                     generation: drove.generation,
                     pid: drove.pid,
@@ -7670,24 +7673,24 @@ mod tests {
     async fn a_failed_replacement_hands_back_the_shared_hosts_refusal() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let (drove, ring) = install_test_host(&profile, 9).await;
         profile
             .tabs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .adopt(1, worker.clone(), "T1", "", "")
-            .expect("the worker's tab");
+            .adopt(1, thread.clone(), "T1", "", "")
+            .expect("the thread's tab");
         // The profile is closed, so no replacement driver can start.
         profile.ended.store(true, Ordering::Release);
 
         let refused = service
             .replace_dead_driver(
                 &profile,
-                &lead,
+                &orchestrator,
                 drove.generation,
                 drove,
                 1,
@@ -7713,7 +7716,7 @@ mod tests {
     async fn a_rebuild_that_replaces_the_host_ends_the_standing_one() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let installed = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("T1");
         let fresh = successor.clone();
@@ -7772,7 +7775,7 @@ mod tests {
     async fn a_create_whose_fresh_driver_cannot_list_ends_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         wedged.timeout_every_listing();
         let successor = FakeDriver::with_blank("T1");
@@ -7835,7 +7838,7 @@ mod tests {
     async fn a_create_that_cannot_attach_while_a_popup_waits_keeps_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("T1");
         successor.attach_timeout_on_listing();
@@ -7913,7 +7916,7 @@ mod tests {
     async fn a_close_from_the_old_host_leaves_the_successors_focus() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -7936,7 +7939,7 @@ mod tests {
     async fn a_finished_watch_is_replaced_by_the_next_start() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -7990,7 +7993,7 @@ mod tests {
     async fn a_later_call_keeps_the_sessions_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
 
@@ -8025,7 +8028,7 @@ mod tests {
     async fn a_select_timeout_drops_the_driver_for_the_next_call() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         seen.timeout_every_select();
@@ -8067,7 +8070,7 @@ mod tests {
     async fn a_mute_call_answers_within_one_budget_and_drops_the_driver() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -8115,7 +8118,7 @@ mod tests {
     async fn a_mute_page_call_after_a_fresh_driver_ends_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -8205,7 +8208,7 @@ mod tests {
     async fn a_popup_repair_spends_the_calls_deadline() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         // The listing that runs first names no page, so the birth stays
         // unmatched and the re-pair runs.
         let installed = FakeDriver::default();
@@ -8260,7 +8263,7 @@ mod tests {
     async fn a_popup_repair_is_skipped_when_the_budget_is_short() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let installed = FakeDriver::default();
         let seen = installed.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -8310,7 +8313,7 @@ mod tests {
     async fn an_initialise_timeout_replaces_the_driver_and_hands_a_navigate_back() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let wedged = FakeDriver::with_blank("T1");
         let seen = wedged.clone();
         let successor = FakeDriver::with_blank("T1");
@@ -8354,7 +8357,7 @@ mod tests {
     async fn an_unpairable_tab_is_left_open_and_the_call_refused() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let fake = FakeDriver::with_blank("T1");
         let seen = fake.clone();
         service.install_fake(&seat, fake).await;
@@ -8404,7 +8407,7 @@ mod tests {
     async fn a_dead_host_answer_names_the_host_and_the_next_call() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let profile = service.entry(&seat).await.expect("a profile entry");
 
         // **The host's own last words reach the agent**, not just the banner:
@@ -8440,7 +8443,7 @@ mod tests {
         assert!(!ours.contains("pid"), "a host this call does not own is not claimed: {ours}");
 
         // **A shared host names the door that can end it**, whether or not
-        // its endpoint answered: the refusal is where the lead learns the way
+        // its endpoint answered: the refusal is where the orchestrator learns the way
         // out.
         for wedged in [false, true] {
             let shared = dead_host_answer(
@@ -8448,7 +8451,10 @@ mod tests {
                 DeadHost::Shared {
                     pid: 1234,
                     port: 9411,
-                    holders: vec![(SessionSlot::lead("Other", "p"), Duration::from_secs(5))],
+                    holders: vec![(
+                        SessionSlot::orchestrator("Other", "p"),
+                        Duration::from_secs(5),
+                    )],
                     wedged,
                 },
                 "a listing timed out",
@@ -8478,7 +8484,7 @@ mod tests {
     async fn a_host_that_was_not_ended_is_not_reported_as_ended() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         // A process that answers as a browser on the recorded host's port.
@@ -8531,7 +8537,7 @@ mod tests {
     async fn a_late_failure_does_not_take_a_successors_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -8588,7 +8594,7 @@ mod tests {
     async fn a_late_failure_with_a_newer_driver_keeps_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -8624,7 +8630,7 @@ mod tests {
     async fn a_replacement_for_an_old_generation_keeps_the_newer_driver() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let current = FakeDriver::with_blank("T1");
         let successor = FakeDriver::with_blank("P9");
         let replacement = successor.clone();
@@ -8650,7 +8656,7 @@ mod tests {
     async fn closing_the_focused_tab_clears_the_focus() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("O/default").await.expect("the profile");
@@ -8677,19 +8683,19 @@ mod tests {
     async fn browser_close_answers_with_the_tab_it_closed() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        let profile = service.entry(&lead).await.expect("a profile entry");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&orchestrator).await.expect("a profile entry");
         {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.adopt(1, worker.clone(), "T1", "Busymail login", "https://mail.example/login")
-                .expect("the worker's tab");
-            tabs.adopt(2, lead.clone(), "T9", "Google Ads", "https://ads.example/")
-                .expect("the lead's tab");
+            tabs.adopt(1, thread.clone(), "T1", "Busymail login", "https://mail.example/login")
+                .expect("the thread's tab");
+            tabs.adopt(2, orchestrator.clone(), "T9", "Google Ads", "https://ads.example/")
+                .expect("the orchestrator's tab");
         }
 
-        let answer = service.call(&worker, "browser_close", json!({})).await.expect("the close");
+        let answer = service.call(&thread, "browser_close", json!({})).await.expect("the close");
         let text = answer
             .iter()
             .find_map(|part| match part {
@@ -8711,7 +8717,7 @@ mod tests {
             "the remaining listing follows the closed line: {text}",
         );
         assert!(
-            text.contains("- T9: [Google Ads](https://ads.example/) - O/p/lead"),
+            text.contains("- T9: [Google Ads](https://ads.example/) - O/p/orchestrator"),
             "the other session's row is still named, with its owner: {text}",
         );
     }
@@ -8725,7 +8731,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let one = seed_tab(&profile, &seat);
         profile
@@ -8752,7 +8758,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         let rows = service.tabs(&seat).await.expect("rows").rows;
@@ -8776,7 +8782,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -8837,7 +8843,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -8871,7 +8877,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -8927,7 +8933,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -8955,7 +8961,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -8994,7 +9000,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9054,7 +9060,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9096,7 +9102,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9161,7 +9167,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9215,7 +9221,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9262,7 +9268,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
 
@@ -9298,7 +9304,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9332,7 +9338,7 @@ mod tests {
     async fn an_agent_cancel_consumes_a_surface() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
 
         note_surfaced_opened(&profile, 1);
@@ -9356,7 +9362,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
         *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
@@ -9395,7 +9401,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
         *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
@@ -9447,7 +9453,7 @@ mod tests {
         let dead = "browserBackend.callTool: Cannot read properties of undefined (reading '_page')";
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
@@ -9632,7 +9638,7 @@ mod tests {
         let dead = "browserBackend.callTool: Cannot read properties of undefined (reading '_page')";
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
@@ -9687,7 +9693,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9742,7 +9748,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9785,7 +9791,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9825,7 +9831,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
@@ -9862,7 +9868,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
         *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
@@ -9889,7 +9895,7 @@ mod tests {
     async fn a_first_take_writes_into_its_profiles_own_recordings_directory() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().join("browser"), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("a profile entry");
         seed_tab(&profile, &seat);
@@ -10002,7 +10008,7 @@ mod tests {
     async fn a_stop_with_no_take_is_refused_by_name() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let refused = service
             .call(&seat, "browser_record_stop", json!({}))
             .await
@@ -10020,7 +10026,7 @@ mod tests {
     async fn a_malformed_call_is_refused_before_a_profile_opens() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let refused = service
             .call(&seat, "browser_click", json!({ "force": true }))
             .await
@@ -10105,7 +10111,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let tab = seed_tab(&profile, &seat);
         let uploads = profile.dir.join("uploads");
@@ -10138,7 +10144,7 @@ mod tests {
     async fn a_browser_file_upload_past_the_cap_is_refused_before_a_browser() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let big = dir.path().join("big.bin");
         std::fs::File::create(&big)
             .expect("a big file")
@@ -10159,7 +10165,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let uploads = profile.dir.join("uploads");
         std::fs::create_dir_all(&uploads).expect("the uploads dir");
@@ -10253,7 +10259,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("no-stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let open = service.open(&seat).await;
         let profile = service.entry(&seat).await.expect("the profile entry");
         let mut failures = profile.failures.subscribe();
@@ -10394,9 +10400,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::lead("TestOrg", "proj");
-        let same_org = SessionSlot::worker("TestOrg", "proj", "runner");
-        let other_org = SessionSlot::lead("OtherOrg", "proj");
+        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let same_org = SessionSlot::thread("TestOrg", "proj", "runner");
+        let other_org = SessionSlot::orchestrator("OtherOrg", "proj");
 
         let mine = service.entry(&one).await.expect("the seat's own");
         assert_eq!(mine.key, "TestOrg/default", "the seat's org profile");
@@ -10482,7 +10488,7 @@ mod tests {
     async fn a_resize_stores_the_surface_it_asks_the_ring_for() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let ring_name = format!("/forge-resize-surface-{}", std::process::id());
@@ -10548,8 +10554,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::lead("TestOrg", "proj");
-        let two = SessionSlot::lead("OtherOrg", "proj");
+        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let two = SessionSlot::orchestrator("OtherOrg", "proj");
         let first = service.entry(&one).await.expect("the first profile");
         let second = service.entry(&two).await.expect("the second profile");
 
@@ -10581,7 +10587,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let viewer = profile.frame_receiver(1);
         let frame = |tab, seq| {
@@ -10616,7 +10622,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         service.take_control(&profile.key, tab, 7).await.expect("the take");
@@ -10649,7 +10655,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("TestOrg/default").await.expect("the profile");
@@ -10735,7 +10741,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
 
@@ -10762,7 +10768,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("TestOrg/default").await.expect("the profile");
@@ -10826,7 +10832,7 @@ mod tests {
         );
 
         // **The same tab number in another profile is not the same tab.**
-        let other = SessionSlot::lead("OtherOrg", "proj");
+        let other = SessionSlot::orchestrator("OtherOrg", "proj");
         service.install_fake(&other, FakeDriver::with_blank("T1")).await;
         service
             .call(&other, "browser_snapshot", json!({}))
@@ -10867,7 +10873,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
         let profile = service.find("TestOrg/default").await.expect("the profile");
@@ -10955,7 +10961,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.entry(&seat).await.expect("the seat's profile");
 
         service.close(&seat).await.expect("the close");
@@ -10977,7 +10983,7 @@ mod tests {
         );
         let key = |org: &str, project: &str| {
             service
-                .profile_for(&SessionSlot::lead(org, project))
+                .profile_for(&SessionSlot::orchestrator(org, project))
                 .expect("the key resolves")
                 .as_str()
                 .to_owned()
@@ -11003,7 +11009,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.entry(&seat).await.expect("the profile opens");
 
         service.idle_pass().await;
@@ -11030,7 +11036,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("the entry");
         service.close(&seat).await.expect("the close");
 
@@ -11049,7 +11055,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab");
         let tab = service.tabs(&seat).await.expect("rows").rows[0].number;
@@ -11083,8 +11089,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let profile =
-            service.entry(&SessionSlot::lead("TestOrg", "proj")).await.expect("the profile opens");
+        let profile = service
+            .entry(&SessionSlot::orchestrator("TestOrg", "proj"))
+            .await
+            .expect("the profile opens");
         profile
             .viewers
             .lock()
@@ -11109,8 +11117,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::lead("TestOrg", "proj");
-        let two = SessionSlot::lead("OtherOrg", "proj");
+        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let two = SessionSlot::orchestrator("OtherOrg", "proj");
         let a = service.entry(&one).await.expect("the first profile");
         service.entry(&two).await.expect("the second profile");
 
@@ -11152,8 +11160,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = idle_service(&root);
-        let one = SessionSlot::lead("TestOrg", "proj");
-        let two = SessionSlot::lead("OtherOrg", "proj");
+        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let two = SessionSlot::orchestrator("OtherOrg", "proj");
         let a = service.entry(&one).await.expect("the first profile");
         service.entry(&two).await.expect("the second profile");
 
@@ -11195,8 +11203,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::lead("TestOrg", "proj");
-        let two = SessionSlot::lead("OtherOrg", "proj");
+        let one = SessionSlot::orchestrator("TestOrg", "proj");
+        let two = SessionSlot::orchestrator("OtherOrg", "proj");
         service.entry(&one).await.expect("the first profile");
         service.entry(&two).await.expect("the second profile");
 
@@ -11484,7 +11492,7 @@ mod tests {
     /// popup is adopted when its page appears, never guessed at by position.
     #[test]
     fn a_host_tab_not_yet_listed_waits_pending() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut tabs = crate::tabs::TabRegistry::default();
         tabs.adopt(1, seat.clone(), "T1", "", "about:blank").expect("the opener");
         let event = crate::control::HostEvent::TabCreated {
@@ -11540,7 +11548,7 @@ mod tests {
     async fn a_stale_page_recovers_the_driver() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let stale = FakeDriver::with_blank("T1");
         stale.stale_call_once();
         let successor = FakeDriver::with_blank("T1");
@@ -11631,7 +11639,7 @@ mod tests {
     async fn the_first_page_call_creates_a_named_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::default();
         driver.tabs.lock().expect("the tabs").push(crate::tabs::DriverTab {
             index: 0,
@@ -11670,7 +11678,7 @@ mod tests {
     async fn a_failed_challenge_call_names_the_caller_not_the_evaluate() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::with_blank("T1");
         driver.fail_calls();
         service.install_fake(&seat, driver).await;
@@ -11690,26 +11698,32 @@ mod tests {
     async fn two_sessions_drive_their_own_tabs() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let driver = FakeDriver::with_blank("T1");
         let seen = driver.clone();
-        service.install_fake(&lead, driver).await;
+        service.install_fake(&orchestrator, driver).await;
 
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead's call");
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator's call");
         seen.push_target("T2");
-        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's call");
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead's second call");
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's call");
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator's second call");
 
         assert_eq!(
             seen.selected(),
             vec!["T1", "T2", "T1"],
             "each call selected its caller's tab by target",
         );
-        let rows = service.tabs(&lead).await.expect("the rows").rows;
+        let rows = service.tabs(&orchestrator).await.expect("the rows").rows;
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].owner, lead);
-        assert_eq!(rows[1].owner, worker);
+        assert_eq!(rows[0].owner, orchestrator);
+        assert_eq!(rows[1].owner, thread);
     }
 
     /// A driver that answers slowly, recording how many calls overlapped.
@@ -11768,7 +11782,7 @@ mod tests {
     async fn two_calls_on_one_profile_take_turns() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let driver = SlowDriver {
@@ -11800,7 +11814,7 @@ mod tests {
     async fn a_call_that_waits_too_long_is_refused_as_busy() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("the profile entry");
         let held = profile.call_lock.lock().await;
@@ -11824,7 +11838,7 @@ mod tests {
     async fn a_failed_upload_leaves_the_profile_usable_and_stoppable() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::with_blank("T1");
         driver.fail_uploads();
         service.install_fake(&seat, driver).await;
@@ -11859,7 +11873,7 @@ mod tests {
     async fn warming_a_profile_opens_its_host_without_a_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         // The test host is stubbed as in the other service tests.
         service.install_fake(&seat, FakeDriver::default()).await;
 
@@ -11877,30 +11891,33 @@ mod tests {
     async fn a_sweep_closes_a_gone_session_tabs_but_not_a_held_one() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let driver = FakeDriver::with_blank("T1");
-        service.install_fake(&lead, driver.clone()).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead's tab");
-        let lead_tab = service.tabs(&lead).await.expect("rows").rows[0].number;
+        service.install_fake(&orchestrator, driver.clone()).await;
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator's tab");
+        let orchestrator_tab = service.tabs(&orchestrator).await.expect("rows").rows[0].number;
         driver.push_target("T2");
-        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's tab");
-        let worker_tab = service.tabs(&worker).await.expect("rows").rows[1].number;
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's tab");
+        let thread_tab = service.tabs(&thread).await.expect("rows").rows[1].number;
 
-        service.hand_off_started(&worker, "T2").await.expect("the tab is held");
-        service.sweep_sessions(std::slice::from_ref(&lead), 1).await;
-        let rows = service.tabs(&lead).await.expect("rows").rows;
-        assert!(rows.iter().any(|row| row.number == lead_tab));
-        assert!(rows.iter().any(|row| row.number == worker_tab), "the held tab survives its owner");
+        service.hand_off_started(&thread, "T2").await.expect("the tab is held");
+        service.sweep_sessions(std::slice::from_ref(&orchestrator), 1).await;
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
+        assert!(rows.iter().any(|row| row.number == orchestrator_tab));
+        assert!(rows.iter().any(|row| row.number == thread_tab), "the held tab survives its owner");
         assert_eq!(
-            rows.iter().find(|row| row.number == worker_tab).map(|row| row.state),
+            rows.iter().find(|row| row.number == thread_tab).map(|row| row.state),
             Some(forge_primitives::browser::BrowserTabState::Held),
         );
 
-        service.hand_off_finished(&worker, worker_tab).await;
-        let rows = service.tabs(&lead).await.expect("rows").rows;
+        service.hand_off_finished(&thread, thread_tab).await;
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert!(
-            !rows.iter().any(|row| row.number == worker_tab),
+            !rows.iter().any(|row| row.number == thread_tab),
             "it closes once the owner is gone"
         );
     }
@@ -11913,11 +11930,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         service.configure_idle(30);
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the call");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the call");
 
-        let list = service.tabs(&lead).await.expect("rows");
+        let list = service.tabs(&orchestrator).await.expect("rows");
         assert!(list.up, "the host is up");
         assert!(list.connected, "the fake driver is running");
         let deadline = list.closing_at_ms.expect("a live profile has an idle deadline");
@@ -11939,14 +11956,14 @@ mod tests {
     async fn a_replacement_closes_the_inherited_tabs() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the call");
-        assert_eq!(service.tabs(&lead).await.expect("rows").rows.len(), 1);
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the call");
+        assert_eq!(service.tabs(&orchestrator).await.expect("rows").rows.len(), 1);
 
-        service.replace_seat(&lead).await;
+        service.replace_seat(&orchestrator).await;
         assert!(
-            service.tabs(&lead).await.expect("rows").rows.is_empty(),
+            service.tabs(&orchestrator).await.expect("rows").rows.is_empty(),
             "the old occupant's tab is gone",
         );
     }
@@ -11957,30 +11974,40 @@ mod tests {
     async fn the_boot_tab_is_invisible_and_untouchable_until_adopted() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
 
         assert!(
-            service.tabs(&lead).await.expect("rows").rows.is_empty(),
+            service.tabs(&orchestrator).await.expect("rows").rows.is_empty(),
             "the boot tab is not a row",
         );
-        let parts =
-            service.call(&lead, "browser_tabs", json!({"action": "list"})).await.expect("the list");
+        let parts = service
+            .call(&orchestrator, "browser_tabs", json!({"action": "list"}))
+            .await
+            .expect("the list");
         assert!(
             parts.iter().all(|part| matches!(part, forge_primitives::browser::BrowserPart::Text { text } if !text.contains("tab 1"))),
             "the list does not name the boot tab",
         );
-        let refused =
-            service.call(&lead, "browser_tabs", json!({"action": "select", "tab": "T1"})).await;
+        let refused = service
+            .call(&orchestrator, "browser_tabs", json!({"action": "select", "tab": "T1"}))
+            .await;
         assert!(refused.is_err(), "a session cannot select the boot tab");
 
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the page call adopts it");
-        let rows = service.tabs(&lead).await.expect("rows").rows;
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the page call adopts it");
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].number, 1);
-        assert_eq!(rows[0].owner, lead);
+        assert_eq!(rows[0].owner, orchestrator);
     }
 
     /// **A dialog the person has not answered holds its tab** (#2754): the
@@ -11991,25 +12018,32 @@ mod tests {
     async fn a_dialog_holds_its_tab_against_page_calls() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead adopts tab 1");
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator adopts tab 1");
 
-        // The host raised a dialog on the tab the lead drives.
+        // The host raised a dialog on the tab the orchestrator drives.
         let profile = service.find("O/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
         note_dialog(&profile, generation, 1, "confirm", "proceed?", JsDialogState::Shown);
 
-        let Err(refused) = service.call(&lead, "browser_snapshot", json!({})).await else {
+        let Err(refused) = service.call(&orchestrator, "browser_snapshot", json!({})).await else {
             panic!("a page call is refused while the dialog holds the tab");
         };
         assert!(
             refused.contains("tab 1 has a confirm dialog open"),
             "the refusal names the tab and the dialog: {refused}",
         );
-        assert!(refused.contains("O/p/lead"), "and the seat that owns it: {refused}");
+        assert!(refused.contains("O/p/orchestrator"), "and the seat that owns it: {refused}");
         assert!(
             refused.contains("browser_handle_dialog") && refused.contains("browser_tabs close"),
             "and both ways out: {refused}",
@@ -12019,25 +12053,25 @@ mod tests {
         // answer itself, and a close, which sends the host a `TabClose`
         // rather than driving the page.
         service
-            .call(&lead, "browser_tabs", json!({"action": "list"}))
+            .call(&orchestrator, "browser_tabs", json!({"action": "list"}))
             .await
             .expect("the listing passes");
         service
-            .call(&lead, "browser_handle_dialog", json!({"accept": true}))
+            .call(&orchestrator, "browser_handle_dialog", json!({"accept": true}))
             .await
             .expect("the answer passes");
 
         // The answer gives the tab back.
         note_dialog(&profile, generation, 1, "confirm", "proceed?", JsDialogState::Answered);
         service
-            .call(&lead, "browser_snapshot", json!({}))
+            .call(&orchestrator, "browser_snapshot", json!({}))
             .await
             .expect("the page call drives the tab again");
 
         // **And so does a close**: `browser_close` is the seat's own tab going
         // away, host-side, so the hold has nothing to refuse.
         note_dialog(&profile, generation, 1, "confirm", "proceed?", JsDialogState::Shown);
-        service.call(&lead, "browser_close", json!({})).await.expect("the close passes");
+        service.call(&orchestrator, "browser_close", json!({})).await.expect("the close passes");
     }
 
     /// **A dialog on the boot tab refuses the call that would adopt it**
@@ -12048,22 +12082,26 @@ mod tests {
     async fn a_dialog_on_the_boot_tab_refuses_the_adopting_call() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         let profile = service.find("O/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
         note_dialog(&profile, generation, 1, "confirm", "proceed?", JsDialogState::Shown);
 
-        let Err(refused) = service.call(&lead, "browser_snapshot", json!({})).await else {
+        let Err(refused) = service.call(&orchestrator, "browser_snapshot", json!({})).await else {
             panic!("the adopting call is refused while the boot tab is held");
         };
         assert!(
             refused.contains("tab 1 has a confirm dialog open"),
             "the refusal names the boot tab and the dialog: {refused}",
         );
-        let named = refused.contains("O/p/lead");
+        let named = refused.contains("O/p/orchestrator");
         assert!(named, "and the seat that would adopt it: {refused}");
     }
 
@@ -12074,11 +12112,18 @@ mod tests {
     async fn a_host_replacement_drops_the_holds_of_the_host_that_went() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the lead adopts tab 1");
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the orchestrator adopts tab 1");
 
         let profile = service.find("O/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -12087,10 +12132,14 @@ mod tests {
         // The host dies and a successor takes the same entry over.
         profile.end(HostEnd::Closed).await;
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T2"), (1, "T2".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T2"),
+                (1, "T2".to_owned()),
+            )
             .await;
         service
-            .call(&lead, "browser_snapshot", json!({}))
+            .call(&orchestrator, "browser_snapshot", json!({}))
             .await
             .expect("the successor's tab 1 is free");
     }
@@ -12101,8 +12150,8 @@ mod tests {
     async fn a_dialog_event_raises_and_releases_its_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let generation = profile.host_generation.load(Ordering::Acquire);
 
@@ -12132,8 +12181,8 @@ mod tests {
     async fn a_dialog_line_from_the_dead_host_is_dropped() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let dead = profile.host_generation.load(Ordering::Acquire);
         profile.end(HostEnd::Closed).await;
@@ -12167,8 +12216,8 @@ mod tests {
     async fn a_dialog_line_that_blocks_on_the_lock_rechecks_the_generation() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let stale = profile.host_generation.load(Ordering::Acquire);
 
@@ -12200,33 +12249,41 @@ mod tests {
     async fn a_stale_hand_off_never_closes_a_new_hosts_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1");
-        let held = service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1");
+        let held = service.hand_off_started(&thread, "T1").await.expect("the tab is held");
         assert_eq!(held, 1);
 
         // The host ends; the registry and holds go with it.
         let profile = service.find("O/default").await.expect("the profile");
         profile.end(HostEnd::Closed).await;
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T2"), (1, "T2".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T2"),
+                (1, "T2".to_owned()),
+            )
             .await;
         service
-            .call(&lead, "browser_snapshot", json!({}))
+            .call(&orchestrator, "browser_snapshot", json!({}))
             .await
-            .expect("the lead adopts the new tab 1");
+            .expect("the orchestrator adopts the new tab 1");
 
-        service.hand_off_finished(&worker, held).await;
-        let rows = service.tabs(&lead).await.expect("rows").rows;
+        service.hand_off_finished(&thread, held).await;
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "the new host's tab 1 is not the old hand-off's");
-        assert_eq!(rows[0].owner, lead);
+        assert_eq!(rows[0].owner, orchestrator);
     }
 
     /// **A page id from before a host replacement names nothing after it.** The
@@ -12237,25 +12294,25 @@ mod tests {
     async fn a_page_id_from_a_replaced_host_refuses_with_the_tabs_open_now() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts the first host's tab");
+            .expect("the thread adopts the first host's tab");
 
         // The host ends; its successor's first tab takes number 1 again.
         let profile = service.find("O/default").await.expect("the profile");
         profile.end(HostEnd::Closed).await;
-        service.install_fake(&worker, FakeDriver::with_blank("T2")).await;
+        service.install_fake(&thread, FakeDriver::with_blank("T2")).await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts the successor's tab");
+            .expect("the thread adopts the successor's tab");
 
         let refused = service
-            .hand_off_started(&worker, "T1")
+            .hand_off_started(&thread, "T1")
             .await
             .expect_err("the old host's page id is not the new host's tab");
         assert!(refused.starts_with("no tab has the page id 'T1'"), "{refused}");
@@ -12277,31 +12334,31 @@ mod tests {
     async fn a_hand_off_is_refused_on_a_page_that_is_not_the_seats() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts the tab");
+            .expect("the thread adopts the tab");
 
         let foreign = service
-            .hand_off_started(&lead, "T1")
+            .hand_off_started(&orchestrator, "T1")
             .await
             .expect_err("another session's page is refused");
         assert!(
             foreign
-                .starts_with(&format!("the tab with page id 'T1' belongs to {}", worker.display())),
+                .starts_with(&format!("the tab with page id 'T1' belongs to {}", thread.display())),
             "{foreign}",
         );
         let unknown = service
-            .hand_off_started(&worker, "gone")
+            .hand_off_started(&thread, "gone")
             .await
             .expect_err("an id no tab carries is refused");
         assert!(unknown.starts_with("no tab has the page id 'gone'"), "{unknown}");
-        service.call(&worker, "browser_close", json!({})).await.expect("the tab closes");
+        service.call(&thread, "browser_close", json!({})).await.expect("the tab closes");
         let closed = service
-            .hand_off_started(&worker, "T1")
+            .hand_off_started(&thread, "T1")
             .await
             .expect_err("a closed tab's page id is refused");
         assert!(closed.starts_with("no tab has the page id 'T1'"), "{closed}");
@@ -12314,88 +12371,100 @@ mod tests {
     async fn a_hand_off_done_on_a_live_seats_tab_leaves_it_open() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1, which makes it live");
-        service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1, which makes it live");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
 
-        service.hand_off_finished(&worker, 1).await;
+        service.hand_off_finished(&thread, 1).await;
 
-        let rows = service.tabs(&worker).await.expect("rows").rows;
+        let rows = service.tabs(&thread).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "the seat's own tab survives its hand-off");
-        assert_eq!(rows[0].owner, worker);
+        assert_eq!(rows[0].owner, thread);
     }
 
     /// **A closed seat's held tab goes when Done lands**, even though the
-    /// sweep rebuilds `live` from configuration and still lists the lead.
+    /// sweep rebuilds `live` from configuration and still lists the orchestrator.
     /// The workspace's session-ended tombstone is what the fleet answers
     /// from, and the sweep cannot re-add it.
     #[tokio::test]
     async fn a_closed_seats_held_tab_goes_when_done_lands() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1, which makes it live");
-        service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1, which makes it live");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
 
-        // The sweep sees both configured seats and would call the worker
+        // The sweep sees both configured seats and would call the thread
         // live again; the tombstone is what it cannot re-add.
-        service.sweep_sessions(&[lead.clone(), worker.clone()], 1).await;
-        service.session_ended(&worker);
-        service.sweep_sessions(&[lead, worker.clone()], 2).await;
-        service.hand_off_finished(&worker, 1).await;
+        service.sweep_sessions(&[orchestrator.clone(), thread.clone()], 1).await;
+        service.session_ended(&thread);
+        service.sweep_sessions(&[orchestrator, thread.clone()], 2).await;
+        service.hand_off_finished(&thread, 1).await;
 
-        let rows = service.tabs(&worker).await.expect("rows").rows;
+        let rows = service.tabs(&thread).await.expect("rows").rows;
         assert!(rows.is_empty(), "Done closes the tab of a seat that ended");
     }
 
     /// **An older sweep cannot overwrite a newer one.** Snapshots are captured
     /// on the command path and applied from spawned tasks, so the lock's order
-    /// is not the capture order: the newer snapshot drops an ended worker's
+    /// is not the capture order: the newer snapshot drops an ended thread's
     /// tombstone by not listing it, and the older one, applied last, would
-    /// rebuild `live` with the worker in it and let its held tab survive Done.
+    /// rebuild `live` with the thread in it and let its held tab survive Done.
     #[tokio::test]
     async fn an_older_sweep_cannot_re_admit_an_ended_seat() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1, which makes it live");
-        service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1, which makes it live");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
 
-        service.session_ended(&worker);
-        // The newer snapshot no longer lists the worker, so applying it drops
+        service.session_ended(&thread);
+        // The newer snapshot no longer lists the thread, so applying it drops
         // the tombstone; the older one, applied last, still lists it.
-        service.sweep_sessions(std::slice::from_ref(&lead), 2).await;
-        service.sweep_sessions(&[lead.clone(), worker.clone()], 1).await;
+        service.sweep_sessions(std::slice::from_ref(&orchestrator), 2).await;
+        service.sweep_sessions(&[orchestrator.clone(), thread.clone()], 1).await;
 
         let live = service.live.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert!(live.contains(&lead), "the newer snapshot is applied, not ignored");
+        assert!(live.contains(&orchestrator), "the newer snapshot is applied, not ignored");
         assert!(
-            !live.contains(&worker),
+            !live.contains(&thread),
             "the older snapshot must not re-admit a seat the newer one dropped",
         );
-        service.hand_off_finished(&worker, 1).await;
-        let rows = service.tabs(&worker).await.expect("rows").rows;
+        service.hand_off_finished(&thread, 1).await;
+        let rows = service.tabs(&thread).await.expect("rows").rows;
         assert!(
             rows.is_empty(),
             "a stale snapshot cannot keep the ended seat's tab open past Done",
@@ -12409,7 +12478,7 @@ mod tests {
     async fn the_relayed_frame_sequence_is_the_services_and_only_rises() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let profile = service.entry(&seat).await.expect("a profile entry");
         let first = profile.next_frame_seq(1);
         let second = profile.next_frame_seq(1);
@@ -12427,18 +12496,18 @@ mod tests {
     async fn render_tabs_names_the_current_row_and_its_owner() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
-        let profile = service.entry(&lead).await.expect("a profile entry");
-        seed_tab(&profile, &worker);
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let profile = service.entry(&orchestrator).await.expect("a profile entry");
+        seed_tab(&profile, &thread);
         profile
             .tabs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .adopt(2, lead.clone(), "T2", "second", "http://b/")
-            .expect("the lead's tab");
+            .adopt(2, orchestrator.clone(), "T2", "second", "http://b/")
+            .expect("the orchestrator's tab");
 
-        let text = BrowserService::render_tabs(&profile, &worker);
+        let text = BrowserService::render_tabs(&profile, &thread);
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].starts_with("- T1: (current) "), "the page id addresses the row: {text}");
         assert!(lines[0].ends_with(" - you"), "and reads as the caller's: {text}");
@@ -12447,7 +12516,7 @@ mod tests {
             "the host's number is never printed as an address: {text}",
         );
         assert!(
-            lines.iter().any(|line| line.contains("O/p/lead")),
+            lines.iter().any(|line| line.contains("O/p/orchestrator")),
             "the other row names its owner"
         );
     }
@@ -12458,12 +12527,15 @@ mod tests {
     async fn a_stale_page_id_answers_with_the_tabs_open_now() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the tab is adopted");
 
         let refused = service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "tab": "GONE" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": "GONE" }))
             .await
             .expect_err("an id no tab carries is refused");
         assert!(refused.starts_with("no tab has the page id 'GONE'"), "{refused}");
@@ -12471,7 +12543,7 @@ mod tests {
         assert!(refused.contains("- T1: (current) "), "the caller's own tab is in it: {refused}");
 
         let closed = service
-            .call(&lead, "browser_tabs", json!({ "action": "close", "tab": "GONE" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "GONE" }))
             .await
             .expect_err("a close by a stale id is refused too");
         assert!(closed.contains("The tabs open now:"), "{closed}");
@@ -12483,18 +12555,18 @@ mod tests {
     async fn a_page_id_selects_its_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::with_blank("T1");
-        service.install_fake(&lead, driver.clone()).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the first tab");
+        service.install_fake(&orchestrator, driver.clone()).await;
+        service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
         driver.push_target("T2");
         service
-            .call(&lead, "browser_tabs", json!({ "action": "new" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "new" }))
             .await
             .expect("the second tab");
 
         let selected = service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "tab": "T1" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": "T1" }))
             .await
             .expect("the page id selects its tab");
         let text = selected
@@ -12511,7 +12583,7 @@ mod tests {
 
         // **A stray space is trimmed, not carried into the lookup.**
         service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "tab": " T1 " }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": " T1 " }))
             .await
             .expect("a padded page id selects the same tab");
     }
@@ -12522,18 +12594,18 @@ mod tests {
     async fn a_page_id_closes_its_tab() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let driver = FakeDriver::with_blank("T1");
-        service.install_fake(&lead, driver.clone()).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the first tab");
+        service.install_fake(&orchestrator, driver.clone()).await;
+        service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
         driver.push_target("T2");
         service
-            .call(&lead, "browser_tabs", json!({ "action": "new" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "new" }))
             .await
             .expect("the second tab");
 
         let closed = service
-            .call(&lead, "browser_tabs", json!({ "action": "close", "tab": "T2" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T2" }))
             .await
             .expect("the page id closes its tab");
         let text = closed
@@ -12545,7 +12617,7 @@ mod tests {
             .unwrap_or_default();
         assert!(!text.contains("T2"), "the closed tab is gone from the listing: {text}");
         assert!(text.contains("T1"), "and the other tab stays: {text}");
-        let rows = service.tabs(&lead).await.expect("rows").rows;
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert_eq!(rows.len(), 1, "one tab is left: {rows:?}");
     }
 
@@ -12555,17 +12627,17 @@ mod tests {
     async fn a_page_id_close_answers_with_the_tab_it_closed() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        let profile = service.entry(&lead).await.expect("a profile entry");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&orchestrator).await.expect("a profile entry");
         {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.adopt(1, lead.clone(), "T1", "one", "http://a/").expect("the first tab");
-            tabs.adopt(2, lead.clone(), "T2", "two", "http://b/").expect("the second tab");
+            tabs.adopt(1, orchestrator.clone(), "T1", "one", "http://a/").expect("the first tab");
+            tabs.adopt(2, orchestrator.clone(), "T2", "two", "http://b/").expect("the second tab");
         }
 
         let answer = service
-            .call(&lead, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
             .await
             .expect("the page id closes its tab");
         let text = answer
@@ -12594,12 +12666,15 @@ mod tests {
     async fn the_retired_index_argument_is_named() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        service.install_fake(&lead, FakeDriver::with_blank("T1")).await;
-        service.call(&lead, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the tab is adopted");
 
         let refused = service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "index": 1 }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "index": 1 }))
             .await
             .expect_err("a number is not an address");
         assert!(refused.contains("`index` is gone"), "{refused}");
@@ -12608,7 +12683,7 @@ mod tests {
         // **The new name with the old type is the same refusal**: a number
         // under `tab` is named as the mismatch rather than read as an id.
         let numeric = service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "tab": 1 }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": 1 }))
             .await
             .expect_err("a number is not a page id");
         assert!(numeric.contains("page id string"), "{numeric}");
@@ -12616,7 +12691,7 @@ mod tests {
 
         // **A blank string is its own refusal**, not a number by another name.
         let blank = service
-            .call(&lead, "browser_tabs", json!({ "action": "select", "tab": "   " }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": "   " }))
             .await
             .expect_err("a blank id is refused");
         assert!(blank.contains("cannot be blank"), "{blank}");
@@ -12631,16 +12706,20 @@ mod tests {
         let root = dir.path().join("browser");
         let service = BrowserService::at(root.clone(), root.join("stack"));
         service.configure_idle(30);
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1");
-        service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
         let profile = service.find("O/default").await.expect("the profile");
         profile.host_gone();
         assert!(!service.held_tabs("O/default").is_empty(), "the park outlived its host");
@@ -12657,23 +12736,27 @@ mod tests {
     async fn a_dead_host_takes_its_parks_with_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1");
-        service.hand_off_started(&worker, "T1").await.expect("the tab is held");
+            .expect("the thread adopts tab 1");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
         assert!(!service.held_tabs("O/default").is_empty(), "the park is held");
 
         // The host dies as the monitor records it; the next open reads the
         // restart and forgets the park.
         let profile = service.find("O/default").await.expect("the profile");
         profile.host_gone();
-        service.open(&worker).await.expect("open");
+        service.open(&thread).await.expect("open");
 
         assert!(service.held_tabs("O/default").is_empty(), "the dead host's park is gone");
     }
@@ -12684,16 +12767,20 @@ mod tests {
     async fn a_dead_host_takes_its_rows_with_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let worker = SessionSlot::worker("O", "p", "w");
-        let lead = SessionSlot::lead("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         service
-            .install_fake_with_boot(&lead, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .install_fake_with_boot(
+                &orchestrator,
+                FakeDriver::with_blank("T1"),
+                (1, "T1".to_owned()),
+            )
             .await;
         service
-            .call(&worker, "browser_snapshot", json!({}))
+            .call(&thread, "browser_snapshot", json!({}))
             .await
-            .expect("the worker adopts tab 1");
-        assert_eq!(service.tabs(&worker).await.expect("rows").rows.len(), 1);
+            .expect("the thread adopts tab 1");
+        assert_eq!(service.tabs(&thread).await.expect("rows").rows.len(), 1);
 
         let profile = service.find("O/default").await.expect("the profile");
         profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
@@ -12719,7 +12806,7 @@ mod tests {
             "a stale popup event cannot pair against the successor",
         );
 
-        let rows = service.tabs(&worker).await.expect("rows").rows;
+        let rows = service.tabs(&thread).await.expect("rows").rows;
         assert!(rows.is_empty(), "the dead host's rows are gone");
     }
 
@@ -12872,7 +12959,7 @@ mod server_guards {
     /// A service and the profile its guards run against: a seat installed with
     /// an empty listing, so the registry starts with no rows of its own.
     async fn profile_for_test(service: &BrowserService) -> Arc<Profile> {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service
             .install_fake(
                 &seat,
@@ -12893,7 +12980,7 @@ mod server_guards {
         let supervisor = Arc::new(forge_supervise::Supervisor::new());
         service.set_supervisor(Arc::clone(&supervisor));
 
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let first = service.entry(&seat).await.expect("the first profile");
         let first_name = first.next_member_name("browser_chooser");
         // The first incarnation's driver holds a pending acceptor.
@@ -13028,7 +13115,7 @@ mod server_guards {
     async fn a_pairing_pass_that_cannot_list_warns_once_for_its_request() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let fake = FakeDriver::with_blank("T1");
         fake.timeout_every_listing();
         service.install_fake(&seat, fake).await;
@@ -13132,7 +13219,7 @@ mod server_guards {
     async fn a_pairing_pass_that_lists_once_still_warns_when_it_goes_mute() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         service
             .install_fake_with_successor(&seat, FakeDriver::with_blank("T1"), || {
                 Arc::new(ListsThenMute { listing: Vec::new(), listed: AtomicBool::new(false) })
@@ -13202,7 +13289,7 @@ mod server_guards {
     async fn a_cancelled_pairing_pass_puts_its_births_back() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let installed = FakeDriver::with_blank("T1");
         service.install_fake(&seat, installed).await;
         let profile = service.find("O/default").await.expect("the profile");
@@ -13284,7 +13371,7 @@ mod server_guards {
     async fn a_pairing_pass_that_could_not_list_tries_again() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let fake = FakeDriver::with_blank("T1");
         fake.stale_once();
         fake.push_target("T2");
@@ -13520,7 +13607,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let _profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
 
         let held = service.sweep_lock.lock().await;
         let pass = {
@@ -13549,7 +13636,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 9).await;
         profile.up.store(true, Ordering::Release);
 
@@ -13574,7 +13661,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (first, first_ring) = install_host(&profile, dir.path(), 9).await;
         profile.up.store(true, Ordering::Release);
 
@@ -13626,7 +13713,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 12).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -13672,7 +13759,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 16).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -13710,7 +13797,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 18).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -13746,7 +13833,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 17).await;
         profile.up.store(true, Ordering::Release);
         let birth_generation = profile.host_generation.load(Ordering::Acquire);
@@ -13782,7 +13869,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 14).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -13812,7 +13899,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
             tabs.adopt(1, seat.clone(), "opener", "Sign in", "https://opener/")
@@ -13840,7 +13927,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 24).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -13879,7 +13966,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 25).await;
         profile.up.store(true, Ordering::Release);
         {
@@ -13906,7 +13993,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 15).await;
         profile.up.store(true, Ordering::Release);
         let why = "### Error\nTimeoutError: async initializeServer: Timeout 30000ms exceeded.";
@@ -13933,7 +14020,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 19).await;
         profile.up.store(true, Ordering::Release);
         profile
@@ -13978,8 +14065,8 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let stub = dir.path().join("live-host.sh");
         write_exec(&stub, "#!/bin/sh\nexec sleep 30\n");
         let (pid, port) = spawn_live_stub(&stub, &profile, dir.path());
@@ -13987,18 +14074,20 @@ mod server_guards {
         profile.up.store(true, Ordering::Release);
         {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.adopt(1, lead.clone(), "opener", "Sign in", "https://opener/")
+            tabs.adopt(1, orchestrator.clone(), "opener", "Sign in", "https://opener/")
                 .expect("the opener's row");
             tabs.create_under(1, 2, "popup", "Auth", "https://auth/").expect("the popup's row");
-            tabs.adopt(3, worker, "worker", "Docs", "https://docs/").expect("the worker's row");
+            tabs.adopt(3, thread, "thread", "Docs", "https://docs/").expect("the thread's row");
         }
         let caught = Caught::default();
         let subscriber = tracing_subscriber::registry().with(caught.clone());
         let guard = tracing::subscriber::set_default(subscriber);
         let mut failures = profile.failures.subscribe();
 
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         drop(guard);
 
         let said = failures.borrow_and_update().clone().unwrap_or_default();
@@ -14011,7 +14100,7 @@ mod server_guards {
         assert_eq!(records.len(), 1, "one end, one record: {records:?}");
         let (_, fields) = &records[0];
         assert!(
-            fields.contains("cause=it was ended on request: O/p/lead called the door"),
+            fields.contains("cause=it was ended on request: O/p/orchestrator called the door"),
             "the record names the door and its caller: {fields}",
         );
         assert!(fields.contains("outcome=ended"), "and what the end did: {fields}");
@@ -14043,7 +14132,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         // An endpoint that accepts and never answers: the end spends its
         // probe's 2 s read timeout inside teardown.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -14062,7 +14151,7 @@ mod server_guards {
         let mut failures = profile.failures.subscribe();
 
         let runner = Arc::clone(&service);
-        let caller = lead.clone();
+        let caller = orchestrator.clone();
         let door =
             tokio::spawn(async move { runner.call(&caller, "browser_end_host", json!({})).await });
 
@@ -14087,14 +14176,14 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let port = foreign_browser_endpoint();
         let (_, ring) = install_host_with_pid(&profile, dir.path(), std::process::id(), port).await;
         profile
             .tabs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .adopt(1, lead.clone(), "opener", "Sign in", "https://opener/")
+            .adopt(1, orchestrator.clone(), "opener", "Sign in", "https://opener/")
             .expect("a tab goes with the end");
         // The host's own record is the trail a refused end keeps.
         let record = crate::spawn::record_path(&profile.dir);
@@ -14106,7 +14195,7 @@ mod server_guards {
         let guard = tracing::subscriber::set_default(subscriber);
 
         let answer = service
-            .call(&lead, "browser_end_host", json!({}))
+            .call(&orchestrator, "browser_end_host", json!({}))
             .await
             .expect_err("a refused end is an error");
         drop(guard);
@@ -14115,7 +14204,7 @@ mod server_guards {
         assert_eq!(records.len(), 1, "one end, one record: {records:?}");
         let (_, fields) = &records[0];
         assert!(
-            fields.contains("cause=it was ended on request: O/p/lead called the door"),
+            fields.contains("cause=it was ended on request: O/p/orchestrator called the door"),
             "the record names the door and its caller: {fields}",
         );
         assert!(fields.contains("outcome=refused"), "and what the end did: {fields}");
@@ -14142,8 +14231,10 @@ mod server_guards {
         // The refused end left no host in the profile's state while the
         // process runs, so a second call says what it knows rather than
         // claiming nothing is running.
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("no browser host is recorded"), "{answer}");
         crate::osr::Ring::unlink(&ring);
@@ -14158,7 +14249,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (drove, ring) = install_host(&profile, dir.path(), 25).await;
         profile.up.store(true, Ordering::Release);
         // The door ended the host: its state is gone, the process may not be.
@@ -14199,10 +14290,12 @@ mod server_guards {
     async fn the_end_host_door_answers_when_nothing_is_recorded() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
 
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("no browser host is recorded"), "{answer}");
         assert!(answer.contains("profile 'O/default'"), "the profile is named: {answer}");
@@ -14210,8 +14303,10 @@ mod server_guards {
 
         // The profile may be open with no host installed: the same sentence.
         let _profile = profile_for_test(&service).await;
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("no browser host is recorded"), "{answer}");
         assert!(answer.contains("profile 'O/default'"), "the profile is named: {answer}");
@@ -14224,12 +14319,14 @@ mod server_guards {
     async fn the_end_host_door_says_a_launch_is_in_progress() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let profile = profile_for_test(&service).await;
         profile.launching.store(true, Ordering::Release);
 
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("a browser launch is in progress"), "{answer}");
         assert!(answer.contains("profile 'O/default'"), "{answer}");
@@ -14243,13 +14340,15 @@ mod server_guards {
     async fn the_end_host_door_says_the_last_launch_failed() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let profile = profile_for_test(&service).await;
         *profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(LaunchFailure { why: "the host never answered".to_owned(), at: Instant::now() });
 
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("the last browser launch"), "{answer}");
         assert!(answer.contains("the host never answered"), "{answer}");
@@ -14304,7 +14403,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (_identity, ring) = install_host(&profile, dir.path(), 13).await;
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
@@ -14360,7 +14459,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let (identity, ring) = install_host(&profile, dir.path(), 10).await;
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         std::fs::write(
@@ -14433,7 +14532,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut exited = std::process::Command::new("true").spawn().expect("a child");
         let pid = exited.id();
         exited.wait().expect("the child exits");
@@ -14490,7 +14589,7 @@ mod server_guards {
     async fn a_profile_close_is_a_note_that_names_the_profile() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let profile = profile_for_test(&service).await;
         let (_, ring) = install_host(&profile, dir.path(), 13).await;
 
@@ -14525,7 +14624,7 @@ mod server_guards {
         let subscriber = tracing_subscriber::registry().with(caught.clone());
         let guard = tracing::subscriber::set_default(subscriber);
         let args = json!({});
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let _ = service
             .after_failure(
                 &profile,
@@ -14648,7 +14747,7 @@ mod server_guards {
     async fn a_dead_hosts_monitor_does_not_clear_a_successors_state() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let profile = profile_for_test(&service).await;
         let stub = dir.path().join("gone-host.sh");
         write_exec(&stub, "#!/bin/sh\nexit 0\n");
@@ -14756,9 +14855,11 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the failed launch is recorded on the profile"
         );
-        let lead = SessionSlot::lead("O", "p");
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("the last browser launch"), "{answer}");
         assert!(
@@ -14839,10 +14940,10 @@ mod server_guards {
     async fn the_end_host_door_answers_while_a_real_open_launch_is_in_flight() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         // A profile with no fake driver: `open` falls through to a real
         // `start_host`.
-        let profile = service.entry(&lead).await.expect("the profile");
+        let profile = service.entry(&orchestrator).await.expect("the profile");
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         let stub = dir.path().join("slow-open.sh");
         write_exec(&stub, "#!/bin/sh\nsleep 2\nexit 1\n");
@@ -14861,7 +14962,7 @@ mod server_guards {
         }));
         let open = {
             let service = Arc::clone(&service);
-            let seat = lead.clone();
+            let seat = orchestrator.clone();
             tokio::spawn(async move { service.open(&seat).await })
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -14872,7 +14973,7 @@ mod server_guards {
         // The door answers without waiting for the gate `open` holds.
         let parts = tokio::time::timeout(
             Duration::from_secs(2),
-            service.call(&lead, "browser_end_host", json!({})),
+            service.call(&orchestrator, "browser_end_host", json!({})),
         )
         .await
         .expect("the door answers without waiting for the gate")
@@ -14957,9 +15058,11 @@ mod server_guards {
         );
         crate::spawn::release_port(host.port);
         // **The door is read too**, not only the field it is derived from.
-        let lead = SessionSlot::lead("O", "p");
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("no browser host is recorded"), "{answer}");
         assert!(!answer.contains("the last browser launch"), "{answer}");
@@ -14969,7 +15072,7 @@ mod server_guards {
         let subscriber = tracing_subscriber::registry().with(caught.clone());
         let guard = tracing::subscriber::set_default(subscriber);
         let parts = service
-            .call(&lead, "browser_end_host", json!({}))
+            .call(&orchestrator, "browser_end_host", json!({}))
             .await
             .expect("the door ends the host");
         drop(guard);
@@ -14993,8 +15096,8 @@ mod server_guards {
     async fn a_launch_queued_on_the_service_lock_still_answers_the_door() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let lead = SessionSlot::lead("O", "p");
-        let profile = service.entry(&lead).await.expect("the profile");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let profile = service.entry(&orchestrator).await.expect("the profile");
         std::fs::create_dir_all(&profile.dir).expect("the profile dir");
         // The launch that eventually runs is a stand-in that never starts.
         crate::spawn::set_test_spawn(Box::new(|_args| Err("the test has no host".to_owned())));
@@ -15014,7 +15117,7 @@ mod server_guards {
         }
         let parts = tokio::time::timeout(
             Duration::from_secs(5),
-            service.call(&lead, "browser_end_host", json!({})),
+            service.call(&orchestrator, "browser_end_host", json!({})),
         )
         .await
         .expect("the door answers while the launch is queued")
@@ -15050,9 +15153,11 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the pre-spawn failure is recorded on the profile"
         );
-        let lead = SessionSlot::lead("O", "p");
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("the last browser launch"), "{answer}");
         assert!(answer.contains("cannot be bound"), "{answer}");
@@ -15085,9 +15190,11 @@ mod server_guards {
             profile.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
             "the pre-spawn failure is recorded on the profile"
         );
-        let lead = SessionSlot::lead("O", "p");
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("the last browser launch"), "{answer}");
         assert!(answer.contains("no free browser port"), "{answer}");
@@ -15277,9 +15384,11 @@ mod server_guards {
             recorded.why.contains("the test stand-in"),
             "the record carries the spawn's own reason: {recorded:?}"
         );
-        let lead = SessionSlot::lead("O", "p");
-        let parts =
-            service.call(&lead, "browser_end_host", json!({})).await.expect("the door answers");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let parts = service
+            .call(&orchestrator, "browser_end_host", json!({}))
+            .await
+            .expect("the door answers");
         let answer = text_of(&parts);
         assert!(answer.contains("the last browser launch"), "{answer}");
         assert!(answer.contains("the test stand-in"), "{answer}");
@@ -15433,7 +15542,7 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let stub = dir.path().join("gone-host-2.sh");
         write_exec(&stub, "#!/bin/sh\nexit 0\n");
         let (pid, port) = spawn_stub(&stub, &profile, dir.path());

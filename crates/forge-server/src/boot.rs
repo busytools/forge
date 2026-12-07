@@ -374,8 +374,8 @@ fn agent_failure_consequence() -> &'static str {
 /// which of the two happened rather than one sentence standing for both.
 fn skill_failure_consequence(name: &str) -> &'static str {
     match name {
-        "handoff" => "a handoff turn falls back to the prompt's own steps",
-        "review-loop" => "a review falls back to the charter's merge-gate rules",
+        "forge-handoff" => "a handoff turn falls back to the prompt's own steps",
+        "forge-review-loop" => "a review falls back to the charter's merge-gate rules",
         _ => "the skill may be missing or partly updated until a later boot writes it",
     }
 }
@@ -385,18 +385,18 @@ fn skill_failure_consequence(name: &str) -> &'static str {
 /// folded into handoff's line.
 fn skill_installed_event(name: &str) -> &'static str {
     match name {
-        "handoff" => "handoff_skill_installed",
-        "wizard" => "wizard_skill_installed",
-        "review-loop" => "review_loop_skill_installed",
+        "forge-handoff" => "handoff_skill_installed",
+        "forge-wizard" => "wizard_skill_installed",
+        "forge-review-loop" => "review_loop_skill_installed",
         _ => "skill_installed",
     }
 }
 
 fn skill_install_failed_event(name: &str) -> &'static str {
     match name {
-        "handoff" => "handoff_skill_install_failed",
-        "wizard" => "wizard_skill_install_failed",
-        "review-loop" => "review_loop_skill_install_failed",
+        "forge-handoff" => "handoff_skill_install_failed",
+        "forge-wizard" => "wizard_skill_install_failed",
+        "forge-review-loop" => "review_loop_skill_install_failed",
         _ => "skill_install_failed",
     }
 }
@@ -808,9 +808,9 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // No-op unless `[tts] enabled` is set.
     workspace.start_voice_prewarm();
 
-    // Spawn the worker-kick drainer task (#259). Routes every
+    // Spawn the thread-kick drainer task (#259). Routes every
     // `maybe_kick_worker_on_connected` enqueue through a single
-    // `KICK_DISPATCH_INTERVAL`-spaced dispatcher so multi-worker boots
+    // `KICK_DISPATCH_INTERVAL`-spaced dispatcher so multi-thread boots
     // don't hit Anthropic's per-IP burst limit. Idempotent - the start
     // helper no-ops a second call.
     workspace.start_kick_dispatcher();
@@ -839,7 +839,7 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // drive instead of report.
     workspace.start_chase_sweep();
 
-    // Start the drive: every ~60s a lead that has stopped with work on
+    // Start the drive: every ~60s an orchestrator that has stopped with work on
     // the board is nudged with the board's facts and one ask - continue,
     // hand off, or say why not - at most once per 30 minutes per project.
     // A wait on the user never drives an agent, and delivery never wakes
@@ -851,8 +851,8 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     workspace.start_gotify_subsystem();
 
     // Drop review state left behind by branches deleted since the
-    // last run. Worker teardown only catches a branch already gone at
-    // that moment, and a branch usually outlives its worker.
+    // last run. Thread teardown only catches a branch already gone at
+    // that moment, and a branch usually outlives its thread.
     workspace.start_review_branch_sweep();
 }
 
@@ -984,7 +984,7 @@ async fn wait_for_accounts(workspace: &Arc<Workspace>, timeout: std::time::Durat
 
 /// The boot spawn, for a process with no view: hold until the accounts
 /// settle, then dispatch the wave a view's connect path dispatches -
-/// the named project's lead, or every project whose lead row was left
+/// the named project's orchestrator, or every project whose orchestrator row was left
 /// open, in forge.toml order. A seat whose last turn was cut off carries
 /// the restart note; a parked one is resumed with nothing.
 ///
@@ -1014,8 +1014,8 @@ pub fn start_boot_wave(workspace: Arc<Workspace>, project: Option<String>, force
         }
         // **The derived open set is read before any spawn runs**, so the
         // `idle` write each spawn lands cannot hide the state it replaced.
-        // `--new` makes these leads start fresh instead of resuming (and
-        // cascades to their workers); a spawn that does resume takes the
+        // `--new` makes these orchestrators start fresh instead of resuming (and
+        // cascades to their threads); a spawn that does resume takes the
         // restart note as its first turn only when the row said a turn was
         // in flight.
         let targets = workspace.boot_wave_targets(project.as_deref());
@@ -1185,9 +1185,9 @@ mod tests {
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
 
         for (skill, event) in [
-            ("handoff", "handoff_skill_installed"),
-            ("wizard", "wizard_skill_installed"),
-            ("review-loop", "review_loop_skill_installed"),
+            ("forge-handoff", "handoff_skill_installed"),
+            ("forge-wizard", "wizard_skill_installed"),
+            ("forge-review-loop", "review_loop_skill_installed"),
         ] {
             assert!(
                 events.iter().any(|(level, fields)| {
@@ -1199,10 +1199,16 @@ mod tests {
                 "{skill}'s install line is named {event}: {events:?}",
             );
         }
-        assert_eq!(super::skill_install_failed_event("handoff"), "handoff_skill_install_failed");
-        assert_eq!(super::skill_install_failed_event("wizard"), "wizard_skill_install_failed");
         assert_eq!(
-            super::skill_install_failed_event("review-loop"),
+            super::skill_install_failed_event("forge-handoff"),
+            "handoff_skill_install_failed"
+        );
+        assert_eq!(
+            super::skill_install_failed_event("forge-wizard"),
+            "wizard_skill_install_failed"
+        );
+        assert_eq!(
+            super::skill_install_failed_event("forge-review-loop"),
             "review_loop_skill_install_failed"
         );
 
@@ -1221,7 +1227,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
         std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "wizard").join("SKILL.md"),
+            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md"),
             b"edited",
         )
         .expect("edit");
@@ -1244,7 +1250,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
         std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "wizard").join("SKILL.md.tmp"),
+            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md.tmp"),
             "half a write",
         )
         .expect("leftover");
@@ -1273,7 +1279,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
-        let skill_dir = forge_workspace::skill_dir(dir.path(), "wizard");
+        let skill_dir = forge_workspace::skill_dir(dir.path(), "forge-wizard");
         std::fs::write(skill_dir.join("SKILL.md.tmp"), "half a write").expect("leftover");
         std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o555)).expect("mode");
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
@@ -1304,14 +1310,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let outside = tempfile::tempdir().expect("outside");
         std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "wizard")).expect("symlink");
+        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "forge-wizard"))
+            .expect("symlink");
 
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
         assert!(
             events.iter().any(|(level, fields)| {
                 *level == tracing::Level::WARN
                     && fields.contains("event_name=\"skill_dir_is_a_symlink\"")
-                    && fields.contains("skill=\"wizard\"")
+                    && fields.contains("skill=\"forge-wizard\"")
             }),
             "the refusal is a warning naming the skill: {events:?}",
         );
@@ -1667,10 +1674,10 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Idle)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
             .expect("seed the parked seat");
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::InTurn)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
             .expect("seed the interrupted seat");
 
         start_boot_wave(Arc::clone(&workspace), None, false);
@@ -1686,14 +1693,14 @@ port = {port}
         );
         assert_eq!(
             spawned[1].1.resume_kick.as_deref(),
-            Some(forge_workspace::LEAD_RESTART_NOTE),
+            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
             "the seat whose turn was cut off takes the restart note",
         );
     }
 
-    /// **The close door keeps a project out of the wave.** A closed lead is
-    /// not spawned, and its stored workers ride its Connected hook - which
-    /// never runs for a lead nothing starts.
+    /// **The close door keeps a project out of the wave.** A closed orchestrator is
+    /// not spawned, and its stored threads ride its Connected hook - which
+    /// never runs for an orchestrator nothing starts.
     #[tokio::test]
     async fn the_boot_wave_leaves_a_closed_project_shut() {
         use forge_workspace::store::sessions::SeatState;
@@ -1707,10 +1714,10 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Idle)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
             .expect("seed the open seat");
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::Closed)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::Closed)
             .expect("seed the closed seat");
 
         start_boot_wave(Arc::clone(&workspace), None, false);
@@ -1729,14 +1736,18 @@ port = {port}
         })
         .await
         .expect("the boot wave dispatches its spawns");
-        let lead_spawns: Vec<&String> = dispatched
+        let orchestrator_spawns: Vec<&String> = dispatched
             .iter()
             .filter_map(|command| match command {
                 forge_workspace::Command::SpawnProject { project_name, .. } => Some(project_name),
                 _ => None,
             })
             .collect();
-        assert_eq!(lead_spawns, vec!["forge"], "the closed project's lead is not spawned");
+        assert_eq!(
+            orchestrator_spawns,
+            vec!["forge"],
+            "the closed project's orchestrator is not spawned"
+        );
     }
 
     /// `--new` still asks for the note: the spawn's resume gate is what
@@ -1754,7 +1765,7 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::InTurn)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
             .expect("seed the interrupted seat");
 
         start_boot_wave(Arc::clone(&workspace), None, true);
@@ -1764,7 +1775,7 @@ port = {port}
         assert!(spawned[0].1.force_new, "--new reaches the command");
         assert_eq!(
             spawned[0].1.resume_kick.as_deref(),
-            Some(forge_workspace::LEAD_RESTART_NOTE),
+            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
             "a --new wave still asks for the note; the spawn decides delivery",
         );
     }
@@ -1786,7 +1797,7 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Closed)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Closed)
             .expect("seed the closed seat");
 
         start_boot_wave(Arc::clone(&workspace), Some("forge".to_owned()), false);
@@ -1932,7 +1943,7 @@ port = 49201
 
         let key = |project: &str| {
             fleet
-                .profile_for(&SessionSlot::lead("Busytools", project))
+                .profile_for(&SessionSlot::orchestrator("Busytools", project))
                 .expect("a seat resolves")
                 .as_str()
                 .to_owned()

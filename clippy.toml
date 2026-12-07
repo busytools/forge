@@ -16,8 +16,8 @@ allow-indexing-slicing-in-tests = true
 # Workspace-internal; no public API impact.
 # `build_options_with_callback` is back to 9 args after its per-account
 # inputs (config_dir/env) were bundled into `AccountBinding`.
-# 11 admits the two spawn-seam column lists (`record_worker_row`, the
-# facade's `spawn_worker`), whose arguments are independently named at
+# 11 admits the two spawn-seam column lists (`record_thread_row`, the
+# facade's `spawn_thread`), whose arguments are independently named at
 # ~60 call sites; bundling them would be a sweep over tests that have
 # nothing to do with the field each list carries.
 too-many-arguments-threshold = 11

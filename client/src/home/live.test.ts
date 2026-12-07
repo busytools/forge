@@ -12,7 +12,7 @@ import { watchHome, type HomeRead } from './live';
 import { homeView } from './view';
 
 const HOME: Subject = 'home';
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** The account the pool fixture names, which the rail chip resolves to. */
 const POOL_ACCOUNT = 'OpenRouter';
@@ -99,8 +99,8 @@ const POOL_HOME_OLD = { ...POOL_HOME, accounts: POOL_OLD };
  * so the cases that move the lifecycle clear both.
  */
 const IDLE_AGENT = {
-  slot: LEAD,
-  label: 'lead',
+  slot: ORCHESTRATOR,
+  label: 'orchestrator',
   lifecycle: 'Idle',
   heal_attempt: null,
   heal_attempts: null,
@@ -138,7 +138,7 @@ function life(state: string, uuid = 'p1'): ServerMessage {
           : state;
   return {
     kind: 'update',
-    update: { prompt_lifecycle: { key: LEAD, uuid, state: wire, source: 'cli' } },
+    update: { prompt_lifecycle: { key: ORCHESTRATOR, uuid, state: wire, source: 'cli' } },
   };
 }
 
@@ -148,7 +148,7 @@ function background(tasks: unknown[]): ServerMessage {
     kind: 'update',
     update: {
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: { type: 'system', subtype: 'background_tasks_changed', tasks },
       },
     },
@@ -324,7 +324,7 @@ describe('the home over a connection', () => {
       kind: 'update',
       update: {
         tasks_changed: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           tasks: [
             { id: 't1', project_name: 'proj', status: 'pending', owner: null },
             { id: 't2', project_name: 'proj', status: 'pending', owner: null },
@@ -345,7 +345,7 @@ describe('the home over a connection', () => {
     expect(row?.queue, 'the frame did not move the ready count').toBe(2);
     expect(row?.waiting_on_user, 'the decision wait was not counted').toBe(1);
     expect(row?.rows, 'the row count is the set').toBe(3);
-    expect(row?.live_workers, 'the server-derived figure moved').toBe(1);
+    expect(row?.live_threads, 'the server-derived figure moved').toBe(1);
     stop();
   });
 
@@ -540,17 +540,20 @@ describe('the home over a connection', () => {
     } as unknown as Task;
     const same: ServerMessage = {
       kind: 'update',
-      update: { tasks_changed: { key: LEAD, tasks: [task] } },
+      update: { tasks_changed: { key: ORCHESTRATOR, tasks: [task] } },
     };
     const moved: ServerMessage = {
       kind: 'update',
-      update: { tasks_changed: { key: LEAD, tasks: [{ ...task, status: 'completed' }] } },
+      update: { tasks_changed: { key: ORCHESTRATOR, tasks: [{ ...task, status: 'completed' }] } },
     };
 
     forge.arrive(same);
     await settle();
     const first = seen.at(-1)?.wire?.fleet.find((entry) => entry.project === 'proj')?.queue;
-    forge.arrive({ ...same, update: { tasks_changed: { key: LEAD, tasks: [{ ...task }] } } });
+    forge.arrive({
+      ...same,
+      update: { tasks_changed: { key: ORCHESTRATOR, tasks: [{ ...task }] } },
+    });
     await settle();
     const second = seen.at(-1)?.wire?.fleet.find((entry) => entry.project === 'proj')?.queue;
     expect(second, 'an unchanged set moved the row').toBe(first);
@@ -586,9 +589,10 @@ describe('the home over a connection', () => {
     const band = (wire: typeof wireA) => homeView(wire, '127.0.0.1:8790').band;
     expect(band(wireB), 'the folded pool drew a different band').toEqual(band(wireA));
     expect(band(wireA).find((entry) => entry.title === 'accounts')?.value).toBe('1 ready');
-    expect(railFooter(wireA, LEAD).account.tone, 'the chip did not resolve the pool row').toBe(
-      'ok',
-    );
+    expect(
+      railFooter(wireA, ORCHESTRATOR).account.tone,
+      'the chip did not resolve the pool row',
+    ).toBe('ok');
     stopA();
     stopB();
   });
@@ -601,7 +605,7 @@ describe('the home over a connection', () => {
     answer(forge, idleHome());
     forge.arrive({
       kind: 'update',
-      update: { task_verdict: { key: LEAD } },
+      update: { task_verdict: { key: ORCHESTRATOR } },
     } as unknown as ServerMessage);
     await settle();
     expect(forge.refreshed, 'an unfoldable frame bought a read').toEqual([]);

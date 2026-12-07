@@ -27,7 +27,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-const SEAT: &str = r#"{"org":"TestOrg","project":"proj","label":"lead"}"#;
+const SEAT: &str = r#"{"org":"TestOrg","project":"proj","label":"orchestrator"}"#;
 
 /// A server over a fixture fleet in `root`, and the URL to reach it.
 async fn serve_in(root: &Path) -> String {

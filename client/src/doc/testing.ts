@@ -7,7 +7,7 @@ import type { DocumentKind, ServerMessage } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
-export const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+export const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** What the server answers a read with. */
 export type DocAnswer =

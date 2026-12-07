@@ -15,6 +15,7 @@ use forge_primitives::{ContentBlock, Message, StopReason, ToolCallStatus};
 use forge_workspace::conversation_turns::{
     claims_skill_call, forge_minted, is_completion_notice, is_continuation, is_dispatched,
     is_image_note, is_interrupt_marker, is_task_notice, queued_command_text, task_notice_call,
+    user_row_text,
 };
 
 use crate::envelope::detect_inbound;
@@ -704,18 +705,6 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// The words a user row carries, in either carrier the CLI persists it in.
-fn user_row_text(envelope: &forge_primitives::messages::UserEnvelope) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for block in &envelope.content {
-        match block {
-            ContentBlock::Text { text, .. } => parts.push(text.clone()),
-            ContentBlock::QueuedCommand { prompt, .. } => parts.push(queued_command_text(prompt)),
-            _ => {}
-        }
-    }
-    if parts.is_empty() { None } else { Some(parts.join("\n")) }
-}
-
 /// The ending a persisted notice carries, or `None` when the text is not one
 /// or names no call to end.
 fn task_ending(text: &str) -> Option<TaskEnding> {
@@ -1916,9 +1905,11 @@ mod tests {
     fn folded(rows: &[&str]) -> Rendered {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.seed_transcript("TestOrg", "proj", "lead", rows).expect("the transcript seeds");
-        fleet.install_agent("TestOrg", "proj", "lead");
-        let seat = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", rows)
+            .expect("the transcript seeds");
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
+        let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let surface = fleet.surface();
         let cwd = surface.roster().cwd_for(&seat).expect("the seat has a directory");
         settled(&surface.conversation(&seat, &cwd).messages)

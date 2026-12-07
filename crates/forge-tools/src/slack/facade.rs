@@ -7,7 +7,7 @@
 //!
 //! The facade owns no state. What it needs from its host arrives through
 //! [`SlackFacadeHost`] - a caller's binding, project and subscription
-//! identity, the parts that live in `forge.toml` and the worker registry -
+//! identity, the parts that live in `forge.toml` and the thread registry -
 //! and everything else is a [`Slack`] method.
 
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ use crate::slack::{
 };
 
 /// The caller's project identity, as the facade scopes records by it: the
-/// project its slot names and, when it is a live worker, that worker's label.
+/// project its slot names and, when it is a live thread, that thread's label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackCaller {
     pub project_name: String,
@@ -67,7 +67,7 @@ fn join_posted_thread(
 /// What the facade needs from the workspace it is registered on.
 ///
 /// Everything here is a resolution the workspace owns: `forge.toml`'s
-/// bindings, the project catalogue, the worker registry and the durable/
+/// bindings, the project catalogue, the thread registry and the durable/
 /// ephemeral split of a subscription's owner. The Slack subsystem holds the
 /// records themselves.
 ///
@@ -82,7 +82,7 @@ pub trait SlackFacadeHost: Send + Sync {
     /// binding, else its org's.
     fn slack_workspace(&self, caller: &SessionSlot) -> Option<String>;
 
-    /// The caller's project and worker identity, when its slot names a
+    /// The caller's project and thread identity, when its slot names a
     /// project the config still declares.
     fn caller(&self, caller: &SessionSlot) -> Option<SlackCaller>;
 
@@ -387,8 +387,8 @@ pub trait SlackFacade: Send + Sync {
         caller: &SessionSlot,
     ) -> Result<(String, Vec<SlackConversation>), SlackReadError>;
 
-    /// The caller's OWN subscriptions in `label` - a lead's the lead's, a
-    /// worker's its own, never another owner's. `slack__list` passes the
+    /// The caller's OWN subscriptions in `label` - an orchestrator's the orchestrator's, a
+    /// thread's its own, never another owner's. `slack__list` passes the
     /// label its read resolved, so the mark and the rows cannot disagree
     /// about which workspace they are in. After a restart these ids are
     /// the only handle a session has to unsubscribe with.

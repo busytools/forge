@@ -1,5 +1,5 @@
 ---
-name: handoff
+name: forge-handoff
 description: Use when the user asks for a handoff to the next session - "do a handoff", "hand off to the next session", "write the handoff", "prep the next session", "handoff for next time". Produces the project's rolling current-state handoff document.
 argument-hint: "What will the next session be used for?"
 disable-model-invocation: false
@@ -24,30 +24,22 @@ can reference them instead of restating them:
 A learning that exists only in the handoff is not recorded - the handoff gets rewritten, memory
 persists.
 
-## Where the handoff goes: lead or worker
+## Where the handoff goes: orchestrator or thread
 
-The project memory directory is shared by every session in the project, so the destination
-depends on the SEAT, not only the project. Ask `agents__whoami` when that tool is available
-(forge sessions only):
-
-- **label `lead`, or no forge at all** -> `handoff.md` in the project memory directory, indexed
-  in `MEMORY.md` by Step 3. This is the project's rolling state, and the lead owns it.
-- **any other label (a forge worker)** -> `workers/<label>.md` in the same memory directory, and
-  **never** `handoff.md`, and **no** `MEMORY.md` line. A worker's continuity is already carried
-  by its own resumable session and its messages to the lead; the shared file is
-  the lead's, and a worker writing it overwrites the lead's rolling state with its own.
-
-The content and shape below are the same for both. Only the address differs.
-
-**The project index is the lead's as well.** Step 1's "update the memory index in the same edit"
-is the lead's duty; a worker records its learnings in its own file and leaves `MEMORY.md` alone,
-so the index never lists a seat that has gone.
+- **label `orchestrator`, or no forge at all** -> `handoff.md` in the project memory
+  directory. The orchestrator owns it and keeps it current.
+- **any other label (a forge thread)** -> `threads/<label>.md` in the same directory. A
+  thread's continuity is its own resumable session and its messages to the orchestrator;
+  the shared file is the orchestrator's, and a thread writing it overwrites the rolling
+  state.
+- **The project index is the orchestrator's as well.** `MEMORY.md` is the orchestrator's
+  duty; a thread records its learnings in its own file and leaves the index alone.
 
 ## Step 2 - Write the handoff
 
 **Location: the session's project memory directory** - the one whose `MEMORY.md` auto-loads for
-this project. **The file is `handoff.md` in that directory** for a lead; a worker writes
-`workers/<label>.md` as the seat section says. Rewrite it in place each time. Never
+this project. **The file is `handoff.md` in that directory** for an orchestrator; a thread
+writes `threads/<label>.md` as the seat section says. Rewrite it in place each time. Never
 write it to /tmp (invisible to a fresh session and wiped on reboot) and never into the
 workspace's tracked tree (it is a generated doc; committing it pollutes git - the memory dir is
 the gitignored home for exactly this).
@@ -81,7 +73,7 @@ Add or update the `handoff.md` line in the project memory's `MEMORY.md` in the s
 line leads with a status token (SHIPPED / IN FLIGHT / BLOCKED) plus a one-line hook - the index
 line is what the next session actually sees; the file is only reachable through it.
 
-A worker writes no index line: its file is its own seat's, reached by the worker itself.
+A thread writes no index line: its file is its own seat's, reached by the thread itself.
 
 ## Forge: hand over and exit
 
@@ -90,10 +82,10 @@ When forge hands the seat over, these steps sit on top of the ones above.
 **Capture the live state.** Before writing the note, account for what this session started and
 what it is handing over, so the successor knows what to resume and how:
 
-- every other live worker, from `agents__list`, by label and slot - a live worker takes
-  `agents__send_message`; a failed one is the lead's to spawn again with `agents__spawn` and
-  `resume_session: true`, reusing the charter `agents__list` reports; a restarting one is
-  already being healed, so wait for its next attempt;
+- every other live thread, from `agents__list`, by label and slot - a live thread takes
+  `agents__send_message`; a failed one is the orchestrator's to spawn again with
+  `agents__spawn` and `resume_session: true`, reusing the charter `agents__list` reports; a
+  restarting one is already being healed, so wait for its next attempt;
 - every subagent this session dispatched, by its task and where its transcript lives - a
   subagent cannot be resumed: the swap kills it. Name the task and transcript so the successor
   re-dispatches the work; when the transcript is gone, say so - there is nothing to re-dispatch
@@ -107,17 +99,17 @@ what it is handing over, so the successor knows what to resume and how:
   the user's pick; a row the successor owns is its to continue, and a waiting one names what it
   waits on; an unowned pending row takes `tasks__claim`; an unowned row past pending is taken
   with `tasks__update`; a row another seat holds is that seat's to move;
-- every worktree this session created, from `git worktree list`, by path and branch - a worker
+- every worktree this session created, from `git worktree list`, by path and branch - a thread
   successor cannot enter one, so name the path to read from or the move the successor can make.
 
-**Durable state hands over; the session's own children stop.** Workers, crons, board rows and the
+**Durable state hands over; the session's own children stop.** Threads, crons, board rows and the
 on-disk worktree outlive the swap and belong to the successor. Subagents, background commands
 and monitors are the session's own children: the swap stops them, so name where each got to and
 how to restart it. When a subagent's transcript is gone, or a command's output is gone, say so:
 the successor cannot pick up where it stopped.
 
 **Verify before you wait.** A registry row can outlive its process. Check `agents__list` before
-the successor waits on any worker the note names.
+the successor waits on any thread the note names.
 
 **Leave nothing unfinished unrecorded.** List what this session was expected to handle and could
 not finish in this turn - a blocked ask, a deferred fix, a call that was refused, a question left
@@ -134,4 +126,4 @@ in, and your Step 2 document is the note. Write it where the seat section and St
 pass the same text to
 `agents__handoff` as `brief` as the turn's last act. Memory first, then hand over what is
 running, then the note. Do not call `agents__handoff` for any other reason - a handoff starts at
-`/handoff` or at the automatic trigger (fill or compaction).
+`/forge-handoff` or at the automatic trigger (fill or compaction).

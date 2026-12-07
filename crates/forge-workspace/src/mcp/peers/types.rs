@@ -8,8 +8,8 @@
 //! ## Identity model
 //!
 //! A session is addressed by its slot: the project name, the org that
-//! project belongs to, and a label, with `lead` naming the project's own
-//! agent and a worker's label naming it. One project therefore holds many
+//! project belongs to, and a label, with `orchestrator` naming the project's own
+//! agent and a thread's label naming it. One project therefore holds many
 //! addressable seats. All messages between sessions go through forge's
 //! in-process MCP server (named `forge`) with the `agents__*` tools.
 //!
@@ -64,13 +64,13 @@ fn hex_8() -> String {
 }
 
 /// The name a seat is shown by in an envelope header: the project for a
-/// project's own agent, `project/label` for a worker.
+/// project's own agent, `project/label` for a thread.
 ///
 /// One home, because a seat must name itself the same way whether it is
-/// sending or being addressed - two spellings would render one worker as
+/// sending or being addressed - two spellings would render one thread as
 /// two senders.
 pub fn seat_name(slot: &SessionSlot) -> String {
-    if slot.is_lead() {
+    if slot.is_orchestrator() {
         slot.project().to_owned()
     } else {
         format!("{}/{}", slot.project(), slot.label())
@@ -111,12 +111,12 @@ pub enum WrappedKind {
     /// message parked for a sleeping project never landed, because the
     /// spawn it was waiting on failed.
     DeliveryFailureNotice,
-    /// forge-synthesised notice landing in the LEAD's chat when a
-    /// worker's spawn failed asynchronously (subprocess crashed
+    /// forge-synthesised notice landing in the ORCHESTRATOR's chat when a
+    /// thread's spawn failed asynchronously (subprocess crashed
     /// inside the `--worktree` machinery before reaching `Connected`).
-    /// `sender_name` carries the worker label; `body` carries the
+    /// `sender_name` carries the thread label; `body` carries the
     /// reason text from the classifier (verbatim claude error).
-    WorkerSpawnFailedNotice,
+    ThreadSpawnFailedNotice,
 }
 
 /// The complete content of an outgoing or inbound peer message.
@@ -144,8 +144,8 @@ impl WrappedPrompt {
                 "[Message to agent '{}' (org '{}') failed to deliver: {}]",
                 self.sender_name, self.sender_org, self.body,
             ),
-            WrappedKind::WorkerSpawnFailedNotice => format!(
-                "[Worker '{}' spawn failed id={}: {}]",
+            WrappedKind::ThreadSpawnFailedNotice => format!(
+                "[Thread '{}' spawn failed id={}: {}]",
                 self.sender_name, self.id, self.body,
             ),
         }
@@ -245,13 +245,13 @@ mod tests {
         );
     }
 
-    /// #146: WorkerSpawnFailedNotice prose carries the label as
+    /// #146: ThreadSpawnFailedNotice prose carries the label as
     /// sender_name, the reason as body, and a freshly minted id so
     /// detect_inbound's parser can key on `id=`.
     #[test]
-    fn wrapped_prompt_worker_spawn_failed_notice_prose() {
+    fn wrapped_prompt_thread_spawn_failed_notice_prose() {
         let w = wrapper(
-            WrappedKind::WorkerSpawnFailedNotice,
+            WrappedKind::ThreadSpawnFailedNotice,
             "reviewer",
             "",
             "Failed to resolve base branch \"HEAD\": git rev-parse failed",
@@ -259,7 +259,7 @@ mod tests {
         let prose = w.to_prose();
         assert_eq!(
             prose,
-            "[Worker 'reviewer' spawn failed id=m-7f3a92e0: Failed to resolve base branch \"HEAD\": git rev-parse failed]",
+            "[Thread 'reviewer' spawn failed id=m-7f3a92e0: Failed to resolve base branch \"HEAD\": git rev-parse failed]",
         );
     }
 

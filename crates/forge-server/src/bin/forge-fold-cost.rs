@@ -438,7 +438,7 @@ async fn measure(args: &Args) -> anyhow::Result<()> {
     let Some(pid) = args.pid else {
         anyhow::bail!("--measure wants --pid, which is whose CPU time the arms are charged to");
     };
-    let seat = SessionSlot::lead(&args.org, &args.project);
+    let seat = SessionSlot::orchestrator(&args.org, &args.project);
 
     let mut idle = Measured { pid, ..Measured::default() };
     let started = Instant::now();
@@ -512,8 +512,10 @@ async fn serve_one(args: &Args, transcript: &Path) -> anyhow::Result<()> {
     let fleet = Fleet::in_dir(&args.dir, &[(&args.org, &[args.project.as_str()])])
         .map_err(anyhow::Error::msg)?;
     fleet.start(&args.org, &args.project).map_err(anyhow::Error::msg)?;
-    fleet.seed_transcript(&args.org, &args.project, "lead", &rows).map_err(anyhow::Error::msg)?;
-    let seat = SessionSlot::lead(&args.org, &args.project);
+    fleet
+        .seed_transcript(&args.org, &args.project, "orchestrator", &rows)
+        .map_err(anyhow::Error::msg)?;
+    let seat = SessionSlot::orchestrator(&args.org, &args.project);
 
     // The conditions and the denominator, on stdout before the socket opens.
     // A reader who sees no conversation on the wire cannot tell "the fix
@@ -542,7 +544,7 @@ async fn serve_one(args: &Args, transcript: &Path) -> anyhow::Result<()> {
     // and holds what it read - the state a client attaching to a running seat
     // meets.
     fleet
-        .hold_conversation(&state, &args.org, &args.project, "lead")
+        .hold_conversation(&state, &args.org, &args.project, "orchestrator")
         .map_err(anyhow::Error::msg)?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;

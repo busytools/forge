@@ -58,8 +58,8 @@ vi.mock('../chat/units', async (importOriginal) => {
 const { default: Harness } = await import('./testing/ClockHarness.svelte');
 const counts = await import('./testing/counts');
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const SUBJECT: Subject = { session: LEAD };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const SUBJECT: Subject = { session: ORCHESTRATOR };
 
 /** A start instant the fixture's stamp is measured against, so the age cell
  *  reads "now" at mount and "1m" after one tick. */
@@ -68,12 +68,12 @@ const STAMP = Math.floor(START / 1000) - 59;
 
 function asleepHome(): HomeWire {
   const home = structuredClone(homeWire);
-  const lead = home.agents[0];
-  if (lead === undefined) throw new Error('the fixture holds no lead');
-  lead.lifecycle = 'Sleeping';
-  lead.pending = null;
-  lead.pending_depth = 0;
-  lead.last_activity = { secs_since_epoch: STAMP, nanos_since_epoch: 0 };
+  const orchestrator = home.agents[0];
+  if (orchestrator === undefined) throw new Error('the fixture holds no orchestrator');
+  orchestrator.lifecycle = 'Sleeping';
+  orchestrator.pending = null;
+  orchestrator.pending_depth = 0;
+  orchestrator.last_activity = { secs_since_epoch: STAMP, nanos_since_epoch: 0 };
   const project = home.projects[0];
   if (project === undefined) throw new Error('the fixture holds no project');
   project.project.sessions = [];
@@ -154,7 +154,7 @@ describe('the seat clock tick', () => {
     app = mount(Harness, {
       target: document.body,
       props: {
-        slot: LEAD,
+        slot: ORCHESTRATOR,
         connection: seat(),
         wire: asleepHome(),
         board: { wire: boardWire, refused: null },

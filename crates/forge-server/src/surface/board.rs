@@ -140,7 +140,7 @@ mod tests {
         let fleet = surface.fleet();
         let row = fleet.iter().find(|row| row.project == "forge").expect("the project's row");
         assert_eq!(row.queue, 1, "the ready unowned row is the queue");
-        let _ = SessionSlot::lead("TestOrg", "forge");
+        let _ = SessionSlot::orchestrator("TestOrg", "forge");
     }
 
     /// **A failed archive read is not an empty archive**: the shelf refuses

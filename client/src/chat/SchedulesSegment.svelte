@@ -8,7 +8,8 @@
    * the project, when each is next due, and nothing when there are none.
    *
    * **A cron is owned by the seat that created it** (`team_role`, `None` for
-   * the lead), so the row keeps its own label's set, like the connectors row
+   * the orchestrator), so the row keeps its own label's set, like the
+   * connectors row
    * beside it. Nothing pops here: the maintainer ruled the row need only show and open,
    * so a schedule appearing or leaving simply changes the list, and the rows
    * are inert (no destination behind a schedule).

@@ -28,9 +28,9 @@
       "slot": {
         "org": "TestOrg",
         "project": "proj",
-        "label": "lead"
+        "label": "orchestrator"
       },
-      "label": "lead",
+      "label": "orchestrator",
       "lifecycle": "Idle",
       "heal_attempt": null,
       "heal_attempts": null,
@@ -54,7 +54,7 @@
   "fleet": [
     {
       "project": "proj",
-      "live_workers": 1,
+      "live_threads": 1,
       "slots": 2,
       "queue": 0,
       "waiting_on_user": 0,
@@ -62,7 +62,7 @@
       "rows": 0,
       "misses": [
         {
-          "unaccounted_worker": "w1"
+          "unaccounted_thread": "w1"
         }
       ]
     }

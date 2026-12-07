@@ -364,6 +364,26 @@ pub fn queued_command_text(prompt: &serde_json::Value) -> String {
         .join("\n")
 }
 
+/// The words of a user row as a reader sees them: the row's text blocks and
+/// its queued-prompt blocks joined, in row order.
+///
+/// **One rule for the two readers that pair rows by words.** The carry's
+/// duplicate check and the read's delivery re-key both join a row this way,
+/// so a row and the prompt it answers pair the same on both paths (#3225).
+pub fn user_row_text(envelope: &forge_primitives::messages::UserEnvelope) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for block in &envelope.content {
+        match block {
+            forge_primitives::ContentBlock::Text { text, .. } => parts.push(text.clone()),
+            forge_primitives::ContentBlock::QueuedCommand { prompt, .. } => {
+                parts.push(queued_command_text(prompt));
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts.join("\n")) }
+}
+
 /// Whether a queued block is the harness's background-completion notice
 /// rather than anything a person said.
 ///
@@ -418,8 +438,8 @@ pub fn is_continuation(text: &str) -> bool {
 /// (`.../ui-ux-pro-max/2.13.0`) is named as its directory names it - the same
 /// reading the web client's fold makes (`skillBody` in its `units.ts`).
 pub fn skill_body_name(text: &str) -> Option<&str> {
-    let lead = text.split('\n').next()?;
-    if let Some(path) = lead.strip_prefix("Base directory for this skill:") {
+    let first_line = text.split('\n').next()?;
+    if let Some(path) = first_line.strip_prefix("Base directory for this skill:") {
         let path = path.trim();
         return path
             .split('/')
@@ -430,7 +450,7 @@ pub fn skill_body_name(text: &str) -> Option<&str> {
     // on its title heading (`# Review Loop` for `review-loop`) with no
     // plumbing line. The heading is the whole of what names it, so that is the
     // name - normalized by `names_skill`, the same match the client makes.
-    let trimmed = lead.trim();
+    let trimmed = first_line.trim();
     let title = trimmed.trim_start_matches('#');
     if title.len() == trimmed.len() || !title.starts_with(' ') {
         return None;
@@ -489,6 +509,37 @@ pub fn normalized_skill(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **One join for the two readers that pair rows by words.** The carry's
+    /// duplicate check and the read's delivery re-key read the same join, so
+    /// a row's text blocks and its queued command's words pair alike on both
+    /// paths.
+    #[test]
+    fn a_rows_words_are_its_text_and_queued_command_blocks_joined() {
+        let envelope: forge_primitives::messages::UserEnvelope =
+            serde_json::from_value(serde_json::json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "the row's own words" },
+                    {
+                        "type": "queued_command",
+                        "prompt": "the queued prompt's words",
+                        "command_mode": "prompt"
+                    }
+                ],
+            }))
+            .expect("a user envelope");
+
+        assert_eq!(
+            user_row_text(&envelope).as_deref(),
+            Some("the row's own words\nthe queued prompt's words"),
+            "both carriers are the row's words, in row order",
+        );
+        let empty: forge_primitives::messages::UserEnvelope =
+            serde_json::from_value(serde_json::json!({ "role": "user", "content": [] }))
+                .expect("an empty envelope");
+        assert!(user_row_text(&empty).is_none(), "a row with no words answers none");
+    }
 
     /// A delivery's envelope row answers the two readers differently: the cut
     /// leaves it alone, and the debt counts it as an opening.

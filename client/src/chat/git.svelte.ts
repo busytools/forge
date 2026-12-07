@@ -4,7 +4,7 @@
  * Held as the record is: one seat is on screen, so one row, replaced whole
  * when the record moves. A branch is a fact about the seat and not the
  * project, so the row reads the seat's own record - the home contributes
- * one fact the record cannot carry, the NAME of a tree the worker runs in
+ * one fact the record cannot carry, the NAME of a tree the thread runs in
  * that is not its project's, which the strip's row states.
  */
 import type { SessionSlot } from '../wire/types';
@@ -98,9 +98,10 @@ class Git {
   /**
    * Put a repository event on the strip, but only for the seat it belongs to.
    *
-   * **A visited seat keeps folding in the background**, so a worker's commit
-   * would otherwise land on the lead's strip beside the lead's branch - the
-   * note is the SHOWN seat's, and an away seat's event is not this row's.
+   * **A visited seat keeps folding in the background**, so a thread's commit
+   * would otherwise land on the orchestrator's strip beside the
+   * orchestrator's branch - the note is the SHOWN seat's, and an away seat's
+   * event is not this row's.
    */
   note(slot: SessionSlot, line: string): void {
     if (this.#shown === null || this.#shown !== seatKey(slot)) return;

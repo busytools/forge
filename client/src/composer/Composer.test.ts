@@ -745,7 +745,7 @@ describe('the box', () => {
     expect(under['key'], 'the command is the text as typed, addressed to this seat').toEqual({
       org: 'Busytools',
       project: 'forge',
-      label: 'lead',
+      label: 'orchestrator',
     });
     expect(under['text']).toBe('push it once CI is green');
     expect(under['attachments']).toEqual([]);
@@ -906,7 +906,7 @@ describe('the box', () => {
 
     expect(harness.sent, 'the stop is addressed to this seat, like a send').toEqual([
       {
-        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'lead' } } },
+        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'orchestrator' } } },
       },
     ]);
 
@@ -931,7 +931,7 @@ describe('the box', () => {
     press('Escape');
     expect(harness.sent, 'Escape stops the turn the button would').toEqual([
       {
-        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'lead' } } },
+        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'orchestrator' } } },
       },
     ]);
 
@@ -964,7 +964,7 @@ describe('the box', () => {
     press('Escape');
     expect(harness.sent, 'the stop is not behind the dictation toggle').toEqual([
       {
-        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'lead' } } },
+        command: { cancel: { key: { org: 'Busytools', project: 'forge', label: 'orchestrator' } } },
       },
     ]);
   });
@@ -1479,7 +1479,7 @@ describe('the box', () => {
         'the CLI exited with status 1',
       ],
       [
-        // The shape the session page hands over for a LEAD nothing has
+        // The shape the session page hands over for a ORCHESTRATOR nothing has
         // started: no roster row, so no lifecycle and `waking` true together -
         // and the page's own open dispatches the spawn, so the line is the
         // wake rather than a refusal.
@@ -1494,8 +1494,8 @@ describe('the box', () => {
         null,
       ],
       [
-        // A worker's seat with nothing behind it has no spawn coming - only
-        // its lead can start it - so its line keeps saying so.
+        // A thread's seat with nothing behind it has no spawn coming - only
+        // its orchestrator can start it - so its line keeps saying so.
         {
           slot: { org: 'Busytools', project: 'forge', label: 'w1' },
           seat: seatRead({
@@ -1524,7 +1524,7 @@ describe('the box', () => {
    * **Every narrative hold draws the same way: one band, the sweep, only the
    * text changing.** The selector is the pin - a pin on the line alone would
    * survive the animation being dropped, which is how it goes missing. The
-   * error state shares the band in its own tone, and the worker's stop draws
+   * error state shares the band in its own tone, and the thread's stop draws
    * no motion at all, because neither is progress.
    */
   it('draws every narrative hold with the one sweep, and no motion on a stop', () => {
@@ -1567,7 +1567,7 @@ describe('the box', () => {
     expect(document.querySelector('.blocked.err'), 'the error lost its tone').not.toBeNull();
     expect(document.querySelector('.blocked .shimmer'), 'the error is not progress').toBeNull();
 
-    // The worker's stop: a dead seat, said plainly.
+    // The thread's stop: a dead seat, said plainly.
     void unmount(app as Record<string, unknown>);
     app = null;
     document.body.innerHTML = '';
@@ -1678,7 +1678,7 @@ describe('the box', () => {
 
     const [sent] = harness.sent;
     expect(sent?.command['respond_permission'], 'the answer reaches the core').toMatchObject({
-      key: { org: 'Busytools', project: 'forge', label: 'lead' },
+      key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       tool_id: 'tu-1',
       outcome: { outcome: 'selected', option_id: 'opt-once' },
     });
@@ -1700,14 +1700,17 @@ describe('the box', () => {
       'the waking line draws a ring beside its own motion',
     ).toBeNull();
 
-    // The lead's own wake arm carries the same pair: an edit that left the
+    // The orchestrator's own wake arm carries the same pair: an edit that left the
     // sweep on the spawn arm alone would keep everything above green.
     void unmount(app as Record<string, unknown>);
     app = null;
     document.body.innerHTML = '';
     open({ seat: seatRead({ lifecycle: null, waking: true, reason: null }) });
-    expect(document.querySelector('.b1 .shimmer'), "the lead's wake lost its sweep").not.toBeNull();
-    expect(document.querySelector('.b1 .ring'), 'a ring joined the lead wake').toBeNull();
+    expect(
+      document.querySelector('.b1 .shimmer'),
+      "the orchestrator's wake lost its sweep",
+    ).not.toBeNull();
+    expect(document.querySelector('.b1 .ring'), 'a ring joined the orchestrator wake').toBeNull();
   });
 
   /**
@@ -2171,7 +2174,7 @@ describe('the key', () => {
         {
           command: {
             dictate_stream: {
-              key: { org: 'Busytools', project: 'forge', label: 'lead' },
+              key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
               options: { styling: 'semi_formal', structure: 'prose', context: 'general' },
               surface: 'composer',
             },
@@ -2183,7 +2186,10 @@ describe('the key', () => {
       key('ControlRight', 'keyup');
       settle();
       expect(harness.sent.at(-1)?.command, 'a hold released transcribes what was said').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: true },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: true,
+        },
       });
     } finally {
       vi.useRealTimers();
@@ -2396,7 +2402,10 @@ describe('the key', () => {
       settle();
       await Promise.resolve();
       expect(harness.sent.at(-1)?.command, 'and the take still stops once').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: true },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: true,
+        },
       });
     } finally {
       vi.useRealTimers();
@@ -2689,7 +2698,10 @@ describe('the key', () => {
     flushSync();
 
     expect(harness.sent.at(-1)?.command, 'the stop goes out as an abandon').toEqual({
-      dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+      dictate_stop: {
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+        submit: false,
+      },
     });
     expect(mic.held.stops, 'and the microphone is let go of on this side too').toBe(stops + 1);
   });
@@ -2716,7 +2728,10 @@ describe('the key', () => {
     flushSync();
 
     expect(harness.sent.at(-1)?.command, 'the take is abandoned, not left recording').toEqual({
-      dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+      dictate_stop: {
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+        submit: false,
+      },
     });
     expect(mic.held.stops, 'and the microphone is let go of on this side too').toBe(stops + 1);
   });
@@ -2777,7 +2792,10 @@ describe('the key', () => {
       await opened();
 
       expect(harness.sent.at(-1)?.command, 'the take that landed is abandoned').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: false,
+        },
       });
     } finally {
       mic.held.gated = false;
@@ -2830,7 +2848,10 @@ describe('the key', () => {
       vi.advanceTimersByTime(DRAIN_MS + FLUSH_SETTLE_MS + 10);
 
       expect(harness.sent.at(-1)?.command, 'the queued submit lands').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: true },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: true,
+        },
       });
     } finally {
       vi.useRealTimers();
@@ -2965,7 +2986,7 @@ describe('the key', () => {
       })
       .sort();
     expect(seats, 'both seats pressed once, and both starts reach the one connection').toEqual([
-      'lead',
+      'orchestrator',
       'other',
     ]);
   });
@@ -3001,7 +3022,10 @@ describe('the key', () => {
         'and unhook the frames: audio posted after the release must go nowhere',
       ).toBeNull();
       expect(harness.sent.at(-1)?.command, 'the take is submitted, not left open').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: true },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: true,
+        },
       });
     } finally {
       mic.held.gated = false;
@@ -3034,7 +3058,10 @@ describe('the key', () => {
       await opened();
 
       expect(harness.sent.at(-1)?.command, 'the take is cancelled, not left open').toEqual({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: false,
+        },
       });
       expect(mic.held.stops, 'and the microphone goes with it').toBe(1);
       expect(mic.held.onFrame, 'nothing records for a take the reader cancelled').toBeNull();
@@ -3080,7 +3107,7 @@ describe('the key', () => {
       {
         command: {
           dictate_stop: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             submit: true,
           },
         },
@@ -3104,7 +3131,10 @@ describe('the key', () => {
       harness.sent.at(-1)?.command,
       'the speculative take goes, nothing is transcribed',
     ).toEqual({
-      dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+      dictate_stop: {
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+        submit: false,
+      },
     });
   });
 
@@ -3125,7 +3155,7 @@ describe('the key', () => {
       {
         command: {
           dictate_stop: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             submit: false,
           },
         },
@@ -3168,7 +3198,7 @@ describe('the key', () => {
         'a brushed modifier must not lose what the reader said',
       ).toEqual({
         dictate_stop: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           submit: true,
         },
       });
@@ -3200,7 +3230,7 @@ describe('the key', () => {
       {
         command: {
           dictate_stop: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             submit: false,
           },
         },
@@ -3246,7 +3276,7 @@ describe('the key', () => {
       {
         command: {
           dictate_stop: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             submit: false,
           },
         },
@@ -4617,7 +4647,7 @@ describe('the strip lane', () => {
   });
 
   it('draws no terminal door on a seat that holds no session', () => {
-    open({ refused: 'forge holds no session for Busytools/forge/lead' });
+    open({ refused: 'forge holds no session for Busytools/forge/orchestrator' });
 
     const lane = document.querySelector('.live-row')?.textContent ?? '';
     expect(lane).toContain('the seat has no session yet - start it first');
@@ -4630,7 +4660,7 @@ describe('the strip lane', () => {
   it('follows the seat when the page moves', () => {
     // The pin is read under the SHOWN seat: a page that moves must swap the
     // lanes with it, never keep drawing the seat being left's figures.
-    const other: SessionSlot = { org: 'Busytools', project: 'forge', label: 'worker' };
+    const other: SessionSlot = { org: 'Busytools', project: 'forge', label: 'thread' };
     const otherKey = subjectKey({ session: other });
     pinnedRow.set(SEAT, running);
     pinnedRow.set(otherKey, { ...running, input_tokens: 42 });
@@ -4972,7 +5002,7 @@ describe('the dock', () => {
     expect(commands(harness), 'a single-select answer is the clicked row').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5002,7 +5032,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5098,7 +5128,7 @@ describe('the dock', () => {
     ).toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: { outcome: 'answered', selected_option_ids: ['q-staging'], annotation: null },
         },
@@ -5150,7 +5180,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: { outcome: 'cancelled' },
         },
@@ -5172,7 +5202,7 @@ describe('the dock', () => {
     expect(commands(harness), 'the same way out from both places').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: { outcome: 'cancelled' },
         },
@@ -5560,7 +5590,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5599,7 +5629,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5628,7 +5658,7 @@ describe('the dock', () => {
     expect(commands(harness), 'the row and the words ride together').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5657,7 +5687,7 @@ describe('the dock', () => {
     expect(commands(harness), 'the set and the words ride together').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5703,7 +5733,7 @@ describe('the dock', () => {
     expect(commands(harness), 'the words alone are the answer').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: {
             outcome: 'answered',
@@ -5750,7 +5780,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_permission: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-1',
           outcome: {
             outcome: 'selected',
@@ -6296,7 +6326,7 @@ describe('the dock', () => {
     expect(commands(harness), 'the front ask is the one an answer names').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-a',
           outcome: { outcome: 'answered', selected_option_ids: ['q-staging'], annotation: null },
         },
@@ -6320,7 +6350,7 @@ describe('the dock', () => {
 
     expect(commands(harness).at(-1), 'and an answer names it').toEqual({
       respond_question: {
-        key: { org: 'Busytools', project: 'forge', label: 'lead' },
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         tool_id: 'tu-b',
         outcome: { outcome: 'answered', selected_option_ids: ['q-staging'], annotation: null },
       },
@@ -6559,7 +6589,7 @@ describe('the dock', () => {
     expect(commands(harness), 'Enter answers with the row this question drew').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: { outcome: 'answered', selected_option_ids: ['q2-a'], annotation: null },
         },
@@ -6662,7 +6692,10 @@ describe('the dock', () => {
 
     expect(commands(harness), 'the first escape belongs to the take').toEqual([
       {
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: false },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: false,
+        },
       },
     ]);
   });
@@ -7026,7 +7059,7 @@ describe('the dock', () => {
     open({ record: record({ pending_asks: [settingsWriteAsk()] }) });
 
     expect(drawn()).toContain('config write');
-    expect(drawn()).toContain('orgs.Default.projects.forge.max_workers');
+    expect(drawn()).toContain('orgs.Default.projects.forge.max_threads');
     expect(drawn(), 'the value it holds now is shown').toContain('2');
     expect(drawn(), 'the value it would leave is shown').toContain('4');
     expect(drawn()).toContain('Write it');
@@ -7062,7 +7095,7 @@ describe('the dock', () => {
           settingsWriteAsk({
             edits: [
               {
-                key: 'orgs.Default.projects.forge.max_workers',
+                key: 'orgs.Default.projects.forge.max_threads',
                 current: 2,
                 proposed: null,
                 unset: true,
@@ -7103,7 +7136,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_settings_write: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000bb',
           approved: true,
         },
@@ -7121,7 +7154,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_settings_write: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000bb',
           approved: false,
         },
@@ -7497,7 +7530,7 @@ describe('the dock', () => {
         kind: 'update',
         update: {
           vault_ask_resolved: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             id: '0192e1c0-0000-7000-8000-0000000000cc',
             ending: 'approved',
           },
@@ -7533,7 +7566,7 @@ describe('the dock', () => {
       kind: 'update',
       update: {
         vault_ask_resolved: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000cc',
           ending: 'approved',
         },
@@ -7785,7 +7818,7 @@ describe('the dock', () => {
       kind: 'update',
       update: {
         vault_ask_resolved: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000cc',
           ending: 'sent_back',
         },
@@ -7817,7 +7850,7 @@ describe('the dock', () => {
       kind: 'update',
       update: {
         vault_ask_resolved: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000cc',
           ending: 'abandoned',
         },
@@ -7866,7 +7899,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_slack_post: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-000000000000',
           answer: 'approve',
         },
@@ -8249,7 +8282,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_slack_post: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-000000000000',
           answer: 'decline',
         },
@@ -8265,7 +8298,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_slack_post: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-000000000000',
           answer: 'decline',
         },
@@ -8612,7 +8645,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_browser_hand_off: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000aa',
           answer: { ending: { type: 'done' }, source: 'dock' },
         },
@@ -8633,7 +8666,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_browser_hand_off: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000aa',
           answer: { ending: { type: 'done' }, source: 'takeover' },
         },
@@ -8655,7 +8688,7 @@ describe('the dock', () => {
    *  the seat the page asked for the shared browser, the seat's surface
    *  stayed up, and Done left the takeover covering the chat. */
   it('lowers the seat-own browser of a hand-off with no readable tab', async () => {
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'forge-lead', tab: 1 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'forge-orchestrator', tab: 1 });
     open({ record: record({ pending_asks: [browserHandOffAsk({ tab: null, target: null })] }) });
 
     action('Open browser').click();
@@ -8886,7 +8919,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         answer_document_hand_off: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000dd',
           answer: 'not_now',
         },
@@ -8919,7 +8952,7 @@ describe('the dock', () => {
       kind: 'update',
       update: {
         browser_hand_off_resolved: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000aa',
           answer: { ending: { type: 'done' }, source: 'takeover', client: 1 },
         },
@@ -8941,7 +8974,7 @@ describe('the dock', () => {
     expect(commands(harness)).toEqual([
       {
         respond_browser_hand_off: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000aa',
           answer: { ending: { type: 'not_now' }, source: 'takeover' },
         },
@@ -9008,7 +9041,7 @@ describe('the dock', () => {
     );
     expect(answer).toEqual({
       respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'lead' },
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         id: '0192e1c0-0000-7000-8000-0000000000aa',
         answer: { ending: { type: 'feedback' }, source: 'feedback' },
       },
@@ -9139,7 +9172,7 @@ describe('the dock', () => {
     );
     expect(answer).toEqual({
       respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'lead' },
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         id: '0192e1c0-0000-7000-8000-0000000000aa',
         answer: { ending: { type: 'done' }, source: 'takeover' },
       },
@@ -9168,7 +9201,7 @@ describe('the dock', () => {
     );
     expect(answer).toEqual({
       respond_browser_hand_off: {
-        key: { org: 'Busytools', project: 'forge', label: 'lead' },
+        key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         id: '0192e1c0-0000-7000-8000-0000000000aa',
         answer: { ending: { type: 'not_now' }, source: 'takeover' },
       },
@@ -9564,7 +9597,7 @@ describe('the dock', () => {
     ).toEqual([
       {
         respond_browser_hand_off: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           id: '0192e1c0-0000-7000-8000-0000000000aa',
           answer: { ending: { type: 'not_now' }, source: 'dock_escape' },
         },
@@ -9873,14 +9906,17 @@ describe('the dock', () => {
         harness.sent.map((entry) => entry.command),
         'the press opens the microphone',
       ).toMatchObject([
-        { dictate_stream: { key: { org: 'Busytools', project: 'forge', label: 'lead' } } },
+        { dictate_stream: { key: { org: 'Busytools', project: 'forge', label: 'orchestrator' } } },
       ]);
 
       await micPress();
       // The release drains the pipeline before its stop goes out.
       settle();
       expect(harness.sent.at(-1)?.command, 'and the second press submits it').toMatchObject({
-        dictate_stop: { key: { org: 'Busytools', project: 'forge', label: 'lead' }, submit: true },
+        dictate_stop: {
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+          submit: true,
+        },
       });
     } finally {
       vi.useRealTimers();
@@ -10009,7 +10045,7 @@ describe('the dock', () => {
     expect(commands(harness), 'and the key answers the row it names').toEqual([
       {
         respond_question: {
-          key: { org: 'Busytools', project: 'forge', label: 'lead' },
+          key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           tool_id: 'tu-q',
           outcome: { outcome: 'answered', selected_option_ids: ['q-prod'], annotation: null },
         },
@@ -11252,7 +11288,7 @@ describe('two clients on one seat', () => {
       {
         command: {
           respond_permission: {
-            key: { org: 'Busytools', project: 'forge', label: 'lead' },
+            key: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
             tool_id: 'tu-1',
             outcome: {
               outcome: 'selected',
@@ -12144,7 +12180,7 @@ describe("the dock's settled shape", () => {
       ['slack_draft', slackDraftAsk(), 'Acme'],
       ['document_hand_off', documentHandOffAsk(), '/proj/docs/plan.md'],
       ['browser_hand_off', browserHandOffAsk(), 'browser hand-off'],
-      ['settings_write', settingsWriteAsk(), 'orgs.Default.projects.forge.max_workers'],
+      ['settings_write', settingsWriteAsk(), 'orgs.Default.projects.forge.max_threads'],
     ] as const;
     for (const [kind, ask, subject] of cases) {
       open({ record: record({ pending_asks: [ask] }) });
@@ -12345,7 +12381,7 @@ describe("the dock's settled shape", () => {
     // record only when its read lands; between the two, the record in hand is
     // the seat being LEFT's - and `owns` is the only thing stopping its prompt
     // drawing on the surface moved to.
-    const other: SessionSlot = { org: 'Busytools', project: 'forge', label: 'worker' };
+    const other: SessionSlot = { org: 'Busytools', project: 'forge', label: 'thread' };
     const harness = open({ record: record({ pending_asks: [questionAsk()] }) });
     expect(document.querySelector('.dock'), 'precondition: the prompt draws').not.toBeNull();
 

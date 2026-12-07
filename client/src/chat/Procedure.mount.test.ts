@@ -44,7 +44,7 @@ describe('the handoff procedure row, mounted', () => {
     // seat, cwd, branch and role as prose - and this row is now the only
     // carrier of the handoff's information.
     const brief =
-      'HANDOFF - a -> b\n\nPART 1: GROUND TRUTH\nseat: TestOrg/send-row/lead\ncwd: /tmp/proj\nbranch: master';
+      'HANDOFF - a -> b\n\nPART 1: GROUND TRUTH\nseat: TestOrg/send-row/orchestrator\ncwd: /tmp/proj\nbranch: master';
     const app = mount(Procedure, { target: document.body, props: { text: brief, open: true } });
     try {
       flushSync();

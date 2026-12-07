@@ -311,4 +311,14 @@ pub enum WorkspaceError {
         pid.map_or(String::new(), |p| format!(" (PID {p})"))
     )]
     AlreadyRunning { pid: Option<u32> },
+
+    /// The durable store holds rows the reserved-label migration could
+    /// not leave unambiguous. Booting on it would start sessions under a
+    /// seat nobody can name, so the boot stops and names the backup.
+    #[error(
+        "the durable store could not be migrated to the orchestrator label: {message}. \
+         The pre-install backup's `latest` file is at {}",
+        backup.display()
+    )]
+    ReservedLabelMigration { message: String, backup: PathBuf },
 }

@@ -13,7 +13,7 @@ import {
 } from './board';
 import type { SessionSlot } from './types';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** A Rust variant name as the wire spells it. */
 function snake(name: string): string {
@@ -76,10 +76,12 @@ function parsedTask(task: Record<string, unknown>): Record<string, unknown> {
 
 describe('the board hears exactly the variants that move it (#2517)', () => {
   it('takes its own three and the seat events its rows read', () => {
-    expect(coversBoard({ tasks_changed: { key: LEAD, tasks: [] } })).toBe(true);
-    expect(coversBoard({ cron_schedules_changed: { key: LEAD, crons: [] } })).toBe(true);
+    expect(coversBoard({ tasks_changed: { key: ORCHESTRATOR, tasks: [] } })).toBe(true);
+    expect(coversBoard({ cron_schedules_changed: { key: ORCHESTRATOR, crons: [] } })).toBe(true);
     expect(
-      coversBoard({ connector_subscriptions_changed: { key: LEAD, gotify: [], slack: [] } }),
+      coversBoard({
+        connector_subscriptions_changed: { key: ORCHESTRATOR, gotify: [], slack: [] },
+      }),
     ).toBe(true);
     // A row's owner-gone chip is read from seat liveness, so these reach it.
     for (const variant of [
@@ -88,14 +90,16 @@ describe('the board hears exactly the variants that move it (#2517)', () => {
       'session_replaced',
       'releasing',
       'connection_failed',
-      'worker_status_changed',
+      'thread_status_changed',
     ]) {
-      expect(coversBoard({ [variant]: { key: LEAD } }), `${variant} was dropped`).toBe(true);
+      expect(coversBoard({ [variant]: { key: ORCHESTRATOR } }), `${variant} was dropped`).toBe(
+        true,
+      );
     }
     expect(coversBoard({ accounts_changed: {} })).toBe(false);
     expect(coversBoard('catalog_loaded')).toBe(false);
     // A turn frame moves no board row's marks.
-    expect(coversBoard({ turn_complete: { key: LEAD } })).toBe(false);
+    expect(coversBoard({ turn_complete: { key: ORCHESTRATOR } })).toBe(false);
   });
 
   /**
@@ -112,7 +116,7 @@ describe('the board hears exactly the variants that move it (#2517)', () => {
 
     for (const name of names) {
       expect(
-        coversBoard({ [name]: { key: LEAD } }),
+        coversBoard({ [name]: { key: ORCHESTRATOR } }),
         `${name} reaches the board on the server`,
       ).toBe(true);
     }
@@ -143,14 +147,14 @@ describe('the task fields the board marks', () => {
     expect(wait?.parked, 'the parked flag reached the wait').toBe(true);
   });
 
-  it("carries a lead wait's question through the parser", () => {
+  it("carries an orchestrator wait's question through the parser", () => {
     const task = parsedTask({
       id: 't-2',
       project_name: 'proj',
-      subject: 'a block on the lead',
+      subject: 'a block on the orchestrator',
       status: 'waiting',
       waiting_on: {
-        kind: 'lead',
+        kind: 'orchestrator',
         detail: null,
         question: 'ship the additive shape?',
         on: null,
@@ -158,7 +162,7 @@ describe('the task fields the board marks', () => {
       },
     });
     const wait = task['waiting_on'] as { kind?: string; question?: string | null } | null;
-    expect(wait?.kind, 'the new kind survives the narrowing').toBe('lead');
+    expect(wait?.kind, 'the new kind survives the narrowing').toBe('orchestrator');
     expect(wait?.question, "the ask's words reach the row").toBe('ship the additive shape?');
   });
 
@@ -189,7 +193,7 @@ describe('the task fields the board marks', () => {
     expect(wait?.question, 'a non-string question reads as none').toBeNull();
   });
 
-  it("carries the lead's verification under its own key", () => {
+  it("carries the orchestrator's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',
       project_name: 'proj',
@@ -198,16 +202,16 @@ describe('the task fields the board marks', () => {
       evidence: {
         commit: null,
         path: null,
-        lead_verified: 'read the sibling repo; the five port rows pass',
+        orchestrator_verified: 'read the sibling repo; the five port rows pass',
         excerpt: 'the excerpt',
         verified_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
         problem: null,
       },
     });
-    const evidence = task['evidence'] as { lead_verified?: string } | null;
+    const evidence = task['evidence'] as { orchestrator_verified?: string } | null;
     expect(
-      evidence?.lead_verified,
-      "the lead's words cross the wire under `lead_verified`, not folded into the excerpt",
+      evidence?.orchestrator_verified,
+      "the orchestrator's words cross the wire under `orchestrator_verified`, not folded into the excerpt",
     ).toBe('read the sibling repo; the five port rows pass');
   });
 

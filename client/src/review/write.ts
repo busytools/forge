@@ -363,7 +363,7 @@ function filedNumber(body: unknown): number | null {
 }
 
 /** A nudge as the socket carries it: a prompt into the seat's own chat, so
- *  the worker reads the line the view this client replaced sent. */
+ *  the thread reads the line the view this client replaced sent. */
 function nudge(slot: SessionSlot, text: string) {
   const uuid = mintPromptId();
   // **A nudge is this client's own send**, so the id is remembered. The chat
@@ -383,7 +383,7 @@ function nudge(slot: SessionSlot, text: string) {
 }
 
 /** Send one nudge, best-effort: the round or the flip it follows is filed
- *  either way, and a nudge that could not leave is the worker's own line
+ *  either way, and a nudge that could not leave is the thread's own line
  *  missing, never a lost review - the document viewer's nudge swallows the
  *  same failure for the same reason. */
 function sendNudge(sends: Sends, slot: SessionSlot, text: string): void {
@@ -401,7 +401,7 @@ function sendNudge(sends: Sends, slot: SessionSlot, text: string): void {
  * **Only a round worth reading is worth a nudge.** `hasWork` is the page's
  * reading of the sealed threads - at least one not resolved or outdated - so
  * a round of nothing but resolved comments files without spending the
- * worker's turn on it; the view this client replaced sealed by the same
+ * thread's turn on it; the view this client replaced sealed by the same
  * predicate.
  *
  * **A reply that carried no round is a finish that did not land.** The store

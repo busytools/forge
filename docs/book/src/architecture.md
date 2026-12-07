@@ -126,7 +126,7 @@ Work top-down; the first match wins.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
-`accounts`, `plugins`, `extensions`, `reviews`, `workers`, `connectors`,
+`accounts`, `plugins`, `extensions`, `reviews`, `threads`, `connectors`,
 `dictate`, `biometric_enrolments`, `vault_state`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
 `forge_commands`, `subagents`, `subagent_cards`,
@@ -140,7 +140,7 @@ an accessor so a view is handed the commands it needs and not the whole
 core. All of them exist in `forge-server`, and the client reads
 its project roster and agent rows, the
 task board's fleet and per-project rows through `board`, the
-account pool, the worker registry, connector subscriptions and dictation
+account pool, the thread registry, connector subscriptions and dictation
 state, the claude version through `cli_version`, its
 composer's data through `slash_commands`, `forge_commands`, `subagents`,
 `file_index`, `respect_gitignore` and `resumable_sessions`, and the conversation,
@@ -256,8 +256,10 @@ reads rather than user actions.
 **Both enums address a session by its slot.** A slot is the
 `(org, project, label)` triple `forge-primitives`' `SessionSlot`
 carries: it names the seat, and the claude session id names the
-occupant. `/new` and `/resume` swap the occupant and leave the slot
-alone, so a `Command` carries a slot and a `SessionUpdate` routes on
+occupant. The project's own agent is the reserved label `orchestrator`;
+every other label in the project is a thread. `/new` and `/resume` swap
+the occupant and leave the slot alone, so a `Command` carries a slot and
+a `SessionUpdate` routes on
 one; nothing infers a bucket from a wire session id. A session id
 survives only where the `claude` CLI or the child's own address needs
 it: the `--session-id` / `--resume` arguments, the gateway binding's
@@ -305,12 +307,12 @@ first call after a start. A group's tools live with the integration that
 owns them: the vault family's, the Slack family's and the cron family's
 are described in `forge-tools` and registered through `forge-mcp`'s
 tool-provider seam, and the in-process host composes them like any other
-group. A worker's families can be
+group. A thread's families can be
 narrowed at spawn - `agents__spawn`'s `mcp_families` list, revised by
-`agents__update` and stored on the worker's durable record - and each
-withheld family is named in that worker's own prompt. `review` is the one
-family a lead cannot withhold: it is always on for every worker, so a
-review on the worker's own branch is always answerable by the worker that
+`agents__update` and stored on the thread's durable record - and each
+withheld family is named in that thread's own prompt. `review` is the one
+family an orchestrator cannot withhold: it is always on for every thread, so a
+review on the thread's own branch is always answerable by the thread that
 did the work, and listing it is accepted but redundant. The `agents` group
 is always on, and so are `browser`, `documents`, `review`, `settings` and
 `terminal`:
@@ -325,15 +327,15 @@ own PTY - a shell the seat already reaches through Bash, so there is nothing
 a project could withhold of it that Bash does not already grant. Two groups vary by session kind: inside `agents`, any session
 may `list`, `tell`, `ask` and read its own identity, while the four verbs
 that act on the caller's own project - `spawn`, `despawn`, `update` and
-`capacity` - are lead-only; and inside `tasks`, `tasks__approve` (it
+`capacity` - are orchestrator-only; and inside `tasks`, `tasks__approve` (it
 attests a look the user already gave), `tasks__answer` (it records the
 user's answer, the value their ask kind needs) and `tasks__policy` (it
-reads and writes the project's policy notes) are the lead's own doors and
-are not offered to a worker. One tool does too: `browser_end_host` is a lead's own
-door, offered to every session and refused to a worker, because it ends a
+reads and writes the project's policy notes) are the orchestrator's own doors and
+are not offered to a thread. One tool does too: `browser_end_host` is an orchestrator's own
+door, offered to every session and refused to a thread, because it ends a
 browser host every session on the profile shares. Reach is the same for
-both: a target is a slot, `(org, project, label)`, so a worker addresses
-another project's agent as directly as its own lead.
+both: a target is a slot, `(org, project, label)`, so a thread addresses
+another project's agent as directly as its own orchestrator.
 
 ## Single instance per config directory
 

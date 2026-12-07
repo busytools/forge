@@ -408,7 +408,7 @@ describe("the tree row's interaction state machine", () => {
   it('opens onto the head alone when there is nothing else to state', () => {
     draw({
       label: 'feat/x',
-      head: "a worker's tree",
+      head: "a thread's tree",
       ahead: null,
       uncommitted: null,
       pr: null,
@@ -418,11 +418,11 @@ describe("the tree row's interaction state machine", () => {
     flushSync();
 
     expect(list(), 'the panel opened').not.toBeNull();
-    expect(document.querySelector('.sg-head')?.textContent?.trim()).toBe("a worker's tree");
+    expect(document.querySelector('.sg-head')?.textContent?.trim()).toBe("a thread's tree");
     expect(
       [...document.querySelectorAll('.sg-head')].map((line) => line.textContent?.trim()),
       'and states the tree is clean',
-    ).toEqual(["a worker's tree", 'uncommitted \u{b7} clean']);
+    ).toEqual(["a thread's tree", 'uncommitted \u{b7} clean']);
     expect(rows(), 'and holds no rows beyond it').toHaveLength(0);
   });
 });

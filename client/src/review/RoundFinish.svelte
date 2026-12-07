@@ -2,8 +2,8 @@
   /**
    * The finish stack: the round's summary over the sealing button, each on
    * its own row, the mic before it - **one draw for the review page and the
-   * files rail** (the lead's gate, 2026-10-17: the rail reproduced the
-   * review's block for block). The pair sits flush right so the sealing
+   * files rail** (the orchestrator's gate, 2026-10-17: the rail reproduced
+   * the review's block for block). The pair sits flush right so the sealing
    * button keeps the bottom-right corner the collapsed control has (the maintainer,
    * 2026-10-28). The page owns the words, the count and the write; this owns
    * the arrangement.

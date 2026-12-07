@@ -62,7 +62,7 @@ describe('the shipped bundle', () => {
 
     // **The reader's chunk stays lazy** - the book's own promise, so far
     // checked by nothing: an eagerly inlined CodeMirror or shiki would ship
-    // on every page load and stay green here (the lead's gate, 2026-10-17).
+    // on every page load and stay green here (the orchestrator's gate, 2026-10-17).
     // The markers live only in the machinery: CodeMirror's own error string
     // and shiki's theme name - **not** `cm-editor` or `shiki`, which the
     // page's own source spells (a typing check names `.cm-editor`, and the

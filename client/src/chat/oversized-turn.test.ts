@@ -34,7 +34,7 @@ const { scrollAsk } = await import('../session/scroll-ask');
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A connection the test drives by hand, answering only what a mount asks. */
 function stub() {
@@ -59,7 +59,7 @@ function stub() {
     connection,
     page(turns: unknown[]): void {
       for (const fn of listeners) {
-        fn({ kind: 'page', conversation: LEAD, turns, cursor: null });
+        fn({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor: null });
       }
       flushSync();
     },
@@ -133,7 +133,7 @@ describe('a turn too tall to draw as one item', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([
@@ -190,7 +190,7 @@ describe('a turn too tall to draw as one item', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([{ key: 't-big', messages: giant() }]);
@@ -216,7 +216,7 @@ describe('a turn too tall to draw as one item', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([{ key: 't-big', messages: giant() }]);
@@ -238,5 +238,35 @@ describe('a turn too tall to draw as one item', () => {
     );
     expect(row, 'the call drew').toBeDefined();
     expect(row?.closest('[data-t]'), 'and it is the item the jump asked for').toBe(items[wanted]);
+  });
+
+  /**
+   * **The reveal chase goes with the column.** Its timers run for seconds on
+   * a wall clock, and an unmount mid-chase used to leave one firing into a
+   * document that was gone - an unhandled timeout the full suite caught.
+   */
+  it('stops the reveal chase when the column unmounts mid-chase', async () => {
+    const server = stub();
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([{ key: 't-big', messages: giant() }]);
+    moves.length = 0;
+
+    // The chase is setTimeout-driven; the test advances it by hand.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    scrollAsk.set({ what: 'dispatch', token: 1, call: 'toolu_200' });
+    flushSync();
+    // The column goes before any chase step lands.
+    await unmount(app);
+    app = null;
+
+    const query = vi.spyOn(document, 'querySelector');
+    vi.advanceTimersByTime(3_000);
+    expect(query, 'no chase step runs against the destroyed column').not.toHaveBeenCalled();
+    query.mockRestore();
+    vi.useRealTimers();
   });
 });

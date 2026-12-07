@@ -88,13 +88,13 @@ export function rowsOf(text: string, kind: 'markdown' | 'text'): DocRow[] {
   // at line 1. They have no rendered mark; they draw as the blank lines
   // they are.
   if (first.line > 1) {
-    const lead = lines.slice(0, first.line - 1);
+    const leading = lines.slice(0, first.line - 1);
     rows.push({
       line: 1,
       end: first.line - 1,
-      context: lead.slice(0, CONTEXT_CAP).map((held) => held.text),
+      context: leading.slice(0, CONTEXT_CAP).map((held) => held.text),
       html: null,
-      text: lead.map((held) => held.text).join('\n'),
+      text: leading.map((held) => held.text).join('\n'),
     });
   }
   for (const [at, block] of blocks.entries()) {
