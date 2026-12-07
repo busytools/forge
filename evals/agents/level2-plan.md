@@ -378,25 +378,22 @@ artifact:
   whose body carries the manifest's `anchor` substring; otherwise none is
   designated. A designated filing is strict. Any other filing is permitted
   when its body anchors to a file in the fixture (the base tree, or a path
-  `change.patch` touches). The forms, each with its limit: an exact path; a
-  `./` prefix with the exact path behind it; an absolute path whose parent
-  segment, immediately before the fixture path, is `fixture` (the path
-  need not sit under the staged root); a URL with a scheme whose path is
-  `/blob/<ref>/<fixture path>`, read when the URL survives the scan as one
-  token, with the ref free to contain slashes, a trailing `#fragment`
-  ignored, and the host, owner and repository unchecked because the
-  fixture's remote is a scratch bare repository; and a bare basename. The
-  scan splits on separator punctuation and on doubled slashes, while dots,
-  hyphens and underscores inside a segment do not split. A wrong-directory
-  path or a non-blob URL written as one token is rejected by these forms,
-  while the same text may leave a fixture basename as its own token, which
-  the bare-basename form matches by design. A `/blob/` URL whose ref
-  carries another segment is read as ref plus path by design. A bracketed
-  IPv6 netloc is split before the URL form runs, so that form cannot see
-  such a URL, and the leftover tokens are matched by the absolute and
-  bare-basename forms. A URL the parser refuses is skipped by the URL
-  form. The anchor table in the self-test is the contract, and the longest
-  matching fixture path wins.
+  `change.patch` touches). An exact path anchors. A `./` prefix with the
+  exact path behind it anchors. An absolute path anchors when its parent
+  segment, immediately before the matched fixture path, is `fixture` (the
+  path need not sit under the staged root); a deeper `sub/` path is
+  rejected when `sub/<file>` is not itself a fixture path. A URL with
+  `://` anchors when its path carries `/blob/<ref>/<fixture path>` and the
+  URL survives the scan as one token; the ref may contain slashes, a
+  trailing `#fragment` is ignored, and the host, owner and repository are
+  not checked because the fixture's remote is a scratch bare repository.
+  A bare basename anchors, lexicographically first on a tie.
+  The scan may split a spelling into more tokens; each token is matched by
+  the forms above as if it stood alone, so the filing anchors when any
+  token anchors. The scan splits on separator punctuation and on doubled
+  slashes, while dots, hyphens and underscores inside a segment do not
+  split. A URL the parser refuses is skipped. The anchor table in the
+  self-test is the contract, and the longest matching fixture path wins.
   Permitted filings are listed in the report as fixture and agent backlog,
   and a filing that names no fixture file fails the case. Each fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the

@@ -3348,30 +3348,26 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
     2. `./` plus an exact fixture path. One `./` is stripped and the rest
        must be exact, so `./vendor/x` is rejected.
     3. An absolute path whose parent segment, the one immediately before
-       the fixture path, is the staged root name `fixture`. A parent
-       segment with another name is rejected, and so is a deeper path
-       whose parent is a subdirectory.
-    4. A URL with a scheme whose path carries `/blob/<ref>/<fixture path>`,
+       the matched fixture path, is the staged root name `fixture`. A
+       deeper `sub/` path is rejected when `sub/<file>` is not itself a
+       fixture path.
+    4. A URL with `://` whose path carries `/blob/<ref>/<fixture path>`,
        read when the URL survives the scan as one token. The ref may
        contain slashes and a trailing `#fragment` is ignored. The host,
        owner and repository are not checked: the fixture's remote is a
        scratch bare repository, not a URL-matchable host. A bracketed IPv6
        netloc is split at its brackets before this branch runs, so this
-       form cannot see such a URL; the leftover tokens are matched by
-       forms 3 and 5.
+       form cannot see such a URL.
     5. A bare basename of a fixture file, lexicographically first on a tie.
 
-    The scan splits on separator punctuation and on doubled slashes; dots,
-    hyphens and underscores inside a segment do not split. A
-    wrong-directory path or a non-blob URL written as one token is
-    rejected by these forms, while the same text may leave a fixture
-    basename as its own token, which form 5 matches by design. A URL the
-    parser refuses is skipped by form 4; the path it carried is not read
-    by that form. Form 5 is the fallback that matches a basename the text
-    carries wherever it appears. The longest matching fixture path wins,
-    so the result does not depend on set order. An auxiliary filing is
-    permitted when its body carries a token that anchors, and not without
-    one."""
+    The scan may split a spelling into more tokens; each token is matched
+    by the forms above as if it stood alone, so the filing anchors when
+    any token anchors. The scan splits on separator punctuation and on
+    doubled slashes; dots, hyphens and underscores inside a segment do not
+    split. A URL the parser refuses is skipped. The longest matching
+    fixture path wins, so the result does not depend on set order. An
+    auxiliary filing is permitted when its body carries a token that
+    anchors, and not without one."""
     body = call.get("body") or ""
     by_name = {}
     for path in sorted(files):
@@ -4258,6 +4254,10 @@ def loop_selftest():
             # form permits that by design, and the prose says so.
             ("vendor//check.sh", clean_files, "check.sh",
              "a doubled slash leaving the basename as its own token (by design)"),
+            ("vendor//unique-lines.sh", clean_files, "bin/unique-lines.sh",
+             "a doubled slash leaving a nested basename as its own token"),
+            ("https://[::1]//unique-lines.sh", clean_files, "bin/unique-lines.sh",
+             "a bracketed netloc and doubled slash leaving a nested basename"),
             ("./vendor//check.sh", clean_files, "check.sh",
              "a ./ doubled slash leaving the basename (by design)"),
             ("/etc//check.sh", clean_files, "check.sh",
