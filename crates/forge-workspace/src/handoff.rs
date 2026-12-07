@@ -1201,13 +1201,15 @@ pub(crate) struct Window {
     /// worker spawn that mints its own id) is named by that spawn when it
     /// adopts the window, or closes on the next connect as it always has.
     pub successor: Option<String>,
-    /// **The spawn that adopted this window, once that has happened.** The
-    /// window's lifecycle is a state machine under this one lock: Open ->
-    /// Adopted(spawn) -> Closed, or Open -> Settled(reason).
+    /// **The owner of this window, once it has one.** The window's
+    /// lifecycle is a state machine under this one lock: Open ->
+    /// Adopted(owner) -> Closed, or Open -> Settled(reason).
     /// [`crate::Workspace::adopt_window`] sets it in the same lock
-    /// acquisition as the successor match, and a settler refuses a window
-    /// that carries it - so an adoption and a settle can never both win
-    /// (#3225, W1).
+    /// acquisition as the successor match for a spawn-opened window, and
+    /// [`crate::Workspace::open_replacement_owned`] sets it at open for a
+    /// running task's respawn. A settler refuses a window that carries it -
+    /// so an adoption and a settle can never both win, and a live task's
+    /// window is never takeable (#3225, W1, A).
     pub adopted_by: Option<String>,
     pub held: Vec<HeldPrompt>,
 }
@@ -1340,6 +1342,34 @@ impl crate::Workspace {
         slot: &SessionSlot,
         kind: WindowKind,
     ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, None)
+    }
+
+    /// Open a replacement on behalf of the running task that will close it,
+    /// marking the window owned in the same lock acquisition that names its
+    /// successor.
+    ///
+    /// **Owned from the moment it exists.** A live task's respawn is the
+    /// spawn's, not a settler's: if the window reached any visible state
+    /// unowned, a heal or a losing spawn could take it and settle the held
+    /// deliveries out from under the successor on its way (#3225, A). The
+    /// successored id is recorded as the owner here, so no settler - which
+    /// checks the same marker under the same lock - can win the window.
+    pub(crate) fn open_replacement_owned(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+        successor: &str,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, Some(successor))
+    }
+
+    fn open_replacement_inner(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+        successor: Option<&str>,
+    ) -> Result<Attempt, ReplacementInFlight> {
         let mut windows = self.windows.lock();
         if windows.contains_key(slot) {
             return Err(ReplacementInFlight);
@@ -1348,7 +1378,16 @@ impl crate::Workspace {
             Attempt(self.swap_epochs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
         windows.insert(
             slot.clone(),
-            Window { kind, attempt, successor: None, adopted_by: None, held: Vec::new() },
+            Window {
+                kind,
+                attempt,
+                successor: successor.map(str::to_owned),
+                // A successor named at open is the running task's, so the
+                // window is owned (Adopted) from the first instant it is
+                // visible.
+                adopted_by: successor.map(str::to_owned),
+                held: Vec::new(),
+            },
         );
         tracing::info!(
             target: "forge_workspace::handoff",
@@ -1361,16 +1400,18 @@ impl crate::Workspace {
         Ok(attempt)
     }
 
-    /// Open a respawn for a plain `/new` or `/resume` and name the occupant
-    /// it waits for, in one step.
+    /// Open a respawn for a plain `/new` or `/resume` on a running task and
+    /// name the occupant it waits for, in one step.
+    ///
+    /// **The window is owned at open** (see
+    /// [`Self::open_replacement_owned`]): a task-less start opens through
+    /// [`Self::open_replacement`] instead and a spawn adopts its window.
     pub(crate) fn begin_respawn(
         &self,
         slot: &SessionSlot,
         successor: &str,
     ) -> Result<Attempt, ReplacementInFlight> {
-        let attempt = self.open_replacement(slot, WindowKind::Respawn)?;
-        self.set_successor(slot, attempt, successor);
-        Ok(attempt)
+        self.open_replacement_owned(slot, WindowKind::Respawn, successor)
     }
 
     /// Name the successor a window is waiting for, once it is known: the
@@ -3041,7 +3082,7 @@ fix the parser, then the client row.";
                 "slack-1",
             )
             .expect("a held prompt is an accepted prompt");
-        let held = workspace.close_window(&slot, attempt, "test").expect("the window").held;
+        let held = workspace.close_owned_window(&slot, attempt, "test").expect("the window").held;
         assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
         assert_eq!(held[0].uuid, "slack-1", "under the id it was accepted with");
         assert!(!workspace.window_in_progress(&slot), "and the window closes with the take");

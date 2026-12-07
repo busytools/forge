@@ -4283,6 +4283,15 @@ impl Workspace {
             // the adoption must already be in the windows state when any
             // loser can see it - the state machine's Open -> Adopted
             // transition happens ahead of the race it guards (#3225, W1).
+            //
+            // **This ordering is stated, not pinned by a test** (#3225, E).
+            // No deterministic seam exists: the pool guard is held across
+            // both lines, so a settler that reads the entry blocks on the
+            // same lock until the adoption beside it has landed, and no
+            // single-threaded test can observe the reverse order. Reverting
+            // the two lines keeps every test green, which is why the
+            // invariant lives here as a claim a reader can check rather than
+            // as a test that would fail.
             domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot, &session_id);
             pool.insert(
                 session_slot.clone(),
@@ -14923,7 +14932,12 @@ provider = "anthropic"
             let _ = workspace.close_successor(&slot, attempt, "next-id");
             // A window that fails while holding a prompt draws the released
             // holds warning.
-            let failed = workspace.begin_respawn(&slot, "a-successor").expect("the seat is free");
+            // A task-less start's window, unadopted so the start-failed
+            // settle below is the one that closes it.
+            let failed = workspace
+                .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+                .expect("the seat is free");
+            assert!(workspace.set_successor(&slot, failed, "a-successor"));
             workspace
                 .dispatch_workspace_prompt_claiming(
                     &slot,
@@ -15116,15 +15130,19 @@ provider = "anthropic"
         );
     }
 
-    /// **A named replacement whose spawn loses the cold-spawn race still
-    /// ends its window.** The loser fast-paths to the winner's task-bound
-    /// handle without adopting; if nothing closed the window it opened, its
-    /// held prompts and their claims would be stranded for ever (rule B's
-    /// settlement corollary, #3225 P1). The concurrent-winner branch in
-    /// `get_agent_handle_at_key` stays race-only - no single-threaded test
-    /// reaches it - so this drives the fast path; the interleaving where the
-    /// winner adopts first is driven by
-    /// `a_losers_settle_leaves_an_adopted_window_to_its_winner`.
+    /// **A named task-less replacement whose spawn loses the cold-spawn race
+    /// still ends its window.** The window is opened by `start_without_task`
+    /// ([`super`]'s `open_replacement` and `set_successor`), so it is
+    /// unadopted until a spawn adopts it; the loser fast-paths to the
+    /// winner's task-bound handle without adopting, and a settler ends the
+    /// unadopted window so its held prompts and claims are not stranded for
+    /// ever (rule B's settlement corollary, #3225 P1). A *running* task's
+    /// window is owned at open and a loser's settler leaves it alone, which
+    /// `a_live_tasks_respawn_window_is_not_takeable_by_a_settler` pins. The
+    /// concurrent-winner branch in `get_agent_handle_at_key` stays
+    /// race-only - no single-threaded test reaches it - so this drives the
+    /// fast path; the interleaving where the winner adopts first is driven
+    /// by `a_losers_settle_leaves_an_adopted_window_to_its_winner`.
     #[tokio::test]
     async fn a_named_replacement_that_loses_the_spawn_race_settles_its_window() {
         let dir = tempdir().expect("tempdir");
@@ -15151,11 +15169,15 @@ provider = "anthropic"
         );
         let _teardown = workspace.mint_session_teardown(&slot).expect("a task consumes the seat");
 
-        // The named replacement: its id recorded, its window open, a
-        // delivery held behind it.
+        // The named replacement a task-less start opens: its id recorded, its
+        // window open (and unadopted until a spawn adopts it), a delivery
+        // held behind it.
         let named = "the-named-successor";
         workspace.note_running_session_id(&slot, named);
-        workspace.begin_respawn(&slot, named).expect("the seat is free");
+        let attempt = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, named), "the window names its successor");
         let message = slack_message_for("hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
@@ -15197,7 +15219,101 @@ provider = "anthropic"
         // The seat is free again: a later replacement is admitted rather
         // than refused by a stranded window.
         let later = workspace.begin_respawn(&slot, "a-later-successor").expect("not refused");
-        let _ = workspace.close_window(&slot, later, "test");
+        let _ = workspace.close_owned_window(&slot, later, "test");
+    }
+
+    /// **A running task's respawn window is owned from the moment it opens,
+    /// so a settler cannot take it.** `begin_respawn` is the live task's
+    /// path, and the window it installs names its successor and carries the
+    /// owner marker in one lock acquisition. A heal or a losing spawn that
+    /// reaches `settle_window_named_for` therefore finds an adopted window
+    /// and leaves it - with its held deliveries - for the task that opened
+    /// it. Before the owner was marked at open, the settler took the window
+    /// and settled its holds out from under the successor on its way
+    /// (#3225, A).
+    #[test]
+    fn a_live_tasks_respawn_window_is_not_takeable_by_a_settler() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let attempt = workspace.begin_respawn(&slot, "the-successor").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                PromptSource::You,
+                "held-1",
+            )
+            .expect("the window holds it");
+
+        // The heal/spawn path's settler reaches a window the running task
+        // owns.
+        workspace.settle_window_named_for(&slot, "the-successor");
+
+        assert!(workspace.window_in_progress(&slot), "the live task's window survives a settler");
+        let closed = workspace
+            .close_owned_window(&slot, attempt, "successor_connect")
+            .expect("the owner's own close still has the window");
+        assert_eq!(
+            closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["held-1"],
+            "and its hold was never settled out from under the successor",
+        );
+    }
+
+    /// **A spawn naming a different successor does not take the window.**
+    /// `take_unadopted_window_named` is keyed by the intended id as well as
+    /// the unadopted marker, so a spawn whose own successor differs cannot
+    /// settle a window another replacement opened (#3225, M2).
+    #[test]
+    fn take_unadopted_refuses_a_successor_mismatch() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let attempt = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, "the-intended"));
+
+        assert!(
+            workspace.take_unadopted_window_named(&slot, "another-spawns-id").is_none(),
+            "a different intended id takes nothing",
+        );
+        assert!(workspace.window_in_progress(&slot), "and the window is left alone");
+
+        let closed = workspace
+            .take_unadopted_window_named(&slot, "the-intended")
+            .expect("the window's own successor takes it");
+        assert!(!workspace.window_in_progress(&slot), "and the take closes it");
+        assert!(closed.held.is_empty(), "with nothing held");
+    }
+
+    /// **A successor's close is scoped to the attempt that opened the
+    /// window.** A later replacement's window is untouched by a stale
+    /// attempt's connect, and a connect naming another occupant closes
+    /// nothing (#3225, M2).
+    #[test]
+    fn a_stale_attempt_cannot_close_a_successor_window() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let first = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        let _ = workspace.close_owned_window(&slot, first, "test");
+        let second = workspace.begin_respawn(&slot, "second-id").expect("the seat is free");
+
+        assert!(
+            workspace.close_successor(&slot, first, "second-id").is_none(),
+            "an earlier attempt's connect closes no later window",
+        );
+        assert!(workspace.attempt_is_current(&slot, second), "the later window survives");
+
+        assert!(
+            workspace.close_successor(&slot, second, "another-id").is_none(),
+            "a connect naming another occupant closes nothing",
+        );
+        assert!(workspace.attempt_is_current(&slot, second));
+
+        let closed =
+            workspace.close_successor(&slot, second, "second-id").expect("its own successor");
+        assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn);
+        assert!(!workspace.window_in_progress(&slot));
     }
 
     /// **A `/resume` on a seat with no live task opens the replacement window
@@ -15830,7 +15946,12 @@ provider = "anthropic"
         let message = slack_message_for("hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message.clone()]);
-        let first = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        // A task-less start's window: opened here and unadopted until a spawn
+        // adopts it, so the start-failed settle is the one that closes it.
+        let first = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, first, "first-id"));
         workspace
             .dispatch_workspace_prompt_claiming(
                 &slot,
@@ -15877,7 +15998,10 @@ provider = "anthropic"
         // A later replacement opens the seat's next window and a delivery
         // lands in it; the first attempt's settle running late leaves the
         // window AND its hold untouched.
-        let second = workspace.begin_respawn(&slot, "second-id").expect("the seat is free");
+        let second = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, second, "second-id"));
         let second_message = slack_message_for("a second delivery");
         let (second_claim, _) = workspace.slack.slack_delivery_claim(
             "forge",

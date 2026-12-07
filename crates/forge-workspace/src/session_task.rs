@@ -6777,7 +6777,7 @@ mod tests {
                 slack_delivery: None,
             },
         ));
-        let held = workspace.close_window(&slot, attempt, "test").expect("the window").held;
+        let held = workspace.close_owned_window(&slot, attempt, "test").expect("the window").held;
         while update_rx.try_recv().is_ok() {}
 
         // The hand-back cannot route: no live connection, no intercept.
