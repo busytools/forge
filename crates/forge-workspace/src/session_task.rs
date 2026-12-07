@@ -212,6 +212,7 @@ impl SessionTask {
         let turn_ended;
         let repo_nudge;
         let mut lost_prompts;
+        let lost_claims;
         let judgment_prompt;
         {
             let mut guard = self.domain.lock();
@@ -222,6 +223,7 @@ impl SessionTask {
             turn_cancelled = matches!(moved.turn_ended, Some(MovedTurnEnd::Cancelled));
             turn_ended = moved.turn_ended.is_some();
             lost_prompts = moved.lost_prompts;
+            lost_claims = moved.lost_claims;
             judgment_prompt = moved.judgment_prompt;
             // The two sets that move whole are announced from the scope the
             // fold wrote in, so what goes out is what the core now holds -
@@ -279,6 +281,16 @@ impl SessionTask {
                         self.emit(SessionUpdate::TurnCancelled { key: self.key.clone() });
                     }
                 }
+            }
+        }
+        // **The occupant's unsettled claims come back to the domain.** A
+        // carried prompt's lifecycle still settles them, and a prompt that
+        // ends releases by id; re-recording them is the backstop that leaves
+        // nothing a vanished occupant held in flight (#3225, M2).
+        if !lost_claims.is_empty() {
+            let mut guard = self.domain.lock();
+            for (uuid, claim) in lost_claims {
+                guard.record_slack_claim(&uuid, claim);
             }
         }
         // The turn settled at the fold - completed, failed or cancelled - so
@@ -1041,6 +1053,11 @@ impl SessionTask {
                     // words and the reason from the seat's own record.
                     let leaving = self.domain.lock().queued_prompt(&uuid).cloned();
                     self.domain.lock().drop_queued_prompt(&uuid);
+                    // **A cancelled prompt never runs.** Its delivery claim
+                    // goes back to its sweep beside the drop, or the message
+                    // reads as delivered while nothing carries it (#3225,
+                    // M2).
+                    self.settle_slack_claim(&uuid, false);
                     if let Some(prompt) = leaving {
                         self.record_queue_ending(
                             &prompt.text,
@@ -1710,6 +1727,8 @@ impl SessionTask {
                     uuid = %prompt.uuid,
                     "a continuation's occupant was replaced before it ran; the carry drops it",
                 );
+                // Nothing runs, so any claim riding it goes back too.
+                self.settle_slack_claim(&prompt.uuid, false);
                 continue;
             }
             // **Recorded before it is routed.** If the task exits before it
@@ -3632,7 +3651,13 @@ impl Drop for SessionTask {
             // the command channel; the queue is what still holds it, so the
             // teardown settles those too - its press gets an ending rather
             // than vanishing with the task (#3190).
-            let queued = { self.domain.lock().drop_background_tasks() };
+            let (queued, claims) = { self.domain.lock().drop_background_tasks() };
+            // **A dying task's unsettled claims go back now.** Nothing will
+            // settle them after this drop; each prompt's ending rides the
+            // queue settle below (#3225, M2).
+            for (_, claim) in claims {
+                claim.release(&workspace);
+            }
             self.settle_lost_queued(queued);
             // **Every exit releases the pool, not only `run`'s tail.** A
             // task that ends by panic, a dropped runtime or an early return
@@ -4221,6 +4246,10 @@ pub(crate) struct Moved {
     /// with them, so the caller hands them to a successor's connect or draws
     /// the row each one will never get.
     pub lost_prompts: Vec<crate::protocol::QueuedPrompt>,
+    /// The delivery claims the occupant still held, keyed by prompt id: the
+    /// caller carries a carried prompt's claim onto the successor and
+    /// releases one whose prompt ends.
+    pub lost_claims: Vec<(String, crate::handoff::SlackHeldDelivery)>,
     /// The handoff's own brief prompt, queued when its connect landed: the
     /// connect ends the handoff, and the caller settles this with it rather
     /// than carrying it as an ordinary prompt.
@@ -4269,6 +4298,9 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
     let mut nudge = false;
     let mut turn_ended = None;
     let mut lost_prompts = Vec::new();
+    // The occupant's unsettled delivery claims, handed back with its queue:
+    // the caller carries them onto the successor or releases them by id.
+    let mut lost_claims = Vec::new();
     // **A Connected ends the handoff it lands on.** `hold_view_facts` clears
     // the handoff with the occupant it belonged to, and the brief prompt -
     // queued and never started - would otherwise be taken with the queue and
@@ -4319,7 +4351,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // No terminal `background_tasks_changed` follows a dead session,
         // so the last snapshot would stand forever - and the registry with
         // it, spinning rows over tasks a dead process never finished.
-        lost_prompts = domain.drop_background_tasks();
+        (lost_prompts, lost_claims) = domain.drop_background_tasks();
         // The walk describes the subprocess's tree, so it goes with the
         // process: left standing it draws rows for processes that are not
         // there, and nothing follows a dead session that would replace it.
@@ -4514,7 +4546,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         // CLI re-sends the whole background set only when it changes: a
         // registry left standing would spin a row over a task that went
         // with the identity it belonged to.
-        lost_prompts = domain.drop_background_tasks();
+        (lost_prompts, lost_claims) = domain.drop_background_tasks();
         // **The handoff's own brief prompt is not a carry.** This connect
         // ended the handoff it landed on; the caller settles the prompt with
         // the handoff's ending instead of handing it to the successor as an
@@ -4704,6 +4736,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         repo_nudge,
         turn_ended,
         lost_prompts,
+        lost_claims,
         judgment_prompt,
     }
 }
@@ -5994,6 +6027,63 @@ mod tests {
             workspace.slack.slack_delivery_claim("forge", Some("double-route"), vec![message]);
         assert!(pending.is_empty(), "the one route settles the claim as delivered");
         assert!(held.is_empty(), "and leaves nothing in flight");
+    }
+
+    /// **A carried delivery cancelled before it starts goes back to its
+    /// sweep.** The CLI's confirmed cancel drops the queue entry; the claim
+    /// must go with it, and the press ends on the cancel frame, or the
+    /// message reads as delivered while nothing runs it (#3225, M2 / T1).
+    #[tokio::test]
+    async fn a_cancelled_carried_delivery_releases_its_claim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "cancel-claim");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("cancel-claim"),
+            vec![message.clone()],
+        );
+        // The carry recorded the prompt and the claim it rides.
+        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("cancel-claim".to_owned()),
+                messages: claimed,
+            },
+        );
+
+        task.translate_event(AgentEvent::PromptCancelResolved {
+            uuid: "slack-1".to_owned(),
+            cancelled: true,
+        });
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("cancel-claim"), vec![message]);
+        assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers it");
+        assert!(held.is_empty(), "and it is not left in flight");
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_none(),
+            "the queue entry leaves with it",
+        );
+        let mut frames = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptCancelResolved { uuid, cancelled, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                frames.push((uuid, cancelled));
+            }
+        }
+        assert!(
+            frames.iter().any(|(uuid, cancelled)| uuid == "slack-1" && *cancelled),
+            "and the press ends on the cancel frame: {frames:?}",
+        );
     }
 
     /// **A delivery routed just before a window opens keeps its claim in the

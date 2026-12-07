@@ -692,7 +692,10 @@ impl DomainSession {
     /// The queued prompts are handed back rather than dropped: they died with
     /// the process that held them, so the caller carries them to a successor
     /// or owns the row each one still deserves.
-    pub(crate) fn drop_background_tasks(&mut self) -> Vec<crate::protocol::QueuedPrompt> {
+    pub(crate) fn drop_background_tasks(
+        &mut self,
+    ) -> (Vec<crate::protocol::QueuedPrompt>, Vec<(String, crate::handoff::SlackHeldDelivery)>)
+    {
         self.background_work = false;
         self.background_tasks.clear();
         self.live_tasks.clear();
@@ -714,7 +717,13 @@ impl DomainSession {
         // successor's read must not draw it beside its own empty queue.
         self.queue_ending = None;
         self.occupant_since_ms = now_ms();
-        std::mem::take(&mut self.prompt_queue)
+        // **The claims come back with the queue.** A claim whose prompt the
+        // new occupant carries must keep riding it, and one whose prompt is
+        // ending must be released by id; the caller is the only half that can
+        // tell the two apart, so neither is left in a map nothing will
+        // settle (#3225, M2).
+        let claims = std::mem::take(&mut self.slack_claims).into_iter().collect();
+        (std::mem::take(&mut self.prompt_queue), claims)
     }
 
     /// Record a prompt as waiting, at the dispatch site.
