@@ -945,9 +945,9 @@ pub struct Workspace {
     /// `pub(crate)` so crate-internal spawn and delivery paths can
     /// reach a session's `DomainSession` directly.
     pub(crate) domain_handles: Mutex<HashMap<SessionSlot, Arc<Mutex<DomainSession>>>>,
-    /// A test probe run inside [`Self::release_session_if_current`] at the
-    /// point the seat's domain is retired, so a test can prove the whole
-    /// retirement happens under the pool lock.
+    /// A test probe run inside [`Self::release_session_if_current`] after the
+    /// seat's domain is retired and before the pool lock is released, so a
+    /// test can prove the whole retirement happens under the pool lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) release_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
@@ -9616,10 +9616,6 @@ impl Workspace {
         // successor's id can never be wiped by the dying task (#3225,
         // delta 2). The pool-then-domain nesting already holds at the
         // spawn's own adoption write.
-        #[cfg(any(test, feature = "testing"))]
-        if let Some(probe) = self.release_probe.lock().clone() {
-            probe();
-        }
         // **A released seat is dead to any reader holding its domain.** The
         // domain handle leaves the map here, but a task or a deadline may
         // still hold the `Arc`; clearing its `session_id` is what makes those
@@ -9628,6 +9624,13 @@ impl Workspace {
         let retired = self.domain_handles.lock().remove(session_key);
         if let Some(domain) = retired {
             domain.lock().session_id = None;
+        }
+        // The probe runs after the retirement, so it proves the pool is held
+        // through it - not only at its entry, where a drop moved a line
+        // lower would still pass (#3225, T3).
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.release_probe.lock().clone() {
+            probe();
         }
         drop(pool);
         // **The child's death ends the asks it was holding.** Its tool
@@ -13219,8 +13222,9 @@ mod tests {
     /// successor spawn hoists the seat's domain first and only then takes the
     /// pool to insert its entry; if the dying task dropped the pool before
     /// clearing the domain, a successor could insert and connect in the gap
-    /// and have its live session id wiped. The probe runs at the retirement
-    /// point and must find the pool still locked (#3225, delta 2).
+    /// and have its live session id wiped. The probe runs after the
+    /// retirement and must find the pool still locked, so a lock released
+    /// anywhere before the clear is caught (#3225, delta 2, T3).
     #[test]
     fn a_release_retires_the_domain_under_the_pool_lock() {
         let (ws, _rx) = Workspace::testing_stub();
