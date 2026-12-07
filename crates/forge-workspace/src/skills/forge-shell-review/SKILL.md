@@ -1,6 +1,6 @@
 ---
 name: forge-shell-review
-description: "Reviews shell and Nix scripts for quoting, set -e and pipeline semantics, traps, portability and destructive-command guards. Use when a diff changes a shell script. Not for Makefile review (forge-makefile-review), not for CI workflow files (the CI reviewer)."
+description: "Reviews shell and Nix scripts for quoting, set -e and pipeline semantics, traps, portability and destructive-command guards. Use this skill whenever a diff changes a shell, bash or Nix script; invoke it before reading such a diff. Not for Makefile review (forge-makefile-review), not for CI workflow files (the CI reviewer)."
 ---
 
 # forge-shell-review

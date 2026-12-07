@@ -1,6 +1,6 @@
 ---
 name: forge-storage-templates
-description: "Writes and files stored documents under one lifecycle - seedling, growing, evergreen or reference - with the metadata, naming pattern and promotion rule each stage carries. Use when a report, note or memory file is created, when the user says template or lifecycle, or when a document needs promoting or archiving. Not for the document's prose or punctuation (forge-markdown-formatting), not for the handoff file's own rules (forge-handoff)."
+description: "Writes and files stored documents under one lifecycle - seedling, growing, evergreen or reference - with the metadata, naming pattern and promotion rule each stage carries. Use this skill whenever a report, note or memory file is created or filed, the user says template or lifecycle, or a document needs promoting or archiving. Not for the document's prose or punctuation (forge-markdown-formatting), not for the handoff file's own rules (forge-handoff)."
 ---
 
 # forge-storage-templates

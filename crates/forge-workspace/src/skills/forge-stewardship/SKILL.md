@@ -1,6 +1,6 @@
 ---
 name: forge-stewardship
-description: "Applies the stewardship bar to code a session touches - write for the reader who inherits it, improve what you touch, fix the small defect in front of you, and keep cleanup outside the change in its own commit. Use when a build or review notices stale docs, a confusing name or dead code, or when the user says leave it better. Not for widening the cut's scope (the cut's plan), not for the review axes (forge-review)."
+description: "Use this skill before finishing any change that touched code: it applies the stewardship bar - write for the reader who inherits it, improve what you touch, fix the small defect in front of you, keep cleanup outside the change in its own commit - and it fires when a build or review notices stale docs, a confusing name or dead code, or the user says leave it better. Not for widening the cut's scope (the cut's plan), not for the review axes (forge-review)."
 ---
 
 # forge-stewardship

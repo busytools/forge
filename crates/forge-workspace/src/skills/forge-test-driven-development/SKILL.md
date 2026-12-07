@@ -1,6 +1,6 @@
 ---
 name: forge-test-driven-development
-description: "Writes the failing test first, watches it fail, implements, watches it pass, then refactors - with the test evidence on the row and CI as the full gate. Use when the user says TDD, write the test first, or when a feature or bugfix needs proof before code. Not for characterization tests in a refactor (forge-build's refactor track), not for the review gate (forge-review)."
+description: "Writes the failing test first, watches it fail, implements, watches it pass, then refactors - with the test evidence on the row and CI as the full gate. Use this skill whenever the user says TDD or write the test first, or a feature or bugfix needs proof before code; invoke it before writing the implementation. Not for characterization tests in a refactor (forge-build's refactor track), not for the review gate (forge-review)."
 ---
 
 # forge-test-driven-development

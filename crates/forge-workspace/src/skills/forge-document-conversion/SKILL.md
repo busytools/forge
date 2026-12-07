@@ -1,6 +1,6 @@
 ---
 name: forge-document-conversion
-description: "Converts a document or URL to markdown before a procedure reads it - detect the format, try an MCP conversion tool when the session provides one, fall back to the native reader the format supports, and tell the person when neither covers it. Use when a spec, skill or review must ingest a PDF, a slide deck or a page, or when the user says convert this document. Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family)."
+description: "Converts a document or URL to markdown before a procedure reads it - detect the format, try an MCP conversion tool when the session provides one, fall back to the native reader the format supports, and tell the person when neither covers it. Invoke this skill whenever a document, PDF, slide deck or page must be read by a spec, skill or review, or the user says convert this document; do not read the source another way first. Not for summarizing the content (the calling procedure), not for opening a page the browser tools can render (the browser family)."
 ---
 
 # forge-document-conversion

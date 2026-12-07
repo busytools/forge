@@ -1,6 +1,6 @@
 ---
 name: forge-testing-quality-standards
-description: "States the test-quality bar - a test names the behaviour, fails for the right reason, covers the mutation that matters, and does not assert the implementation - and checks a suite against it. Use when tests are written or reviewed, or when a suite's value is in question. Not for mutation campaigns (forge-mutation-testing), not for acceptance mapping alone (forge-test-review)."
+description: "States the test-quality bar - a test names the behaviour, fails for the right reason, covers the mutation that matters, and does not assert the implementation - and checks a suite against it. Use this skill whenever tests are written, changed or reviewed, or a suite's value is in question; invoke it before judging a test suite. Not for mutation campaigns (forge-mutation-testing), not for acceptance mapping alone (forge-test-review)."
 ---
 
 # forge-testing-quality-standards

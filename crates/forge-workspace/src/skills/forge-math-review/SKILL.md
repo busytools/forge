@@ -1,6 +1,6 @@
 ---
 name: forge-math-review
-description: "Checks numeric and algorithmic code for correctness and stability - overflow, precision, ordering, units and edge values - with a counterexample per finding. Use when a diff changes arithmetic, a model or an algorithm. Not for performance (forge-performance-review), not for general logic (forge-bug-review)."
+description: "Use this skill before judging any numeric, arithmetic or algorithmic change: it checks overflow, precision, ordering, units and edge values for correctness and stability, with a counterexample per finding. Not for performance (forge-performance-review), not for general logic (forge-bug-review)."
 ---
 
 # forge-math-review

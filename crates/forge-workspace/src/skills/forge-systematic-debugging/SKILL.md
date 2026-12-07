@@ -1,6 +1,6 @@
 ---
 name: forge-systematic-debugging
-description: "Runs a four-phase root-cause method - reproduce the bug, prove causation, fix the cause, revert every diagnostic, add the regression test. Use when the user says debug, why is this failing or root cause, or when a bug report arrives with a repro. Not for a live incident's first triage (forge-incident-triage), not for review (forge-review)."
+description: "Runs a four-phase root-cause method - reproduce the bug, prove causation, fix the cause, revert every diagnostic, add the regression test. Invoke this skill for every bug, failure or unexplained behaviour - the user says debug, why is this failing or root cause, or a bug report arrives with a repro; do not attempt a fix before it. Not for a live incident's first triage (forge-incident-triage), not for review (forge-review)."
 ---
 
 # forge-systematic-debugging

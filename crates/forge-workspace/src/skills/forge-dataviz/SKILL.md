@@ -1,6 +1,6 @@
 ---
 name: forge-dataviz
-description: "Chooses and builds charts and dashboards - the chart form for the data, the palette from the design system, accessibility, and export - so visualizations read as one system. Use when the user says chart, dashboard or data viz, or when a UI cut contains data. Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction)."
+description: "Use this skill before writing any chart, graph, dashboard or data visualization - including a quick one - and whenever the user says chart, dashboard or data viz, or a UI cut contains data: it chooses the chart form for the data, the palette from the design system, accessibility and export, so visualizations read as one system. Not for a generic page layout (forge-ui-build), not for the design direction (forge-design-direction)."
 ---
 
 # forge-dataviz

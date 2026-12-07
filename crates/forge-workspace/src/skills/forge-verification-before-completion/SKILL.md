@@ -1,6 +1,6 @@
 ---
 name: forge-verification-before-completion
-description: "Verifies before claiming done - runs the commands, reads their output, and only then states the result, with the evidence on the row and the System One claim-check where a claim is load-bearing. Use before a commit, a hand-over, a PR or any done claim. Not for the review axes (forge-review), not for watching CI (the owner of the push does that)."
+description: "Use this skill before ANY claim that work is done, is fixed or passes, and before any commit, hand-over or PR: it runs the commands, reads their output, and only then states the result, with the evidence on the row and the System One claim-check where a claim is load-bearing. Not for the review axes (forge-review), not for watching CI (the owner of the push does that)."
 ---
 
 # forge-verification-before-completion

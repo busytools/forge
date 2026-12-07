@@ -1,6 +1,6 @@
 ---
 name: forge-subagent-driven-development
-description: "Builds through fresh subagents - one subagent per task, file-disjoint slices, a review of each slice's report, and a parent that holds the shared decisions. Use when a thread dispatches a build slice, when the user says build through subagents or dispatch the plan, or when a plan has independent tasks. Not for the plan (forge-writing-plans), not for parallel reads alone (forge-dispatching-parallel-agents), not for the review gate (forge-review)."
+description: "Builds through fresh subagents - one subagent per task, file-disjoint slices, a review of each slice's report, and a parent that holds the shared decisions. Use this skill whenever a thread dispatches a build slice, the user says build through subagents or dispatch the plan, or a plan has independent tasks; invoke it before dispatching build subagents. Not for the plan (forge-writing-plans), not for parallel reads alone (forge-dispatching-parallel-agents), not for the review gate (forge-review)."
 ---
 
 # forge-subagent-driven-development

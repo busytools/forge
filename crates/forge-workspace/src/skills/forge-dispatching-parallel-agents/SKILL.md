@@ -1,6 +1,6 @@
 ---
 name: forge-dispatching-parallel-agents
-description: "Fans out independent read work to parallel agents and keeps writes serialized - each agent gets one bounded question, the output shape and the sources it may use, and the parent merges the answers. Use when work is independent and read-only, when the user says in parallel or fan out, or when a review needs several axes in one pass. Not for file-disjoint build slices (forge-subagent-driven-development), not for the review loop itself (forge-review-loop)."
+description: "Use this skill before sending more than one independent question to parallel agents - read-only work, the user says in parallel or fan out, or a review needs several axes in one pass: it gives each agent one bounded question, the output shape and the sources it may use, and merges the answers while writes stay serialized. Not for file-disjoint build slices (forge-subagent-driven-development), not for the review loop itself (forge-review-loop)."
 ---
 
 # forge-dispatching-parallel-agents

@@ -1,6 +1,6 @@
 ---
 name: forge-build
-description: "Builds or debugs one change - isolates a worktree, writes the failing test first, dispatches file-disjoint work subagents, reproduces and root-causes a bug before fixing, runs the project's targeted checks, commits GPG-signed locally, and hands over the local head with evidence. Use when the user says implement, build, fix, debug, refactor or write the tests, when a thread dispatches a build slice, or when a bug needs a root cause. Not for planning or specifying (forge-thread), not for the review gate (forge-review), not for merging (forge-orchestrate)."
+description: "Use this skill for any change that writes or edits code - implement, build, fix, debug, refactor or write tests - before touching the tree: it isolates a worktree, writes the failing test first, dispatches file-disjoint work subagents, reproduces and root-causes a bug before fixing, runs the project's targeted checks, commits GPG-signed locally, and hands over the local head with evidence; a thread dispatches a build slice with it, and a bug needing a root cause runs through it. Not for planning or specifying (forge-thread), not for the review gate (forge-review), not for merging (forge-orchestrate)."
 ---
 
 # forge-build

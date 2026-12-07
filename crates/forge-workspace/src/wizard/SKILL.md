@@ -1,6 +1,6 @@
 ---
 name: forge-wizard
-description: Generate an interactive bash wizard that walks a person through steps only they can perform - provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover - driven through this seat's terminal, opening dashboards in the forge browser, finding a credential in settings or, when the session carries that family, the vault before asking, and recording the stage so a handoff can resume it. Don't invoke this for steps the agent can perform itself.
+description: Generate an interactive bash wizard that walks a person through steps only they can perform - provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover - driven through this seat's terminal, opening dashboards in the forge browser, finding a credential in settings or, when the session carries that family, the vault before asking, and recording the stage so a handoff can resume it. Use this skill whenever a person must perform manual steps only they can do - a password, a sudo confirmation, a dashboard walk - and invoke it instead of writing the steps in prose. Don't invoke this for steps the agent can perform itself.
 disable-model-invocation: false
 ---
 
