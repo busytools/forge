@@ -397,7 +397,7 @@ impl SessionTask {
                 // its queue; re-running a row the transcript holds would
                 // duplicate the turn, so the carry settles it as already
                 // sent instead (#3190).
-                let mut replayed = ReplayedPrompts::of(&history);
+                let replayed = ReplayedPrompts::of(&history);
                 self.compaction_count = compaction_count;
                 // The slot the task was spawned under, which the CLI's
                 // own id never moves: it names the occupant, this names
@@ -630,7 +630,7 @@ impl SessionTask {
                             closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect();
                         lost_prompts.retain(|prompt| !held.contains(prompt.uuid.as_str()));
                     }
-                    self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &mut replayed);
+                    self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &replayed);
                     if let (Some(workspace), Some(closed)) = (self.workspace.upgrade(), closed) {
                         self.deliver_held_prompts(&workspace, &key, closed.held);
                     }
@@ -1687,7 +1687,7 @@ impl SessionTask {
     fn redispatch_lost_queued(
         &self,
         prompts: Vec<crate::protocol::QueuedPrompt>,
-        replayed: &mut ReplayedPrompts,
+        replayed: &ReplayedPrompts,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             self.settle_lost_queued(prompts);
@@ -3816,23 +3816,21 @@ fn record_queued_for_carry(
     });
 }
 
-/// The ids and words a replayed transcript already carries, for the carry's
-/// duplicate check.
+/// The ids a replayed transcript already carries, for the carry's duplicate
+/// check.
 ///
-/// **One id-space rule, shared with the read's re-key.** A row a forge id
-/// names answers by that id alone; a row the CLI minted its own id for is
-/// paired by its words, and each replayed row answers at most one carried
-/// prompt, in arrival order - N identical-text prompts need N replayed rows.
-/// A carried prompt with a forge id never consults the words space: another
-/// prompt's words are not its own.
+/// **Ids only, and that is the whole rule.** A replayed user row carries its
+/// id in one of two places: the row's own `uuid`, or the id the CLI keeps
+/// inside a queued prompt's `source_uuid`. Every prompt forge dispatches
+/// carries a forge-minted id (the `forge_prompt_` / `forge_nudge_` prefixes),
+/// so an id match is the only match that names a prompt: a words space is
+/// never reached by a production prompt, and the read's text pairing is not
+/// mirrored here.
 #[derive(Debug, Default)]
 struct ReplayedPrompts {
     /// A forge id on the row, or the id the CLI keeps inside a queued
     /// prompt's `source_uuid`.
     uuids: std::collections::HashSet<String>,
-    /// The words of a row the CLI minted its own id for: the read pairs
-    /// exactly those by text, so the carry does too.
-    texts: std::collections::HashMap<String, usize>,
 }
 
 impl ReplayedPrompts {
@@ -3854,36 +3852,13 @@ impl ReplayedPrompts {
                     replayed.uuids.insert(id.clone());
                 }
             }
-            // Only a row without a forge id is joined by words: a forge row
-            // is already named by its uuid, and the read re-keys the rest
-            // exactly this way.
-            if !crate::conversation_turns::forge_minted(uuid.as_deref())
-                && let Some(text) = crate::conversation_turns::user_row_text(envelope)
-            {
-                *replayed.texts.entry(text).or_default() += 1;
-            }
         }
         replayed
     }
 
-    /// Whether a replayed row already answers `prompt`, consuming the one
-    /// occurrence that does.
-    fn contains(&mut self, prompt: &crate::protocol::QueuedPrompt) -> bool {
-        if self.uuids.contains(&prompt.uuid) {
-            return true;
-        }
-        // A forge id on the prompt is answered by the id space alone: the
-        // words of another prompt are not this prompt's row.
-        if crate::conversation_turns::forge_minted(Some(&prompt.uuid)) {
-            return false;
-        }
-        match self.texts.get_mut(&prompt.text) {
-            Some(count) if *count > 0 => {
-                *count -= 1;
-                true
-            }
-            _ => false,
-        }
+    /// Whether a replayed row already carries `prompt`'s id.
+    fn contains(&self, prompt: &crate::protocol::QueuedPrompt) -> bool {
+        self.uuids.contains(&prompt.uuid)
     }
 }
 
@@ -7549,45 +7524,10 @@ mod tests {
         );
     }
 
-    /// **A row the CLI minted its own id for is paired by its words.** The
-    /// read joins those rows to forge prompts by text, and the carry uses the
-    /// same rule (#3190).
-    #[tokio::test]
-    async fn a_cli_minted_row_settles_the_carried_prompt() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "text-carrier");
-        let (mut task, mut update_rx) = queued_slack_prompt(&workspace, &slot, "slack-1");
-
-        task.translate_event(connected_event_with_history(
-            "same-session-id",
-            "/tmp/forge",
-            vec![forge_primitives::Message::display_only_user(
-                "a slack delivery".to_owned(),
-                "cli-minted-id".to_owned(),
-            )],
-        ));
-
-        assert!(
-            !workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
-                command,
-                Command::PromptUnder { uuid, .. } if uuid == "slack-1"
-            )),
-            "the prompt the CLI-minted row says is not run again",
-        );
-        assert!(
-            settled_frames(&mut update_rx).iter().any(|(uuid, state, _)| uuid == "slack-1"
-                && matches!(state, crate::protocol::PromptState::Sent)),
-            "the card settles as sent",
-        );
-    }
-
-    /// **One ran, one carried: a shared sentence does not settle the other
-    /// prompt.** A CLI-minted row is paired to a carried prompt by its
-    /// words, and a listed prompt whose own id is nowhere in the transcript
-    /// is not the prompt those words belong to - it runs.
+    /// **One ran, one carried: only an id settles a carried prompt.** A
+    /// row the CLI minted its own id for is not this prompt's row, however
+    /// alike the words, and a listed prompt whose own id is nowhere in the
+    /// transcript runs.
     #[tokio::test]
     async fn a_carried_prompt_sharing_a_replayed_rows_words_still_runs() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7616,65 +7556,6 @@ mod tests {
                 Command::PromptUnder { uuid, .. } if uuid == carried
             )),
             "the carried prompt is a different prompt and runs",
-        );
-    }
-
-    /// **A replayed row answers one carried prompt, not every prompt with its
-    /// words.** The multiset is consumed in arrival order: one CLI-minted row
-    /// settles the first of two identical-text carried prompts and the second
-    /// still runs.
-    #[tokio::test]
-    async fn one_replayed_row_settles_one_of_two_identical_carried_prompts() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, _rx) =
-            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "same-words-pair");
-        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
-        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("same-session-id"));
-        task.connected_once = true;
-        for uuid in ["slack-1", "slack-2"] {
-            task.execute_command(Command::PromptUnder {
-                key: slot.clone(),
-                text: "a slack delivery".to_owned(),
-                attachments: Vec::new(),
-                uuid: uuid.to_owned(),
-                source: PromptSource::Slack,
-                dispatch_id: None,
-            });
-        }
-        while update_rx.try_recv().is_ok() {}
-        {
-            let guard = task.domain.lock();
-            assert_eq!(
-                guard.prompt_queue.iter().map(|p| p.uuid.clone()).collect::<Vec<_>>(),
-                vec!["slack-1".to_owned(), "slack-2".to_owned()],
-                "premise: both wait",
-            );
-        }
-        let _ = workspace.drain_test_dispatch_buffer();
-
-        task.translate_event(connected_event_with_history(
-            "new-session-id",
-            "/tmp/forge",
-            vec![forge_primitives::Message::display_only_user(
-                "a slack delivery".to_owned(),
-                "cli-minted-id".to_owned(),
-            )],
-        ));
-
-        let routed: Vec<String> = workspace
-            .drain_test_dispatch_buffer()
-            .into_iter()
-            .filter_map(|command| match command {
-                Command::PromptUnder { uuid, .. } => Some(uuid),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            routed,
-            vec!["slack-2".to_owned()],
-            "the row answers the first prompt; the second is a different prompt",
         );
     }
 
@@ -7783,7 +7664,7 @@ mod tests {
                 text: "first lost".to_owned(),
                 attachments: Vec::new(),
             }],
-            &mut ReplayedPrompts::default(),
+            &ReplayedPrompts::default(),
         );
         assert!(
             workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
