@@ -6987,4 +6987,48 @@ mod tests {
         assert!(!bridge.lock().held.contains_key("home"), "the release kept the watch");
         assert!(bridge.lock().records.read("home").is_none(), "the release kept the record");
     }
+
+    /// **The command door is where the page's instance reaches the gate.** A
+    /// one-sided rename across the invoke boundary, or a command reverted to
+    /// the ungated bridge call, is silent in every other test: those drive
+    /// the bridge directly. This drives the shipped `#[tauri::command]`
+    /// bodies through a mock app's state, with a live socket on the bridge:
+    /// a stale instance through the door leaves no watch, and the live one's
+    /// ask is counted and crosses once.
+    #[tokio::test]
+    async fn the_command_door_carries_the_instance_into_the_gate() {
+        use tauri::Manager as _;
+
+        let mut server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("a mock app builds");
+        app.manage(Arc::clone(&bridge));
+
+        crate::commands::client_subscribe(
+            app.state::<Arc<Bridge>>(),
+            json!("home"),
+            true,
+            false,
+            0,
+        );
+        assert!(bridge.lock().held.is_empty(), "a stale subscribe through the door added a watch");
+        crate::commands::client_subscribe(
+            app.state::<Arc<Bridge>>(),
+            json!("home"),
+            true,
+            false,
+            live,
+        );
+        assert_eq!(
+            bridge.lock().held.get("home").map(|watch| watch.readers),
+            Some(1),
+            "the live instance's ask through the door was not counted",
+        );
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &json!("home")), 1, "the live ask crossed once: {heard:?}");
+    }
 }
