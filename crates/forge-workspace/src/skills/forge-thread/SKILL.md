@@ -1,0 +1,58 @@
+---
+name: forge-thread
+description: "Runs one line of work end to end - classifies the ask as a feature, a debug, a refactor or a spec/research cut, brainstorms and mocks with the user, writes the spec and the implementation plan, dispatches forge-build for the work, dispatches forge-review for adversarial verification, converges or takes non-convergence to the user, and hands the reviewed head over. Use when a brief or kick arrives, when the user says brainstorm, spec, plan, grill, mock or 'take this feature', or when the session is a thread. Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review)."
+---
+
+# forge-thread
+
+Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review).
+
+Board: the cut row's spec link, plan link and ledger.
+
+## Step 1
+
+Classify with forge-router; pick the full track (a feature, a debug or a refactor: spec and plan), the lite track (a small fix: the brief, the build and the verification, with no spec), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs).
+
+writes: the track line on the cut's row.
+
+## Step 2
+
+Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off from your own tree or a configured project `document_roots` entry - a document outside both is handed off by your orchestrator, or the project adds the root. When the work needs another project's agent, invoke forge-peer-handoff.
+
+writes: the agreed direction, the mock and the hand-off.
+
+## Step 3
+
+Spec with forge-spec; record the blast radius with forge-blast-radius and the architecture risks with forge-architecture-review in the spec's risks; link it on the row.
+
+writes: the spec, its risk section and the row link.
+
+## Step 4
+
+Plan with forge-writing-plans, then audit the plan with forge-plan-audit; link both on the row.
+
+writes: the audit result and the plan link.
+
+## Step 5
+
+Build with forge-build on file-disjoint slices; go inline only where a subagent cannot. On the inline fallback use forge-executing-plans.
+
+writes: the local commits and the build evidence.
+
+## Step 6
+
+Verify with forge-review (the ordinary track; the anchor track is the orchestrator's); keep the ledger on the row.
+
+writes: the ledger and the reviewed head.
+
+## Step 7
+
+Converge, or take non-convergence to the user directly; hand the deferred findings and every unrelated item to the orchestrator. Record each decision with forge-decision-journal before handing over.
+
+writes: the final head, the ledger and the deferred list.
+
+## Step 8
+
+Hand over; on a swap write `threads/<label>.md` with forge-handoff before the seat changes; when a session is stuck, invoke forge-damage-control before the swap.
+
+writes: the hand-over message and the thread note.
