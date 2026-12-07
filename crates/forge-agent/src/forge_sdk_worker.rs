@@ -1281,11 +1281,12 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
     {
         // The removal never landed, so the CLI-side dynamic set is
         // untouched and the boot-time registration stands.
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            error = %err,
-            "sdk mcp tool heal: removal did not answer; boot-time registration kept"
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_removal_kept",
+            &err.to_string(),
+            "sdk mcp tool heal: removal did not answer; boot-time registration kept",
         );
         return;
     }
@@ -1301,40 +1302,44 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
     {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {
-            tracing::error!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                session_id = %session_id,
-                error = %err,
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_readd_failed",
+                &err.to_string(),
                 "sdk mcp tool heal: re-add failed after a landed removal; \
-                 the sdk servers are deregistered - restart the session"
+                 the sdk servers are deregistered - restart the session",
             );
             return;
         }
         Err(_) => {
-            tracing::error!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                session_id = %session_id,
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_readd_timed_out",
+                &format!("no answer within {}s", SDK_MCP_READD_TIMEOUT.as_secs()),
                 "sdk mcp tool heal: re-add timed out after a landed removal; \
-                 the sdk servers are deregistered - restart the session"
+                 the sdk servers are deregistered - restart the session",
             );
             return;
         }
     };
     for (name, message) in &response.errors {
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            server = %name,
-            error = %message,
-            "sdk mcp tool heal: server failed to re-handshake on re-add"
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_server_failed",
+            &format!("server {name}: {message}"),
+            "sdk mcp tool heal: server failed to re-handshake on re-add",
         );
     }
     if response.added.is_empty() {
-        tracing::warn!(
-            target: crate::logging::targets::BRIDGE_LIFECYCLE,
-            session_id = %session_id,
-            removed = ?response.removed,
-            "sdk mcp tool heal: re-add reported nothing added; tools not restored"
+        log_heal_failure(
+            client,
+            session_id,
+            "sdk_mcp_tool_heal_not_added",
+            &format!("removed: {:?}", response.removed),
+            "sdk mcp tool heal: re-add reported nothing added; tools not restored",
         );
         return;
     }
@@ -1352,40 +1357,69 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
                      connected with tools"
                 );
             } else {
-                tracing::warn!(
-                    target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                    event_name = "sdk_mcp_tool_heal_unverified",
-                    outcome = "failed",
-                    session_id = %session_id,
-                    added = ?response.added,
-                    problems = %problems.join("; "),
+                log_heal_failure(
+                    client,
+                    session_id,
+                    "sdk_mcp_tool_heal_unverified",
+                    &problems.join("; "),
                     "sdk mcp tool heal: the re-add answered added but mcp_status shows the \
-                     tools NOT restored; restart the session"
+                     tools NOT restored; restart the session",
                 );
             }
         }
         Ok(Err(error)) => {
-            tracing::warn!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                event_name = "sdk_mcp_tool_heal_unverified",
-                outcome = "unverified",
-                session_id = %session_id,
-                error = %error,
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_unverified",
+                &error.to_string(),
                 "sdk mcp tool heal: the re-add landed but mcp_status failed; the surface \
-                 is unverified - restart the session if tools are still missing"
+                 is unverified - restart the session if tools are still missing",
             );
         }
         Err(_) => {
-            tracing::warn!(
-                target: crate::logging::targets::BRIDGE_LIFECYCLE,
-                event_name = "sdk_mcp_tool_heal_unverified",
-                outcome = "unverified",
-                session_id = %session_id,
-                bound_secs = SDK_MCP_HEAL_VERIFY_TIMEOUT.as_secs(),
+            log_heal_failure(
+                client,
+                session_id,
+                "sdk_mcp_tool_heal_unverified",
+                &format!("no answer within {}s", SDK_MCP_HEAL_VERIFY_TIMEOUT.as_secs()),
                 "sdk mcp tool heal: the re-add landed but mcp_status did not answer; the \
-                 surface is unverified - restart the session if tools are still missing"
+                 surface is unverified - restart the session if tools are still missing",
             );
         }
+    }
+}
+
+/// Record one heal failure. A client already told to disconnect belongs to
+/// a session that was replaced or torn down mid-heal: its failure asks
+/// nobody to restart anything, so it is a debug breadcrumb naming the
+/// replacement, never a warning that outlives the session it describes.
+fn log_heal_failure(
+    client: &Client,
+    session_id: &str,
+    event_name: &'static str,
+    detail: &str,
+    message: &str,
+) {
+    if client.disconnect_requested() {
+        let wording = format!("{message}; the session was replaced during the heal");
+        tracing::debug!(
+            target: crate::logging::targets::BRIDGE_LIFECYCLE,
+            event_name = event_name,
+            outcome = "session_replaced",
+            session_id = %session_id,
+            detail = %detail,
+            message = %wording,
+        );
+    } else {
+        tracing::warn!(
+            target: crate::logging::targets::BRIDGE_LIFECYCLE,
+            event_name = event_name,
+            outcome = "failed",
+            session_id = %session_id,
+            detail = %detail,
+            message = %message,
+        );
     }
 }
 
@@ -6048,8 +6082,49 @@ mod tests_reader_terminal {
             "the warning says the surface was not restored: {warning:?}"
         );
         assert!(
-            warning.field("problems").is_some_and(|problems| problems.contains("forge: pending")),
+            warning.field("detail").is_some_and(|detail| detail.contains("forge: pending")),
             "the warning names the row's own state: {warning:?}"
+        );
+    }
+
+    /// A heal that fails after the session was replaced leaves a debug
+    /// breadcrumb, not a warning asking for a restart of a session that no
+    /// longer exists.
+    #[tokio::test]
+    async fn a_heal_failing_after_replacement_logs_at_debug() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let opts = OptionsBuilder::new().binary(control_mock_binary()).build();
+        let (client, _events) = Client::spawn(opts).await.expect("mock client spawns");
+        client.disconnect().await.expect("disconnect");
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::readd_sdk_mcp_servers(&client, &["forge".to_owned()], "s-1"),
+        )
+        .await
+        .expect("the heal returns");
+        drop(guard);
+        let events = capture.0.lock().expect("capture").clone();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.level == tracing::Level::WARN
+                    || event.level == tracing::Level::ERROR),
+            "an ended session is not warned about: {events:?}"
+        );
+        let breadcrumb = events
+            .iter()
+            .find(|event| event.field("outcome") == Some("session_replaced"))
+            .unwrap_or_else(|| panic!("the failure is still recorded: {events:?}"));
+        assert_eq!(breadcrumb.level, tracing::Level::DEBUG);
+        assert!(
+            breadcrumb
+                .field("message")
+                .is_some_and(|message| message.contains("replaced during the heal")),
+            "the breadcrumb names the replacement: {breadcrumb:?}"
         );
     }
 
