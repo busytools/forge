@@ -1220,7 +1220,7 @@ pub(crate) fn deliver_slack_block(
             }
             Ok(PromptDisposition::Held) => {
                 // Held for the successor; the window's close settles the
-                // claim, exactly as on the worker arm.
+                // claim, exactly as on the thread arm.
                 push_slack_message_into_chat(workspace, &target_key, &prose, &uuid);
                 SlackDelivery::Held {
                     dispatched: Vec::new(),
@@ -1243,7 +1243,7 @@ pub(crate) fn deliver_slack_block(
             }
         }
     } else {
-        // Asleep: park it for the project's lead and spawn the project (only
+        // Asleep: park it for the project's orchestrator and spawn the project (only
         // if it's a real forge.toml project). A target missing from
         // forge.toml answers `SlackDelivery::Failed` having released its
         // claim: the sweep re-runs it, and delivery resumes if the project
@@ -1261,7 +1261,7 @@ pub(crate) fn deliver_slack_block(
 
         // **The park carries the identity this commit used.** A
         // fall-through delivery for a subscription's team role is parked on
-        // the project's lead slot, so the release must key from the
+        // the project's orchestrator slot, so the release must key from the
         // subscription's role and this commit's token, never from the slot
         // it landed on (#3225, C, M1).
         let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
