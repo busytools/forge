@@ -545,9 +545,7 @@ fn seat_candidates(
     // last segment is `1<role>` for a thread destination.
     for (key, _) in &snapshot.slack_thread_deliveries {
         let parts: Vec<&str> = key.split('\u{0}').collect();
-        if parts.len() == 5
-            && parts[4].strip_prefix('1') == Some(sessions::ORCHESTRATOR_LABEL)
-        {
+        if parts.len() == 5 && parts[4].strip_prefix('1') == Some(sessions::ORCHESTRATOR_LABEL) {
             note_candidate(&mut out, projects, None, parts[3]);
         }
     }
@@ -1283,13 +1281,8 @@ fn rewrite_delivery_row(
         return Ok(None);
     }
     let project = parts[3];
-    let new_role = renamed_label(
-        plan,
-        role,
-        None,
-        project,
-        &format!("slack_thread_deliveries:{key}"),
-    )?;
+    let new_role =
+        renamed_label(plan, role, None, project, &format!("slack_thread_deliveries:{key}"))?;
     if new_role == role {
         return Ok(None);
     }
@@ -1378,15 +1371,10 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
             ));
         }
     }
-    let session_keys: BTreeMap<(String, String, String), &Change<(String, String, String)>> = plan
-        .sessions
-        .iter()
-        .map(|change| (change.new_key.clone(), change))
-        .collect();
-    for change in plan
-        .dynamic
-        .iter()
-        .filter(|change| change.old_key.1 == sessions::ORCHESTRATOR_LABEL)
+    let session_keys: BTreeMap<(String, String, String), &Change<(String, String, String)>> =
+        plan.sessions.iter().map(|change| (change.new_key.clone(), change)).collect();
+    for change in
+        plan.dynamic.iter().filter(|change| change.old_key.1 == sessions::ORCHESTRATOR_LABEL)
     {
         let Some(identity) = projects.iter().find(|project| project.key == change.new_key.0) else {
             // The sweep cannot key this row by `(org, project, label)`, so
@@ -1765,10 +1753,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
         let table = txn.open_table(SLACK_THREAD_DELIVERIES)?;
         for change in plan.slack_thread_deliveries.iter().filter(|change| change.changed) {
             if table.get(change.new_key.as_str())?.is_none() {
-                failures.push(format!(
-                    "slack_thread_deliveries:{} did not re-key",
-                    change.old_key
-                ));
+                failures.push(format!("slack_thread_deliveries:{} did not re-key", change.old_key));
             }
         }
     }
@@ -1914,9 +1899,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
                 continue;
             };
-            if body.get("team_role").and_then(Value::as_str)
-                == Some(sessions::ORCHESTRATOR_LABEL)
-            {
+            if body.get("team_role").and_then(Value::as_str) == Some(sessions::ORCHESTRATOR_LABEL) {
                 failures.push(format!("crons:{}", key.value()));
             }
         }
@@ -1928,9 +1911,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
                 continue;
             };
-            if body.get("team_role").and_then(Value::as_str)
-                == Some(sessions::ORCHESTRATOR_LABEL)
-            {
+            if body.get("team_role").and_then(Value::as_str) == Some(sessions::ORCHESTRATOR_LABEL) {
                 failures.push(format!("subscriptions:{}", uuid::Uuid::from_bytes(key.value())));
             }
         }
@@ -1942,13 +1923,9 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
                 continue;
             };
-            if body.get("team_role").and_then(Value::as_str)
-                == Some(sessions::ORCHESTRATOR_LABEL)
-            {
-                failures.push(format!(
-                    "slack_subscriptions:{}",
-                    uuid::Uuid::from_bytes(key.value())
-                ));
+            if body.get("team_role").and_then(Value::as_str) == Some(sessions::ORCHESTRATOR_LABEL) {
+                failures
+                    .push(format!("slack_subscriptions:{}", uuid::Uuid::from_bytes(key.value())));
             }
         }
     }
@@ -1960,8 +1937,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
                 continue;
             };
             let residual = slack_thread_owners(&body).iter().any(|owner| {
-                owner.get("team_role").and_then(Value::as_str)
-                    == Some(sessions::ORCHESTRATOR_LABEL)
+                owner.get("team_role").and_then(Value::as_str) == Some(sessions::ORCHESTRATOR_LABEL)
             });
             if residual {
                 failures.push(format!("slack_threads:{}", key.value()));
@@ -1975,9 +1951,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
                 continue;
             };
-            if body.get("team_role").and_then(Value::as_str)
-                == Some(sessions::ORCHESTRATOR_LABEL)
-            {
+            if body.get("team_role").and_then(Value::as_str) == Some(sessions::ORCHESTRATOR_LABEL) {
                 failures.push(format!("slack_own_post_owners:{}", key.value()));
             }
         }
@@ -1989,9 +1963,7 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             let key_subject = chase_subject(key.value());
             let body_subject = serde_json::from_slice::<Value>(value.value())
                 .ok()
-                .and_then(|body| {
-                    body.get("subject").and_then(Value::as_str).map(str::to_owned)
-                });
+                .and_then(|body| body.get("subject").and_then(Value::as_str).map(str::to_owned));
             if key_subject == Some(sessions::ORCHESTRATOR_LABEL)
                 || body_subject.as_deref() == Some(sessions::ORCHESTRATOR_LABEL)
             {
@@ -3449,20 +3421,8 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open");
         let projects = [project("a", "OrgOne", "dup"), project("b", "OrgTwo", "dup")];
-        seed_session(
-            &db,
-            "OrgOne",
-            "dup",
-            "orchestrator",
-            serde_json::json!({"session_id": "s1"}),
-        );
-        seed_session(
-            &db,
-            "OrgTwo",
-            "dup",
-            "orchestrator",
-            serde_json::json!({"session_id": "s2"}),
-        );
+        seed_session(&db, "OrgOne", "dup", "orchestrator", serde_json::json!({"session_id": "s1"}));
+        seed_session(&db, "OrgTwo", "dup", "orchestrator", serde_json::json!({"session_id": "s2"}));
         seed_bytes(
             &db,
             CRONS,

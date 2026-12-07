@@ -1929,10 +1929,8 @@ fn frames_record() -> Value {
         })
         .expect("the archived read encodes"),
     });
-    archived_sample.insert(
-        "/data/projects[]/rows[]/waiting_on/kind".to_owned(),
-        orchestrator_wait_kind,
-    );
+    archived_sample
+        .insert("/data/projects[]/rows[]/waiting_on/kind".to_owned(), orchestrator_wait_kind);
     payload_sampled.insert("SnapshotArchived".to_owned(), archived_sample);
     // **The extensions read, built from the server's own types** so a field
     // rename moves this record rather than only the page. One of each member

@@ -24016,7 +24016,10 @@ mod thread_respawn_tests {
 
         let offered = workspace.thread_labels_by_project();
         let labels = offered.get(&project_key).cloned().unwrap_or_default();
-        assert!(labels.contains(&"kept".to_owned()), "the launchpad still offers live rows: {labels:?}");
+        assert!(
+            labels.contains(&"kept".to_owned()),
+            "the launchpad still offers live rows: {labels:?}"
+        );
         assert!(
             !labels.contains(&"orchestrator-legacy-1".to_owned()),
             "the launchpad must not offer a migrated label: {labels:?}"
