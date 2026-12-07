@@ -4180,24 +4180,14 @@ provider = "anthropic"
         assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
         assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
         assert!(held[0].text.contains("hello"), "and its words: {held:?}");
-        let claim = held[0].slack_delivery.as_ref().expect("the held prompt carries its claim");
-
-        // **A window that fails gives the claim back.** With it released,
-        // the next sweep re-offers the message instead of finding it in
-        // flight forever. The intercept stands in for the seat's task so the
-        // re-offer has somewhere to land.
-        claim.release(&ws);
-        ws.enable_test_dispatch_intercept();
-        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
-            SlackDelivery::Committed { dispatched } => {
-                assert_eq!(
-                    dispatched,
-                    vec!["100.000001".to_owned()],
-                    "the released message is re-offered and reaches the seat",
-                );
-            }
-            _ => panic!("a released claim is claimed again, not read as in flight"),
-        }
+        assert!(
+            held[0].slack_delivery.is_some(),
+            "the held prompt carries its claim to the window's closer",
+        );
+        // The release-on-failure half is driven through the real settle in
+        // `workspace::tests::a_settled_window_is_closed_by_its_own_attempt`,
+        // which frees the claim and ends the press under its reason; a
+        // hand-rolled release here would only duplicate it.
     }
 
     /// **A failed dispatch to a connected worker releases its claim too.**

@@ -15395,9 +15395,29 @@ provider = "anthropic"
             "and the press ends with the resume's reason",
         );
 
-        // A later replacement opens the seat's next window; the first
-        // attempt's settle running late leaves it untouched.
+        // A later replacement opens the seat's next window and a delivery
+        // lands in it; the first attempt's settle running late leaves the
+        // window AND its hold untouched.
         let second = workspace.begin_respawn(&slot, "second-id").expect("the seat is free");
+        let second_message = slack_message_for("a second delivery");
+        let (second_claim, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("labourer"),
+            vec![second_message.clone()],
+        );
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a second slack delivery".to_owned(),
+                crate::protocol::PromptSource::Slack,
+                "slack-2".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("labourer".to_owned()),
+                    messages: second_claim,
+                }),
+            )
+            .expect("the second window holds it");
         workspace.settle_unstarted_window(
             &slot,
             first,
@@ -15407,7 +15427,19 @@ provider = "anthropic"
             workspace.attempt_is_current(&slot, second),
             "the later window survives the stale settle",
         );
-        let _ = workspace.close_window(&slot, second, "test");
+        let closed = workspace.close_window(&slot, second, "test").expect("the window");
+        assert!(
+            closed.held.iter().any(|prompt| prompt.uuid == "slack-2"),
+            "and its delivery is still held: {:?}",
+            closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect::<Vec<_>>(),
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![second_message]);
+        assert!(pending.is_empty(), "the stale settle did not release the second window's claim");
+        assert_eq!(held.len(), 1, "and it is still in flight for its successor");
+        // The connect half - one dispatch and the claim committed at the
+        // CLI's started - is `session_task`'s
+        // a_held_deliverys_claim_is_committed_when_the_successor_starts_it.
     }
 
     /// The worker door refuses, by name, what it cannot restore: a project

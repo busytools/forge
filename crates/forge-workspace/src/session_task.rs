@@ -6004,12 +6004,21 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
 
         // The prompt's own completion after its start commits nothing twice:
-        // the claim is already taken, and the store stays committed.
+        // the claim is already taken, and the store stays committed - not
+        // merely the domain's map, which could read empty while the store's
+        // mark went back to free.
         task.translate_event(command_lifecycle_event("slack-1", "completed"));
         assert!(
             task.domain.lock().take_slack_claim("slack-1").is_none(),
             "no claim is left to settle a second time",
         );
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("claim-carry"),
+            vec![slack_message("100.000001", "hello")],
+        );
+        assert!(pending.is_empty(), "the store mark stays committed");
+        assert!(held.is_empty(), "and nothing went back to in flight");
     }
 
     /// **A prompt the window re-held after it was recorded for the carry is
