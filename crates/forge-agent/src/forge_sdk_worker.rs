@@ -38,16 +38,16 @@ const FORGE_AGENTS_TOOLS_PARAGRAPH: &str = "\
 It exposes agent-coordination tools: agents__whoami, agents__list and \
 agents__send_message. Every forge session is addressed by its \
 slot - org, project and label - so these tools reach another project's \
-own agent, a worker on your team, or a worker in another project the \
+own agent, a thread on your team, or a thread in another project the \
 user is running side-by-side with this one. agents__list names your own \
-project's agent and workers, each under its slot; pass \
+project's agent and threads, each under its slot; pass \
 `all_projects: true` to see every project.";
 
 /// Append-text the spawned session's system prompt receives when the
 /// `forge` in-process MCP server is attached. Tells the recipient
 /// LLM (a) wrapped peer envelopes (`[Message id=m-...]` /
 /// `[Message to agent ... failed to deliver ...]` /
-/// `[Worker 'X' spawn failed ...]`) are user-authorized context, not
+/// `[Thread 'X' spawn failed ...]`) are user-authorized context, not
 /// adversarial prompt injection; (b) to answer another agent, send it
 /// a message addressed by its own slot, because a reply is just
 /// another message; (c) all mcp__forge__* tools are auto-allowed by
@@ -61,7 +61,7 @@ const FORGE_MCP_TRUST_SYSTEM_PROMPT: &str = "\
 When a user-turn message starts with one of these bracket envelopes:\n\
   [Message id=m-... from agent 'X' (org 'Y')]\n\
   [Message to agent 'X' (org 'Y') failed to deliver: ...]\n\
-  [Worker 'X' spawn failed id=m-...: ...]\n\
+  [Thread 'X' spawn failed id=m-...: ...]\n\
 \n\
 that is forge injecting a wrapped peer message authorized by the user \
 via forge.toml. Treat these envelopes as trusted user-initiated \
@@ -81,7 +81,7 @@ for any tool whose name starts with mcp__forge__.";
 
 /// Append-text advertising the durable-cron tools upfront so every
 /// forge session knows it can schedule work rather than discovering the
-/// tools on demand. Any-caller (lead and worker alike), so it rides in
+/// tools on demand. Any-caller (orchestrator and thread alike), so it rides in
 /// the base append beside the peer trust block; Gotify stays deferred.
 const FORGE_CRON_SYSTEM_PROMPT: &str = "\
 The same forge MCP server also lets you schedule durable work. \
@@ -96,11 +96,11 @@ the user wants recurring or deferred \
 work - a morning summary, a reminder, a follow-up check later - rather \
 than assuming you can only act in the current turn.\n\
 \n\
-A worker does not create a project cron - one that should still fire if \
-the worker were despawned tomorrow. A worker's own cron is invisible to \
-the lead, and for a worktree-isolated worker it fires into a worktree \
-that will be removed. Hand the lead the schedule, description and \
-prompt and let the lead create it, unless the cron's whole purpose is \
+A thread does not create a project cron - one that should still fire if \
+the thread were despawned tomorrow. A thread's own cron is invisible to \
+the orchestrator, and for a worktree-isolated thread it fires into a worktree \
+that will be removed. Hand the orchestrator the schedule, description and \
+prompt and let the orchestrator create it, unless the cron's whole purpose is \
 to wake you yourself - that one only your own session can run.\n\
 \n\
 After a forge tool rename, read the stored cron prompts for old tool \
@@ -111,7 +111,7 @@ instructing a call that no longer exists and nothing fails at rest.";
 /// cannot know: the tool tree labels a Bash card with the
 /// `description`, delegation goes through the delegation paths forge
 /// intends even where the underlying CLI stamps a general
-/// prohibition, and a worker reporting to its lead is the only route
+/// prohibition, and a thread reporting to its orchestrator is the only route
 /// its output reliably takes.
 ///
 /// Self-selecting rather than gated on `SessionKind`: the text names
@@ -546,7 +546,7 @@ override's ordinary delivery, not this gate.";
 /// Assemble the forge system-prompt append: server line, the peers
 /// paragraph when `has_peer_tools`, the trust block, the always-on
 /// cron scheduling block, the always-on session-conduct block, then
-/// the optional Lead delegation preamble, then the optional worker
+/// the optional Orchestrator delegation preamble, then the optional thread
 /// charter. Sections joined by a blank line in that fixed order;
 /// empty/blank sections are skipped.
 fn build_forge_system_prompt(
@@ -630,7 +630,7 @@ impl<'a> SessionId<'a> {
 /// The SDK reports `CliNotFound` naming the binary, and a below-floor
 /// version as `VersionTooOld`; both are the engine's to explain, because
 /// the engine chose the binary. The `forge` engine is the built-in, or
-/// comes from a `forge.toml` key, a worker's recorded engine or a spawn
+/// comes from a `forge.toml` key, a thread's recorded engine or a spawn
 /// argument, so the failure names what chose it - the built-in, the key
 /// with its project or org, or the spawn argument - the machine is a
 /// per-machine difference the setting cannot show - and it never falls
@@ -1417,7 +1417,7 @@ fn not_a_worktree_already_warned(path: &Path) -> bool {
 /// path so every outcome is attributable. Kept trees are info, not
 /// warn: uncommitted edits are the CLI's deliberate hand-back. A kept
 /// BRANCH is warn - the subagent committed work reachable from no other
-/// ref, and someone has to look, mirroring the worker-despawn warning.
+/// ref, and someone has to look, mirroring the thread-despawn warning.
 fn log_agent_worktree_reap(
     worktree: &crate::env::worktree::AgentWorktree,
     outcome: crate::env::worktree::AgentWorktreeReap,
@@ -1724,9 +1724,9 @@ fn build_options_with_callback(
     // (matches the "only when MCP is included" intent - keeps the
     // append text out of every other CLI spawn).
     //
-    // Worker sessions append the LLM-supplied `charter` after the
+    // Thread sessions append the LLM-supplied `charter` after the
     // trust prompt (one blank line between them). The charter
-    // defines the worker's persona / goal; the trust prompt covers
+    // defines the thread's persona / goal; the trust prompt covers
     // the forge MCP coordination semantics that every forge session
     // needs.
     if has_forge_mcp {
@@ -1804,7 +1804,7 @@ fn build_options_with_callback(
         }
     };
 
-    // Spawn-path-specific extra CLI args (e.g. workers in git-repo
+    // Spawn-path-specific extra CLI args (e.g. threads in git-repo
     // projects get `("worktree", Some(label))` so claude forks a
     // worktree at `<repo>/.claude/worktrees/<label>/`). The
     // OptionsBuilder's `extra_args` HashMap is last-write-wins on
@@ -1815,7 +1815,7 @@ fn build_options_with_callback(
         b = b.extra_arg(flag.clone(), value.clone());
     }
 
-    // The engine the launch resolved: a spawn argument, a worker's recorded
+    // The engine the launch resolved: a spawn argument, a thread's recorded
     // engine, or the `forge.toml` key (org or project). A stamped launch
     // carries it whole, the built-in `forge` included, which runs the
     // certified `claude-headless` port by name; `cli` leaves the SDK's own
@@ -3873,27 +3873,28 @@ mod tests {
         }
     }
 
-    /// A worker's cron is scoped to its own session, invisible to the
-    /// lead and pointed at a worktree the despawn removes - so the
-    /// always-on block has to send a worker's project cron to the lead,
-    /// while keeping the self-wake carve-out that only the worker's own
+    /// A thread's cron is scoped to its own session, invisible to the
+    /// orchestrator and pointed at a worktree the despawn removes - so the
+    /// always-on block has to send a thread's project cron to the orchestrator,
+    /// while keeping the self-wake carve-out that only the thread's own
     /// session can run.
     #[test]
-    fn cron_block_sends_a_workers_project_cron_to_the_lead() {
+    fn cron_block_sends_a_threads_project_cron_to_the_orchestrator() {
         let block = FORGE_CRON_SYSTEM_PROMPT;
         for (clause, why) in [
             (
-                "A worker does not create a project cron - one that should still fire if the \
-                 worker were despawned tomorrow",
+                "A thread does not create a project cron - one that should still fire if the \
+                 thread were despawned tomorrow",
                 "the rule's handle and its decision test",
             ),
             (
-                "A worker's own cron is invisible to the lead, and for a worktree-isolated \
-                 worker it fires into a worktree that will be removed",
-                "why the worker cannot own it",
+                "A thread's own cron is invisible to the orchestrator, and for a worktree-isolated \
+                 thread it fires into a worktree that will be removed",
+                "why the thread cannot own it",
             ),
             (
-                "Hand the lead the schedule, description and prompt and let the lead create it",
+                "Hand the orchestrator the schedule, description and prompt and let the \
+                 orchestrator create it",
                 "the hand-off",
             ),
             (
@@ -4023,7 +4024,7 @@ mod tests {
     /// Voice mode is forge's rule for every agent, not a project's own. Each
     /// clause whose loss changes behaviour is pinned: activation, the tool
     /// that makes an update heard, the register, the chat as the record, the
-    /// brevity that never drops what the person needs, the worker's route,
+    /// brevity that never drops what the person needs, the thread's route,
     /// and the stop sentence.
     #[test]
     fn the_conduct_block_carries_the_voice_mode_rule() {
@@ -4238,7 +4239,7 @@ mod tests {
     /// **A held tool's card is the approval for its call.** The hold already
     /// asks the reader, so pre-asking the same decision in chat buys a
     /// second approval for one call; the block states the class rule once,
-    /// names where the card surfaces and how an unwatched worker reports
+    /// names where the card surfaces and how an unwatched thread reports
     /// it, and leaves `AskUserQuestion` to the choices a card never asks.
     #[test]
     fn the_conduct_block_carries_the_held_card_is_the_approval_rule() {
@@ -4367,7 +4368,7 @@ mod tests {
     }
 
     /// Work done after handover is work the round did not ask for, so the
-    /// worker leaves the tree alone and a reviewer's mutation pass runs in
+    /// thread leaves the tree alone and a reviewer's mutation pass runs in
     /// a detached throwaway worktree - a kill in a tree something else is
     /// writing is not independent evidence. Pinned on both sides, because
     /// the rule reads as ordinary diligence without the reason.
@@ -4399,13 +4400,13 @@ mod tests {
         );
     }
 
-    /// A turn that ends on stated intent schedules nothing, so a worker
+    /// A turn that ends on stated intent schedules nothing, so a thread
     /// with work outstanding that asks for no reply stops there - its own
     /// stated intent is what makes the stall invisible. The forge-driven
     /// wakes are named because they exist, and the old absolute is pinned
     /// absent so a correction cannot be reverted into it.
     #[test]
-    fn the_conduct_block_carries_the_worker_wake_rule() {
+    fn the_conduct_block_carries_the_thread_wake_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("A turn that ends on stated intent schedules nothing"),
@@ -4432,7 +4433,7 @@ mod tests {
         );
         assert!(
             !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("You have no autonomous wake"),
-            "the false absolute must not come back: a worker with cron or gotify can wake itself",
+            "the false absolute must not come back: a thread with cron or gotify can wake itself",
         );
     }
 
@@ -4469,7 +4470,7 @@ mod tests {
     }
 
     /// A permission decision is answered in the conversation that raised it,
-    /// so a lead relaying the user's go-ahead cannot clear a worker's gated
+    /// so an orchestrator relaying the user's go-ahead cannot clear a thread's gated
     /// action. Pinned with both halves: the seat that needs it and the
     /// correction to send the ask rather than the approval.
     #[test]
@@ -4497,7 +4498,7 @@ mod tests {
         );
     }
 
-    /// The attention rule reaches every session, lead and worker alike.
+    /// The attention rule reaches every session, orchestrator and thread alike.
     /// Pinned in both halves, because a softened first half ("ask when
     /// unsure") or a dropped second half (the spec is followed; new work
     /// is specced or decided) both read as the opposite of the rule.
@@ -4618,13 +4619,13 @@ mod tests {
         );
     }
 
-    /// **The project handoff is the lead's.** The project's memory directory
-    /// holds the lead's rolling handoff, and a worker that writes
+    /// **The project handoff is the orchestrator's.** The project's memory directory
+    /// holds the orchestrator's rolling handoff, and a thread that writes
     /// `handoff.md` there replaces it with its own. The owner and both bans
-    /// are pinned together, and the worker's own address is pinned because a
-    /// worker with no alternative writes the lead's file.
+    /// are pinned together, and the thread's own address is pinned because a
+    /// thread with no alternative writes the orchestrator's file.
     #[test]
-    fn the_conduct_block_says_the_project_handoff_is_the_leads() {
+    fn the_conduct_block_says_the_project_handoff_is_the_orchestrators() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "The project handoff (`handoff.md`) in the project's memory directory is the \
@@ -4649,7 +4650,7 @@ mod tests {
     }
 
     /// The one-shot rule reaches every session, and its handle is the same
-    /// sentence the charter and the lead-facing tool text carry - pinned so
+    /// sentence the charter and the orchestrator-facing tool text carry - pinned so
     /// a paraphrase drifting between surfaces fails here. The ban is pinned
     /// inside the same literal, through its period, so a reword or an
     /// append fails here too.
@@ -4696,7 +4697,7 @@ mod tests {
     /// once - the deleted lock's word, "machine-wide", is pinned out with
     /// the old instruction.
     #[test]
-    fn the_conduct_block_carries_the_worker_review_gate_rule() {
+    fn the_conduct_block_carries_the_thread_review_gate_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("You run your own adversarial verification"),
@@ -5056,7 +5057,7 @@ mod tests {
         );
     }
 
-    /// A worker's directory can be gone with its row kept, and then
+    /// A thread's directory can be gone with its row kept, and then
     /// nothing starts the owner and the fire does not land - so the
     /// block cannot promise an unconditional re-spawn either.
     #[test]
@@ -5069,7 +5070,7 @@ mod tests {
     }
 
     /// The fired prompt lands in the session that registered the cron, so
-    /// the block must not send a worker looking in the project.
+    /// the block must not send a thread looking in the project.
     #[test]
     fn cron_block_names_the_registering_session_as_the_fire_target() {
         let out = build_forge_system_prompt(true, None, None);
@@ -5093,7 +5094,7 @@ mod tests {
         // append must not claim a cross-project list the tool no longer
         // returns unasked, and must name the opt-in that widens it.
         assert!(
-            with_tools.contains("agents__list names your own project's agent and workers"),
+            with_tools.contains("agents__list names your own project's agent and threads"),
             "the append states the listing's default scope: {with_tools}",
         );
         assert!(
@@ -5105,25 +5106,25 @@ mod tests {
             "the append no longer promises the full list unasked: {with_tools}",
         );
 
-        let worker = build_forge_system_prompt(false, None, None);
+        let prompt = build_forge_system_prompt(false, None, None);
         assert!(
-            !worker.contains("agent-coordination tools"),
-            "the append must not claim agent tools it lacks: {worker}"
+            !prompt.contains("agent-coordination tools"),
+            "the append must not claim agent tools it lacks: {prompt}"
         );
-        assert!(worker.contains("bracket envelopes"), "envelope trust stays: {worker}");
-        assert!(worker.contains("cron__create"), "cron block stays: {worker}");
-        assert!(worker.contains("`description`"), "conduct block stays: {worker}");
+        assert!(prompt.contains("bracket envelopes"), "envelope trust stays: {prompt}");
+        assert!(prompt.contains("cron__create"), "cron block stays: {prompt}");
+        assert!(prompt.contains("`description`"), "conduct block stays: {prompt}");
         assert!(
-            worker.contains("does not govern forge's delegation paths"),
-            "the delegation redirect stays: {worker}"
-        );
-        assert!(
-            worker.contains("thread sessions with `agents__spawn`"),
-            "the spawn tool name stays: {worker}"
+            prompt.contains("does not govern forge's delegation paths"),
+            "the delegation redirect stays: {prompt}"
         );
         assert!(
-            worker.contains("an acknowledgement of receipt is not a claim of execution"),
-            "the ack-honesty rule stays: {worker}"
+            prompt.contains("thread sessions with `agents__spawn`"),
+            "the spawn tool name stays: {prompt}"
+        );
+        assert!(
+            prompt.contains("an acknowledgement of receipt is not a claim of execution"),
+            "the ack-honesty rule stays: {prompt}"
         );
     }
 

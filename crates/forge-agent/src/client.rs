@@ -12,37 +12,37 @@ pub struct SessionLaunchSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_progress_summaries: Option<bool>,
     /// Charter appended to the spawned agent subprocess's system
-    /// prompt via `--append-system-prompt`. Set for worker spawns (the
+    /// prompt via `--append-system-prompt`. Set for thread spawns (the
     /// LLM-supplied inline persona, via `handle_spawn_thread`) and for
-    /// lead spawns (the lead charter, via `apply_orchestrator_charter`); `None`
+    /// orchestrator spawns (the orchestrator charter, via `apply_orchestrator_charter`); `None`
     /// only when the caller supplies none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charter: Option<String>,
-    /// Lead-session delegation preamble: when `Some`, appended to the
-    /// system prompt after the forge MCP trust block so a Lead session
-    /// knows how to spawn and drive workers. Built by the workspace for
-    /// Lead spawns only; `None` for workers.
+    /// Orchestrator-session delegation preamble: when `Some`, appended to the
+    /// system prompt after the forge MCP trust block so an Orchestrator session
+    /// knows how to spawn and drive threads. Built by the workspace for
+    /// Orchestrator spawns only; `None` for threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_preamble: Option<String>,
     /// Spawn-path-specific extra CLI args to thread through to the
     /// agent subprocess via `OptionsBuilder::extra_arg`. Each pair
     /// becomes `--<flag> <value>` (or `--<flag>` when the value is
-    /// `None`). Workers in git-repo projects populate
+    /// `None`). Threads in git-repo projects populate
     /// `("worktree", Some(label))` so claude forks a worktree at
-    /// `<repo>/.claude/worktrees/<label>/`; lead/resume paths leave
+    /// `<repo>/.claude/worktrees/<label>/`; orchestrator/resume paths leave
     /// this empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<(String, Option<String>)>,
     /// Boot-wave fresh-start routing flag (`--new`). When `true`, the
-    /// project-target spawn arms skip resuming the catalog lead session
-    /// and start a fresh one, and the lead cascades it to its workers.
+    /// project-target spawn arms skip resuming the catalog orchestrator session
+    /// and start a fresh one, and the orchestrator cascades it to its threads.
     /// Pure workspace-side routing - `#[serde(skip)]` keeps it out of
     /// every serialized form, so it never reaches the `settings` JSON
     /// sent to the agent. Defaults `false`; only the boot dispatch sets it.
     #[serde(skip)]
     pub force_new: bool,
-    /// The first turn a lead receives when this spawn carries a stored
-    /// id to resume. The boot wave sets it so a restarted lead continues
+    /// The first turn an orchestrator receives when this spawn carries a stored
+    /// id to resume. The boot wave sets it so a restarted orchestrator continues
     /// without a human prompt; the spawn delivers it only then, so a
     /// first boot or `--new` sends nothing. A resume the CLI refuses
     /// still takes the note, whose wording does not depend on history.
@@ -147,7 +147,7 @@ pub enum EngineScope {
     /// The project's own `engine` key.
     Project { org: String, project: String },
     /// The `agents__spawn` `engine` argument. It outranks both config keys
-    /// for the one worker it spawned, and that worker's recorded engine
+    /// for the one thread it spawned, and that thread's recorded engine
     /// keeps choosing for every later launch of it.
     SpawnArgument,
 }
@@ -250,7 +250,7 @@ impl EngineSetting {
         if matches!(self.scope, EngineScope::SpawnArgument) {
             return format!(
                 "{problem} {} asked for it. {install}, or state engine 'cli' \
-                 on the worker's next spawn or resume.",
+                 on the thread's next spawn or resume.",
                 self.scope.label(),
             );
         }
@@ -273,7 +273,7 @@ impl EngineSetting {
 ///
 /// A consumer that would otherwise search the rendered message for a
 /// word can read this instead: `Error::CwdNotFound` renders the path it
-/// could not enter, and for a worker that path runs through
+/// could not enter, and for a thread that path runs through
 /// `.claude/worktrees/<label>`, so the word "worktree" appears in a
 /// failure that has nothing to do with creating one.
 // No `Default`: `Unclassified` is the value that hands classification
@@ -406,7 +406,7 @@ pub enum AgentEvent {
         /// the consumer maps to `forge_primitives::EffortLevel`.
         effort: Option<String>,
         /// Sub-agent identifier when the hook fired inside a
-        /// `Task`-spawned worker. Matches the `agent_id` from the
+        /// `Task`-spawned sub-agent. Matches the `agent_id` from the
         /// subagent's `SubagentStart` / `SubagentStop` hooks.
         agent_id: Option<String>,
         /// Sub-agent type name (e.g. `"general-purpose"`,
@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(unset.get("engine"), None, "an unset engine stays out of the wire");
     }
 
-    /// A worker spawned with its own `engine` argument: the missing-binary
+    /// A thread spawned with its own `engine` argument: the missing-binary
     /// failure names that argument, not a config key, and its remedy is the
     /// argument rather than a key edit.
     #[test]

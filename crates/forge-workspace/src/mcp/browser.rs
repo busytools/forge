@@ -554,7 +554,7 @@ mod tests {
         let server = crate::mcp::build_forge_server(
             crate::mcp::ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
-                worker: MockThreadFacade::new().into_arc(),
+                threads: MockThreadFacade::new().into_arc(),
                 // The exact composition the spawn uses.
                 browser: ProdBrowserFacade::from_workspace(&workspace),
                 terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),

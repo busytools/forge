@@ -46,7 +46,7 @@ pub(crate) fn send_dispatch_turn_error(
 /// The `claude` CLI's tools forge has replaced with its own surfaces: the
 /// task quartet (`mcp__forge__tasks__*` over forge's own store), the cron
 /// trio (forge's durable crons), `SendMessage` / `ListAgents` (the
-/// `agents__*` group), `Workflow` (forge's workers) and `RemoteTrigger`
+/// `agents__*` group), `Workflow` (forge's threads) and `RemoteTrigger`
 /// (cloud routines, which forge has no equivalent for and nothing here
 /// reaches for).
 const REPLACED_CLI_TOOLS: [&str; 11] = [
@@ -67,7 +67,7 @@ const REPLACED_CLI_TOOLS: [&str; 11] = [
 /// the CLI's variadic `<tools...>` parser accepts.
 ///
 /// Every session loses the tools forge has replaced, so nothing depends on
-/// a distinction a caller cannot see. A worker additionally loses the two
+/// a distinction a caller cannot see. A thread additionally loses the two
 /// worktree-hop tools, because it is pinned to its spawn location, and a
 /// session that cannot put a question to the user loses
 /// `AskUserQuestion` - that one is a property of the spawn, not of the
@@ -83,19 +83,19 @@ fn blocked_tools_for(kind: crate::mcp::SessionKind, interactive: bool) -> String
     blocked.join(",")
 }
 
-/// Deny every session - lead, resumed or worker - the tools forge has
+/// Deny every session - orchestrator, resumed or thread - the tools forge has
 /// replaced, merging into a `--disallowedTools` value already there, so the
-/// flag is emitted once with every name in it rather than twice. A worker's
+/// flag is emitted once with every name in it rather than twice. A thread's
 /// spawn is the case that carries one: its own denials already hold that
 /// entry. Called from the one spawn path every session goes through and
 /// from the respawn stamp, so no launch can be assembled without it.
 ///
 /// `interactive` decides the question denial, and each caller answers it
-/// from the only place it can. A worker's spawn hands it the flag it was
-/// given; a respawn reads the worker's stored row, which is where the flag
+/// from the only place it can. A thread's spawn hands it the flag it was
+/// given; a respawn reads the thread's stored row, which is where the flag
 /// outlives the launch settings a view rebuilds. The one spawn path in
 /// `get_agent_handle_at_key` passes `true` because it cannot know: a
-/// worker's [`build_worker_extra_args`] has already written that name into
+/// thread's [`build_thread_extra_args`] has already written that name into
 /// the same entry, and the merge leaves it there.
 pub(crate) fn apply_blocked_tools(
     settings: &mut SessionLaunchSettings,
@@ -122,19 +122,19 @@ pub(crate) fn apply_blocked_tools(
 }
 
 /// Build the list of `(flag, value)` extra CLI args specific to a
-/// worker spawn. When the project is a git repo, append
+/// thread spawn. When the project is a git repo, append
 /// `("worktree", Some(label))` so the spawned `claude` subprocess
 /// creates a worktree at `<base>/.claude/worktrees/<label>/` - `base`
 /// the repo's canonical root, the main checkout for a project that is
 /// itself a linked worktree - and runs the session inside it. In all
-/// cases, append the worker's
-/// [`blocked_tools_for`] set as its `--disallowedTools` entry: workers are
+/// cases, append the thread's
+/// [`blocked_tools_for`] set as its `--disallowedTools` entry: threads are
 /// pinned to their spawn-time location (whether a worktree or the
 /// project cwd) and must not be able to call claude's built-in
 /// worktree-hop tools to escape. Comma-separated value form is
 /// empirically accepted by the CLI's variadic `<tools...>` parser.
 ///
-/// Unless `interactive`, `AskUserQuestion` joins that list. A worker's
+/// Unless `interactive`, `AskUserQuestion` joins that list. A thread's
 /// question renders in its own row, which nobody is usually looking
 /// at, and an answer that does arrive is indistinguishable from a
 /// decision the user made. Denying it at spawn means the capability is
@@ -145,7 +145,7 @@ pub(crate) fn apply_blocked_tools(
 /// caller) so the git-repo probe runs at most once per spawn even
 /// when the same answer is needed for both the `ThreadEntry.is_git_repo_at_spawn`
 /// field and this argument list.
-fn build_worker_extra_args(
+fn build_thread_extra_args(
     is_git_repo: bool,
     label: &str,
     interactive: bool,
@@ -245,7 +245,7 @@ fn try_emit(workspace: &Workspace, label: &'static str, update: SessionUpdate) {
     }
 }
 
-/// Resolve the id the project's lead will run under, emit
+/// Resolve the id the project's orchestrator will run under, emit
 /// `SessionUpdate::Spawning` under it, then spawn the agent. The
 /// `Connected` event from the resulting `SessionTask` lands under the
 /// same key, so the announced bucket is the one the child connects
@@ -294,9 +294,9 @@ fn spawn_project_inner(
     };
 
     apply_orchestrator_charter(&mut launch_settings);
-    // **A failed policy read does not stop the spawn.** The lead still needs
+    // **A failed policy read does not stop the spawn.** The orchestrator still needs
     // its charter and delegation rules; the notes are additive, so a read
-    // failure logs and the lead starts without them rather than not at all.
+    // failure logs and the orchestrator starts without them rather than not at all.
     match workspace.policy_notes_for_project(project_name) {
         Ok(notes) => append_policy_notes(&mut launch_settings, &notes),
         Err(error) => tracing::warn!(
@@ -304,11 +304,11 @@ fn spawn_project_inner(
             event_name = "policy_notes_unavailable_at_spawn",
             project = project_name,
             %error,
-            "a lead's policy notes could not be read; spawning without them",
+            "an orchestrator's policy notes could not be read; spawning without them",
         ),
     }
 
-    // The id this lead will run under, resolved before the spawn so the
+    // The id this orchestrator will run under, resolved before the spawn so the
     // bucket announced here is the bucket the child connects under.
     let session_key = match workspace.resolve_slot(&SessionTarget::Named(project_name.to_owned())) {
         Ok(key) => key,
@@ -319,7 +319,7 @@ fn spawn_project_inner(
                 error = %err,
                 "spawn_project: target resolution failed",
             );
-            // No spawn will happen, so record what this project's lead
+            // No spawn will happen, so record what this project's orchestrator
             // has parked rather than leaving it for a connect that never
             // comes.
             workspace.expire_parked_for_slot(
@@ -367,7 +367,7 @@ fn spawn_project_inner(
                 // per-subprocess signal.
                 "spawn dispatched for project"
             );
-            // The lead's profile comes up with the session rather than
+            // The orchestrator's profile comes up with the session rather than
             // paying the launch on its first browser call.
             warm_browser_seat(workspace, &session_key);
             Ok(())
@@ -396,7 +396,7 @@ fn spawn_project_inner(
                 "spawn_project: get_agent_handle failed"
             );
             // No SessionTask exists to run its ConnectionFailed arm, so
-            // record everything parked for this project's lead here -
+            // record everything parked for this project's orchestrator here -
             // otherwise the caller's LLM waits on a spawn that never
             // happened, and a committed delivery is lost unannounced.
             workspace.expire_parked_for_slot(
@@ -437,16 +437,16 @@ pub(crate) fn handle_deliver_peer_prompt(
     target_project: String,
     wrapped: WrappedPrompt,
 ) -> Result<(), String> {
-    // Find the target project's running lead session (if any). The
+    // Find the target project's running orchestrator session (if any). The
     // `list_projects()` snapshot has `sessions: Vec<SessionView>` per
     // project; `is_open == true` on a session means an Agent is in
-    // the workspace pool - that's "running." MUST skip worker
-    // sessions: once a worker connects it lands in `view.sessions`
-    // too, and a worker can sit at position 0 / be the first
-    // is_open session. Returning a worker here dispatches the peer
-    // envelope to the worker's chat instead of the lead's, which is
-    // wrong (peers address project leads, not workers). Asking for the
-    // lead slot by name cannot reach a worker: the label is part of the
+    // the workspace pool - that's "running." MUST skip thread
+    // sessions: once a thread connects it lands in `view.sessions`
+    // too, and a thread can sit at position 0 / be the first
+    // is_open session. Returning a thread here dispatches the peer
+    // envelope to the thread's chat instead of the orchestrator's, which is
+    // wrong (peers address project orchestrators, not threads). Asking for the
+    // orchestrator slot by name cannot reach a thread: the label is part of the
     // slot, so the two are distinct keys rather than candidates to
     // subtract.
     let target_running_key =
@@ -478,7 +478,7 @@ pub(crate) fn handle_deliver_peer_prompt(
     }
 
     // Target is sleeping (or unknown - defensive). If the project
-    // exists in forge.toml, park the envelope for its lead and dispatch
+    // exists in forge.toml, park the envelope for its orchestrator and dispatch
     // SpawnProject.
     let Some(target) = workspace.find_project_view_by_name(&target_project) else {
         tracing::warn!(
@@ -491,7 +491,7 @@ pub(crate) fn handle_deliver_peer_prompt(
         ));
     };
 
-    // The lead's own first `Connected` drains the bucket, so the park
+    // The orchestrator's own first `Connected` drains the bucket, so the park
     // must land BEFORE the spawn. The sender rides beside the payload so a
     // spawn that never connects can acknowledge the message back to it.
     let target_key = crate::SessionSlot::orchestrator(&target.org, &target.name);
@@ -537,13 +537,13 @@ pub(crate) fn missed_cron_text(prompt: &str, missed: bool) -> String {
 
 /// Deliver a due cron's prompt into its OWNER's session as a plain user turn
 /// and record the schedule pairing its row draws. `team_role` `None` routes
-/// to the project lead,
-/// `Some(label)` to that worker. A live owner gets a `Command::PromptUnder`
+/// to the project orchestrator,
+/// `Some(label)` to that thread. A live owner gets a `Command::PromptUnder`
 /// whose row draws at the CLI's `started`; an asleep-but-existing owner is
-/// woken by dispatching `Command::SpawnProject` (which resumes the lead and,
-/// through the lead's respawn, the worker), the prompt buffered by
+/// woken by dispatching `Command::SpawnProject` (which resumes the orchestrator and,
+/// through the orchestrator's respawn, the thread), the prompt buffered by
 /// `(project, team_role)` and drained on the owner's connect. An owner that no
-/// longer exists (a gone project, or a worker label with no persisted row)
+/// longer exists (a gone project, or a thread label with no persisted row)
 /// yields `TargetGone`.
 pub(crate) fn deliver_cron_prompt(
     workspace: &Arc<Workspace>,
@@ -647,8 +647,8 @@ pub(crate) fn deliver_cron_prompt(
             },
         };
     }
-    // Buffer by owner, then wake via resume: SpawnProject resumes the lead,
-    // whose reconnect re-spawns the persisted workers; each drains its own
+    // Buffer by owner, then wake via resume: SpawnProject resumes the orchestrator,
+    // whose reconnect re-spawns the persisted threads; each drains its own
     // bucket on connect.
     let slot = crate::SessionSlot::for_label(&view.org, &view.name, team_role);
     workspace.park_cron(&slot, cron, missed);
@@ -669,9 +669,9 @@ pub(crate) fn deliver_cron_prompt(
     }
 }
 
-/// The live session that fills the cron's slot in `view`: for a lead
-/// cron the running lead (the first open session that is not a live
-/// worker); for a worker cron the live worker with that label. `None`
+/// The live session that fills the cron's slot in `view`: for an orchestrator
+/// cron the running orchestrator (the first open session that is not a live
+/// thread); for a thread cron the live thread with that label. `None`
 /// when no session holds the slot.
 fn live_cron_slot(
     workspace: &Arc<Workspace>,
@@ -700,7 +700,7 @@ fn live_cron_slot(
 
 /// Outcome of checking whether a cron's owner still exists to be woken.
 enum CronOwnerCheck {
-    /// The owner exists (the lead, or a worker with a persisted row).
+    /// The owner exists (the orchestrator, or a thread with a persisted row).
     Exists,
     /// The owner has a row, but the boot wave would skip it - a resume
     /// would have no directory to start in - so there is nothing to wake
@@ -710,12 +710,12 @@ enum CronOwnerCheck {
     /// Conclusively gone: the read succeeded and the label has no row in
     /// the session store.
     Absent,
-    /// The durable-worker lookup could not read, so absence is unconfirmed.
+    /// The durable-thread lookup could not read, so absence is unconfirmed.
     Unknown,
 }
 
-/// Whether a cron's slot still has a session that can be woken. A lead's
-/// does whenever its project does; a worker's does while its label has a
+/// Whether a cron's slot still has a session that can be woken. An orchestrator's
+/// does whenever its project does; a thread's does while its label has a
 /// row AND that row can still start, since the boot wave is what
 /// re-spawns it. A read failure yields [`CronOwnerCheck::Unknown`] so the
 /// fire router leaves the cron rather than deleting a live slot's cron on
@@ -728,14 +728,14 @@ fn cron_slot_exists(
     let Some(label) = team_role else {
         return CronOwnerCheck::Exists;
     };
-    // A worker spawned this second is live before it is connected, and
+    // A thread spawned this second is live before it is connected, and
     // `live_cron_slot` cannot address it until it stamps a session id on
     // connect. Its directory is being created along with it, so it is not
-    // unwakeable: the fire parks and the worker's own Connected drains it.
+    // unwakeable: the fire parks and the thread's own Connected drains it.
     //
     // `live_thread_with_label`, not a bare label match: a `Failed` entry
     // is kept by design and is NOT live, so counting one would answer
-    // "wakeable" for a worker the wave will never start - parking the fire
+    // "wakeable" for a thread the wave will never start - parking the fire
     // in the bucket this path exists to keep empty, with nothing left to
     // drain it.
     if crate::mcp::threads::types::live_thread_with_label(
@@ -746,11 +746,11 @@ fn cron_slot_exists(
     {
         return CronOwnerCheck::Exists;
     }
-    match workspace.stored_worker_row(&view.key, label) {
+    match workspace.stored_thread_row(&view.key, label) {
         Ok(None) => CronOwnerCheck::Absent,
         Ok(Some(row)) => {
-            // The tree this fire would wake the worker in is the one the
-            // ROW records: a worker pointed at another directory starts
+            // The tree this fire would wake the thread in is the one the
+            // ROW records: a thread pointed at another directory starts
             // there, so its worktree (and its absence) is read there.
             let root = row.cwd.as_deref().map_or(view.path.as_path(), std::path::Path::new);
             let directory = crate::mcp::threads::types::thread_tag_dir(
@@ -758,7 +758,7 @@ fn cron_slot_exists(
                 &row.label,
                 matches!(row.is_git_repo, Some(true)),
             );
-            let can_start = crate::mcp::threads::types::worker_row_can_start(
+            let can_start = crate::mcp::threads::types::thread_row_can_start(
                 root,
                 &row.label,
                 row.is_git_repo,
@@ -776,14 +776,14 @@ fn cron_slot_exists(
 
 /// Deliver a matched Gotify `notification` into `project` as a plain user
 /// turn and emit its typed update beside it. When `team_role` names a
-/// running team worker, deliver straight to it; otherwise deliver to the
-/// project lead - push the update and dispatch a `Command::PromptUnder` if
+/// running team thread, deliver straight to it; otherwise deliver to the
+/// project orchestrator - push the update and dispatch a `Command::PromptUnder` if
 /// it's running, else park it for the target's slot and dispatch
 /// `Command::SpawnProject`
 /// (`SessionTask` drains + echoes on Connected via
-/// `deliver_parked_gotify`). A team-worker subscription with NO live entry
-/// falls through to lead delivery (spawning the project brings the team
-/// up); a live-but-not-yet-connected worker parks for its own label
+/// `deliver_parked_gotify`). A team-thread subscription with NO live entry
+/// falls through to orchestrator delivery (spawning the project brings the team
+/// up); a live-but-not-yet-connected thread parks for its own label
 /// instead. A project no longer in forge.toml is logged and skipped.
 pub(crate) fn deliver_gotify_message(
     workspace: &Arc<Workspace>,
@@ -791,25 +791,25 @@ pub(crate) fn deliver_gotify_message(
     team_role: Option<&str>,
     notification: GotifyNotification,
 ) {
-    // A team-worker subscription targets that worker. Once it's a live
-    // entry the notification belongs to it, never the lead - so handle
+    // A team-thread subscription targets that thread. Once it's a live
+    // entry the notification belongs to it, never the orchestrator - so handle
     // both the connected case (dispatch now) and the still-spawning case
-    // (buffer on the worker's own DomainSession for its Connected drain)
-    // here, and never fall through to the lead below.
+    // (buffer on the thread's own DomainSession for its Connected drain)
+    // here, and never fall through to the orchestrator below.
     if let Some(role) = team_role
-        && let Some(worker_key) = team_worker_key(workspace, project, role)
+        && let Some(thread_key) = team_thread_key(workspace, project, role)
     {
         let connected = workspace
-            .domain_session_for(&worker_key)
+            .domain_session_for(&thread_key)
             .is_some_and(|d| d.lock().session_id.is_some());
         if connected {
             // The typed update goes out beside the dispatch (mirrors
             // handle_deliver_peer_prompt); the row draws at the CLI's
             // `started`.
             let uuid = forge_sdk::request_id::next_prompt_id();
-            push_gotify_notification_into_chat(workspace, &worker_key, &notification, &uuid);
+            push_gotify_notification_into_chat(workspace, &thread_key, &notification, &uuid);
             if let Err(err) = workspace.dispatch_workspace_prompt_under(
-                &worker_key,
+                &thread_key,
                 notification.to_prose(),
                 PromptSource::Gotify,
                 uuid,
@@ -819,25 +819,25 @@ pub(crate) fn deliver_gotify_message(
                     project = %project,
                     role = %role,
                     error = ?err,
-                    "gotify deliver to running team worker failed",
+                    "gotify deliver to running team thread failed",
                 );
-                send_dispatch_turn_error(workspace, worker_key, &err);
+                send_dispatch_turn_error(workspace, thread_key, &err);
             }
         } else {
-            // Still spawning: park it for the worker's slot, drained by
+            // Still spawning: park it for the thread's slot, drained by
             // its own first `Connected`.
-            workspace.park_gotify(&worker_key, notification);
+            workspace.park_gotify(&thread_key, notification);
         }
         return;
     }
 
-    let running_lead =
+    let running_orchestrator =
         workspace.list_projects().into_iter().find(|v| v.name == project).and_then(|v| {
             let slot = SessionSlot::orchestrator(&v.org, &v.name);
             workspace.session_is_pooled(&slot).then_some(slot)
         });
 
-    if let Some(target_key) = running_lead {
+    if let Some(target_key) = running_orchestrator {
         let uuid = forge_sdk::request_id::next_prompt_id();
         push_gotify_notification_into_chat(workspace, &target_key, &notification, &uuid);
         if let Err(err) = workspace.dispatch_workspace_prompt_under(
@@ -857,7 +857,7 @@ pub(crate) fn deliver_gotify_message(
         return;
     }
 
-    // Asleep: park it for the project's lead and spawn the project (only
+    // Asleep: park it for the project's orchestrator and spawn the project (only
     // if it's a real forge.toml project).
     let Some(view) = workspace.find_project_view_by_name(project) else {
         tracing::warn!(
@@ -1023,19 +1023,19 @@ pub(crate) fn deliver_slack_message(
 /// report what this call itself handed over and whether another in-flight
 /// hand-off already held part of the block, so a caller never advances a
 /// shared cursor over a message whose outcome it does not know. Mirrors
-/// [`deliver_gotify_message`], including its rule that a worker-owned
-/// subscription falls through to the lead only when the worker is gone
+/// [`deliver_gotify_message`], including its rule that a thread-owned
+/// subscription falls through to the orchestrator only when the thread is gone
 /// entirely: the despawn race (teardown removed its subscriptions first),
 /// or a `Failed` entry, which is kept by design and is not live - a bucket
 /// parked for one would never drain. The fall-through commits under the
-/// worker's own dedupe key, so the batch counts as delivered and stays
-/// with the lead: a durable worker that later respawns does not
+/// thread's own dedupe key, so the batch counts as delivered and stays
+/// with the orchestrator: a durable thread that later respawns does not
 /// re-receive it.
 ///
 /// **The dedupe entries are claimed before the hand-off and released when
 /// it fails**, rather than committed only on success: a re-run must skip
 /// what was already handed over, and a failed hand-off must not suppress
-/// re-delivery. Each successful early return (a worker spawned, a lead
+/// re-delivery. Each successful early return (a thread spawned, an orchestrator
 /// dispatched, a block parked) keeps the claim; every early return that
 /// fails releases it and answers [`SlackDelivery::Failed`], so the pump
 /// holds its cursor over the batch and the next sweep re-runs it.
@@ -1084,15 +1084,15 @@ pub(crate) fn deliver_slack_block(
     );
 
     if let Some(role) = team_role
-        && let Some(worker_key) = team_worker_key(workspace, project, role)
+        && let Some(thread_key) = team_thread_key(workspace, project, role)
     {
         let connected = workspace
-            .domain_session_for(&worker_key)
+            .domain_session_for(&thread_key)
             .is_some_and(|d| d.lock().session_id.is_some());
         if connected {
             let uuid = forge_sdk::request_id::next_prompt_id();
             if let Err(err) = workspace.dispatch_workspace_prompt_under(
-                &worker_key,
+                &thread_key,
                 prose.clone(),
                 PromptSource::Slack,
                 uuid.clone(),
@@ -1102,9 +1102,9 @@ pub(crate) fn deliver_slack_block(
                     project = %project,
                     role = %role,
                     error = ?err,
-                    "slack deliver to running team worker failed",
+                    "slack deliver to running team thread failed",
                 );
-                send_dispatch_turn_error(workspace, worker_key, &err);
+                send_dispatch_turn_error(workspace, thread_key, &err);
                 workspace.slack.slack_delivery_release(project, team_role, &pending);
                 return SlackDelivery::Failed;
             }
@@ -1112,27 +1112,27 @@ pub(crate) fn deliver_slack_block(
             // `SlackDelivery::Failed` so the sweep re-runs the batch, and an
             // echo pushed before it would paint the block twice for a turn
             // the LLM sees once.
-            push_slack_message_into_chat(workspace, &worker_key, &prose, &uuid);
+            push_slack_message_into_chat(workspace, &thread_key, &prose, &uuid);
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
         } else {
             // Still spawning: the claim records it (the sweep must not
-            // re-run it), and it is parked for the worker's slot, drained by
-            // its own first `Connected`. The slot carries the worker's own
+            // re-run it), and it is parked for the thread's slot, drained by
+            // its own first `Connected`. The slot carries the thread's own
             // org and project, so a project dropped from forge.toml since
             // its spawn still keys correctly.
             workspace.slack.slack_delivery_commit(project, team_role, &pending);
-            workspace.park_slack(&worker_key, pending);
+            workspace.park_slack(&thread_key, pending);
         }
         return outcome(dispatched, held);
     }
 
-    let running_lead =
+    let running_orchestrator =
         workspace.list_projects().into_iter().find(|v| v.name == project).and_then(|v| {
             let slot = SessionSlot::orchestrator(&v.org, &v.name);
             workspace.session_is_pooled(&slot).then_some(slot)
         });
 
-    if let Some(target_key) = running_lead {
+    if let Some(target_key) = running_orchestrator {
         let uuid = forge_sdk::request_id::next_prompt_id();
         if let Err(err) = workspace.dispatch_workspace_prompt_under(
             &target_key,
@@ -1157,7 +1157,7 @@ pub(crate) fn deliver_slack_block(
         return outcome(dispatched, held);
     }
 
-    // Asleep: park it for the project's lead and spawn the project (only
+    // Asleep: park it for the project's orchestrator and spawn the project (only
     // if it's a real forge.toml project). A target missing from
     // forge.toml answers `SlackDelivery::Failed` having released its claim:
     // the sweep re-runs it, and delivery resumes if the project returns or
@@ -1190,16 +1190,16 @@ pub(crate) fn deliver_slack_block(
     outcome(dispatched, held)
 }
 
-/// The team worker labelled `label` in `project`, if a LIVE entry
+/// The team thread labelled `label` in `project`, if a LIVE entry
 /// exists - regardless of whether it has finished connecting. The
 /// caller checks connectedness to decide dispatch-vs-buffer.
 ///
 /// A `Failed` entry is kept by design (its tombstone row stays
-/// visible) but is not live: the worker has no session to drain a
+/// visible) but is not live: the thread has no session to drain a
 /// bucket and no spawn coming to make one, so it is not a delivery
 /// target - parking for its slot is the bucket nothing drains, whose
-/// contents land as fresh turns whenever the worker is next opened.
-fn team_worker_key(workspace: &Arc<Workspace>, project: &str, label: &str) -> Option<SessionSlot> {
+/// contents land as fresh turns whenever the thread is next opened.
+fn team_thread_key(workspace: &Arc<Workspace>, project: &str, label: &str) -> Option<SessionSlot> {
     let view = workspace.list_projects().into_iter().find(|v| v.name == project)?;
     crate::mcp::threads::types::live_thread_with_label(
         &workspace.list_live_threads(&view.key),
@@ -1257,12 +1257,12 @@ pub(crate) fn push_slack_message_into_chat(
     });
 }
 
-/// The caller-facing refusal for an at-cap worker spawn. One source so
+/// The caller-facing refusal for an at-cap thread spawn. One source so
 /// the classifier pin in the facade tests tracks the real text.
-pub(crate) fn worker_limit_reached_message(project: &str, live: usize, cap: usize) -> String {
-    let workers = if live == 1 { "worker" } else { "workers" };
+pub(crate) fn thread_limit_reached_message(project: &str, live: usize, cap: usize) -> String {
+    let threads = if live == 1 { "thread" } else { "threads" };
     format!(
-        "worker limit reached: project '{project}' has {live} {workers} live and its cap is {cap} (the project's max_threads in forge.toml, default {}); despawn one first, or raise/remove max_threads",
+        "thread limit reached: project '{project}' has {live} {threads} live and its cap is {cap} (the project's max_threads in forge.toml, default {}); despawn one first, or raise/remove max_threads",
         crate::config::DEFAULT_MAX_THREADS_PER_PROJECT
     )
 }
@@ -1280,19 +1280,19 @@ pub(crate) fn worker_limit_reached_message(project: &str, live: usize, cap: usiz
 pub(crate) fn known_project_refusal(known: &str, own: &str) -> String {
     if known == own {
         format!(
-            "this worker's tree is inside '{known}', which forge.toml declares - your own \
-             project, which a worker of it already runs in by default; omit `cwd`"
+            "this thread's tree is inside '{known}', which forge.toml declares - your own \
+             project, which a thread of it already runs in by default; omit `cwd`"
         )
     } else {
         format!(
-            "this worker's tree is inside the project '{known}', which forge.toml declares; a \
+            "this thread's tree is inside the project '{known}', which forge.toml declares; a \
              declared project is driven by its own agent - message that project's agent \
-             instead of pointing a worker at its tree"
+             instead of pointing a thread at its tree"
         )
     }
 }
 
-/// The per-worker half of a spawn request, bundled so a caller cannot
+/// The per-thread half of a spawn request, bundled so a caller cannot
 /// transpose `kick` with `resume_kick` - both are `Option<String>` and
 /// the mistake is silent.
 pub(crate) struct ThreadSpawnArgs {
@@ -1304,18 +1304,18 @@ pub(crate) struct ThreadSpawnArgs {
     /// The validated MCP-family allowlist from `agents__spawn`; `None`
     /// or empty means every family.
     pub mcp_families: Option<Vec<String>>,
-    /// The tree this spawn runs the worker in, resolved to its repo root
+    /// The tree this spawn runs the thread in, resolved to its repo root
     /// by the facade (or, on a boot re-spawn, taken from the row): `None`
     /// means the project's own path.
     pub cwd: Option<String>,
     /// The engine this spawn's own `engine` argument stated, if any. It
     /// outranks the project's key and the org's; `None` falls through to
-    /// them, or - on a resume of a worker whose row records one - to the
-    /// engine that worker was spawned with.
+    /// them, or - on a resume of a thread whose row records one - to the
+    /// engine that thread was spawned with.
     pub engine: Option<forge_agent::client::Engine>,
 }
 
-/// The charter a spawned worker's prompt carries: the stored text plus
+/// The charter a spawned thread's prompt carries: the stored text plus
 /// the withheld-family lines for the EFFECTIVE set - the same config
 /// gate the tool build applies, so the prompt and the tools cannot
 /// disagree about a family.
@@ -1337,7 +1337,7 @@ fn spawn_prompt_charter(
     )
 }
 
-/// The worker's prompt charter: the stored text plus one line per
+/// The thread's prompt charter: the stored text plus one line per
 /// withheld MCP family. The row keeps the RAW charter - these lines are
 /// composed per spawn from the current selection, so they can neither
 /// duplicate across re-spawns nor outlive a revision.
@@ -1360,10 +1360,10 @@ fn charter_with_withheld_families(
     text
 }
 
-/// What the spawn reply echoes as the worker's families: the selection
+/// What the spawn reply echoes as the thread's families: the selection
 /// resolved (which always carries `review`), canonicalised into wire
 /// order. `None` when it means every family, the wire's own spelling of
-/// that - so a narrowed worker's reply names review beside the families
+/// that - so a narrowed thread's reply names review beside the families
 /// its row listed, and an unnarrowed one still reads as every family.
 fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
     let stored = stored?;
@@ -1374,9 +1374,9 @@ fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
     Some(resolved.into_iter().map(|family| family.as_str().to_owned()).collect())
 }
 
-/// Handle a `Command::SpawnThread`: insert a `Spawning` worker entry
-/// in `live_workers[project_key]`, dispatch a spawn for the id the
-/// worker will run under (or the id being resumed) with the charter
+/// Handle a `Command::SpawnThread`: insert a `Spawning` thread entry
+/// in `live_threads[project_key]`, dispatch a spawn for the id the
+/// thread will run under (or the id being resumed) with the charter
 /// threaded onto `SessionLaunchSettings`, then reply on `return_to`
 /// with that id and the tag value. The Connected handler in
 /// `session_task::translate_event` writes the actual JSONL tag row
@@ -1384,7 +1384,7 @@ fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
 /// on tag-write failure).
 ///
 /// The reply's session id is informational: the LLM's `agents__spawn`
-/// caller addresses the worker by label, not by id, and logs the id to
+/// caller addresses the thread by label, not by id, and logs the id to
 /// have a stable handle on the row.
 pub(crate) fn handle_spawn_thread(
     workspace: &Arc<Workspace>,
@@ -1409,33 +1409,33 @@ pub(crate) fn handle_spawn_thread(
     let resume_kick = resume_kick.as_deref();
     // **The label rules belong to this handler, not only to the tool.** The
     // command bus and the socket pass-through reach it without the MCP
-    // facade's own validation, and a `lead` label there collides with the
-    // lead's slot while a slash desynchronises forge's worktree path and
+    // facade's own validation, and a `orchestrator` label there collides with the
+    // orchestrator's slot while a slash desynchronises forge's worktree path and
     // branch from claude's rewritten pair (#1682, #1603). Nothing is minted
     // or probed before this refusal.
     if let Err(refusal) = crate::mcp::threads::facade::validate_thread_label(label) {
         let _ = return_to.send(Err(refusal.message()));
         return;
     }
-    // Verify the project exists before minting the worker's id. A worker
+    // Verify the project exists before minting the thread's id. A thread
     // that already has a row takes its git-repo-ness from that row: it is
     // the flag the launchpad and the boot wave read to decide whether the
     // directory this spawn would enter is there, so probing again here
     // could compose a different cwd than the one they cleared. Only a
     // first spawn probes the project path - a blocking FS call,
-    // deliberately BEFORE the live_workers critical section below so it
+    // deliberately BEFORE the live_threads critical section below so it
     // never widens the dedup window. Either way the result feeds both the
-    // ThreadEntry flag and the `--worktree` extra-arg threading below.
+    // ThreadEntry flag and the `--worktree` extra-arg thread ing below.
     let projects = workspace.list_projects();
     let Some(view) = projects.iter().find(|v| v.key == project_key) else {
         let _ = return_to.send(Err(format!("project not found: {}", project_key.as_str())));
         return;
     };
-    // The tree this spawn runs the worker in: the resolved root the facade
+    // The tree this spawn runs the thread in: the resolved root the facade
     // resolved (or the boot wave took off the row), else the project's own
     // path. Every probe below and every path composed from it reads the
     // same root, so the entry, the row and the CLI cannot disagree about
-    // where the worker lives.
+    // where the thread lives.
     let root = cwd.as_deref().map_or_else(|| view.path.clone(), std::path::PathBuf::from);
     // D3: a tree inside a project `forge.toml` declares is driven by that
     // project's own agent, so the spawn is refused here - before the label
@@ -1449,12 +1449,12 @@ pub(crate) fn handle_spawn_thread(
         let reason = known_project_refusal(&known, &view.name);
         tracing::warn!(
             target: "forge_workspace::spawn",
-            event_name = "worker_spawn_refused_known_project",
+            event_name = "thread_spawn_refused_known_project",
             project = %project_key.as_str(),
             label = %label,
             tree = %root.display(),
             known_project = %known,
-            "the worker's tree resolves to a declared project, so the spawn is refused",
+            "the thread's tree resolves to a declared project, so the spawn is refused",
         );
         let _ = return_to.send(Err(reason));
         return;
@@ -1465,15 +1465,15 @@ pub(crate) fn handle_spawn_thread(
         forge_agent::env::worktree::is_git_repo(&root)
     } else {
         workspace
-            .recorded_worker_is_git_repo(&project_key, label)
+            .recorded_thread_is_git_repo(&project_key, label)
             .unwrap_or_else(|error| {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
-                    event_name = "worker_row_gitness_unreadable",
+                    event_name = "thread_row_gitness_unreadable",
                     project = %project_key.as_str(),
                     label = %label,
                     %error,
-                    "reading the worker's recorded gitness failed; probing the project path, \
+                    "reading the thread's recorded gitness failed; probing the project path, \
                      which may compose a different directory than the row names",
                 );
                 None
@@ -1481,7 +1481,7 @@ pub(crate) fn handle_spawn_thread(
             .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&root))
     };
 
-    // The tree this worker runs in: the CLI's location under the base
+    // The tree this thread runs in: the CLI's location under the base
     // checkout.
     let worktree_path =
         is_git.then(|| crate::mcp::threads::types::thread_tag_dir(&root, label, true));
@@ -1501,15 +1501,15 @@ pub(crate) fn handle_spawn_thread(
             Err(reason) => {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
-                    event_name = "worker_spawn_refused_worktree_claimed",
+                    event_name = "thread_spawn_refused_worktree_claimed",
                     project = %project_key.as_str(),
                     label = %label,
                     tree = %root.display(),
                     reason = %reason,
-                    "the worker's worktree is in use, so the spawn is refused",
+                    "the thread's worktree is in use, so the spawn is refused",
                 );
                 let _ = return_to.send(Err(format!(
-                    "this worker's worktree cannot be shared: {reason}; spawn under a different \
+                    "this thread's worktree cannot be shared: {reason}; spawn under a different \
                      label"
                 )));
                 return;
@@ -1520,7 +1520,7 @@ pub(crate) fn handle_spawn_thread(
 
     // The composed worktree is repository-global, so a label can name a
     // tree that already belongs to another project - its own checkout, or
-    // another project's worker's worktree. Reusing it would put two
+    // another project's thread's worktree. Reusing it would put two
     // sessions in one tree and hand the later despawn the power to delete
     // it; refuse before anything is minted.
     if let Some(collision) = worktree_path.as_ref().and_then(|dir| {
@@ -1528,25 +1528,25 @@ pub(crate) fn handle_spawn_thread(
     }) {
         tracing::warn!(
             target: "forge_workspace::spawn",
-            event_name = "worker_spawn_refused_shared_worktree",
+            event_name = "thread_spawn_refused_shared_worktree",
             project = %project_key.as_str(),
             label = %label,
             tree = %root.display(),
             reason = %collision,
-            "the worker's worktree is shared with another project, so the spawn is refused",
+            "the thread's worktree is shared with another project, so the spawn is refused",
         );
         let _ = return_to.send(Err(format!(
-            "this worker's worktree cannot be shared: {collision}; spawn under a different label"
+            "this thread's worktree cannot be shared: {collision}; spawn under a different label"
         )));
         return;
     }
 
-    // The pool key a fresh worker spawns under: an id minted here and
-    // recorded under the worker's slot before the child starts, so the
+    // The pool key a fresh thread spawns under: an id minted here and
+    // recorded under the thread's slot before the child starts, so the
     // pool, the registry entry, the gateway binding and the CLI's own
     // `--session-id` all name the same string and nothing has to move on
     // `Connected`. A resume keys on the id being resumed instead.
-    // The worker's slot, and the id it runs under. A fresh spawn mints
+    // The thread's slot, and the id it runs under. A fresh spawn mints
     // and records the id here; a resume adopts the one being resumed, so
     // the row names the occupant the child will actually run as.
     let is_resume = resume_existing.is_some();
@@ -1559,14 +1559,14 @@ pub(crate) fn handle_spawn_thread(
 
     // Insert ThreadEntry as Spawning BEFORE the agent spawn so the
     // Connected handler can find the entry via thread_lookup_for_session
-    // when it fires (thread_lookup_for_session reads live_workers).
+    // when it fires (thread_lookup_for_session reads live_threads).
     //
     // On the resume path `needs_tag` is false - the tag is already on
-    // disk in the JSONL (the lead Connected hook only resumes sessions
-    // whose tag matches `forge:worker:<label>` so this invariant is
+    // disk in the JSONL (the orchestrator Connected hook only resumes sessions
+    // whose tag matches `forge:thread:<label>` so this invariant is
     // guaranteed by the caller).
     //
-    // The entry is keyed by the worker's slot, and carries the id it
+    // The entry is keyed by the thread's slot, and carries the id it
     // runs under: a fresh one was minted above and recorded below, once
     // the guard admits the spawn, so the pool, the registry and the
     // child's `--session-id` agree from the first instant and `Connected`
@@ -1585,14 +1585,14 @@ pub(crate) fn handle_spawn_thread(
         diagnostic: None,
         kick,
     };
-    // Label uniqueness AND the project's worker cap, enforced atomically
+    // Label uniqueness AND the project's thread cap, enforced atomically
     // at this shared core so neither dispatch source - the boot
     // re-spawn or an MCP `agents__spawn` - can double-insert and fork
     // two subprocesses onto one worktree, or overshoot the cap on
     // genuinely-concurrent dispatches. The cap is per project: the
     // project's `max_threads` override, else the
     // default. Boot re-spawns pass no cap: they restore persisted
-    // workers the user already had, and their spawn reply is dropped,
+    // threads the user already had, and their spawn reply is dropped,
     // so a refusal there could never reach a caller.
     let cap = (!from_boot_respawn).then(|| {
         workspace
@@ -1614,7 +1614,7 @@ pub(crate) fn handle_spawn_thread(
                     "spawn_thread: label already live; skipping duplicate spawn",
                 );
                 let _ = return_to.send(Err(format!(
-                    "a worker labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live worker per label)"
+                    "a thread labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live thread per label)"
                 )));
             }
             LiveThreadRefusal::CleanupPending => {
@@ -1640,9 +1640,9 @@ pub(crate) fn handle_spawn_thread(
                     label = %label,
                     live,
                     cap,
-                    "spawn_thread: refused, at the concurrent worker cap",
+                    "spawn_thread: refused, at the concurrent thread cap",
                 );
-                let _ = return_to.send(Err(worker_limit_reached_message(
+                let _ = return_to.send(Err(thread_limit_reached_message(
                     project_key.as_str(),
                     live,
                     cap,
@@ -1651,10 +1651,10 @@ pub(crate) fn handle_spawn_thread(
         }
         return;
     }
-    // The worker's directory is not optional, and claude's `--worktree
+    // The thread's directory is not optional, and claude's `--worktree
     // <label>` creation is not a check: when it does nothing (measured:
     // the derived branch is already checked out in another worktree),
-    // the session starts anyway and the worker reads live with nowhere to
+    // the session starts anyway and the thread reads live with nowhere to
     // work. Ask git what creation would be refused for, and refuse the
     // spawn here instead - before the row is written and before any
     // subprocess exists - leaving claude to create the worktree as it
@@ -1669,11 +1669,11 @@ pub(crate) fn handle_spawn_thread(
     {
         tracing::warn!(
             target: "forge_workspace::spawn",
-            event_name = "worker_spawn_refused_no_worktree",
+            event_name = "thread_spawn_refused_no_worktree",
             project = %project_key.as_str(),
             label = %label,
             %obstacle,
-            "a worktree cannot be created for this worker where it would have to run, so the \
+            "a worktree cannot be created for this thread where it would have to run, so the \
              spawn is refused rather than started with nowhere to work",
         );
         // A boot re-spawn's reply is dropped, so rolling the entry back
@@ -1682,14 +1682,14 @@ pub(crate) fn handle_spawn_thread(
         // async spawn failures leave instead; every caller that DOES hear
         // the reply gets the rollback, so nothing half-live is left behind.
         if from_boot_respawn {
-            crate::workspace::transition_worker_to_failed(
+            crate::workspace::transition_thread_to_failed(
                 workspace,
                 &project_key,
                 &slot,
                 Some(obstacle.clone()),
             );
         } else {
-            let _ = workspace.remove_latest_worker(&project_key, label);
+            let _ = workspace.remove_latest_thread(&project_key, label);
         }
         // The obstacle text reads as one sentence, so the MCP tool's
         // "worktree creation failed:" label lands on top of it as one
@@ -1705,15 +1705,15 @@ pub(crate) fn handle_spawn_thread(
     // AFTER the guard above, which is the point of the order: both
     // refusals return without spawning, and a row written first would
     // outlive them. A refused duplicate would have overwritten the
-    // RUNNING worker's row with a fresh id and the new args, so the next
+    // RUNNING thread's row with a fresh id and the new args, so the next
     // boot would resume an id no session ever ran under; an at-cap
     // refusal would leave a row the boot re-spawn wave picks up with no
-    // cap, bringing back a worker the caller was told does not exist.
-    // The row's `kick` is the worker's first turn, which only a first
+    // cap, bringing back a thread the caller was told does not exist.
+    // The row's `kick` is the thread's first turn, which only a first
     // spawn states. A resume's live kick is the restart note (or the row's
     // `resume_kick`) when the seat's turn was cut off - decided upstream
     // from the pre-spawn row - and writing that here would make it the
-    // worker's opening turn on every later `--new` re-spawn.
+    // thread's opening turn on every later `--new` re-spawn.
     let kick_field = if is_resume { None } else { entry.kick.as_deref() };
     // The stored-selection contract, mirrored exactly by `families`
     // below so the reply, the running surface and the row cannot
@@ -1721,24 +1721,24 @@ pub(crate) fn handle_spawn_thread(
     // stated list is a revision; a fresh spawn stating nothing means
     // every family, which writes as absence.
     let resume_like = is_resume || from_boot_respawn;
-    // The worker's engine, in precedence order: what this spawn stated,
+    // The thread's engine, in precedence order: what this spawn stated,
     // else - on a resume or boot re-spawn - the engine its row already
-    // recorded, so the worker comes back on the binary it was spawned
+    // recorded, so the thread comes back on the binary it was spawned
     // with even after the project's key moved. A fresh spawn stating
     // nothing resolves nothing, and the project's key answers exactly as
-    // it always has. `cli` is a value here, not an absence: a worker told
+    // it always has. `cli` is a value here, not an absence: a thread told
     // to run the CLI must stay on it.
     let resolved_engine = match engine {
         Some(stated) => Some(stated),
         None if resume_like => {
-            workspace.recorded_worker_engine(&project_key, label).unwrap_or_else(|error| {
+            workspace.recorded_thread_engine(&project_key, label).unwrap_or_else(|error| {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
-                    event_name = "worker_row_engine_unreadable",
+                    event_name = "thread_row_engine_unreadable",
                     project = %project_key.as_str(),
                     label = %label,
                     %error,
-                    "reading the worker's recorded engine failed; resolving the project's key",
+                    "reading the thread's recorded engine failed; resolving the project's key",
                 );
                 None
             })
@@ -1750,7 +1750,7 @@ pub(crate) fn handle_spawn_thread(
     } else {
         Some(mcp_families.as_deref().unwrap_or(&[]))
     };
-    let durability_warning = match workspace.record_worker_row(
+    let durability_warning = match workspace.record_thread_row(
         &project_key,
         label,
         session_id.as_str(),
@@ -1775,10 +1775,10 @@ pub(crate) fn handle_spawn_thread(
                 project = %project_key.as_str(),
                 label = %label,
                 %error,
-                "recording the worker's row failed; it will not survive a restart",
+                "recording the thread's row failed; it will not survive a restart",
             );
             Some(format!(
-                "recording this worker for durability failed ({error}); it will not survive a forge restart"
+                "recording this thread for durability failed ({error}); it will not survive a forge restart"
             ))
         }
     };
@@ -1815,14 +1815,14 @@ pub(crate) fn handle_spawn_thread(
     let families = if mcp_families.is_some() {
         mcp_families.clone()
     } else if resume_like {
-        workspace.recorded_worker_mcp_families(&project_key, label).unwrap_or_else(|error| {
+        workspace.recorded_thread_mcp_families(&project_key, label).unwrap_or_else(|error| {
             tracing::warn!(
                 target: "forge_workspace::spawn",
-                event_name = "worker_row_families_unreadable",
+                event_name = "thread_row_families_unreadable",
                 project = %project_key.as_str(),
                 label = %label,
                 %error,
-                "reading the worker's recorded mcp families failed; \
+                "reading the thread's recorded mcp families failed; \
                  composing the full surface",
             );
             None
@@ -1838,7 +1838,7 @@ pub(crate) fn handle_spawn_thread(
             workspace.voice_enabled(),
             workspace.vault.read().is_some(),
         )),
-        extra_args: build_worker_extra_args(is_git, label, interactive),
+        extra_args: build_thread_extra_args(is_git, label, interactive),
         ..Default::default()
     };
     let target = if resume_existing.is_some() {
@@ -1863,12 +1863,12 @@ pub(crate) fn handle_spawn_thread(
             // take it away.
             wrote_row: !is_resume && !from_boot_respawn,
             mcp_families: families.clone(),
-            // What this worker's launch runs on when its own record named
+            // What this thread's launch runs on when its own record named
             // an engine: the cold spawn stamp reads it in place of the
             // project's key.
             engine: resolved_engine,
         },
-        // A worker spawn is an opening door like the lead's: it starts the
+        // A thread spawn is an opening door like the orchestrator's: it starts the
         // seat it names.
         true,
     ) {
@@ -1878,18 +1878,18 @@ pub(crate) fn handle_spawn_thread(
                 project = %project_key.as_str(),
                 label = %label,
                 slot = %slot.display(),
-                "spawn dispatched for worker"
+                "spawn dispatched for thread"
             );
-            // Best-effort, like the lead's: the profile is up before the
-            // worker's first browser call rather than because of it.
+            // Best-effort, like the orchestrator's: the profile is up before the
+            // thread's first browser call rather than because of it.
             warm_browser_seat(workspace, &slot);
             // The walk lands on a saturated or bailed account only when
             // nothing else in the pin declares the project's model, so
-            // the lead hears about it at spawn rather than when the
-            // worker stalls on a 429.
+            // the orchestrator hears about it at spawn rather than when the
+            // thread stalls on a 429.
             let rate_limited_account =
                 handle.display_name().and_then(|name| workspace.degraded_account_name(&name));
-            // Reply to the LLM with the id the worker runs under. The
+            // Reply to the LLM with the id the thread runs under. The
             // LLM addresses subsequent calls by label; the session_id
             // field is informational, and it is no longer a placeholder
             // the rekey machinery has to correct.
@@ -1902,8 +1902,8 @@ pub(crate) fn handle_spawn_thread(
                 // re-spawn paths drop the reply, so they read the warn
                 // instead.
                 durability_warning,
-                // Where the worker runs, which this handler decided above:
-                // a git project's worker gets the CLI's
+                // Where the thread runs, which this handler decided above:
+                // a git project's thread gets the CLI's
                 // `<base>/.claude/worktrees/<label>`, and everything else
                 // runs in the project root and has no worktree to name.
                 worktree: worktree_path.as_ref().map(|dir| dir.display().to_string()),
@@ -1927,7 +1927,7 @@ pub(crate) fn handle_spawn_thread(
                 error = %err,
                 "spawn_thread: get_agent_handle failed"
             );
-            // **The reason a view reads.** The lead's arm records the same
+            // **The reason a view reads.** The orchestrator's arm records the same
             // failure for its slot, and without this one the rollback's
             // `Removed` event is all a view has: it names no cause, and the
             // chat draws it as a close.
@@ -1935,16 +1935,16 @@ pub(crate) fn handle_spawn_thread(
             // A fresh spawn the caller asked for creates its row above, so
             // a failure here has to take the row with it: the caller is
             // told the spawn failed and the live entry is rolled back, and
-            // a row left behind brings the worker back on the next boot.
+            // a row left behind brings the thread back on the next boot.
             // A resume and a boot re-spawn are not that case - their row
             // pre-existed and is the only handle on the id being resumed,
-            // so deleting it would lose the worker rather than let it
+            // so deleting it would lose the thread rather than let it
             // retry.
             if !is_resume && !from_boot_respawn {
-                let _ = workspace.delete_worker_row(&project_key, label);
+                let _ = workspace.delete_thread_row(&project_key, label);
             }
-            // Roll back the live_workers entry we just inserted.
-            let removed = workspace.remove_latest_worker(&project_key, label);
+            // Roll back the live_threads entry we just inserted.
+            let removed = workspace.remove_latest_thread(&project_key, label);
             if let Some(mut rolled) = removed {
                 // The last-known snapshot is carried for symmetry, so the
                 // reason rides it too: a view that renders the event's
@@ -1971,42 +1971,42 @@ pub(crate) fn handle_spawn_thread(
     }
 }
 
-/// Shared worker teardown used by both `handle_close_thread` (a view's
+/// Shared thread teardown used by both `handle_close_thread` (a view's
 /// X-button) and `handle_despawn_thread` (the `agents__despawn` MCP
-/// tool): remove the latest-spawned worker matching `label` from
-/// `live_workers[project_key]` and release its session (terminates the
+/// tool): remove the latest-spawned thread matching `label` from
+/// `live_threads[project_key]` and release its session (terminates the
 /// claude subprocess on drop). Returns
-/// the removed `ThreadEntry`, or `None` when no live worker matched.
+/// the removed `ThreadEntry`, or `None` when no live thread matched.
 /// JSONL on disk is NOT deleted - teardown only removes the in-memory
 /// live state.
 ///
 /// The `Removed` event is the caller's to emit via
-/// [`emit_worker_removed`]: the despawn path only learns what became
+/// [`emit_thread_removed`]: the despawn path only learns what became
 /// of the worktree after this returns.
-fn teardown_worker(
+fn teardown_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
 ) -> Option<crate::mcp::threads::types::ThreadEntry> {
-    let entry = workspace.remove_latest_worker(project_key, label)?;
+    let entry = workspace.remove_latest_thread(project_key, label)?;
     // Both entry points into this routine (the Projects-pane close and
-    // the `agents__despawn` MCP tool) delete the persisted worker row so
-    // it never re-spawns. Cancel and the lead-close cascade go through
+    // the `agents__despawn` MCP tool) delete the persisted thread row so
+    // it never re-spawns. Cancel and the orchestrator-close cascade go through
     // other paths and deliberately leave the row intact.
-    let _ = workspace.delete_worker_row(project_key, label);
+    let _ = workspace.delete_thread_row(project_key, label);
     // The row is gone, so nothing re-spawns this label: its durable state
     // has no owner left to wake and goes with it.
-    workspace.remove_gotify_subscriptions_for_worker(project_key, label);
-    // Same for its Slack subscriptions: a despawned worker cannot strand
+    workspace.remove_gotify_subscriptions_for_thread(project_key, label);
+    // Same for its Slack subscriptions: a despawned thread cannot strand
     // records that would reload at boot, and a delivery for it must not
-    // fall through to the lead.
-    workspace.remove_slack_subscriptions_for_worker(project_key, label);
+    // fall through to the orchestrator.
+    workspace.remove_slack_subscriptions_for_thread(project_key, label);
     workspace.stop_slack_subsystem_if_idle();
-    workspace.delete_crons_for_worker(project_key, label);
-    // Closes exactly one worker, so the non-cascading primitive. The
+    workspace.delete_crons_for_thread(project_key, label);
+    // Closes exactly one thread, so the non-cascading primitive. The
     // cascading variant would reach the same result: it cascades only
-    // from a lead slot, and this one carries the worker's own label.
-    // Per-row close must only affect the worker being closed, so the
+    // from an orchestrator slot, and this one carries the thread's own label.
+    // Per-row close must only affect the thread being closed, so the
     // narrower call is the one to read here.
     workspace.release_session(&entry.slot);
     // A payload parked for this label while it was still spawning has no
@@ -2018,9 +2018,9 @@ fn teardown_worker(
     Some(entry)
 }
 
-/// Announce a torn-down worker to the views, carrying what became of its
+/// Announce a torn-down thread to the views, carrying what became of its
 /// worktree.
-fn emit_worker_removed(
+fn emit_thread_removed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     entry: &crate::mcp::threads::types::ThreadEntry,
@@ -2035,7 +2035,7 @@ fn emit_worker_removed(
 }
 
 /// Handle a `Command::CloseThread` (a view's per-row X-button): tear
-/// the worker down via [`teardown_worker`]. Does NOT touch the git
+/// the thread down via [`teardown_thread`]. Does NOT touch the git
 /// worktree - that's the `agents__despawn` path's job; the X-button's
 /// behavior is intentionally unchanged.
 pub(crate) fn handle_close_thread(
@@ -2043,9 +2043,9 @@ pub(crate) fn handle_close_thread(
     project_key: &ProjectKey,
     label: &str,
 ) {
-    // Announced before the teardown, and only where a worker is really here:
+    // Announced before the teardown, and only where a thread is really here:
     // other views' rows say where the seat is going for the seconds the close
-    // takes, and a label with no live worker has no row to mark (#1930). The
+    // takes, and a label with no live thread has no row to mark (#1930). The
     // peek is the despawn handler's own shape, for the same reason - the
     // single-threaded command loop means nothing moves between it and the
     // teardown below.
@@ -2053,50 +2053,50 @@ pub(crate) fn handle_close_thread(
         .list_live_threads(project_key)
         .into_iter()
         .rev()
-        .find(|worker| worker.label == label);
+        .find(|thread| thread.label == label);
     // **A failed spawn is a seat to dismiss, not a session to tear down.**
     // Its entry is a tombstone (or was rolled back), so there is nothing
     // running to kill and the persisted row is what lets the label start
-    // again - [`teardown_worker`] would delete it.
+    // again - [`teardown_thread`] would delete it.
     if live
         .as_ref()
         .is_some_and(|entry| matches!(entry.status, forge_primitives::ThreadLiveness::Failed))
     {
-        dismiss_failed_worker(workspace, project_key, label, live.as_ref());
+        dismiss_failed_thread(workspace, project_key, label, live.as_ref());
         return;
     }
     if let Some(entry) = live.as_ref() {
         workspace.announce_release(&entry.slot);
     }
-    let Some(entry) = teardown_worker(workspace, project_key, label) else {
+    let Some(entry) = teardown_thread(workspace, project_key, label) else {
         // No live entry: the seat may still be here as a persisted row with
         // a spawn failure that rolled its entry back. The close dismisses
         // that trace; with none, there is nothing to close.
-        if dismiss_failed_worker(workspace, project_key, label, None) {
+        if dismiss_failed_thread(workspace, project_key, label, None) {
             return;
         }
         tracing::warn!(
             target: "forge_workspace::spawn",
             project = %project_key.as_str(),
             label = %label,
-            "handle_close_thread: no matching live worker"
+            "handle_close_thread: no matching live thread"
         );
         return;
     };
     let worktree = WorktreeDisposition::untouched(entry.is_git_repo_at_spawn);
-    emit_worker_removed(workspace, project_key, &entry, worktree);
+    emit_thread_removed(workspace, project_key, &entry, worktree);
     sweep_browser_seats(workspace);
 }
 
-/// Close a failed worker, or one whose failure is all that is left of it:
+/// Close a failed thread, or one whose failure is all that is left of it:
 /// take the tombstone entry when one survives, clear the slot's failure
 /// record, and announce the release so views re-read the row without it.
 ///
-/// **Not [`teardown_worker`]**: the persisted row stays, because it is what
+/// **Not [`teardown_thread`]**: the persisted row stays, because it is what
 /// lets the label start again once whatever refused the spawn is fixed. The
-/// worker's subscriptions and schedules stay with it for the same reason.
+/// thread's subscriptions and schedules stay with it for the same reason.
 /// Answers whether anything was there to dismiss.
-fn dismiss_failed_worker(
+fn dismiss_failed_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
@@ -2118,7 +2118,7 @@ fn dismiss_failed_worker(
         return false;
     }
     if let Some(entry) = entry {
-        let _ = workspace.remove_worker_by_session_key(&entry.slot);
+        let _ = workspace.remove_thread_by_session_key(&entry.slot);
     }
     workspace.announce_release(&slot);
     workspace.expire_parked_for_slot(
@@ -2127,7 +2127,7 @@ fn dismiss_failed_worker(
     );
     if let Some(entry) = entry {
         let worktree = WorktreeDisposition::untouched(entry.is_git_repo_at_spawn);
-        emit_worker_removed(workspace, project_key, entry, worktree);
+        emit_thread_removed(workspace, project_key, entry, worktree);
     }
     sweep_browser_seats(workspace);
     true
@@ -2156,14 +2156,14 @@ fn warm_browser_seat(workspace: &Arc<Workspace>, seat: &forge_primitives::Sessio
 }
 
 /// Handle a `Command::DespawnThread` (the `agents__despawn` MCP
-/// tool): the lead's clean-close gesture. Unlike `handle_close_thread`
-/// it also cleans up the worker's git worktree.
+/// tool): the orchestrator's clean-close gesture. Unlike `handle_close_thread`
+/// it also cleans up the thread's git worktree.
 ///
 /// Order matters: the worktree dirty-check runs BEFORE any teardown,
-/// so a dirty worker (uncommitted/untracked or unpushed) is blocked
+/// so a dirty thread(uncommitted/untracked or unpushed) is blocked
 /// without being killed (unless `force`). Teardown then releases the
-/// session, which drops the worker's command sender; the disconnect
-/// itself runs asynchronously on the worker's own task and can take
+/// session, which drops the thread's command sender; the disconnect
+/// itself runs asynchronously on the thread's own task and can take
 /// up to the 5s close-wait budget to reap the child. The worktree
 /// removal runs on the blocking pool (see [`DespawnCleanup`]) only after
 /// that task has finished dying - its exit path reaps the session's own
@@ -2205,37 +2205,37 @@ pub(crate) fn handle_despawn_thread_within(
 ) {
     use crate::protocol::DespawnResult;
 
-    // `lead` is not a worker label: it is the project lead's own row, the
-    // stored id an ordinary boot resumes the lead from, and the spawn path
-    // reserves the label so no worker can hold it. Clearing that row and
-    // reporting a despawn would orphan the lead's conversation.
+    // `orchestrator` is not a thread label: it is the project orchestrator's own row, the
+    // stored id an ordinary boot resumes the orchestrator from, and the spawn path
+    // reserves the label so no thread can hold it. Clearing that row and
+    // reporting a despawn would orphan the orchestrator's conversation.
     if label == crate::store::sessions::ORCHESTRATOR_LABEL {
         let _ = respond.send(DespawnResult::NotFound);
         return;
     }
 
-    // Peek the latest-spawned matching worker WITHOUT removing it, so a
+    // Peek the latest-spawned matching threadWITHOUT removing it, so a
     // blocked despawn leaves it live.
     let live =
         workspace.list_live_threads(project_key).into_iter().rev().find(|w| w.label == label);
 
-    // The gitness this despawn acts on, and whether there is a worker here
+    // The gitness this despawn acts on, and whether there is a thread here
     // at all. A live entry stamped its gitness at spawn; with no entry the
     // durable row answers both, and the two questions are separate: a row
-    // whose `is_git_repo` is absent has a worker but no known worktree,
+    // whose `is_git_repo` is absent has a thread but no known worktree,
     // which is how `thread_tag_dir` and the boot wave read the same field.
     // Asking one question for both is what makes a row the migration wrote
     // - it records no gitness before the first spawn - look like no row,
     // and that row is exactly the one #1142 exists to reach.
     //
-    // The tree is read in the same breath for the same reason: a worker
+    // The tree is read in the same breath for the same reason: a thread
     // the spawn pointed at another directory keeps its worktree THERE, so
     // the probe, the removal and the branch reap all run against that
     // tree - composing them against the project path would probe (and
-    // block on) a directory the worker never ran in.
+    // block on) a directory the thread never ran in.
     let (is_git_repo, recorded_cwd) = match live.as_ref() {
         Some(entry) => (Some(entry.is_git_repo_at_spawn), entry.cwd.clone()),
-        None => match workspace.stored_worker_row(project_key, label) {
+        None => match workspace.stored_thread_row(project_key, label) {
             Ok(Some(row)) => {
                 (Some(matches!(row.is_git_repo, Some(true))), row.cwd.map(std::path::PathBuf::from))
             }
@@ -2258,11 +2258,11 @@ pub(crate) fn handle_despawn_thread_within(
         return;
     };
 
-    // Resolve the worktree path for git-repo workers (claude's
+    // Resolve the worktree path for git-repo threads (claude's
     // `<base>/.claude/worktrees/<label>/`, `base` being the CLI's
     // canonical root, so a project that is itself a linked worktree
     // resolves to the main checkout - which is where the CLI created the
-    // worktree). Non-git workers have no worktree to clean.
+    // worktree). Non-git threads have no worktree to clean.
     let project_view = workspace.list_projects().into_iter().find(|v| v.key == *project_key);
     let spawn_root = recorded_cwd.or_else(|| project_view.as_ref().map(|v| v.path.clone()));
     let worktree_path = if is_git_repo {
@@ -2282,7 +2282,7 @@ pub(crate) fn handle_despawn_thread_within(
     };
 
     // The path is repository-global: it may be another project's checkout
-    // or another project's worker's tree. Removing it would delete that,
+    // or another project's thread's tree. Removing it would delete that,
     // so refuse before the probe; a force cannot override this.
     if let Some(path) = worktree_path.as_ref()
         && let Some(collision) = workspace.worktree_collision(
@@ -2299,7 +2299,7 @@ pub(crate) fn handle_despawn_thread_within(
             label = %label,
             worktree = %path.display(),
             reason = %collision,
-            "the worker's worktree is shared with another project, so the despawn is refused",
+            "the thread's worktree is shared with another project, so the despawn is refused",
         );
         let _ = respond.send(DespawnResult::Failed {
             reason: format!(
@@ -2332,7 +2332,7 @@ pub(crate) fn handle_despawn_thread_within(
         None => None,
     };
 
-    // A worker's worktree carries its own build tree, so the removal
+    // A thread's worktree carries its own build tree, so the removal
     // below deletes hundreds of thousands of files and can run for
     // minutes. Nothing else on this path is slow, so these phase records
     // are what tells a long close apart from a hung one (#1113).
@@ -2350,7 +2350,7 @@ pub(crate) fn handle_despawn_thread_within(
     // A stranded row whose worktree is already gone is the shape the boot
     // wave skips: nothing is on disk to remove and nothing in it to lose,
     // so the checks that guard live work stand down for it. A live
-    // worker's worktree vanishing is the opposite case, and keeps them.
+    // thread's worktree vanishing is the opposite case, and keeps them.
     let worktree_already_gone =
         live.is_none() && worktree_path.as_ref().is_some_and(|path| !path.exists());
 
@@ -2380,14 +2380,14 @@ pub(crate) fn handle_despawn_thread_within(
 
     // The session's teardown signal, taken before the teardown releases
     // it, so the cleanup below can hold the worktree removal until the
-    // worker's session has finished dying (#1767). Only a git worker has
+    // thread's session has finished dying (#1767). Only a git thread has
     // a worktree to order against, so only it takes one.
     //
-    // A git worker with a live entry but no signal yet is MID-SPAWN - the
+    // A git thread with a live entry but no signal yet is MID-SPAWN - the
     // entry goes in before the session task is minted - so the removal
     // would race a child that is only starting: #1767's own class of
     // overlap, for that window. Refuse rather than report Despawned over
-    // a live spawn; the caller retries once the worker is up.
+    // a live spawn; the caller retries once the thread is up.
     let mut teardown_done = None;
     if is_git_repo && let Some(entry) = live.as_ref() {
         teardown_done = workspace.session_teardown(&entry.slot);
@@ -2413,13 +2413,13 @@ pub(crate) fn handle_despawn_thread_within(
     // nothing it did not take.
     let cleanup_pending = workspace.mark_despawn_cleanup_pending(project_key, label);
 
-    // Teardown. A live worker goes through `teardown_worker`, which kills
+    // Teardown. A live thread goes through `teardown_thread`, which kills
     // the subprocess on drop, removes the entry, deletes the row and
     // clears the records and payloads addressed to it.
     //
     // A stranded row has no entry to tear down: the row is the whole of
     // it, so it goes here with the records and payloads its label still
-    // owns. Without that, a despawn would report a worker gone while
+    // owns. Without that, a despawn would report a thread gone while
     // leaving exactly what the live path exists to clear (#1142).
     if live.is_some() {
         // Announced here rather than at the removal below: this despawn's
@@ -2431,14 +2431,14 @@ pub(crate) fn handle_despawn_thread_within(
             workspace.announce_release(&entry.slot);
         }
         // The single-threaded command loop means nothing mutated
-        // `live_workers` between the peek above and here, but re-checking
+        // `live_threads` between the peek above and here, but re-checking
         // the removal is defensive.
-        if teardown_worker(workspace, project_key, label).is_none() {
+        if teardown_thread(workspace, project_key, label).is_none() {
             let _ = respond.send(DespawnResult::NotFound);
             return;
         }
     } else {
-        match workspace.delete_worker_row(project_key, label) {
+        match workspace.delete_thread_row(project_key, label) {
             Ok(true) => {}
             Ok(false) => {
                 let _ = respond.send(DespawnResult::NotFound);
@@ -2446,7 +2446,7 @@ pub(crate) fn handle_despawn_thread_within(
             }
             // A store that could not be written is not an absent row:
             // reporting NotFound would send the caller looking for a
-            // worker that is right there. `delete_worker_row` has already
+            // thread that is right there. `delete_thread_row` has already
             // logged why, so the caller gets the reason and the log has
             // the site.
             Err(error) => {
@@ -2459,10 +2459,10 @@ pub(crate) fn handle_despawn_thread_within(
                 return;
             }
         }
-        workspace.remove_gotify_subscriptions_for_worker(project_key, label);
-        workspace.remove_slack_subscriptions_for_worker(project_key, label);
+        workspace.remove_gotify_subscriptions_for_thread(project_key, label);
+        workspace.remove_slack_subscriptions_for_thread(project_key, label);
         workspace.stop_slack_subsystem_if_idle();
-        workspace.delete_crons_for_worker(project_key, label);
+        workspace.delete_crons_for_thread(project_key, label);
         if let Some(view) = project_view.as_ref() {
             workspace.expire_parked_for_slot(
                 &SessionSlot::thread(&view.org, &view.name, label),
@@ -2471,10 +2471,10 @@ pub(crate) fn handle_despawn_thread_within(
         }
         tracing::info!(
             target: "forge_workspace::spawn",
-            event_name = "despawn_cleared_stranded_worker",
+            event_name = "despawn_cleared_stranded_thread",
             project = %project_key.as_str(),
             label = %label,
-            "despawn: no live worker matched; cleared its stranded durable row and records",
+            "despawn: no live thread matched; cleared its stranded durable row and records",
         );
     }
 
@@ -2505,7 +2505,7 @@ pub(crate) fn handle_despawn_thread_within(
         respond,
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        // A wrapper task holds the removal until the worker's session
+        // A wrapper task holds the removal until the thread's session
         // has finished dying, then awaits the blocking handle, so a
         // panic in the cleanup names its site in the log instead of
         // vanishing with the JoinHandle; the caller still sees the
@@ -2573,14 +2573,14 @@ fn warn_teardown_wait_expired(project_key: &ProjectKey, label: &str, wait: std::
         project = %project_key.as_str(),
         label = %label,
         ?wait,
-        "despawn: the worker's session did not finish dying within the wait; removing the \
+        "despawn: the thread's session did not finish dying within the wait; removing the \
          worktree without it",
     );
 }
 
 /// The despawn's dirty verdict, taken off the runtime's worker: `git status`
 /// walks the tracked tree, and the verdict gates the teardown, so the caller
-/// cannot await a `spawn_blocking` handle. `block_in_place` hands the worker's
+/// cannot await a `spawn_blocking` handle. `block_in_place` hands the thread's
 /// tasks to another thread for the call; a current-thread runtime has no other
 /// thread, and stays inline. A `LocalSet` is not detected - tokio still reports
 /// `MultiThread` there, where `block_in_place` panics - and the workspace runs
@@ -2613,9 +2613,9 @@ struct DespawnCleanup {
     /// The path's claim, held until the cleanup ends so no spawn in
     /// another project can enter the tree while it is removed.
     claim: Option<crate::workspace::WorktreeClaimGuard>,
-    /// The checkout whose `.claude/worktrees` holds the worker's tree -
+    /// The checkout whose `.claude/worktrees` holds the thread's tree -
     /// the repo every `git` call in the cleanup anchors on. The main
-    /// checkout for a worker the CLI forked under it. `None` when the
+    /// checkout for a thread the CLI forked under it. `None` when the
     /// project is no longer loaded and the row recorded no tree of its
     /// own.
     worktree_root: Option<std::path::PathBuf>,
@@ -2685,7 +2685,7 @@ impl DespawnCleanup {
             // A stranded row whose worktree is already gone is the definition
             // of that state - it is why the boot wave skips the row - so there
             // is nothing to remove and git's failure over an untracked path
-            // would be a warning about nothing. A live worker's worktree
+            // would be a warning about nothing. A live thread's worktree
             // vanishing is the opposite: anomalous, and the live shape below
             // keeps reporting what git said.
             //
@@ -2722,7 +2722,7 @@ impl DespawnCleanup {
                 // not a verdict on the disk and cannot stand as one. Re-judge
                 // it against the worktree as it is now: `--force` discards
                 // uncommitted work, so it stands in only for a verdict taken
-                // here rather than one taken before the worker was torn down.
+                // here rather than one taken before the thread was torn down.
                 // The admitted removal is recorded before git runs, so a
                 // removal that dies part-way leaves the record the
                 // leftover clear deletes on. `worktree_root` is Some
@@ -2844,7 +2844,7 @@ impl DespawnCleanup {
                             project = %project_key.as_str(),
                             label = %label,
                             error = %err,
-                            "despawn: worker torn down but worktree cleanup failed"
+                            "despawn: thread torn down but worktree cleanup failed"
                         );
                         Some(err)
                     }
@@ -2861,7 +2861,7 @@ impl DespawnCleanup {
             (Some(path), Some(_)) if path.exists() => WorktreeDisposition::RemovalFailed,
             (Some(_), _) => WorktreeDisposition::Removed,
         };
-        // Only a torn-down live worker has a pane row to remove; a stranded
+        // Only a torn-down live thread has a pane row to remove; a stranded
         // row's label reaches the launchpad by reading the store per frame, so
         // it needs no event.
         //
@@ -2871,7 +2871,7 @@ impl DespawnCleanup {
         // spawn from putting a new occupant under the seat this event is
         // about to clear, and it is held until the guard below drops.
         if let Some(entry) = live.as_ref() {
-            emit_worker_removed(&workspace, &project_key, entry, worktree);
+            emit_thread_removed(&workspace, &project_key, entry, worktree);
         }
 
         // The label is free from here, before the reply: the worktree this
@@ -2884,7 +2884,7 @@ impl DespawnCleanup {
     }
 }
 
-/// Reap the worker's branch and, once that is gone, the review state keyed
+/// Reap the thread's branch and, once that is gone, the review state keyed
 /// to it. Returns the warning a kept branch produces, which the caller's
 /// result carries.
 ///
@@ -2898,12 +2898,12 @@ fn reap_branch_and_reviews(
     review_key: Option<&(String, String)>,
     label: &str,
 ) -> Option<String> {
-    let warning = repo.and_then(|repo| reap_worker_branch(repo, label));
+    let warning = repo.and_then(|repo| reap_thread_branch(repo, label));
     // Threads are only orphaned once their branch is gone, and the reap
-    // above can be what removes it - a worker that made no branch of its
+    // above can be what removes it - a thread that made no branch of its
     // own sits on `worktree-<label>`. The review state stays keyed by the
     // project's name: that is where the diff overlay saved it, even when
-    // the worker ran in another tree.
+    // the thread ran in another tree.
     if let Some((project, branch)) = review_key
         && let Some(repo) = repo
         && !forge_agent::env::worktree::branch_ref_exists(repo, branch)
@@ -2913,15 +2913,15 @@ fn reap_branch_and_reviews(
     warning
 }
 
-/// Reap the `worktree-<label>` branch claude creates for a worker's
+/// Reap the `worktree-<label>` branch claude creates for a thread's
 /// worktree, which outlives the worktree itself. Returns a warning when
 /// the branch was left in place, `None` when it was deleted or never
 /// existed.
 ///
 /// The branch is named by convention, never taken from whatever the
-/// worktree had checked out: a worker that made its own feature branch
+/// worktree had checked out: a thread that made its own feature branch
 /// has real work on that one, and this must not aim at it.
-fn reap_worker_branch(repo: &std::path::Path, label: &str) -> Option<String> {
+fn reap_thread_branch(repo: &std::path::Path, label: &str) -> Option<String> {
     use forge_agent::env::worktree::BranchReapOutcome;
 
     let branch = format!("worktree-{label}");
@@ -2968,15 +2968,15 @@ fn reap_worker_branch(repo: &std::path::Path, label: &str) -> Option<String> {
 }
 
 /// Handle a `Command::DeliverThreadPrompt`: route a wrapped peer-style
-/// envelope to the worker matching `target_label` in the caller's
+/// envelope to the thread matching `target_label` in the caller's
 /// project. Latest-spawned-wins on duplicate labels. The typed
 /// PeerEnvelopeAppended update follows the same pattern as
 /// `handle_deliver_peer_prompt`; the row draws at the CLI's `started`.
 ///
 /// Unlike `handle_deliver_peer_prompt`, this handler never buffers +
-/// auto-spawns: workers are only addressable while live. If the
+/// auto-spawns: threads are only addressable while live. If the
 /// target label vanished between the dispatch and the handler firing
-/// (worker closed, lead cascade fired), the prompt is dropped with a
+/// (thread closed, orchestrator cascade fired), the prompt is dropped with a
 /// warn log.
 /// Buffer `wrapped` on `target_key`'s `DomainSession` when the target
 /// hasn't finished its Connected handshake (no `session_id` yet). Returns
@@ -3013,7 +3013,7 @@ pub(crate) fn handle_deliver_thread_prompt(
 ) {
     // Latest-spawned matching label wins (mirrors the addressing rule
     // in agents__send_message). Failed entries are skipped, the same rule
-    // the spawn gate applies: a crashed worker keeps its row for the label
+    // the spawn gate applies: a crashed thread keeps its row for the label
     // to be respawnable, and a prompt addressed there would go nowhere.
     let Some(entry) = workspace
         .list_live_threads(project_key)
@@ -3025,12 +3025,12 @@ pub(crate) fn handle_deliver_thread_prompt(
             target: "forge_workspace::spawn",
             project = %project_key.as_str(),
             label = %target_label,
-            "deliver_thread_prompt: no matching live worker (target gone since dispatch)"
+            "deliver_thread_prompt: no matching live thread(target gone since dispatch)"
         );
         answer_delivery(
             respond,
             Err(format!(
-                "no live worker with label '{target_label}' in '{}' any more",
+                "no live thread with label '{target_label}' in '{}' any more",
                 project_key.as_str()
             )),
         );
@@ -3038,15 +3038,15 @@ pub(crate) fn handle_deliver_thread_prompt(
     };
     let target_key = entry.slot.clone();
 
-    // A worker addressed before it finishes its Connected handshake has
+    // A thread addressed before it finishes its Connected handshake has
     // no session_id yet, so a bare Command::Prompt would be dropped by
-    // execute_command_via_handle. Park it for the worker's label instead -
+    // execute_command_via_handle. Park it for the thread's label instead -
     // its Connected handler drains the bucket (render + dispatch)
     // exactly like the sleeping-peer path. Skips the tag retry / dispatch
     // below.
     let Some(wrapped) = buffer_prompt_until_connected(workspace, caller, &target_key, wrapped)
     else {
-        // Parked for the worker's connect, whose drain delivers it.
+        // Parked for the thread's connect, whose drain delivers it.
         answer_delivery(respond, Ok(()));
         return;
     };
@@ -3056,7 +3056,7 @@ pub(crate) fn handle_deliver_thread_prompt(
     // row draws - a forge hold here kept the words invisible while they
     // waited and drew the row by a second echo at the drain.
     //
-    // Opportunistic tag-write retry: if this worker was spawned idle
+    // Opportunistic tag-write retry: if this thread was spawned idle
     // (no initial_prompt), the JSONL didn't exist at Connected and
     // the tag-write at that point exhausted into a deferred state.
     // claude is about to process this turn, which means it's about
@@ -3064,12 +3064,12 @@ pub(crate) fn handle_deliver_thread_prompt(
     if entry.needs_tag
         && let Some(session_id) = entry.session_id.clone()
     {
-        // The retry composes the tag directory from the worker's OWN
+        // The retry composes the tag directory from the thread's OWN
         // tree - the same rule every read-back follows - with the
-        // project's path as the fallback for a worker that has none: a
-        // worker the spawn pointed at another repository keeps its JSONL
+        // project's path as the fallback for a thread that has none: a
+        // thread the spawn pointed at another repository keeps its JSONL
         // under that repository's worktree, so a retry aimed at the
-        // project's path never finds it and the worker stays untagged.
+        // project's path never finds it and the thread stays untagged.
         let root = entry.cwd.clone().or_else(|| {
             workspace
                 .list_projects()
@@ -3114,10 +3114,10 @@ pub(crate) fn handle_deliver_thread_prompt(
             project = %project_key.as_str(),
             label = %target_label,
             error = ?err,
-            "DeliverThreadPrompt dispatch to worker failed"
+            "DeliverThreadPrompt dispatch to thread failed"
         );
         send_dispatch_turn_error(workspace, target_key, &err);
-        answer_delivery(respond, Err(format!("the worker's session did not take it ({err:?})")));
+        answer_delivery(respond, Err(format!("the thread's session did not take it ({err:?})")));
         return;
     }
     answer_delivery(respond, Ok(()));
@@ -3138,66 +3138,73 @@ fn answer_delivery(
 }
 
 /// Handle a `Command::DeliverThreadPromptToOrchestrator`: route a wrapped
-/// peer-style prompt from a worker back to its lead, addressed by
-/// the lead's `SessionSlot` (resolved at Tool dispatch from the
-/// worker's `spawned_by_session_id`). Same wire shape as
+/// peer-style prompt from a thread back to its orchestrator, addressed by
+/// the orchestrator's `SessionSlot` (resolved at Tool dispatch from the
+/// thread's `spawned_by_session_id`). Same wire shape as
 /// `DeliverThreadPrompt` - PeerEnvelopeAppended update + Command::PromptUnder
-/// dispatch - so a view renders the lead's message identically to
-/// a sibling-worker delivery.
+/// dispatch - so a view renders the orchestrator's message identically to
+/// a sibling-thread delivery.
 ///
-/// Drops with a warn log when the target lead session is no longer
-/// in the pool (lead closed since the worker captured its
-/// `spawned_by_session_id`). The lead can't be auto-respawned from
-/// this path: that's a project-level decision the worker isn't
+/// Drops with a warn log when the target orchestrator session is no longer
+/// in the pool (orchestrator closed since the thread captured its
+/// `spawned_by_session_id`). The orchestrator can't be auto-respawned from
+/// this path: that's a project-level decision the thread isn't
 /// authorized to make.
 pub(crate) fn handle_deliver_thread_prompt_to_orchestrator(
     workspace: &Arc<Workspace>,
     caller: &SessionSlot,
-    target_lead_key: &SessionSlot,
+    target_orchestrator_key: &SessionSlot,
     wrapped: WrappedPrompt,
     respond: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
 ) {
-    // Defensive: confirm the lead session is still in the pool. If it
-    // closed since the worker captured its `spawned_by_session_id`,
+    // Defensive: confirm the orchestrator session is still in the pool. If it
+    // closed since the thread captured its `spawned_by_session_id`,
     // drop the prompt with a warn - same shape as `DeliverThreadPrompt`
-    // does for a worker that vanished between dispatch and handler.
-    if !workspace.pool.lock().contains_key(target_lead_key) {
+    // does for a thread that vanished between dispatch and handler.
+    if !workspace.pool.lock().contains_key(target_orchestrator_key) {
         tracing::warn!(
             target: "forge_workspace::spawn",
-            slot = %target_lead_key.display(),
-            "deliver_thread_prompt_to_orchestrator: lead session not in pool (closed since dispatch)"
+            slot = %target_orchestrator_key.display(),
+            "deliver_thread_prompt_to_orchestrator: orchestrator session not in pool (closed since dispatch)"
         );
-        answer_delivery(respond, Err("the lead's session is no longer running".to_owned()));
+        answer_delivery(respond, Err("the orchestrator's session is no longer running".to_owned()));
         return;
     }
 
-    // Same pre-Connect guard as the sibling-worker path: if the lead
+    // Same pre-Connect guard as the sibling-thread path: if the orchestrator
     // hasn't stamped its session_id yet, buffer for its Connected drain
     // rather than dispatching a Command::Prompt that would be dropped.
-    let Some(wrapped) = buffer_prompt_until_connected(workspace, caller, target_lead_key, wrapped)
+    let Some(wrapped) =
+        buffer_prompt_until_connected(workspace, caller, target_orchestrator_key, wrapped)
     else {
-        // Parked for the lead's connect, whose drain delivers it.
+        // Parked for the orchestrator's connect, whose drain delivers it.
         answer_delivery(respond, Ok(()));
         return;
     };
 
-    // Written to the CLI now, mid-turn or not, the same as the sibling-worker
+    // Written to the CLI now, mid-turn or not, the same as the sibling-thread
     // path: the CLI's queue and its `started` frame are the whole account.
     let text = wrapped.to_prose();
     let uuid = forge_sdk::request_id::next_prompt_id();
-    push_peer_user_turn_into_chat(workspace, target_lead_key, &wrapped, &uuid);
+    push_peer_user_turn_into_chat(workspace, target_orchestrator_key, &wrapped, &uuid);
     drop(wrapped);
-    if let Err(err) =
-        workspace.dispatch_workspace_prompt_under(target_lead_key, text, PromptSource::Peer, uuid)
-    {
+    if let Err(err) = workspace.dispatch_workspace_prompt_under(
+        target_orchestrator_key,
+        text,
+        PromptSource::Peer,
+        uuid,
+    ) {
         tracing::warn!(
             target: "forge_workspace::spawn",
-            slot = %target_lead_key.display(),
+            slot = %target_orchestrator_key.display(),
             error = ?err,
-            "DeliverThreadPromptToOrchestrator dispatch to lead failed"
+            "DeliverThreadPromptToOrchestrator dispatch to orchestrator failed"
         );
-        send_dispatch_turn_error(workspace, target_lead_key.clone(), &err);
-        answer_delivery(respond, Err(format!("the lead's session did not take it ({err:?})")));
+        send_dispatch_turn_error(workspace, target_orchestrator_key.clone(), &err);
+        answer_delivery(
+            respond,
+            Err(format!("the orchestrator's session did not take it ({err:?})")),
+        );
         return;
     }
     answer_delivery(respond, Ok(()));
@@ -3292,7 +3299,7 @@ provider = "anthropic"
         assert_eq!(
             mode,
             Some("bypassPermissions"),
-            "the project mode reaches the settings JSON the worker's applied_permission_mode arm reads",
+            "the project mode reaches the settings JSON the thread's applied_permission_mode arm reads",
         );
     }
 
@@ -3355,7 +3362,7 @@ provider = "anthropic"
     }
 
     /// `handle_spawn_project` for a known project must emit a
-    /// `SessionUpdate::Spawning` under the id the lead will run under,
+    /// `SessionUpdate::Spawning` under the id the orchestrator will run under,
     /// so a view can show a Waking placeholder before the agent reaches
     /// Connected and the bucket it draws is the one that connects.
     #[tokio::test]
@@ -3373,7 +3380,7 @@ provider = "anthropic"
                 assert_eq!(
                     key,
                     SessionSlot::orchestrator("Default", "forge"),
-                    "the announced key is the project's lead slot",
+                    "the announced key is the project's orchestrator slot",
                 );
                 assert_eq!(project_name, "forge");
             }
@@ -3422,12 +3429,12 @@ provider = "anthropic"
         );
     }
 
-    /// The worker counterpart of `spawn_project_records_the_failure_it_announces`:
-    /// a synchronous worker spawn failure records the reason on the worker's
+    /// The thread counterpart of `spawn_project_records_the_failure_it_announces`:
+    /// a synchronous thread spawn failure records the reason on the thread's
     /// slot and carries it on the rollback's `Removed` event, so a view says
     /// why instead of drawing the rollback as a close.
     #[tokio::test]
-    async fn a_synchronous_worker_spawn_failure_names_its_cause() {
+    async fn a_synchronous_thread_spawn_failure_names_its_cause() {
         let dir = tempdir().expect("tempdir");
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
@@ -3492,7 +3499,7 @@ provider = "anthropic"
 
     /// The label rules are the spawn handler's, not only the MCP tool's:
     /// the command bus and the socket pass-through reach this handler
-    /// directly. A `lead` label there collides with the lead's slot (#1682),
+    /// directly. A `orchestrator` label there collides with the orchestrator's slot (#1682),
     /// and a slash desynchronises forge's worktree path and branch from
     /// claude's rewritten pair (#1603). Neither may mint anything.
     #[tokio::test]
@@ -3534,7 +3541,7 @@ provider = "anthropic"
         }
         assert!(
             workspace.list_live_threads(&project).is_empty(),
-            "a refused label mints no worker entry",
+            "a refused label mints no thread entry",
         );
     }
 
@@ -3653,7 +3660,7 @@ provider = "anthropic"
         let caller = SessionSlot::from_str_for_test("caller-wake");
         let wrapped = fixture_wrapped();
         let message_id = wrapped.id.clone();
-        let lead = SessionSlot::orchestrator("Default", "forge");
+        let orchestrator = SessionSlot::orchestrator("Default", "forge");
 
         let outcome = handle_deliver_peer_prompt(&workspace, &caller, "forge".to_owned(), wrapped);
 
@@ -3663,35 +3670,35 @@ provider = "anthropic"
             "the refusal is the parked-bucket read, not the dispatch error arm: {refusal}",
         );
         assert!(
-            !workspace.peer_prompt_is_parked(&lead, &message_id),
+            !workspace.peer_prompt_is_parked(&orchestrator, &message_id),
             "the failed wake's arm expired the parked message",
         );
     }
 
-    /// The running branch's own acceptance: a live lead takes the prompt and
+    /// The running branch's own acceptance: a live orchestrator takes the prompt and
     /// the handler answers Ok, routing a `PromptUnder` to its session. A
     /// branch that answered Err unconditionally would read every peer
-    /// message to a live lead as failed.
+    /// message to a live orchestrator as failed.
     #[tokio::test]
-    async fn a_delivery_a_running_lead_takes_is_ok() {
+    async fn a_delivery_a_running_orchestrator_takes_is_ok() {
         let (workspace, _updates) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/forge");
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         // The two facts the running branch resolves on: a pooled handle and
         // a live command sender behind it.
         let (handle, _commands) = Workspace::testing_stub_handle();
         workspace.pool.lock().insert(
-            lead.clone(),
+            orchestrator.clone(),
             crate::workspace::PooledAgent {
                 handle: Arc::new(handle),
                 account: forge_gateway::AccountKey("acct-a".to_owned()),
                 permission_mode: None,
                 registration: None,
-                session_id: "lead-session".to_owned(),
+                session_id: "orchestrator-session".to_owned(),
             },
         );
         let (commands, mut routed) = tokio::sync::mpsc::unbounded_channel();
-        workspace.command_senders.lock().insert(lead.clone(), commands);
+        workspace.command_senders.lock().insert(orchestrator.clone(), commands);
 
         let outcome = handle_deliver_peer_prompt(
             &workspace,
@@ -3701,7 +3708,7 @@ provider = "anthropic"
         );
 
         assert!(outcome.is_ok(), "a live session takes the prompt: {outcome:?}");
-        match routed.try_recv().expect("the prompt is routed to the lead's session") {
+        match routed.try_recv().expect("the prompt is routed to the orchestrator's session") {
             Command::PromptUnder { text, .. } => {
                 assert!(text.contains("fyi"), "the routed prose is the wrapped body: {text}");
             }
@@ -3710,13 +3717,13 @@ provider = "anthropic"
     }
 
     /// I3 - `handle_deliver_peer_prompt` against a sleeping known
-    /// project parks the prompt for that project's lead and triggers a
+    /// project parks the prompt for that project's orchestrator and triggers a
     /// SpawnProject. The bucket is addressed by `(org, project, label)`,
     /// so no synthetic key is anywhere in the path; the drain side is
     /// pinned in `session_task`, which delivers a parked prompt on the
     /// owner's first `Connected`.
     #[tokio::test]
-    async fn handle_deliver_peer_prompt_sleeping_target_parks_for_the_projects_lead() {
+    async fn handle_deliver_peer_prompt_sleeping_target_parks_for_the_projects_orchestrator() {
         let dir = tempdir().expect("tempdir");
         fs::write(
             forge_toml_path(dir.path()),
@@ -3753,15 +3760,19 @@ provider = "anthropic"
         handle_deliver_peer_prompt(&workspace, &caller, "gateway-backend".to_owned(), w.clone())
             .expect("a sleeping target's parked message is an accepted delivery");
 
-        // The sleeping branch parks the envelope for the project's lead
+        // The sleeping branch parks the envelope for the project's orchestrator
         // under `(org, project, None)`. EXACTLY ONE bucket holds our
         // wrapped prompt - assert on the id as well, so a mis-keyed
         // parking cannot pass by parking twice.
         let parked = workspace.parked_by_slot.lock();
         let bucket = parked
             .get(&crate::SessionSlot::orchestrator("Default", "gateway-backend"))
-            .expect("the project's lead bucket");
-        assert_eq!(bucket.peer.len(), 1, "the project's lead bucket holds the wrapped prompt");
+            .expect("the project's orchestrator bucket");
+        assert_eq!(
+            bucket.peer.len(),
+            1,
+            "the project's orchestrator bucket holds the wrapped prompt"
+        );
         assert_eq!(
             bucket.peer[0].wrapped.id, w.id,
             "and it is the payload that was handed to the delivery",
@@ -3774,7 +3785,7 @@ provider = "anthropic"
         );
     }
 
-    fn fake_worker_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
+    fn fake_thread_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
         crate::mcp::threads::types::ThreadEntry {
             label: label.into(),
             charter: "c".into(),
@@ -3782,7 +3793,7 @@ provider = "anthropic"
             session_id: None,
             status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::from_str_for_test("lead-uuid"),
+            spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -3825,51 +3836,51 @@ provider = "anthropic"
     }
 
     #[test]
-    fn a_slack_message_for_a_worker_targets_the_worker_not_the_lead() {
+    fn a_slack_message_for_a_thread_targets_the_thread_not_the_orchestrator() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-forge");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
         // Delivery routes by the live entry's slot, so the fixture carries
-        // the one production derives for this worker.
-        let worker_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
-        let mut entry = fake_worker_entry("tester", "worker-uuid");
-        entry.slot = worker_key.clone();
+        // the one production derives for this thread.
+        let thread_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
+        let mut entry = fake_thread_entry("tester", "thread-uuid");
+        entry.slot = thread_key.clone();
         ws.insert_live_thread(&key, entry);
 
         deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
 
         let parked =
-            ws.parked_by_slot.lock().get(&worker_key).map_or(0, |parked| parked.slack.len());
-        assert_eq!(parked, 1, "the message is parked for the worker that subscribed");
+            ws.parked_by_slot.lock().get(&thread_key).map_or(0, |parked| parked.slack.len());
+        assert_eq!(parked, 1, "the message is parked for the thread that subscribed");
         assert_eq!(
             ws.parked_by_slot
                 .lock()
                 .get(&crate::SessionSlot::orchestrator("TestOrg", "forge"))
                 .map_or(0, |parked| parked.slack.len()),
             0,
-            "a worker-owned subscription never falls through to the lead",
+            "a thread-owned subscription never falls through to the orchestrator",
         );
     }
 
     /// A `Failed` entry is kept by design (its tombstone row stays visible),
-    /// but it is NOT live: the worker has no session to drain a bucket and no
+    /// but it is NOT live: the thread has no session to drain a bucket and no
     /// spawn coming to make one. So it must not be a delivery target - the
     /// batch would park forever and land as fresh user turns whenever the
-    /// worker is next opened, however long that takes (#1208). Routing as if
-    /// the worker were gone sends the message to the lead, which wakes the
-    /// project the way the lead path always has.
+    /// thread is next opened, however long that takes (#1208). Routing as if
+    /// the thread were gone sends the message to the orchestrator, which wakes the
+    /// project the way the orchestrator path always has.
     #[test]
-    fn a_slack_message_for_a_failed_worker_goes_to_the_lead_not_a_frozen_bucket() {
+    fn a_slack_message_for_a_failed_thread_goes_to_the_orchestrator_not_a_frozen_bucket() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        ws.seed_test_project("forge", "/tmp/slack-failed-worker");
+        ws.seed_test_project("forge", "/tmp/slack-failed-thread");
         let project_key =
             ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
         // Delivery resolves the target through the live entry's slot, so the
-        // fixture carries the one production derives for this worker.
-        let worker_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
-        let mut failed = fake_worker_entry("tester", "worker-uuid");
-        failed.slot = worker_key.clone();
+        // fixture carries the one production derives for this thread.
+        let thread_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
+        let mut failed = fake_thread_entry("tester", "thread-uuid");
+        failed.slot = thread_key.clone();
         failed.status = forge_primitives::ThreadLiveness::Failed;
         failed.diagnostic = Some("connection closed".to_owned());
         ws.insert_live_thread(&project_key, failed);
@@ -3878,9 +3889,9 @@ provider = "anthropic"
         deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
 
         assert_eq!(
-            ws.parked_by_slot.lock().get(&worker_key).map_or(0, |parked| parked.slack.len()),
+            ws.parked_by_slot.lock().get(&thread_key).map_or(0, |parked| parked.slack.len()),
             0,
-            "a failed worker's slot is not a destination: nothing parks for a bucket nothing \
+            "a failed thread's slot is not a destination: nothing parks for a bucket nothing \
              will drain",
         );
         let dispatched = ws.drain_test_dispatch_buffer();
@@ -3898,7 +3909,7 @@ provider = "anthropic"
                 .get(&crate::SessionSlot::orchestrator("TestOrg", "forge"))
                 .map_or(0, |parked| parked.slack.len()),
             1,
-            "and waits for the lead the spawn brings up",
+            "and waits for the orchestrator the spawn brings up",
         );
     }
 
@@ -3934,9 +3945,9 @@ provider = "anthropic"
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-half-held");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
-        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
-        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         ws.enable_test_dispatch_intercept();
 
         let taken = slack_msg_at("100.000001", "U9", "held elsewhere");
@@ -3962,30 +3973,30 @@ provider = "anthropic"
         assert!(
             dispatched.iter().any(|c| matches!(
                 c, crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == worker_key && text.contains("free")
+                    if *key == thread_key && text.contains("free")
             )),
-            "the free message still reached the worker: {dispatched:?}",
+            "the free message still reached the thread: {dispatched:?}",
         );
     }
 
-    /// **The lead path reports a partial hold too.** With a pooled lead as
+    /// **The orchestrator path reports a partial hold too.** With a pooled orchestrator as
     /// the destination, a block whose first ts another hand-off holds still
     /// dispatches the free message and answers Held with both sets.
     #[test]
-    fn a_partially_held_block_for_a_running_lead_answers_held() {
+    fn a_partially_held_block_for_a_running_orchestrator_answers_held() {
         let (workspace, _updates) = Workspace::testing_stub();
-        workspace.seed_test_project("forge", "/tmp/forge-held-lead");
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        // The pooled handle is what the running-lead branch resolves on.
+        workspace.seed_test_project("forge", "/tmp/forge-held-orchestrator");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        // The pooled handle is what the running-orchestrator branch resolves on.
         let (handle, _commands) = Workspace::testing_stub_handle();
         workspace.pool.lock().insert(
-            lead.clone(),
+            orchestrator.clone(),
             crate::workspace::PooledAgent {
                 handle: Arc::new(handle),
                 account: forge_gateway::AccountKey("acct-a".to_owned()),
                 permission_mode: None,
                 registration: None,
-                session_id: "lead-session".to_owned(),
+                session_id: "orchestrator-session".to_owned(),
             },
         );
         workspace.enable_test_dispatch_intercept();
@@ -4012,25 +4023,25 @@ provider = "anthropic"
         assert!(
             dispatched.iter().any(|c| matches!(
                 c, crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == lead && text.contains("free")
+                    if *key == orchestrator && text.contains("free")
             )),
-            "the free message still reached the lead: {dispatched:?}",
+            "the free message still reached the orchestrator: {dispatched:?}",
         );
     }
 
-    /// A live delivery to a connected team worker dispatches the prose AND
-    /// echoes the block into that worker's chat. The CLI never echoes a
+    /// A live delivery to a connected team thread dispatches the prose AND
+    /// echoes the block into that thread's chat. The CLI never echoes a
     /// stdin-injected prompt back, so without the echo the agent works the
     /// message and the user sees nothing; asserting only the echo would let a
     /// regression through where the block paints and the agent never receives it.
     #[test]
-    fn deliver_slack_message_to_a_connected_worker_dispatches_and_echoes() {
+    fn deliver_slack_message_to_a_connected_thread_dispatches_and_echoes() {
         let (ws, mut update_rx) = Workspace::testing_stub();
-        ws.seed_test_project("forge", "/tmp/slack-worker-echo");
+        ws.seed_test_project("forge", "/tmp/slack-thread-echo");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
-        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
-        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         ws.enable_test_dispatch_intercept();
 
         deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
@@ -4040,9 +4051,9 @@ provider = "anthropic"
             dispatched.iter().any(|c| matches!(
                 c, crate::protocol::Command::Prompt { key, text, .. }
                     | crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == worker_key && text.contains("hello")
+                    if *key == thread_key && text.contains("hello")
             )),
-            "the worker receives the message as a prompt: {dispatched:?}",
+            "the thread receives the message as a prompt: {dispatched:?}",
         );
 
         let mut echoed = false;
@@ -4050,7 +4061,7 @@ provider = "anthropic"
             if matches!(
                 &*frame.update,
                 crate::protocol::SessionUpdate::SlackMessageAppended { key, prose, .. }
-                    if key == &worker_key
+                    if key == &thread_key
                         && prose.starts_with("[Slack")
                         && prose.contains("hello")
             ) {
@@ -4059,32 +4070,32 @@ provider = "anthropic"
         }
         assert!(
             echoed,
-            "a connected worker's delivery emits a SlackMessageAppended echo with the body",
+            "a connected thread's delivery emits a SlackMessageAppended echo with the body",
         );
     }
 
-    /// **A failed dispatch to a connected worker releases its claim too.**
-    /// The worker arm's failure is the one a live-but-wedged session takes;
+    /// **A failed dispatch to a connected thread releases its claim too.**
+    /// The thread arm's failure is the one a live-but-wedged session takes;
     /// the sweep's retry must deliver the message rather than read it as
     /// already handed over.
     #[test]
-    fn a_failed_worker_dispatch_releases_its_claim_for_the_retry() {
+    fn a_failed_thread_dispatch_releases_its_claim_for_the_retry() {
         let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
+        ws.seed_test_project("forge", "/tmp/slack-thread-doomed");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
-        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
-        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
         drop(rx);
-        ws.command_senders.lock().insert(worker_key.clone(), tx);
+        ws.command_senders.lock().insert(thread_key.clone(), tx);
 
         assert!(
             !deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
-            "a failed worker dispatch tells the sweep to re-run",
+            "a failed thread dispatch tells the sweep to re-run",
         );
 
-        ws.command_senders.lock().remove(&worker_key);
+        ws.command_senders.lock().remove(&thread_key);
         ws.enable_test_dispatch_intercept();
         assert!(
             deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]),
@@ -4095,9 +4106,9 @@ provider = "anthropic"
             dispatched.iter().any(|c| matches!(
                 c, crate::protocol::Command::Prompt { key, text, .. }
                     | crate::protocol::Command::PromptUnder { key, text, .. }
-                    if *key == worker_key && text.contains("hello")
+                    if *key == thread_key && text.contains("hello")
             )),
-            "and reaches the worker as a prompt: {dispatched:?}",
+            "and reaches the thread as a prompt: {dispatched:?}",
         );
     }
 
@@ -4133,9 +4144,9 @@ provider = "anthropic"
                 .expect("the stub config's [[slack]] entries are well-formed");
         ws.seed_test_project("forge", "/tmp/slack-stale-threshold");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
-        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
-        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         ws.enable_test_dispatch_intercept();
 
         let now = SystemTime::now()
@@ -4152,7 +4163,7 @@ provider = "anthropic"
         while let Ok(frame) = update_rx.try_recv() {
             if let crate::protocol::SessionUpdate::SlackMessageAppended { key, prose, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
-                && key == worker_key
+                && key == thread_key
             {
                 echoes.push(prose);
             }
@@ -4175,18 +4186,18 @@ provider = "anthropic"
         );
     }
 
-    /// A worker spawn that fails rolls its live entry back, so no live row
+    /// A thread spawn that fails rolls its live entry back, so no live row
     /// lingers with no session behind it. The failure is the same
     /// `FreshInProject` miss the project-spawn arm hits: the overlay satisfies
     /// `list_projects` but not the config lookup inside the spawn.
-    /// A fresh worker is keyed by the id it will run under: minted and
+    /// A fresh thread is keyed by the id it will run under: minted and
     /// recorded before the child starts, so the registry entry, the pool
     /// and the child's `--session-id` all name one string and `Connected`
-    /// has nothing to move. Verified on a worker rather than a lead,
-    /// because the worker used to be the path that spawned under a
+    /// has nothing to move. Verified on a thread rather than an orchestrator,
+    /// because the thread used to be the path that spawned under a
     /// placeholder and rekeyed later.
     #[tokio::test]
-    async fn a_fresh_worker_is_keyed_by_the_id_it_runs_under() {
+    async fn a_fresh_thread_is_keyed_by_the_id_it_runs_under() {
         let dir = tempdir().expect("tempdir");
         // A repo of this test's own, because it reads the worktree the reply
         // names: the fixture project's gitness must not depend on where the
@@ -4234,12 +4245,12 @@ provider = "anthropic"
         let reply = rx.await.expect("spawn replies").expect("spawn succeeds");
         assert!(
             uuid::Uuid::parse_str(&reply.session_id).is_ok(),
-            "the worker is told the id it runs under, not a placeholder: {}",
+            "the thread is told the id it runs under, not a placeholder: {}",
             reply.session_id,
         );
-        // The fixture project is a git repo, so this worker runs in its own
-        // worktree and the reply names it: the path a lead uses to find the
-        // worker's work has to be the directory the worker actually runs in.
+        // The fixture project is a git repo, so this thread runs in its own
+        // worktree and the reply names it: the path an orchestrator uses to find the
+        // thread's work has to be the directory the thread actually runs in.
         // Canonical like the CLI's own root: a fixture under `/var` (a
         // symlink to `/private/var` on macOS) would otherwise compare a
         // spelling claude never uses.
@@ -4255,18 +4266,18 @@ provider = "anthropic"
         assert_eq!(
             reply.worktree.as_deref(),
             Some(expected_worktree.to_string_lossy().into_owned().as_str()),
-            "the reply names the worktree the worker was spawned into",
+            "the reply names the worktree the thread was spawned into",
         );
         let entry = ws
             .list_projects()
             .into_iter()
             .find(|v| v.name == "forge")
             .and_then(|view| ws.list_live_threads(&view.key).into_iter().next())
-            .expect("the worker is registered");
+            .expect("the thread is registered");
         assert_eq!(
             entry.slot,
             SessionSlot::thread("Default", "forge", "tester"),
-            "the registry entry is keyed by the worker's slot",
+            "the registry entry is keyed by the thread's slot",
         );
         assert!(ws.pool.lock().contains_key(&entry.slot), "and so is the pool");
         let stored = {
@@ -4286,7 +4297,7 @@ provider = "anthropic"
     /// A row is seeded first, under the same `(org, project, label)` the
     /// spawn will write, so a missing row afterwards means one was removed
     /// rather than that none was ever written - without it, `is_none()`
-    /// passes just as well against a `record_worker_row` that never ran.
+    /// passes just as well against a `record_thread_row` that never ran.
     async fn failed_spawn_leftover_row(
         resume_existing: Option<&str>,
         from_boot_respawn: bool,
@@ -4295,7 +4306,7 @@ provider = "anthropic"
         let dir = tempdir().expect("tempdir");
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        ws.seed_test_project("overlayonly", "/tmp/slack-worker-rollback");
+        ws.seed_test_project("overlayonly", "/tmp/slack-thread-rollback");
         let key = ws
             .list_projects()
             .into_iter()
@@ -4355,18 +4366,18 @@ provider = "anthropic"
     }
 
     #[tokio::test]
-    async fn a_failed_worker_spawn_rolls_the_live_entry_back() {
+    async fn a_failed_thread_spawn_rolls_the_live_entry_back() {
         let row = failed_spawn_leftover_row(None, false, None).await;
         assert!(
             row.is_none(),
             "the durable row goes with the rollback: left behind, the next boot re-spawns a \
-             worker the caller was told had failed",
+             thread the caller was told had failed",
         );
     }
 
     /// A RESUME whose dispatch fails keeps its row, because that row is the
     /// only durable handle on the id being resumed - deleting it loses the
-    /// worker rather than letting it retry. Nothing else reaches this arm
+    /// thread rather than letting it retry. Nothing else reaches this arm
     /// with the flag set, so without this the guard's negative half is
     /// pinned by nothing.
     #[tokio::test]
@@ -4386,7 +4397,7 @@ provider = "anthropic"
     ///
     /// That path mints a new id and writes it over the row, so what the
     /// guard protects here is the row's survival rather than this id: the
-    /// boot wave owns the worker, and deleting the row on a failure would
+    /// boot wave owns the thread, and deleting the row on a failure would
     /// drop it from every later restart.
     #[tokio::test]
     async fn a_failed_boot_respawn_keeps_its_row() {
@@ -4398,9 +4409,9 @@ provider = "anthropic"
     /// as this connection's kick - the re-spawn decider above hands one
     /// only to a seat whose turn was cut off, and this test states one
     /// directly to prove it - and that text must not land in the row's
-    /// `kick`: that field is the worker's original first turn, and it is
-    /// what a later `--new` re-spawn opens the worker with. Written, the
-    /// resume text becomes the worker's opening turn for the rest of its
+    /// `kick`: that field is the thread's original first turn, and it is
+    /// what a later `--new` re-spawn opens the thread with. Written, the
+    /// resume text becomes the thread's opening turn for the rest of its
     /// life.
     #[tokio::test]
     async fn a_resume_spawn_leaves_the_stored_kick_alone() {
@@ -4417,7 +4428,7 @@ provider = "anthropic"
             .key;
         // The row a real first spawn writes, non-git so the resume runs in
         // the project root rather than a worktree that is not there.
-        ws.record_worker_row(
+        ws.record_thread_row(
             &key,
             "tester",
             "tester-id",
@@ -4438,7 +4449,7 @@ provider = "anthropic"
             ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
-                // What `dispatch_worker_respawns` hands a resuming worker.
+                // What `dispatch_thread_respawns` hands a resuming thread.
                 kick: Some("This session was restarted by forge; continue.".to_owned()),
                 resume_kick: None,
                 interactive: false,
@@ -4460,15 +4471,15 @@ provider = "anthropic"
             "the resuming connection is kicked with the resume text",
         );
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row survives the resume");
         assert_eq!(
             stored.kick.as_deref(),
             Some("original kick"),
-            "the row keeps the worker's original first turn; overwriting it makes the restart \
-             note the worker's opening turn on every later --new re-spawn",
+            "the row keeps the thread's original first turn; overwriting it makes the restart \
+             note the thread's opening turn on every later --new re-spawn",
         );
     }
 
@@ -4543,21 +4554,21 @@ provider = "anthropic"
         );
         assert!(
             workspace.list_live_threads(&project).is_empty(),
-            "a refused spawn leaves no live worker",
+            "a refused spawn leaves no live thread",
         );
         assert!(
-            workspace.worker_rows_for_project(&project).is_empty(),
+            workspace.thread_rows_for_project(&project).is_empty(),
             "and no durable row, so nothing comes back on the next boot",
         );
     }
 
     /// The despawn acts on the tree the ROW records, not the project's:
-    /// a worker the spawn pointed at another repository keeps its
+    /// a thread the spawn pointed at another repository keeps its
     /// worktree there, so the dirty probe and the removal have to read
     /// that tree. Composing them against the project path probes a
-    /// directory the worker never ran in - today's code would read the
+    /// directory the thread never ran in - today's code would read the
     /// project's tree, find it clean, and block on the dirty one under
-    /// the worker's own root instead.
+    /// the thread's own root instead.
     #[tokio::test]
     async fn a_despawn_reads_the_tree_the_row_records() {
         let (workspace, project_key, project_wt, repo, _config) = git_despawn_fixture("traveller");
@@ -4566,7 +4577,7 @@ provider = "anthropic"
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
 
-        // The worker's own tree: a sibling repo the spawn pointed it at,
+        // The thread's own tree: a sibling repo the spawn pointed it at,
         // with the worktree claude's `--worktree` would have forked.
         let sibling = tempfile::tempdir().expect("sibling repo");
         run_git(sibling.path(), &["init", "-q"]);
@@ -4577,8 +4588,8 @@ provider = "anthropic"
         run_git(sibling.path(), &["add", "."]);
         run_git(sibling.path(), &["commit", "-q", "-m", "init"]);
         let sibling_root = std::fs::canonicalize(sibling.path()).expect("canonical sibling");
-        let worker_wt = sibling_root.join(".claude").join("worktrees").join("traveller");
-        std::fs::create_dir_all(worker_wt.parent().expect("wt parent")).expect("mkdir worktrees");
+        let thread_wt = sibling_root.join(".claude").join("worktrees").join("traveller");
+        std::fs::create_dir_all(thread_wt.parent().expect("wt parent")).expect("mkdir worktrees");
         run_git(
             &sibling_root,
             &[
@@ -4587,14 +4598,14 @@ provider = "anthropic"
                 "-q",
                 "-b",
                 "worktree-traveller",
-                worker_wt.to_str().expect("utf8 path"),
+                thread_wt.to_str().expect("utf8 path"),
             ],
         );
 
         // What the spawn writes: the row names the sibling tree, and the
         // live entry carries the same root.
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project_key,
                 "traveller",
                 "traveller-id",
@@ -4610,28 +4621,28 @@ provider = "anthropic"
                 None,
             )
             .expect("record the row the despawn reads");
-        workspace.remove_latest_worker(&project_key, "traveller");
-        let mut entry = fake_git_worker_entry("traveller", "worker-1");
+        workspace.remove_latest_thread(&project_key, "traveller");
+        let mut entry = fake_git_thread_entry("traveller", "thread-1");
         entry.cwd = Some(sibling_root.clone());
         workspace.insert_live_thread(&project_key, entry);
 
-        // Dirty in the WORKER's tree, clean in the project's: the probe
-        // must block on the worker's.
-        std::fs::write(worker_wt.join("dirty.txt"), "uncommitted").expect("write dirty file");
+        // Dirty in the THREAD's tree, clean in the project's: the probe
+        // must block on the thread's.
+        std::fs::write(thread_wt.join("dirty.txt"), "uncommitted").expect("write dirty file");
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "traveller", false, tx);
         let blocked = rx.await.expect("despawn result");
         let crate::protocol::DespawnResult::Blocked { reason } = blocked else {
-            panic!("a dirty worktree in the worker's own tree must block the despawn: {blocked:?}");
+            panic!("a dirty worktree in the thread's own tree must block the despawn: {blocked:?}");
         };
         assert!(
             reason.contains("uncommitted or untracked changes"),
-            "the reason is the worker's tree's own verdict, not the project's: {reason}",
+            "the reason is the thread's tree's own verdict, not the project's: {reason}",
         );
 
-        // Clean: the despawn removes the worktree under the worker's own
+        // Clean: the despawn removes the worktree under the thread's own
         // tree, not one under the project.
-        std::fs::remove_file(worker_wt.join("dirty.txt")).expect("clean the worktree");
+        std::fs::remove_file(thread_wt.join("dirty.txt")).expect("clean the worktree");
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "traveller", false, tx);
         let result = rx.await.expect("despawn result");
@@ -4639,7 +4650,7 @@ provider = "anthropic"
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
             "a clean despawn lands: {result:?}",
         );
-        assert!(!worker_wt.exists(), "the worker's own worktree is the one removed");
+        assert!(!thread_wt.exists(), "the thread's own worktree is the one removed");
         let reaped = std::process::Command::new("git")
             .args(["branch", "--list", "worktree-traveller"])
             .current_dir(&sibling_root)
@@ -4647,7 +4658,7 @@ provider = "anthropic"
             .expect("git branch");
         assert!(
             String::from_utf8_lossy(&reaped.stdout).trim().is_empty(),
-            "the worker's own tree is where the branch reap aimed: {:?}",
+            "the thread's own tree is where the branch reap aimed: {:?}",
             String::from_utf8_lossy(&reaped.stdout),
         );
         let decoy = std::process::Command::new("git")
@@ -4662,8 +4673,8 @@ provider = "anthropic"
         );
         assert!(
             project_wt.exists(),
-            "as is the worktree the project forked for its own worker of that name: the \
-             despawn acted on the worker's tree, not the project's",
+            "as is the worktree the project forked for its own thread of that name: the \
+             despawn acted on the thread's tree, not the project's",
         );
     }
 
@@ -4676,7 +4687,7 @@ provider = "anthropic"
     /// determine" and blocks, and a forced despawn leaves the real
     /// worktree and branch behind (#2460).
     #[tokio::test]
-    async fn a_linked_worktree_project_records_its_worker_where_the_cli_creates_it() {
+    async fn a_linked_worktree_project_records_its_thread_where_the_cli_creates_it() {
         let _binary = MOCK_BINARY.lock().await;
         let main = tempdir().expect("main repo tempdir");
         run_git(main.path(), &["init", "-q"]);
@@ -4702,8 +4713,8 @@ provider = "anthropic"
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
         ws.seed_test_ready_account("Stargate");
         ws.seed_test_gateway_ready(true);
-        // **The worker's spawn is a warm too**, not only the lead's: the
-        // fleet hears the seat before the worker's first browser call.
+        // **The thread's spawn is a warm too**, not only the orchestrator's: the
+        // fleet hears the seat before the thread's first browser call.
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         ws.install_browser_host(Arc::new(crate::browser::testing::StubHost { calls }));
         let key = ws
@@ -4760,14 +4771,14 @@ provider = "anthropic"
         assert_eq!(
             warmed,
             Some(serde_json::json!(slot)),
-            "the worker's spawn path warms its own seat",
+            "the thread's spawn path warms its own seat",
         );
         assert_eq!(
             ws.cwd_for_session(&slot),
             Some(created.to_string_lossy().into_owned()),
             "and every read-back composes the same directory",
         );
-        // The despawn waits for the worker's child to die, so the session
+        // The despawn waits for the thread's child to die, so the session
         // has to be up before it is asked.
         tokio::time::timeout(spawn_wait(), async {
             while let Some(seat) = updates.recv().await {
@@ -4775,10 +4786,10 @@ provider = "anthropic"
                     return;
                 }
             }
-            panic!("the update stream closed before the worker's session connected");
+            panic!("the update stream closed before the thread's session connected");
         })
         .await
-        .expect("the worker's session reaches Connected");
+        .expect("the thread's session reaches Connected");
 
         // Dirty in the worktree the CLI created: the probe must find it and
         // block for the worktree's own reason, not "could not determine".
@@ -4817,7 +4828,7 @@ provider = "anthropic"
     }
 
     /// A main repo with one linked worktree per name, each declared as a
-    /// project of that name. Every one of them composes its workers'
+    /// project of that name. Every one of them composes its threads'
     /// worktrees under the main checkout (#2460), so they share one
     /// `<main>/.claude/worktrees/<label>` namespace. No project declares a
     /// model, so a spawn that gets past the worktree checks dies at the
@@ -4863,9 +4874,9 @@ provider = "anthropic"
     }
 
     /// The base is repository-global, so two projects of one repo compose
-    /// the same worktree path for one label. The one-live-worker guard is
+    /// the same worktree path for one label. The one-live-thread guard is
     /// per project, so without this a second spawn would run in the first
-    /// worker's tree - and its despawn would delete it. A label that names
+    /// thread's tree - and its despawn would delete it. A label that names
     /// a project parked under `.claude/worktrees` is the same collision
     /// against that project's own checkout.
     #[tokio::test]
@@ -4874,50 +4885,50 @@ provider = "anthropic"
         let key_of = |name: &str| {
             ws.list_projects().into_iter().find(|v| v.name == name).expect("declared project").key
         };
-        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_thread_entry("shared", "thread-1"));
 
         let err = spawn_reply(&ws, &key_of("proj-b"), "shared", false)
             .await
             .expect("reply channel")
             .expect_err("the shared worktree is refused");
-        assert!(err.contains("worker 'shared'"), "the refusal names the holder: {err}");
+        assert!(err.contains("thread 'shared'"), "the refusal names the holder: {err}");
         assert!(err.contains("proj-a"), "and the project it belongs to: {err}");
         assert!(
             ws.list_live_threads(&key_of("proj-b")).is_empty(),
             "the refused spawn mints nothing",
         );
 
-        // A crashed worker's row still claims its path until the row is
+        // A crashed thread's row still claims its path until the row is
         // closed: refusing is the safe direction.
-        let mut failed = fake_git_worker_entry("ghost", "worker-2");
+        let mut failed = fake_git_thread_entry("ghost", "thread-2");
         failed.status = forge_primitives::ThreadLiveness::Failed;
         ws.insert_live_thread(&key_of("proj-b"), failed);
         let err = spawn_reply(&ws, &key_of("proj-a"), "ghost", false)
             .await
             .expect("reply channel")
-            .expect_err("the crashed worker's row still claims its tree");
+            .expect_err("the crashed thread's row still claims its tree");
         assert!(
-            err.contains("worker 'ghost'") && err.contains("proj-b"),
-            "the refusal names the crashed worker and its project: {err}",
+            err.contains("thread 'ghost'") && err.contains("proj-b"),
+            "the refusal names the crashed thread and its project: {err}",
         );
 
         // A seat still spawning holds its tree too: every state counts,
         // not only Running.
-        let mut spawning = fake_git_worker_entry("launching", "worker-3");
+        let mut spawning = fake_git_thread_entry("launching", "thread-3");
         spawning.status = forge_primitives::ThreadLiveness::Spawning;
         ws.insert_live_thread(&key_of("proj-b"), spawning);
         let err = spawn_reply(&ws, &key_of("proj-a"), "launching", false)
             .await
             .expect("reply channel")
-            .expect_err("a spawning worker's tree is claimed");
+            .expect_err("a spawning thread's tree is claimed");
         assert!(
-            err.contains("worker 'launching'") && err.contains("proj-b"),
-            "the refusal names the spawning worker and its project: {err}",
+            err.contains("thread 'launching'") && err.contains("proj-b"),
+            "the refusal names the spawning thread and its project: {err}",
         );
 
         // A durable row claims the tree even with no in-memory entry:
-        // after a restart, before that project's lead connects.
-        ws.record_worker_row(
+        // after a restart, before that project's orchestrator connects.
+        ws.record_thread_row(
             &key_of("proj-b"),
             "parked",
             "550e8400-e29b-41d4-a716-446655440083",
@@ -4935,7 +4946,7 @@ provider = "anthropic"
             .expect("reply channel")
             .expect_err("the durable row claims the composed path");
         assert!(
-            err.contains("worker 'parked'") && err.contains("proj-b"),
+            err.contains("thread 'parked'") && err.contains("proj-b"),
             "the durable row names its project: {err}",
         );
 
@@ -4956,7 +4967,7 @@ provider = "anthropic"
             .expect("reply channel")
             .expect_err("another project's claim refuses the spawn");
         assert!(
-            err.contains("in use by the worker 'held'") && err.contains("proj-a"),
+            err.contains("in use by the thread 'held'") && err.contains("proj-a"),
             "the refusal names the claim holder: {err}",
         );
         drop(claim);
@@ -4990,11 +5001,11 @@ provider = "anthropic"
             .expect("reply channel")
             .expect_err("a gitness-less row still claims the composed path");
         assert!(
-            err.contains("worker 'old'") && err.contains("proj-b"),
+            err.contains("thread 'old'") && err.contains("proj-b"),
             "the old row names its project: {err}",
         );
 
-        // A project declared at the path a worker label would compose is
+        // A project declared at the path a thread label would compose is
         // its own checkout, not a worktree anyone may reuse or remove.
         let checkout = main.join(".claude").join("worktrees").join("dev");
         fs::create_dir_all(checkout.parent().expect("worktrees root")).expect("mkdir worktrees");
@@ -5011,7 +5022,7 @@ provider = "anthropic"
     }
 
     /// The collision check compares real paths: the shared tree reached
-    /// through a symlinked spelling is the same tree a live worker holds.
+    /// through a symlinked spelling is the same tree a live thread holds.
     #[test]
     fn the_collision_check_reads_a_symlinked_spelling_as_the_same_tree() {
         let (ws, main, _keep) = linked_projects_fixture(&["proj-a", "proj-b"]);
@@ -5024,7 +5035,7 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_thread_entry("shared", "thread-1"));
         let holder = tempdir().expect("alias holder");
         let alias = holder.path().join("shared-alias");
         std::os::unix::fs::symlink(&shared, &alias).expect("symlink");
@@ -5037,13 +5048,13 @@ provider = "anthropic"
         );
 
         assert!(
-            collision.as_deref().is_some_and(|reason| reason.contains("worker 'shared'")),
+            collision.as_deref().is_some_and(|reason| reason.contains("thread 'shared'")),
             "the canonical comparison finds the holder through the alias: {collision:?}",
         );
     }
 
     /// The despawn end of the same collision: removing the shared tree
-    /// would delete the other project's live worker's cwd, so it refuses
+    /// would delete the other project's live thread's cwd, so it refuses
     /// even when forced and leaves the tree standing.
     #[tokio::test]
     async fn a_despawn_refuses_a_worktree_another_project_holds() {
@@ -5057,8 +5068,8 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "a-worker"));
-        ws.insert_live_thread(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_thread_entry("shared", "a-thread"));
+        ws.insert_live_thread(&key_of("proj-b"), fake_git_thread_entry("shared", "b-thread"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&ws, &key_of("proj-a"), "shared", true, tx);
@@ -5066,10 +5077,10 @@ provider = "anthropic"
         let crate::protocol::DespawnResult::Failed { reason } = result else {
             panic!("a shared worktree must refuse the despawn even when forced: {result:?}");
         };
-        assert!(reason.contains("worker 'shared'"), "the reason names the holder: {reason}");
+        assert!(reason.contains("thread 'shared'"), "the reason names the holder: {reason}");
         assert!(reason.contains("proj-b"), "and its project: {reason}");
         assert!(shared.exists(), "the shared tree was not removed");
-        assert_eq!(ws.list_live_threads(&key_of("proj-a")).len(), 1, "and the worker stays live");
+        assert_eq!(ws.list_live_threads(&key_of("proj-a")).len(), 1, "and the thread stays live");
     }
 
     /// A despawn consults the same repository-wide claims: while another
@@ -5086,7 +5097,7 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_thread(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
+        ws.insert_live_thread(&key_of("proj-b"), fake_git_thread_entry("shared", "b-thread"));
         let claim = ws
             .claim_worktree(
                 &shared,
@@ -5103,7 +5114,7 @@ provider = "anthropic"
             panic!("a claimed worktree refuses the despawn: {result:?}");
         };
         assert!(
-            reason.contains("in use by the worker 'shared'") && reason.contains("proj-a"),
+            reason.contains("in use by the thread 'shared'") && reason.contains("proj-a"),
             "the reason names the claim holder: {reason}",
         );
         assert!(shared.exists(), "the claimed tree was not removed");
@@ -5137,7 +5148,7 @@ provider = "anthropic"
             !refused.status.success(),
             "fixture precondition: git refuses the deregistered leftover outright"
         );
-        ws.insert_live_thread(&key, fake_git_worker_entry("leftover", "worker-1"));
+        ws.insert_live_thread(&key, fake_git_thread_entry("leftover", "thread-1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&ws, &key, "leftover", true, tx);
@@ -5207,7 +5218,7 @@ provider = "anthropic"
         dir.join("death-throes-ran")
     }
 
-    /// **The despawn must take the worker's session down before the
+    /// **The despawn must take the thread's session down before the
     /// worktree.** The incident (#1767): the worktree came out at 15:47:08
     /// while the session's child was still alive for five seconds more,
     /// and in that gap the dying vite wrote its cache back into the path
@@ -5216,12 +5227,12 @@ provider = "anthropic"
     /// the child asynchronously, and `DespawnCleanup` removed the worktree
     /// immediately.
     ///
-    /// This drives exactly that shape: a real worker session over a mock
+    /// This drives exactly that shape: a real thread session over a mock
     /// child that, once its stdin closes, waits and then writes into the
     /// worktree before it exits. The despawn must not come back - and so
     /// must not remove anything - before that child is dead.
     #[tokio::test]
-    async fn a_despawn_holds_the_removal_until_the_worker_child_has_died() {
+    async fn a_despawn_holds_the_removal_until_the_thread_child_has_died() {
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let repo = tempdir().expect("repo tempdir");
@@ -5294,10 +5305,10 @@ provider = "anthropic"
                     return;
                 }
             }
-            panic!("the update stream closed before the worker's session connected");
+            panic!("the update stream closed before the thread's session connected");
         })
         .await
-        .expect("the worker's session reaches Connected");
+        .expect("the thread's session reaches Connected");
 
         let started = std::time::Instant::now();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -5317,7 +5328,7 @@ provider = "anthropic"
         );
         assert!(
             elapsed >= throes,
-            "the despawn must not report the worker gone before its child is dead: it came back \
+            "the despawn must not report the thread gone before its child is dead: it came back \
              after {elapsed:?}, while the child was still alive for {throes:?} of its death",
         );
         assert!(
@@ -5468,24 +5479,28 @@ heal_stable = "30s"
     async fn a_crash_loop_stops_after_three_restarts_and_escalates() {
         let _binary = MOCK_BINARY.lock().await;
         let (dir, _project, ws) = heal_fixture();
-        // Run 1 is the lead; runs 2..=5 are the worker's four deaths.
+        // Run 1 is the orchestrator; runs 2..=5 are the thread's four deaths.
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 5)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
-        spawn_mock_worker(&ws, &lead, "probe-heal").await;
+        spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
 
         let seen = await_updates(&mut updates, "the escalation", |seen| {
             seen.iter().any(|update| {
                 matches!(
                     update.as_ref(),
                     SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. }
-                        if *key == lead && wrapped.body.contains("Left Failed after 3 restarts")
+                        if *key == orchestrator && wrapped.body.contains("Left Failed after 3 restarts")
                 )
             })
         })
         .await;
-        assert_eq!(mock_runs(dir.path()), 5, "the lead, the first worker and its three resumes");
+        assert_eq!(
+            mock_runs(dir.path()),
+            5,
+            "the orchestrator, the first thread and its three resumes"
+        );
         assert_eq!(connects(&seen, &slot), 4, "the first connect and three restarts");
 
         // Nothing starts a fourth child once the budget is spent.
@@ -5497,7 +5512,9 @@ heal_stable = "30s"
         let notices: Vec<String> = seen
             .iter()
             .filter_map(|update| match update.as_ref() {
-                SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. } if *key == lead => {
+                SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. }
+                    if *key == orchestrator =>
+                {
                     Some(wrapped.body.clone())
                 }
                 _ => None,
@@ -5512,20 +5529,20 @@ heal_stable = "30s"
     }
 
     /// **A despawn never heals.** The stop owns the seat, so the death its
-    /// own teardown causes must not bring the worker back.
+    /// own teardown causes must not bring the thread back.
     #[tokio::test]
-    async fn a_despawned_worker_does_not_heal() {
+    async fn a_despawned_thread_does_not_heal() {
         let _binary = MOCK_BINARY.lock().await;
         let (dir, _project, ws) = heal_fixture();
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let key = forge_key(&ws);
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
-        spawn_mock_worker(&ws, &lead, "probe-heal").await;
+        spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
         await_update(
             &mut updates,
-            "the worker's first connect",
+            "the thread's first connect",
             |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == slot),
         )
         .await;
@@ -5551,19 +5568,19 @@ heal_stable = "30s"
         let (dir, _project, ws) = heal_fixture();
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let key = forge_key(&ws);
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
-        spawn_mock_worker(&ws, &lead, "probe-heal").await;
+        spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
         await_update(
             &mut updates,
-            "the worker's first connect",
+            "the thread's first connect",
             |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == slot),
         )
         .await;
 
         assert!(
-            ws.delete_worker_row(&key, "probe-heal").expect("the row is deleted"),
+            ws.delete_thread_row(&key, "probe-heal").expect("the row is deleted"),
             "precondition: the row existed",
         );
 
@@ -5584,27 +5601,28 @@ heal_stable = "30s"
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 
-    /// **A lead whose project tree is gone fails every attempt with the
+    /// **An orchestrator whose project tree is gone fails every attempt with the
     /// tree's own reason and escalates at the cap**, rather than reporting a
     /// generic failure or resting as if it had come back.
     #[tokio::test]
-    async fn a_lead_whose_project_tree_is_gone_escalates_at_the_cap() {
+    async fn an_orchestrator_whose_project_tree_is_gone_escalates_at_the_cap() {
         let _binary = MOCK_BINARY.lock().await;
         let (dir, project, ws) = heal_fixture();
-        // Run 1 is the lead, which then dies; its resumes never start.
+        // Run 1 is the orchestrator, which then dies; its resumes never start.
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 1, 1)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let root = std::fs::canonicalize(project.path()).expect("canonical tree");
         fs::remove_dir_all(&root).expect("remove the tree");
 
-        // The lead's child dies of its own accord, the first attempt is
+        // The orchestrator's child dies of its own accord, the first attempt is
         // scheduled, and then every attempt is refused by the gone tree
         // until the budget runs out.
-        wait_until("the first attempt", || ws.heal_progress(&lead).is_some()).await;
-        wait_until("the budget to run out", || ws.heal_progress(&lead).is_none()).await;
+        wait_until("the first attempt", || ws.heal_progress(&orchestrator).is_some()).await;
+        wait_until("the budget to run out", || ws.heal_progress(&orchestrator).is_none()).await;
 
-        let reason = ws.spawn_failure(&lead).expect("the last attempt's reason stays on the row");
+        let reason =
+            ws.spawn_failure(&orchestrator).expect("the last attempt's reason stays on the row");
         assert!(reason.contains("spawn failed"), "the refusal's own words: {reason}");
         assert!(
             reason.contains(root.to_string_lossy().as_ref()),
@@ -5614,7 +5632,8 @@ heal_stable = "30s"
         // frame left on the stream is one heal attempt taking the tree on.
         let mut attempts = 0;
         while let Ok(seat) = updates.try_recv() {
-            if matches!(&*seat.update, SessionUpdate::Spawning { key, .. } if *key == lead) {
+            if matches!(&*seat.update, SessionUpdate::Spawning { key, .. } if *key == orchestrator)
+            {
                 attempts += 1;
             }
         }
@@ -5623,12 +5642,12 @@ heal_stable = "30s"
         forge_agent::set_test_sdk_binary(None);
     }
 
-    /// **A worker whose worktree is gone comes back anyway**: the heal
+    /// **A thread whose worktree is gone comes back anyway**: the heal
     /// resumes through the boot re-spawn path, which re-creates the tree the
-    /// worker needs rather than refusing to start. This is the
+    /// thread needs rather than refusing to start. This is the
     /// inference-shop death's shape.
     #[tokio::test]
-    async fn a_dead_workers_missing_worktree_is_recreated_by_the_heal() {
+    async fn a_dead_threads_missing_worktree_is_recreated_by_the_heal() {
         let _binary = MOCK_BINARY.lock().await;
         let dir = tempdir().expect("config tempdir");
         let repo = tempdir().expect("repo tempdir");
@@ -5663,12 +5682,12 @@ heal_stable = "30s"
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
 
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
-        spawn_mock_worker(&ws, &lead, "probe-heal").await;
+        spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
         await_update(
             &mut updates,
-            "the worker's first connect",
+            "the thread's first connect",
             |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == slot),
         )
         .await;
@@ -5676,7 +5695,7 @@ heal_stable = "30s"
         // restart note this test waits on.
         ws.record_seat_state(&slot, crate::store::sessions::SeatState::InTurn);
 
-        // The tree the worker needs disappears while it is up; the resume
+        // The tree the thread needs disappears while it is up; the resume
         // is what must put it back. The registration goes with it, so the
         // re-create is a fresh `git worktree add` rather than a repair.
         fs::remove_dir_all(&worktree).expect("remove the worktree");
@@ -5690,7 +5709,7 @@ heal_stable = "30s"
         })
         .await;
         assert_eq!(connects(&seen, &slot), 1, "the seat came back despite the missing tree");
-        assert!(worktree.is_dir(), "the resume re-created the worktree the worker needs");
+        assert!(worktree.is_dir(), "the resume re-created the worktree the thread needs");
         forge_agent::set_test_sdk_binary(None);
     }
 
@@ -5728,9 +5747,9 @@ heal_stable = "30s"
     }
 
     /// A project the mock can be spawned into, with the heal `[sessions]`
-    /// table. The project is not a git repo, so its workers run in the
+    /// table. The project is not a git repo, so its threads run in the
     /// project root and forge's first-connect worktree check stays out of
-    /// the way - a git worker needs the worktree the mock never creates,
+    /// the way - a git thread needs the worktree the mock never creates,
     /// which the worktree case builds for itself.
     fn heal_fixture() -> (tempfile::TempDir, tempfile::TempDir, Arc<Workspace>) {
         let dir = tempdir().expect("config tempdir");
@@ -5740,33 +5759,33 @@ heal_stable = "30s"
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
         ws.seed_test_ready_account("Stargate");
         ws.seed_test_gateway_ready(true);
-        // The server starts this at boot; a kick a worker is meant to
+        // The server starts this at boot; a kick a thread is meant to
         // continue on would otherwise sit in the queue forever.
         ws.start_kick_dispatcher();
         (dir, project, ws)
     }
 
-    /// Start the project's lead over the mock and wait for it, so a worker's
-    /// notice lands in a running chat rather than spawning the lead in the
+    /// Start the project's orchestrator over the mock and wait for it, so a thread's
+    /// notice lands in a running chat rather than spawning the orchestrator in the
     /// middle of the case.
     async fn start_orchestrator(
         ws: &Arc<Workspace>,
         updates: &mut tokio::sync::mpsc::UnboundedReceiver<crate::update_fanout::SeatUpdate>,
     ) -> SessionSlot {
-        let lead = SessionSlot::orchestrator("Default", "forge");
+        let orchestrator = SessionSlot::orchestrator("Default", "forge");
         crate::spawn::handle_spawn_project(
             ws,
             "forge",
             forge_agent::client::SessionLaunchSettings::default(),
         )
-        .expect("the lead spawns");
+        .expect("the orchestrator spawns");
         await_update(
             updates,
-            "the lead's connect",
-            |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == lead),
+            "the orchestrator's connect",
+            |update| matches!(update, SessionUpdate::Connected { key, .. } if *key == orchestrator),
         )
         .await;
-        lead
+        orchestrator
     }
 
     /// The fixture's project key.
@@ -5778,8 +5797,8 @@ heal_stable = "30s"
             .key
     }
 
-    /// Spawn one worker over the mock and answer its spawn reply.
-    async fn spawn_mock_worker(ws: &Arc<Workspace>, lead: &SessionSlot, label: &str) {
+    /// Spawn one thread over the mock and answer its spawn reply.
+    async fn spawn_mock_thread(ws: &Arc<Workspace>, orchestrator: &SessionSlot, label: &str) {
         let key = forge_key(ws);
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -5795,7 +5814,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            lead.clone(),
+            orchestrator.clone(),
             None,
             false,
             tx,
@@ -5803,56 +5822,61 @@ heal_stable = "30s"
         rx.await.expect("spawn replies").expect("spawn succeeds");
     }
 
-    /// **A worker whose child closes while it is up comes back by itself**,
-    /// on its own seat, with the restart note, and its project's lead hears
+    /// **A thread whose child closes while it is up comes back by itself**,
+    /// on its own seat, with the restart note, and its project's orchestrator hears
     /// the death and the outcome. Catches a death path that records the seat
     /// dead and leaves it there.
     #[tokio::test]
-    async fn a_dead_worker_comes_back_and_its_lead_hears() {
+    async fn a_dead_thread_comes_back_and_its_orchestrator_hears() {
         let _binary = MOCK_BINARY.lock().await;
         let (dir, _project, ws) = heal_fixture();
-        // Run 1 is the lead, run 2 the worker that dies, run 3 its restart.
+        // Run 1 is the orchestrator, run 2 the thread that dies, run 3 its restart.
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
 
         let mut updates = ws.subscribe_mirror();
-        let lead = start_orchestrator(&ws, &mut updates).await;
+        let orchestrator = start_orchestrator(&ws, &mut updates).await;
         let slot = SessionSlot::thread("Default", "forge", "probe-heal");
-        spawn_mock_worker(&ws, &lead, "probe-heal").await;
-        // The worker is mid-work when its child dies, which is the state
-        // that earns the heal's restart note; a worker found parked comes
+        spawn_mock_thread(&ws, &orchestrator, "probe-heal").await;
+        // The thread is mid-work when its child dies, which is the state
+        // that earns the heal's restart note; a thread found parked comes
         // back silent.
         ws.record_seat_state(&slot, crate::store::sessions::SeatState::InTurn);
 
         // The first connect, then the child dies of its own accord 0.6 s in;
         // the supervisor's 150 ms wait brings the same seat back with the
-        // restart note, and the lead hears the death and the outcome.
-        let seen =
-            await_updates(&mut updates, "the restart, its note and the lead's notice", |seen| {
+        // restart note, and the orchestrator hears the death and the outcome.
+        let seen = await_updates(
+            &mut updates,
+            "the restart, its note and the orchestrator's notice",
+            |seen| {
                 connects(seen, &slot) >= 2
                     && heard(seen, &slot, "This session was restarted by forge")
                     && seen.iter().any(|update| {
                         matches!(
                             update.as_ref(),
-                            SessionUpdate::PeerEnvelopeAppended { key, .. } if *key == lead
+                            SessionUpdate::PeerEnvelopeAppended { key, .. } if *key == orchestrator
                         )
                     })
-            })
-            .await;
-        assert_eq!(mock_runs(dir.path()), 3, "the lead, the dead worker, and its resume");
+            },
+        )
+        .await;
+        assert_eq!(mock_runs(dir.path()), 3, "the orchestrator, the dead thread, and its resume");
         assert_eq!(connects(&seen, &slot), 2, "the same seat came back once");
 
         let told = seen
             .iter()
             .find_map(|update| match update.as_ref() {
-                SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. } if *key == lead => {
+                SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. }
+                    if *key == orchestrator =>
+                {
                     Some(wrapped.body.clone())
                 }
                 _ => None,
             })
-            .expect("the lead's notice");
+            .expect("the orchestrator's notice");
         assert!(told.contains("died at"), "the time: {told}");
         assert!(told.contains(" IST ("), "IST first, UTC after: {told}");
-        assert!(told.contains("probe-heal"), "the seat the lead must act on: {told}");
+        assert!(told.contains("probe-heal"), "the seat the orchestrator must act on: {told}");
         assert!(told.contains("attempt 1 of 3"), "the attempt and the cap: {told}");
         assert!(told.contains("Restarted"), "the outcome, even on success: {told}");
         forge_agent::set_test_sdk_binary(None);
@@ -5863,12 +5887,12 @@ heal_stable = "30s"
     /// despawn in that window would remove the worktree under a child that
     /// is only starting - #1767's own overlap, for that window. It refuses
     /// instead, and leaves the entry alone so the caller's retry finds a
-    /// live worker.
+    /// live thread.
     #[tokio::test]
-    async fn a_despawn_refuses_a_worker_that_is_still_spawning() {
+    async fn a_despawn_refuses_a_thread_that_is_still_spawning() {
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        let mut entry = fake_git_worker_entry("mid-spawn", "worker-1");
+        let mut entry = fake_git_thread_entry("mid-spawn", "thread-1");
         entry.status = forge_primitives::ThreadLiveness::Spawning;
         workspace.insert_live_thread(&project, entry);
         // No teardown signal registered: the spawn has not minted it yet.
@@ -5878,13 +5902,13 @@ heal_stable = "30s"
         let result = rx.await.expect("despawn result");
 
         let crate::protocol::DespawnResult::Blocked { reason } = result else {
-            panic!("a mid-spawn worker must be refused, not despawned: {result:?}");
+            panic!("a mid-spawn thread must be refused, not despawned: {result:?}");
         };
         assert!(reason.contains("still spawning"), "the reason says what to wait for: {reason}");
         assert_eq!(
             workspace.list_live_threads(&project).len(),
             1,
-            "the worker is left alone for the caller's retry",
+            "the thread is left alone for the caller's retry",
         );
     }
 
@@ -5896,7 +5920,7 @@ heal_stable = "30s"
     async fn a_respawns_mid_spawn_window_is_refused_despite_the_previous_answer() {
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        let mut entry = fake_git_worker_entry("mid-spawn", "worker-1");
+        let mut entry = fake_git_thread_entry("mid-spawn", "thread-1");
         let slot = entry.slot.clone();
         // The previous occupant finished: its entry is still there, answered.
         let previous = workspace.mint_session_teardown(&slot).expect("a mint before shutdown");
@@ -5923,7 +5947,7 @@ heal_stable = "30s"
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("mute");
         // A registered session whose task never drops: the test holds the
         // sender and never fires it.
-        let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("worker-1"));
+        let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("thread-1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread_within(
@@ -5943,18 +5967,18 @@ heal_stable = "30s"
         assert!(!wt.exists(), "and the removal went ahead after the wait expired");
     }
 
-    /// A non-git worker's despawn removes no worktree, so it waits on no
+    /// A non-git thread's despawn removes no worktree, so it waits on no
     /// teardown signal: with a signal registered that never fires and a
     /// wait budget far larger than the work, the reply must land
     /// immediately rather than sit out the wait.
     #[tokio::test]
-    async fn a_non_git_worker_despawn_waits_on_no_teardown_signal() {
+    async fn a_non_git_thread_despawn_waits_on_no_teardown_signal() {
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_thread(&project, fake_worker_entry("plain", "worker-1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("plain", "thread-1"));
         // A session that never dies: if the despawn waited for it, the
         // reply would arrive only when the budget below expired.
-        let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("worker-1"));
+        let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("thread-1"));
 
         let started = std::time::Instant::now();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -5973,13 +5997,13 @@ heal_stable = "30s"
         assert!(despawned, "{result:?}");
         assert!(
             elapsed < std::time::Duration::from_secs(5),
-            "a worker with no worktree has no removal to order, so its despawn must not sit on \
+            "a thread with no worktree has no removal to order, so its despawn must not sit on \
              the teardown wait: it took {elapsed:?} against a 15s budget",
         );
     }
 
     /// The boot wave carries a persisted row's tree into the spawn it
-    /// dispatches, so a worker pointed at another directory comes back in
+    /// dispatches, so a thread pointed at another directory comes back in
     /// it after a restart.
     #[tokio::test]
     async fn the_boot_wave_carries_the_rows_tree() {
@@ -6000,13 +6024,13 @@ heal_stable = "30s"
             crate::store::Db::open(&store.path().join("db.redb")).expect("open db"),
         );
         let root = std::fs::canonicalize(sibling.path()).expect("canonical sibling");
-        ws.seed_test_worker_row_at(&key, "traveller", &root.to_string_lossy(), false);
+        ws.seed_test_thread_row_at(&key, "traveller", &root.to_string_lossy(), false);
         ws.enable_test_dispatch_intercept();
 
-        ws.dispatch_worker_respawns(
+        ws.dispatch_thread_respawns(
             &SessionSlot::orchestrator("Default", "forge"),
             &key,
-            &ws.worker_rows_for_project(&key),
+            &ws.thread_rows_for_project(&key),
             false,
         );
 
@@ -6021,7 +6045,7 @@ heal_stable = "30s"
         assert_eq!(
             spawn.as_deref(),
             Some(root.to_string_lossy().as_ref()),
-            "the re-spawn carries the row's tree, so the worker comes back in it",
+            "the re-spawn carries the row's tree, so the thread comes back in it",
         );
     }
 
@@ -6031,7 +6055,7 @@ heal_stable = "30s"
     #[tokio::test]
     async fn a_fresh_spawn_without_families_clears_a_stale_selection() {
         let (ws, key, _dir) = spawn_scaffold();
-        ws.record_worker_row(
+        ws.record_thread_row(
             &key,
             "tester",
             "tester-id",
@@ -6069,14 +6093,14 @@ heal_stable = "30s"
         assert_eq!(reply.expect("ok").mcp_families, None, "the reply says every family");
 
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row the spawn wrote");
         assert_eq!(
             stored.mcp_families, None,
             "the row cannot keep a selection the running surface does not have; a restart \
-             would silently narrow the worker",
+             would silently narrow the thread",
         );
     }
 
@@ -6090,7 +6114,7 @@ heal_stable = "30s"
     #[tokio::test]
     async fn a_stated_cwd_is_recorded_on_the_row_and_the_entry() {
         let (ws, key, _dir) = spawn_scaffold();
-        let tree = tempdir().expect("worker tree");
+        let tree = tempdir().expect("thread tree");
         let root = std::fs::canonicalize(tree.path()).expect("canonical tree");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -6116,7 +6140,7 @@ heal_stable = "30s"
         assert!(reply.is_ok(), "the spawn succeeds: {reply:?}");
 
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "traveller")
             .expect("the row the spawn wrote");
@@ -6144,9 +6168,9 @@ heal_stable = "30s"
     #[tokio::test]
     async fn a_fresh_spawn_without_a_cwd_clears_a_stale_tree() {
         let (ws, key, _dir) = spawn_scaffold();
-        let tree = tempdir().expect("worker tree");
+        let tree = tempdir().expect("thread tree");
         let root = std::fs::canonicalize(tree.path()).expect("canonical tree");
-        ws.seed_test_worker_row_at(&key, "tester", &root.to_string_lossy(), true);
+        ws.seed_test_thread_row_at(&key, "tester", &root.to_string_lossy(), true);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -6171,14 +6195,14 @@ heal_stable = "30s"
         assert!(reply.is_ok(), "the fresh spawn succeeds: {reply:?}");
 
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row the spawn wrote");
         assert_eq!(
             stored.cwd, None,
             "a spawn that states no tree records none; carrying the old one forward would \
-             run the worker somewhere the caller never asked for",
+             run the thread somewhere the caller never asked for",
         );
     }
 
@@ -6188,7 +6212,7 @@ heal_stable = "30s"
     #[tokio::test]
     async fn a_respawn_adopts_the_rows_selection_or_honours_a_stated_one() {
         let (ws, key, _dir) = spawn_scaffold();
-        ws.record_worker_row(
+        ws.record_thread_row(
             &key,
             "tester",
             "tester-id",
@@ -6230,9 +6254,9 @@ heal_stable = "30s"
         );
 
         // State one: it wins, and the row is revised. Clear the live
-        // entry the first re-spawn left, or the one-live-worker guard
+        // entry the first re-spawn left, or the one-live-thread guard
         // refuses this second spawn for a reason unrelated to families.
-        ws.remove_latest_worker(&key, "tester");
+        ws.remove_latest_thread(&key, "tester");
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
             &ws,
@@ -6259,7 +6283,7 @@ heal_stable = "30s"
             "a stated selection wins on a re-spawn, and the reply says review came with it",
         );
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row");
@@ -6306,7 +6330,7 @@ heal_stable = "30s"
         assert!(reply.is_ok(), "the narrowed spawn succeeds: {reply:?}");
 
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row the spawn wrote");
@@ -6376,7 +6400,7 @@ heal_stable = "30s"
         );
     }
 
-    /// The reply echoes what the worker got, not the row: a narrowed
+    /// The reply echoes what the thread got, not the row: a narrowed
     /// selection answers with review beside its own families, and a
     /// selection that means every family answers `None`.
     #[test]
@@ -6396,14 +6420,14 @@ heal_stable = "30s"
         );
     }
 
-    /// The prompt composer half of the rule: a worker narrowed to `tasks`
+    /// The prompt composer half of the rule: a thread narrowed to `tasks`
     /// is never told it lacks the review family, because it never does.
     #[test]
     fn a_narrowed_charter_never_withholds_review() {
         let text = spawn_prompt_charter("charter", Some(&["tasks".to_owned()]), true, true, true);
         assert!(
             !text.contains("This session has no `review__*` tools"),
-            "a narrowed worker is never told review is absent: {text}",
+            "a narrowed thread is never told review is absent: {text}",
         );
         assert!(
             text.contains("This session has no `cron__*` tools"),
@@ -6439,9 +6463,9 @@ heal_stable = "30s"
         assert!(!text.contains("no `slack__*` tools"), "the present family gets no line: {text}");
     }
 
-    /// A first spawn writes the kick it opened the worker with: the row's
-    /// `kick` is the worker's first turn, and a later `--new` re-spawn
-    /// delivers it. A row that never got it opens the worker with nothing.
+    /// A first spawn writes the kick it opened the thread with: the row's
+    /// `kick` is the thread's first turn, and a later `--new` re-spawn
+    /// delivers it. A row that never got it opens the thread with nothing.
     #[tokio::test]
     async fn a_first_spawn_writes_the_kick_it_was_given() {
         let dir = tempdir().expect("tempdir");
@@ -6479,15 +6503,15 @@ heal_stable = "30s"
         assert!(reply.is_ok(), "the first spawn succeeds: {reply:?}");
 
         let stored = ws
-            .worker_rows_for_project(&key)
+            .thread_rows_for_project(&key)
             .into_iter()
             .find(|row| row.label == "tester")
             .expect("the row the spawn wrote");
         assert_eq!(
             stored.kick.as_deref(),
             Some("opening turn"),
-            "the row keeps the kick the spawn opened the worker with; dropped, a later --new \
-             re-spawn opens the worker with no first turn at all",
+            "the row keeps the kick the spawn opened the thread with; dropped, a later --new \
+             re-spawn opens the thread with no first turn at all",
         );
     }
 
@@ -6511,7 +6535,7 @@ heal_stable = "30s"
     /// read, the probe is still the answer. A first spawn into a git
     /// project that recorded `false` here would pass no `--worktree`, and
     /// every later resume, the launchpad and the cron router would read
-    /// that false record as the directory the worker runs in.
+    /// that false record as the directory the thread runs in.
     ///
     /// The spawn has to succeed for the row to survive: a refused fresh
     /// spawn rolls its row back, so there would be nothing left to read.
@@ -6589,7 +6613,7 @@ heal_stable = "30s"
 
         let result = ws.get_agent_handle_at_key(
             crate::target::SessionTarget::FreshInProject {
-                slot: SessionSlot::thread("TestOrg", "not-in-config", "minted-worker-id"),
+                slot: SessionSlot::thread("TestOrg", "not-in-config", "minted-thread-id"),
                 cwd: None,
             },
             forge_agent::client::SessionLaunchSettings::default(),
@@ -6625,7 +6649,7 @@ heal_stable = "30s"
     /// The synchronous spawn-failure arm is reachable: a project present only
     /// in the test overlay resolves by name but not by target, so the spawn
     /// fails before any `SessionTask` exists. Everything a delivery parked for
-    /// that project's lead has to be recorded there, because nothing else will
+    /// that project's orchestrator has to be recorded there, because nothing else will
     /// drain a bucket the session never reached.
     #[test]
     fn a_failed_project_spawn_expires_the_parked_payloads() {
@@ -6648,7 +6672,7 @@ heal_stable = "30s"
                 .get(&crate::SessionSlot::orchestrator("TestOrg", "overlayonly"))
                 .map_or(0, |parked| parked.slack.len()),
             0,
-            "the failed spawn records the messages parked for that project's lead",
+            "the failed spawn records the messages parked for that project's orchestrator",
         );
     }
 
@@ -6656,14 +6680,14 @@ heal_stable = "30s"
     /// to re-run the message, and an echo pushed first would paint the block a
     /// second time on that re-run, for a turn the LLM never received.
     #[test]
-    fn a_failed_worker_dispatch_leaves_no_echo_for_the_sweep_to_duplicate() {
+    fn a_failed_thread_dispatch_leaves_no_echo_for_the_sweep_to_duplicate() {
         let (ws, mut update_rx) = Workspace::testing_stub();
-        ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
+        ws.seed_test_project("forge", "/tmp/slack-thread-doomed");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
-        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
         // Connected, but with no pooled handle and no conn: the dispatch fails.
-        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
 
         let delivered =
             deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
@@ -6672,7 +6696,7 @@ heal_stable = "30s"
         let echoed = std::iter::from_fn(|| update_rx.try_recv().ok()).any(|frame| {
             matches!(&*frame.update, crate::protocol::SessionUpdate::SlackMessageAppended { .. })
         });
-        assert!(!echoed, "a failed worker dispatch must not echo a SlackMessageAppended");
+        assert!(!echoed, "a failed thread dispatch must not echo a SlackMessageAppended");
     }
 
     /// The ids in the prose are the arguments a reply takes: without them
@@ -6928,7 +6952,7 @@ heal_stable = "30s"
             .expect("seeded project present")
             .key;
         // Simulate the first (e.g. static) reviewer already live.
-        workspace.insert_live_thread(&project, fake_worker_entry("reviewer", "reviewer-1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("reviewer", "reviewer-1"));
 
         // A second dispatch for the same label (e.g. the dynamic reviewer)
         // hits the guard before any insert or spawn.
@@ -6955,16 +6979,16 @@ heal_stable = "30s"
         assert_eq!(
             workspace.list_live_threads(&project).len(),
             1,
-            "the duplicate spawn must not add a second live worker",
+            "the duplicate spawn must not add a second live thread",
         );
         let reply = rx.await.expect("reply channel");
         let err = reply.expect_err("a duplicate spawn replies an error");
         assert!(err.contains("already live"), "error names the collision: {err}");
     }
 
-    /// A refused duplicate must leave the RUNNING worker's row exactly as
+    /// A refused duplicate must leave the RUNNING thread's row exactly as
     /// it was. The row is written after the guard for this reason: written
-    /// first, the refusal would have overwritten the live worker's id,
+    /// first, the refusal would have overwritten the live thread's id,
     /// charter and kick with the refused attempt's, and the next boot
     /// would resume an id no session ever ran under, orphaning the
     /// transcript it belongs to.
@@ -6973,7 +6997,7 @@ heal_stable = "30s"
     /// with no DB, so the row write fails there and the ordering does not
     /// matter.
     #[tokio::test]
-    async fn a_refused_duplicate_leaves_the_running_workers_row_alone() {
+    async fn a_refused_duplicate_leaves_the_running_threads_row_alone() {
         let dir = tempdir().expect("tempdir");
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
@@ -7021,12 +7045,12 @@ heal_stable = "30s"
             "and it is the duplicate arm that refused, not some other failure: {refusal}",
         );
 
-        let rows = ws.worker_rows_for_project(&key);
-        let row = rows.iter().find(|r| r.label == "steward").expect("the running worker's row");
+        let rows = ws.thread_rows_for_project(&key);
+        let row = rows.iter().find(|r| r.label == "steward").expect("the running thread's row");
         assert_eq!(
             row.session_id.as_deref(),
             Some(first.as_str()),
-            "the row still names the id the running worker was admitted under",
+            "the row still names the id the running thread was admitted under",
         );
         assert_eq!(
             row.charter.as_deref(),
@@ -7103,8 +7127,8 @@ heal_stable = "30s"
     /// A fresh spawn that cannot get its worktree must be refused rather
     /// than started. The measured case: the derived branch
     /// `worktree-<label>` is already checked out in another worktree, so
-    /// nothing can be created at the path the worker is to run in - and
-    /// unchecked, the session starts anyway and the worker reads live while
+    /// nothing can be created at the path the thread is to run in - and
+    /// unchecked, the session starts anyway and the thread reads live while
     /// having nowhere to work.
     #[tokio::test]
     async fn a_fresh_spawn_whose_branch_is_held_elsewhere_is_refused() {
@@ -7131,10 +7155,10 @@ heal_stable = "30s"
         assert!(err.contains("worktree-reviewer"), "and the branch it is about: {err}");
         assert!(
             workspace.list_live_threads(&key).is_empty(),
-            "and no worker reads live off the refused spawn"
+            "and no thread reads live off the refused spawn"
         );
         assert!(
-            workspace.worker_rows_for_project(&key).is_empty(),
+            workspace.thread_rows_for_project(&key).is_empty(),
             "and nothing durable survives to re-spawn it on the next boot"
         );
     }
@@ -7185,12 +7209,12 @@ heal_stable = "30s"
         assert!(err.contains("already checked out"), "the dropped reply still carries it: {err}");
     }
 
-    /// A `--new` re-spawn lands on the worktree the worker already has:
+    /// A `--new` re-spawn lands on the worktree the thread already has:
     /// registered at the derived path, holding its own branch, there to be
     /// reused. Refusing that would take out every fresh re-spawn, so the
     /// path comparison has to read a symlinked repo root as one directory.
     #[tokio::test]
-    async fn a_fresh_spawn_onto_the_workers_own_worktree_gets_past_the_step() {
+    async fn a_fresh_spawn_onto_the_threads_own_worktree_gets_past_the_step() {
         let (workspace, key, derived, repo, _config) = git_spawn_fixture("reviewer");
         std::fs::create_dir_all(derived.parent().expect("worktrees dir")).expect("mkdir worktrees");
         run_git(
@@ -7275,14 +7299,14 @@ provider = "anthropic"
             .key
     }
 
-    /// #976: a lead-driven spawn at the project's worker cap
+    /// #976: an orchestrator-driven spawn at the project's thread cap
     /// replies a clean error naming the limit and inserts no entry.
     #[tokio::test]
     async fn spawn_thread_over_limit_refuses_and_creates_nothing() {
         let (workspace, _config_dir) = stub_with_project_cap(2);
         let project = seeded_project(&workspace);
-        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7305,16 +7329,16 @@ provider = "anthropic"
         );
 
         let err = rx.await.expect("reply").expect_err("at-limit spawn must refuse");
-        assert!(err.contains("worker limit reached"), "names the refusal: {err}");
+        assert!(err.contains("thread limit reached"), "names the refusal: {err}");
         assert!(err.contains("cap is 2"), "names the cap: {err}");
         assert_eq!(
             workspace.list_live_threads(&project).len(),
             2,
-            "the refused spawn creates no worker"
+            "the refused spawn creates no thread"
         );
 
         // Label precedence: at the cap, a DUPLICATE label reports the
-        // collision, not the cap - the lead is pointed at the remedy
+        // collision, not the cap - the orchestrator is pointed at the remedy
         // that matches the actual problem.
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7337,15 +7361,15 @@ provider = "anthropic"
         );
         let err = rx.await.expect("reply").expect_err("a live label must refuse");
         assert!(
-            err.contains("already live") && !err.contains("worker limit reached"),
+            err.contains("already live") && !err.contains("thread limit reached"),
             "the collision wins over the cap: {err}"
         );
     }
 
     /// The cap is PER PROJECT: the gate counts only the spawning
-    /// project's live workers, against that project's own
+    /// project's live threads, against that project's own
     /// `max_threads` override, else the default of
-    /// 2. Workers live in other projects neither consume the budget
+    /// 2. Threads live in other projects neither consume the budget
     /// nor raise it.
     #[tokio::test]
     async fn the_cap_is_per_project() {
@@ -7359,7 +7383,7 @@ provider = "anthropic"
             .key;
         // forge sits at its own cap (override 1); notes still has its
         // full default budget of 2.
-        workspace.insert_live_thread(&forge_project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&forge_project, fake_thread_entry("w1", "w1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7383,7 +7407,7 @@ provider = "anthropic"
         let reply = rx.await.expect("reply");
         assert!(
             reply.is_ok(),
-            "a worker in another project must not consume notes' budget: {:?}",
+            "a thread in another project must not consume notes' budget: {:?}",
             reply.err()
         );
         if let Ok(reply) = reply {
@@ -7391,7 +7415,7 @@ provider = "anthropic"
         }
 
         // notes fills to its own default cap of 2 and refuses past it.
-        workspace.insert_live_thread(&notes_project, fake_worker_entry("w3", "w3"));
+        workspace.insert_live_thread(&notes_project, fake_thread_entry("w3", "w3"));
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
             &workspace,
@@ -7412,11 +7436,11 @@ provider = "anthropic"
             tx,
         );
         let err = rx.await.expect("reply").expect_err("notes at its cap must refuse");
-        assert!(err.contains("worker limit reached"), "names the refusal: {err}");
+        assert!(err.contains("thread limit reached"), "names the refusal: {err}");
         assert!(err.contains("cap is 2"), "names notes' own cap: {err}");
         assert!(
-            err.contains(&format!("project '{}' has 2 workers live", notes_project.as_str())),
-            "notes' refusal counts only notes' workers: {err}"
+            err.contains(&format!("project '{}' has 2 threads live", notes_project.as_str())),
+            "notes' refusal counts only notes' threads: {err}"
         );
 
         // forge's override still governs forge.
@@ -7442,8 +7466,8 @@ provider = "anthropic"
         let err = rx.await.expect("reply").expect_err("forge at its cap must refuse");
         assert!(err.contains("cap is 1"), "names forge's override: {err}");
         assert!(
-            err.contains(&format!("project '{}' has 1 worker live", forge_project.as_str())),
-            "forge's refusal counts only forge's workers, singular: {err}"
+            err.contains(&format!("project '{}' has 1 thread live", forge_project.as_str())),
+            "forge's refusal counts only forge's threads, singular: {err}"
         );
     }
 
@@ -7455,8 +7479,8 @@ provider = "anthropic"
     async fn a_cap_above_the_default_admits_past_two() {
         let (workspace, _config_dir) = stub_with_project_cap(3);
         let project = seeded_project(&workspace);
-        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7486,21 +7510,21 @@ provider = "anthropic"
         assert_eq!(
             workspace.list_live_threads(&project).len(),
             3,
-            "the admitted spawn creates its worker"
+            "the admitted spawn creates its thread"
         );
         if let Ok(reply) = reply {
             workspace.release_session(&SessionSlot::from_str_for_test(reply.session_id));
         }
     }
 
-    /// The notice the lead reads: a worker spawned onto an account the
+    /// The notice the orchestrator reads: a thread spawned onto an account the
     /// walk had to take while it was bailed comes back named in the
-    /// reply, so the lead hears it at spawn rather than when the worker
+    /// reply, so the orchestrator hears it at spawn rather than when the thread
     /// stalls. The join from the spawned handle's account to the reply
     /// is the whole mechanism, and a regression there would drop the
     /// notice silently.
     #[tokio::test]
-    async fn a_worker_spawned_onto_a_degraded_account_reports_it() {
+    async fn a_thread_spawned_onto_a_degraded_account_reports_it() {
         let (workspace, _config_dir) = stub_with_project_cap(2);
         let project = seeded_project(&workspace);
         workspace.account_pool().set_loading(
@@ -7534,9 +7558,9 @@ provider = "anthropic"
             "the bailed account is named in the reply, which is what raises the notice",
         );
         // This fixture's projects are throwaway dirs, not git repos, so this
-        // worker runs in the project root: the reply must not name a worktree
+        // thread runs in the project root: the reply must not name a worktree
         // that was never created.
-        assert_eq!(reply.worktree, None, "a non-git project's worker has no worktree");
+        assert_eq!(reply.worktree, None, "a non-git project's thread has no worktree");
         workspace.release_session(&SessionSlot::from_str_for_test(reply.session_id));
     }
 
@@ -7559,7 +7583,7 @@ provider = "anthropic"
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                let entry = fake_worker_entry(&format!("w{n}"), &format!("w{n}-session"));
+                let entry = fake_thread_entry(&format!("w{n}"), &format!("w{n}-session"));
                 workspace.insert_live_thread_if_label_absent(&project, entry, Some(1))
             }));
         }
@@ -7586,7 +7610,7 @@ provider = "anthropic"
     }
 
     /// The same gate through the full handler: eight concurrent
-    /// lead-driven spawns at cap 1, and the live (non-`Failed`) count
+    /// orchestrator-driven spawns at cap 1, and the live (non-`Failed`) count
     /// never exceeds 1.
     ///
     /// Exactly one of the eight is admitted, which the stand-in is what
@@ -7647,7 +7671,7 @@ provider = "anthropic"
                 }
                 Err(message) => {
                     assert!(
-                        message.contains("worker limit reached"),
+                        message.contains("thread limit reached"),
                         "the only refusal is the cap, never a collision or other error: {message}"
                     );
                 }
@@ -7656,7 +7680,7 @@ provider = "anthropic"
         assert_eq!(winners, 1, "the cap admits the first arrival and refuses the other seven");
         let project = seeded_project(&workspace);
         let live = workspace.list_live_threads(&project).iter().filter(|w| w.is_live()).count();
-        assert!(live <= 1, "no overshoot past the cap; got {live} live workers");
+        assert!(live <= 1, "no overshoot past the cap; got {live} live threads");
         // Release closes each winner's Command channel, so the
         // SessionTask's disconnect() reaps the client; kill_on_drop is
         // the backstop.
@@ -7666,7 +7690,7 @@ provider = "anthropic"
     }
 
     /// #976's open question, decided: the boot-time respawn wave is
-    /// EXEMPT from the cap. Persisted workers are state the user
+    /// EXEMPT from the cap. Persisted threads are state the user
     /// already had, and the boot path drops the spawn reply, so an
     /// over-limit refusal there would strand rows silently with no
     /// retry. The exempt spawn proceeds past the cap.
@@ -7674,8 +7698,8 @@ provider = "anthropic"
     async fn boot_respawn_spawn_is_exempt_from_the_limit() {
         let (workspace, _config_dir) = stub_with_project_cap(2);
         let project = seeded_project(&workspace);
-        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7702,20 +7726,20 @@ provider = "anthropic"
         assert_eq!(
             workspace.list_live_threads(&project).len(),
             3,
-            "the exempt spawn creates its worker"
+            "the exempt spawn creates its thread"
         );
         if let Ok(reply) = reply {
             workspace.release_session(&SessionSlot::from_str_for_test(reply.session_id));
         }
     }
 
-    /// #976: a despawn frees its slot; the next lead-driven spawn
+    /// #976: a despawn frees its slot; the next orchestrator-driven spawn
     /// succeeds.
     #[tokio::test]
     async fn despawn_frees_a_spawn_slot() {
         let (workspace, _config_dir) = stub_with_project_cap(1);
         let project = seeded_project(&workspace);
-        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("w1", "w1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
@@ -7737,14 +7761,14 @@ provider = "anthropic"
             tx,
         );
         let err = rx.await.expect("reply").expect_err("at-limit spawn must refuse");
-        assert!(err.contains("worker limit reached"), "names the refusal: {err}");
+        assert!(err.contains("thread limit reached"), "names the refusal: {err}");
 
         let (despawn_tx, despawn_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "w1", false, despawn_tx);
         let outcome = despawn_rx.await.expect("despawn reply");
         assert!(
             matches!(outcome, crate::protocol::DespawnResult::Despawned { .. }),
-            "the worker despawns: {outcome:?}"
+            "the thread despawns: {outcome:?}"
         );
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -7773,14 +7797,14 @@ provider = "anthropic"
         }
     }
 
-    /// A `Failed` worker holds no cap slot, matching the label-dedup
+    /// A `Failed` thread holds no cap slot, matching the label-dedup
     /// which already treats `Failed` as not-live. One connection
     /// failure must not wedge every later spawn until a manual despawn.
     #[tokio::test]
-    async fn a_failed_worker_does_not_consume_a_cap_slot() {
+    async fn a_failed_thread_does_not_consume_a_cap_slot() {
         let (workspace, _config_dir) = stub_with_project_cap(1);
         let project = seeded_project(&workspace);
-        let mut failed = fake_worker_entry("dead", "dead-1");
+        let mut failed = fake_thread_entry("dead", "dead-1");
         failed.status = forge_primitives::ThreadLiveness::Failed;
         workspace.insert_live_thread(&project, failed);
 
@@ -7804,20 +7828,20 @@ provider = "anthropic"
             tx,
         );
         let reply = rx.await.expect("reply");
-        assert!(reply.is_ok(), "the Failed worker must not consume the slot: {:?}", reply.err());
+        assert!(reply.is_ok(), "the Failed thread must not consume the slot: {:?}", reply.err());
         if let Ok(reply) = reply {
             workspace.release_session(&SessionSlot::from_str_for_test(reply.session_id));
         }
     }
 
-    /// `handle_close_thread` removes the worker entry, releases the
+    /// `handle_close_thread` removes the thread entry, releases the
     /// session, and emits `ThreadStatusChanged { Removed }`. The
     /// label-targeting picks the latest-spawned duplicate.
     #[tokio::test]
-    async fn close_worker_removes_entry_and_emits_removed() {
+    async fn close_thread_removes_entry_and_emits_removed() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("r1", "thread-1"));
 
         handle_close_thread(&workspace, &project, "r1");
 
@@ -7846,15 +7870,15 @@ provider = "anthropic"
         assert_eq!(frames[0].1, frames[1].1, "and both name the seat that closed");
     }
 
-    /// **A live worker's despawn announces the release at the gesture**, not
+    /// **A live thread's despawn announces the release at the gesture**, not
     /// at its removal: the worktree cleanup can run for minutes and the
     /// removal frame only follows it, so without this every other view's row
-    /// reads that worker as working for the whole cleanup (#1930).
+    /// reads that thread as working for the whole cleanup (#1930).
     #[tokio::test]
     async fn a_live_despawn_announces_the_release_before_its_removal() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("r1", "thread-1"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "r1", false, tx);
@@ -7902,12 +7926,12 @@ provider = "anthropic"
         assert_eq!(args, serde_json::json!(seat));
     }
 
-    /// **The warm rides the lead's spawn path, not a call of its own.** A
-    /// lead spawned through `handle_spawn_project` asks the fleet to bring
+    /// **The warm rides the orchestrator's spawn path, not a call of its own.** A
+    /// orchestrator spawned through `handle_spawn_project` asks the fleet to bring
     /// its profile up as it starts, so the first browser call does not pay
     /// the host launch.
     #[tokio::test]
-    async fn a_spawned_lead_warms_its_browser_through_the_spawn_path() {
+    async fn a_spawned_orchestrator_warms_its_browser_through_the_spawn_path() {
         let dir = tempdir().expect("tempdir");
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
@@ -7930,13 +7954,13 @@ provider = "anthropic"
         assert_eq!(
             args,
             serde_json::json!(SessionSlot::orchestrator("Default", "forge")),
-            "the lead's own seat is warmed",
+            "the orchestrator's own seat is warmed",
         );
         forge_agent::set_test_sdk_binary(None);
     }
 
     /// **A despawn sweeps the browsers to the seats that remain.** The seat
-    /// that went is not in the set and the project's lead is, which is the
+    /// that went is not in the set and the project's orchestrator is, which is the
     /// whole of what the fleet needs to close exactly the down seat's tabs.
     #[tokio::test]
     async fn a_despawn_sweeps_the_browsers_to_the_remaining_seats() {
@@ -7946,7 +7970,7 @@ provider = "anthropic"
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
         workspace.attach_store_for_test(db);
         workspace.seed_test_project("forge", "/tmp/forge-seat-sweep-test");
-        workspace.insert_live_thread(&project, fake_worker_entry("gone", "session-gone"));
+        workspace.insert_live_thread(&project, fake_thread_entry("gone", "session-gone"));
 
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace.install_browser_host(Arc::new(crate::browser::testing::StubHost { calls }));
@@ -7986,35 +8010,35 @@ provider = "anthropic"
         );
     }
 
-    /// Regression: closing ONE worker must NOT cascade to the others.
+    /// Regression: closing ONE thread must NOT cascade to the others.
     /// Before the fix, `handle_close_thread` called the cascading
-    /// `release_session` AFTER `remove_latest_worker`. The cascade-
-    /// detection (`in_catalog && !is_worker`) saw the orphaned
-    /// session_key as a lead (because it was already gone from
-    /// `live_workers` by step 1) and drained every OTHER worker.
+    /// `release_session` AFTER `remove_latest_thread`. The cascade-
+    /// detection (`in_catalog && !is_thread`) saw the orphaned
+    /// session_key as an orchestrator (because it was already gone from
+    /// `live_threads` by step 1) and drained every OTHER thread.
     /// The fix calls `release_session_inner` directly.
     #[tokio::test]
-    async fn close_one_worker_leaves_other_workers_intact() {
+    async fn close_one_thread_leaves_other_threads_intact() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_thread(&project, fake_worker_entry("worker-a", "session-a"));
-        workspace.insert_live_thread(&project, fake_worker_entry("worker-b", "session-b"));
-        workspace.insert_live_thread(&project, fake_worker_entry("worker-c", "session-c"));
+        workspace.insert_live_thread(&project, fake_thread_entry("thread-a", "session-a"));
+        workspace.insert_live_thread(&project, fake_thread_entry("thread-b", "session-b"));
+        workspace.insert_live_thread(&project, fake_thread_entry("thread-c", "session-c"));
         assert_eq!(workspace.list_live_threads(&project).len(), 3);
 
-        handle_close_thread(&workspace, &project, "worker-b");
+        handle_close_thread(&workspace, &project, "thread-b");
 
         let remaining = workspace.list_live_threads(&project);
         assert_eq!(
             remaining.len(),
             2,
-            "only the targeted worker should be removed; got {remaining:?}"
+            "only the targeted thread should be removed; got {remaining:?}"
         );
         let labels: Vec<&str> = remaining.iter().map(|w| w.label.as_str()).collect();
-        assert!(labels.contains(&"worker-a"), "worker-a must survive");
-        assert!(labels.contains(&"worker-c"), "worker-c must survive");
+        assert!(labels.contains(&"thread-a"), "thread-a must survive");
+        assert!(labels.contains(&"thread-c"), "thread-c must survive");
 
-        // Exactly one Removed event for worker-b.
+        // Exactly one Removed event for thread-b.
         let mut removed_labels: Vec<String> = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             if let SessionUpdate::ThreadStatusChanged { action, status, .. } =
@@ -8026,16 +8050,16 @@ provider = "anthropic"
         }
         assert_eq!(
             removed_labels,
-            vec!["worker-b".to_owned()],
-            "exactly one Removed event for the closed worker; got {removed_labels:?}"
+            vec!["thread-b".to_owned()],
+            "exactly one Removed event for the closed thread; got {removed_labels:?}"
         );
     }
 
     /// `handle_close_thread` for an unknown label logs but does not
     /// panic and emits no events. Defensive branch when a view's
-    /// click races a lead-cascade or a concurrent close.
+    /// click races an orchestrator-cascade or a concurrent close.
     #[tokio::test]
-    async fn close_worker_unknown_label_is_noop() {
+    async fn close_thread_unknown_label_is_noop() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
 
@@ -8077,13 +8101,13 @@ provider = "anthropic"
         }
     }
 
-    fn fake_git_worker_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
-        let mut entry = fake_worker_entry(label, key);
+    fn fake_git_thread_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
+        let mut entry = fake_thread_entry(label, key);
         entry.is_git_repo_at_spawn = true;
         entry
     }
 
-    /// The wave asks about the ROW's tree, not the project's: a worker
+    /// The wave asks about the ROW's tree, not the project's: a thread
     /// pointed at another repository whose own worktree is gone is
     /// skipped, even though the project's own worktree stands - a wave
     /// composing the project path sees a directory and dispatches a
@@ -8107,13 +8131,13 @@ provider = "anthropic"
         let sibling = tempfile::tempdir().expect("sibling repo");
         run_git(sibling.path(), &["init", "-q"]);
         let root = std::fs::canonicalize(sibling.path()).expect("canonical sibling");
-        workspace.seed_test_worker_row_at(&proj_x, "moved", &root.to_string_lossy(), true);
-        // A control: a project-root worker in the same wave, so a wave
+        workspace.seed_test_thread_row_at(&proj_x, "moved", &root.to_string_lossy(), true);
+        // A control: a project-root thread in the same wave, so a wave
         // that skipped everything would fail this test too.
-        workspace.seed_test_worker_row(&proj_x, "at-home");
+        workspace.seed_test_thread_row(&proj_x, "at-home");
 
-        let rows = workspace.worker_rows_for_project(&proj_x);
-        workspace.dispatch_worker_respawns(
+        let rows = workspace.thread_rows_for_project(&proj_x);
+        workspace.dispatch_thread_respawns(
             &SessionSlot::orchestrator("TestOrg", "proj-x"),
             &proj_x,
             &rows,
@@ -8130,22 +8154,22 @@ provider = "anthropic"
             .collect();
         assert!(
             !spawned.contains(&"moved".to_owned()),
-            "a cwd worker whose own tree has no worktree must not be re-spawned; \
+            "a cwd thread whose own tree has no worktree must not be re-spawned; \
              spawned {spawned:?}",
         );
         assert!(
             spawned.contains(&"at-home".to_owned()),
-            "and the project's own worker still re-spawns; spawned {spawned:?}",
+            "and the project's own thread still re-spawns; spawned {spawned:?}",
         );
     }
 
-    /// A non-git worker despawns cleanly with no worktree step (the
+    /// A non-git thread despawns cleanly with no worktree step (the
     /// teardown runs, nothing touches a worktree).
     #[tokio::test]
-    async fn despawn_non_git_worker_tears_down_without_worktree_step() {
+    async fn despawn_non_git_thread_tears_down_without_worktree_step() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_thread_entry("r1", "thread-1"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "r1", false, tx);
@@ -8159,20 +8183,20 @@ provider = "anthropic"
                     branch_cleanup_warning: None,
                 }
             ),
-            "non-git worker despawns cleanly: {result:?}"
+            "non-git thread despawns cleanly: {result:?}"
         );
-        assert!(workspace.list_live_threads(&project).is_empty(), "worker removed");
+        assert!(workspace.list_live_threads(&project).is_empty(), "thread removed");
         assert_eq!(
             drain_removed_dispositions(&mut rx),
             vec![WorktreeDisposition::Absent],
-            "a worker that never had a worktree must not claim one",
+            "a thread that never had a worktree must not claim one",
         );
     }
 
     /// A stub over a configured `proj-x` with a real store, plus the key
     /// that project resolves under and the update receiver the stub minted.
     /// The despawn fall-through needs the store: it reads and writes the
-    /// worker's durable row, so a stub with no DB never reaches the arm.
+    /// thread's durable row, so a stub with no DB never reaches the arm.
     struct StoreBackedStub {
         workspace: Arc<Workspace>,
         project: ProjectKey,
@@ -8194,16 +8218,16 @@ provider = "anthropic"
         StoreBackedStub { workspace, project, rx, _dir: dir }
     }
 
-    /// A durable row can outlive its live worker - the tag-write rollback
+    /// A durable row can outlive its live thread- the tag-write rollback
     /// removes the entry without the row - and the row is then the only
-    /// handle on a worker the next boot re-spawns. Despawn is the tool a
-    /// lead reaches for to remove a durable worker, so it must clear the
+    /// handle on a thread the next boot re-spawns. Despawn is the tool a
+    /// orchestrator reaches for to remove a durable thread, so it must clear the
     /// row rather than report NotFound over it (#1142).
     #[tokio::test]
-    async fn despawn_clears_a_stranded_row_with_no_live_worker() {
+    async fn despawn_clears_a_stranded_row_with_no_live_thread() {
         let StoreBackedStub { workspace, project, mut rx, .. } = store_backed_stub();
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project,
                 "stranded",
                 "stranded-id",
@@ -8215,7 +8239,7 @@ provider = "anthropic"
                 None,
                 None,
             )
-            .expect("seed the row whose live worker is gone");
+            .expect("seed the row whose live thread is gone");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "stranded", false, tx);
@@ -8227,8 +8251,8 @@ provider = "anthropic"
              {result:?}",
         );
         assert!(
-            workspace.worker_rows_for_project(&project).is_empty(),
-            "the stranded row must not survive the despawn that reported the worker gone",
+            workspace.thread_rows_for_project(&project).is_empty(),
+            "the stranded row must not survive the despawn that reported the thread gone",
         );
         assert!(
             rx.try_recv().is_err(),
@@ -8236,16 +8260,16 @@ provider = "anthropic"
         );
     }
 
-    /// A despawn takes the worker's durable records with it, and a
+    /// A despawn takes the thread's durable records with it, and a
     /// stranded row's label can still own subscriptions and crons from
     /// before it was orphaned. Clearing the row alone would report a
     /// completed despawn while leaving exactly the records the live path
     /// exists to clear.
     #[tokio::test]
-    async fn despawn_clears_a_stranded_workers_subscriptions_and_crons() {
+    async fn despawn_clears_a_stranded_threads_subscriptions_and_crons() {
         let StoreBackedStub { workspace, project, .. } = store_backed_stub();
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project,
                 "stranded",
                 "stranded-id",
@@ -8287,32 +8311,32 @@ provider = "anthropic"
                 resp_rx.await.expect("result"),
                 crate::protocol::DespawnResult::Despawned { .. }
             ),
-            "the row was cleared, so the despawn reports the worker gone",
+            "the row was cleared, so the despawn reports the thread gone",
         );
 
         assert!(
             workspace.gotify_subscriptions_for_project("proj-x").iter().all(|s| s.id != sub.id),
-            "the label's subscription goes with the worker it was registered for",
+            "the label's subscription goes with the thread it was registered for",
         );
         assert!(
             workspace.crons_for_project("proj-x").is_empty(),
-            "and so do its crons, which would otherwise keep firing for a label with no worker",
+            "and so do its crons, which would otherwise keep firing for a label with no thread",
         );
     }
 
-    /// `lead` is the project lead's own row, not a worker: it is the
-    /// stored id an ordinary boot resumes the lead from. A despawn for it
-    /// finds no live worker, and the fall-through must not treat that as a
-    /// stranded worker row and clear it.
+    /// `orchestrator` is the project orchestrator's own row, not a thread: it is the
+    /// stored id an ordinary boot resumes the orchestrator from. A despawn for it
+    /// finds no live thread, and the fall-through must not treat that as a
+    /// stranded thread row and clear it.
     #[tokio::test]
-    async fn despawn_refuses_to_clear_the_lead_row() {
+    async fn despawn_refuses_to_clear_the_orchestrator_row() {
         let StoreBackedStub { workspace, project, mut rx, .. } = store_backed_stub();
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project,
                 crate::store::sessions::ORCHESTRATOR_LABEL,
-                "lead-uuid",
-                "the lead's charter",
+                "orchestrator-uuid",
+                "the orchestrator's charter",
                 None,
                 None,
                 false,
@@ -8320,7 +8344,7 @@ provider = "anthropic"
                 None,
                 None,
             )
-            .expect("seed the lead's row");
+            .expect("seed the orchestrator's row");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(
@@ -8333,10 +8357,10 @@ provider = "anthropic"
 
         assert!(
             matches!(resp_rx.await.expect("result"), crate::protocol::DespawnResult::NotFound),
-            "there is no worker by that label, so the answer is NotFound",
+            "there is no thread by that label, so the answer is NotFound",
         );
-        // Read the row directly: `worker_rows_for_project` excludes the
-        // lead's row by design, so it cannot witness this either way.
+        // Read the row directly: `thread_rows_for_project` excludes the
+        // orchestrator's row by design, so it cannot witness this either way.
         let stored = {
             let db = workspace.db.lock();
             crate::store::sessions::get(
@@ -8349,8 +8373,8 @@ provider = "anthropic"
         };
         assert!(
             stored.is_some(),
-            "the lead's row must survive a despawn for its label; cleared, the next boot mints a \
-             fresh id and orphans the lead's conversation",
+            "the orchestrator's row must survive a despawn for its label; cleared, the next boot mints a \
+             fresh id and orphans the orchestrator's conversation",
         );
         assert!(rx.try_recv().is_err(), "nothing live was torn down, so no Removed event");
     }
@@ -8364,7 +8388,7 @@ provider = "anthropic"
         // A sibling row, so "nothing was cleared" cannot pass because the
         // store was empty.
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project,
                 "other",
                 "other-id",
@@ -8383,7 +8407,7 @@ provider = "anthropic"
 
         assert!(matches!(resp_rx.await.expect("result"), crate::protocol::DespawnResult::NotFound));
         assert_eq!(
-            workspace.worker_rows_for_project(&project).len(),
+            workspace.thread_rows_for_project(&project).len(),
             1,
             "and the sibling row is untouched",
         );
@@ -8391,8 +8415,8 @@ provider = "anthropic"
     }
 
     /// A despawn whose store cannot be read or written is not a despawn of
-    /// an absent worker: reporting NotFound there sends the caller looking
-    /// for a worker that may be right there, with the row still on disk.
+    /// an absent thread: reporting NotFound there sends the caller looking
+    /// for a thread that may be right there, with the row still on disk.
     #[tokio::test]
     async fn despawn_reports_a_store_failure_apart_from_an_absent_label() {
         let (workspace, _rx) = Workspace::testing_stub();
@@ -8418,8 +8442,8 @@ provider = "anthropic"
 
     /// The same failure at the surface a caller actually reads: the facade
     /// must hand it back as a failed despawn, since `agents__despawn`
-    /// renders `UnknownLabel` as "no live worker with label ...", which
-    /// sends the lead looking for a worker that is right there.
+    /// renders `UnknownLabel` as "no live thread with label ...", which
+    /// sends the orchestrator looking for a thread that is right there.
     #[tokio::test]
     async fn a_despawn_store_failure_is_not_an_unknown_label() {
         let dir = tempdir().expect("tempdir");
@@ -8434,7 +8458,7 @@ provider = "anthropic"
         let error = facade
             .despawn_thread(&SessionSlot::orchestrator("Default", "forge"), "stranded", false)
             .await
-            .expect_err("a store that cannot be read is not a despawn of an absent worker");
+            .expect_err("a store that cannot be read is not a despawn of an absent thread");
 
         assert!(
             matches!(error, crate::mcp::threads::facade::ThreadDespawnError::DispatchFailed { .. }),
@@ -8444,7 +8468,7 @@ provider = "anthropic"
 
     /// Build a workspace whose single project points at a temp git
     /// repo, add a worktree at `<project>/.claude/worktrees/<label>`,
-    /// and register a live git-worker under it. The worktree is built
+    /// and register a live git-thread under it. The worktree is built
     /// from the project path `list_projects` reports so the handler's
     /// `thread_tag_dir` resolves to the exact on-disk worktree (avoids
     /// the macOS /tmp symlink mismatch). Returns the pieces the test
@@ -8495,14 +8519,14 @@ provider = "anthropic"
             ],
         );
 
-        workspace.insert_live_thread(&project_key, fake_git_worker_entry(label, "worker-1"));
+        workspace.insert_live_thread(&project_key, fake_git_thread_entry(label, "thread-1"));
         (workspace, project_key, wt, repo, config)
     }
 
-    /// The despawn fixture whose worker worktree holds an initialized
+    /// The despawn fixture whose thread worktree holds an initialized
     /// submodule. The repo gains the submodule and the worktree's branch
     /// follows it, then `git submodule update --init` runs in the
-    /// worktree - what a worker does - which is what leaves
+    /// worktree - what a thread does - which is what leaves
     /// `<repo>/.git/worktrees/<label>/modules` behind.
     fn git_despawn_fixture_with_submodule(
         label: &str,
@@ -8547,7 +8571,7 @@ provider = "anthropic"
     }
 
     /// The shape `git worktree remove` refuses however clean the worktree
-    /// is: a worker that ran `git submodule update --init` in its own
+    /// is: a thread that ran `git submodule update --init` in its own
     /// worktree, whose directory the despawn must still remove. Left
     /// unfixed, git's refusal reads as a disk-state failure and the
     /// maintainer gets a toast about a worktree that is in fact clean.
@@ -8667,21 +8691,21 @@ provider = "anthropic"
         );
     }
 
-    /// The leftover fallback anchors on the WORKER's own tree: a
+    /// The leftover fallback anchors on the THREAD's own tree: a
     /// deregistered worktree under a sibling repository is removed from
     /// there, where a fallback composing the project's path would refuse
     /// the directory (it is not under the project's worktrees root) and
     /// leave it behind with a warning - the outcome the fallback exists
     /// to prevent.
     #[tokio::test]
-    async fn despawn_removes_a_cwd_workers_deregistered_leftover() {
+    async fn despawn_removes_a_cwd_threads_deregistered_leftover() {
         let (workspace, project_key, _project_wt, _repo, _config) =
             git_despawn_fixture("traveller");
         let dir = tempfile::tempdir().expect("store dir");
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        // The worker's own tree, with the worktree claude would fork.
+        // The thread's own tree, with the worktree claude would fork.
         let sibling = tempfile::tempdir().expect("sibling repo");
         run_git(sibling.path(), &["init", "-q"]);
         run_git(sibling.path(), &["config", "commit.gpgsign", "false"]);
@@ -8724,9 +8748,9 @@ provider = "anthropic"
         assert!(wt.exists(), "and the refusal leaves it on disk");
 
         // The row and the live entry both name the sibling tree.
-        workspace.seed_test_worker_row_at(&project_key, "traveller", &root.to_string_lossy(), true);
-        workspace.remove_latest_worker(&project_key, "traveller");
-        let mut entry = fake_git_worker_entry("traveller", "worker-1");
+        workspace.seed_test_thread_row_at(&project_key, "traveller", &root.to_string_lossy(), true);
+        workspace.remove_latest_thread(&project_key, "traveller");
+        let mut entry = fake_git_thread_entry("traveller", "thread-1");
         entry.cwd = Some(root.clone());
         workspace.insert_live_thread(&project_key, entry);
 
@@ -8739,7 +8763,7 @@ provider = "anthropic"
                 result,
                 crate::protocol::DespawnResult::Despawned { worktree_cleanup_warning: None, .. }
             ),
-            "the leftover is removed from the worker's own tree: {result:?}"
+            "the leftover is removed from the thread's own tree: {result:?}"
         );
         assert!(!wt.exists(), "the leftover directory is gone, not orphaned");
     }
@@ -8748,7 +8772,7 @@ provider = "anthropic"
     /// runs off the caller, and the removal happens behind it.
     ///
     /// The #1633 shape. The cleanup used to run inline in the caller's
-    /// task, so a whole `git worktree remove` - minutes for a worker's
+    /// task, so a whole `git worktree remove` - minutes for a thread's
     /// build tree - sat on a runtime worker, and every timer in the
     /// process, the socket's frame delivery above all, stopped for the
     /// removal's entire duration.
@@ -8783,12 +8807,12 @@ provider = "anthropic"
     }
 
     /// The despawn's dirty probe runs off the runtime's worker. `git status`
-    /// walks the tracked tree, so on a big repository it can hold a worker -
+    /// walks the tracked tree, so on a big repository it can hold a thread -
     /// and the frames it serves - for a beat.
     ///
     /// The probe is slowed deterministically through git's own fsmonitor hook,
     /// which waits for a RUNTIME task to release it and records whether that
-    /// happened. The despawn and that task share the single worker below, so
+    /// happened. The despawn and that task share the single thread below, so
     /// an inline probe starves the task and the hook records the timeout; a
     /// probe handed off to another thread lets it run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -8821,8 +8845,8 @@ provider = "anthropic"
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("+x");
         run_git(&wt, &["config", "core.fsmonitor", hook.to_str().expect("utf8 hook")]);
 
-        // The task the hook waits on. It shares the single worker with the
-        // despawn, so only a probe that does not hold the worker lets it run.
+        // The task the hook waits on. It shares the single thread with the
+        // despawn, so only a probe that does not hold the thread lets it run.
         let (task_started, task_release) = (started.clone(), release.clone());
         tokio::spawn(async move {
             while !task_started.exists() {
@@ -8854,7 +8878,7 @@ provider = "anthropic"
     /// label while the worktree is mid-removal is refused by name, and the
     /// label frees again once the cleanup finishes.
     ///
-    /// The window this closes is minutes long for a worker's build tree.
+    /// The window this closes is minutes long for a thread's build tree.
     /// Teardown frees the label the instant it removes the entry, while the
     /// removal it hands off is still deleting the directory a spawn
     /// admitted in that window would be handed (and the spawn path's own
@@ -8954,10 +8978,10 @@ provider = "anthropic"
         drop(held);
     }
 
-    /// A git worker with a clean worktree despawns AND removes the
+    /// A git thread with a clean worktree despawns AND removes the
     /// worktree AND reaps the `worktree-<label>` branch behind it.
     #[tokio::test]
-    async fn despawn_git_worker_removes_clean_worktree() {
+    async fn despawn_git_thread_removes_clean_worktree() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
         assert!(wt.exists(), "worktree exists before despawn");
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -8973,7 +8997,7 @@ provider = "anthropic"
             ),
             "clean git worktree despawns + removes: {result:?}"
         );
-        assert!(workspace.list_live_threads(&project_key).is_empty(), "worker removed");
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "thread removed");
         assert!(!wt.exists(), "clean worktree removed");
         assert!(
             !branch_exists(repo.path(), "worktree-reviewer"),
@@ -8992,15 +9016,15 @@ provider = "anthropic"
 
     /// The git fixture with its live entry gone and a durable row left
     /// behind: the shape the tag-write rollback leaves, and the one a
-    /// despawn has to reach without a live worker to ask.
+    /// despawn has to reach without a live thread to ask.
     fn stranded_git_despawn_fixture(
         label: &str,
     ) -> (Arc<Workspace>, ProjectKey, std::path::PathBuf, tempfile::TempDir, tempfile::TempDir)
     {
         let (workspace, project_key, wt, repo, config) = git_despawn_fixture(label);
-        workspace.remove_latest_worker(&project_key, label);
+        workspace.remove_latest_thread(&project_key, label);
         workspace
-            .record_worker_row(
+            .record_thread_row(
                 &project_key,
                 label,
                 "stranded-id",
@@ -9008,23 +9032,23 @@ provider = "anthropic"
                 Some("kick"),
                 None,
                 false,
-                // The row is what says this worker runs in a worktree, so
+                // The row is what says this thread runs in a worktree, so
                 // it is what the despawn has to read the gitness from.
                 crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
                 None,
                 None,
             )
-            .expect("seed the row that outlived its worker");
+            .expect("seed the row that outlived its thread");
         (workspace, project_key, wt, repo, config)
     }
 
-    /// A stranded git worker is still a worker the tool must clean up
+    /// A stranded git thread is still a thread the tool must clean up
     /// after: the row carries the gitness, so the despawn removes the
     /// worktree and reaps the branch with no live entry to ask. Skipped,
     /// the worktree is orphaned once the row is gone - nothing is left
     /// for a later despawn to resolve it from.
     #[tokio::test]
-    async fn despawn_clears_a_stranded_git_workers_worktree() {
+    async fn despawn_clears_a_stranded_git_threads_worktree() {
         let (workspace, project_key, wt, repo, _config) = stranded_git_despawn_fixture("reviewer");
         assert!(wt.exists(), "the worktree exists before the despawn");
 
@@ -9040,7 +9064,7 @@ provider = "anthropic"
                     branch_cleanup_warning: None,
                 }
             ),
-            "a stranded worker's clean worktree is removed like any other: {result:?}"
+            "a stranded thread's clean worktree is removed like any other: {result:?}"
         );
         assert!(!wt.exists(), "the stranded worktree is removed, not orphaned");
         assert!(
@@ -9048,14 +9072,14 @@ provider = "anthropic"
             "and the branch behind it is reaped"
         );
         assert!(
-            workspace.worker_rows_for_project(&project_key).is_empty(),
+            workspace.thread_rows_for_project(&project_key).is_empty(),
             "with the row it was resolved from",
         );
     }
 
-    /// A row the migration wrote carries no gitness until its worker's
-    /// first spawn fills it in, and that is a worker with no known
-    /// worktree rather than no worker. Reading "no gitness" as "no row"
+    /// A row the migration wrote carries no gitness until its thread's
+    /// first spawn fills it in, and that is a thread with no known
+    /// worktree rather than no thread. Reading "no gitness" as "no row"
     /// leaves exactly the class of stranded row #1142 exists to clear.
     #[tokio::test]
     async fn despawn_reaches_a_row_that_records_no_gitness() {
@@ -9092,10 +9116,10 @@ provider = "anthropic"
                 resp_rx.await.expect("result"),
                 crate::protocol::DespawnResult::Despawned { .. }
             ),
-            "a row with no recorded gitness is a worker the despawn must reach",
+            "a row with no recorded gitness is a thread the despawn must reach",
         );
         assert!(
-            workspace.worker_rows_for_project(&project).is_empty(),
+            workspace.thread_rows_for_project(&project).is_empty(),
             "and it is cleared like any other",
         );
         assert!(rx.try_recv().is_err(), "nothing live was torn down");
@@ -9130,7 +9154,7 @@ provider = "anthropic"
             "a worktree that was never there is not a cleanup failure: {result:?}"
         );
         assert!(
-            workspace.worker_rows_for_project(&project_key).is_empty(),
+            workspace.thread_rows_for_project(&project_key).is_empty(),
             "and the row still goes, which is the whole point of the call",
         );
         assert!(
@@ -9153,7 +9177,7 @@ provider = "anthropic"
 
     /// A dirty stranded worktree blocks before anything is cleared, the
     /// same way a live one does: the row survives, so a later despawn (or
-    /// `force`) still has the worker to act on.
+    /// `force`) still has the thread to act on.
     #[tokio::test]
     async fn a_dirty_stranded_worktree_blocks_before_the_row_goes() {
         let (workspace, project_key, wt, _repo, _config) = stranded_git_despawn_fixture("reviewer");
@@ -9171,7 +9195,7 @@ provider = "anthropic"
         );
         assert!(wt.exists(), "and the worktree is left alone");
         assert_eq!(
-            workspace.worker_rows_for_project(&project_key).len(),
+            workspace.thread_rows_for_project(&project_key).len(),
             1,
             "a blocked despawn clears nothing, so the row it would have taken is still there",
         );
@@ -9197,7 +9221,7 @@ provider = "anthropic"
     /// The `x` button leaves the worktree on disk, so its event still
     /// reports it intact.
     #[tokio::test]
-    async fn close_worker_reports_the_worktree_intact() {
+    async fn close_thread_reports_the_worktree_intact() {
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
         let mut rx = workspace.subscribe_answerer();
 
@@ -9323,7 +9347,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead-uuid"),
+            SessionSlot::from_str_for_test("orchestrator-uuid"),
             None,
             false,
             tx,
@@ -9345,12 +9369,12 @@ provider = "anthropic"
         );
     }
 
-    /// The despawn keeps a `worktree-<label>` branch the worker committed
+    /// The despawn keeps a `worktree-<label>` branch the thread committed
     /// to, and names it in a warning rather than discarding the commits.
     #[tokio::test]
     async fn despawn_keeps_a_worktree_branch_holding_unique_commits() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
-        std::fs::write(wt.join("work.txt"), "a worker committed here").expect("write work");
+        std::fs::write(wt.join("work.txt"), "a thread committed here").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
 
@@ -9380,28 +9404,28 @@ provider = "anthropic"
     /// The two quiet arms: nothing to reap says nothing, an unreadable repo
     /// warns rather than passing for a clean despawn.
     #[test]
-    fn reap_worker_branch_warns_only_when_it_cannot_verify() {
+    fn reap_thread_branch_warns_only_when_it_cannot_verify() {
         let not_a_repo = tempdir().expect("tempdir");
         let warning =
-            reap_worker_branch(not_a_repo.path(), "reviewer").expect("an unreadable repo warns");
+            reap_thread_branch(not_a_repo.path(), "reviewer").expect("an unreadable repo warns");
         assert!(warning.contains("could not verify"), "names the real cause: {warning}");
 
         let repo = tempdir().expect("repo tempdir");
         run_git(repo.path(), &["init", "-q"]);
         assert!(
-            reap_worker_branch(repo.path(), "reviewer").is_none(),
+            reap_thread_branch(repo.path(), "reviewer").is_none(),
             "no such branch is silent, not a spurious warning on every despawn",
         );
     }
 
     /// The reap targets `worktree-<label>` by convention, never whatever the
-    /// worktree has checked out - a worker that made its own branch has real
+    /// worktree has checked out - a thread that made its own branch has real
     /// work on that one.
     #[tokio::test]
     async fn despawn_reaps_the_conventional_branch_not_the_checked_out_one() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
         run_git(&wt, &["checkout", "-q", "-b", "feature-x"]);
-        std::fs::write(wt.join("work.txt"), "the worker's real work").expect("write work");
+        std::fs::write(wt.join("work.txt"), "the thread's real work").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
 
@@ -9422,7 +9446,7 @@ provider = "anthropic"
             !branch_exists(repo.path(), "worktree-reviewer"),
             "the conventional branch is reaped"
         );
-        assert!(branch_exists(repo.path(), "feature-x"), "the worker's own branch survives");
+        assert!(branch_exists(repo.path(), "feature-x"), "the thread's own branch survives");
     }
 
     fn review_thread(id: &str) -> forge_primitives::review::ReviewThread {
@@ -9452,14 +9476,14 @@ provider = "anthropic"
         }
     }
 
-    /// A worker's own feature branch outlives its worktree and is usually
+    /// A thread's own feature branch outlives its worktree and is usually
     /// the open PR, so the review state keyed on it must survive the
     /// despawn.
     #[tokio::test]
     async fn despawn_keeps_review_state_for_a_branch_that_still_exists() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
         run_git(&wt, &["checkout", "-q", "-b", "feature-x"]);
-        std::fs::write(wt.join("work.txt"), "the worker's real work").expect("write work");
+        std::fs::write(wt.join("work.txt"), "the thread's real work").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
         workspace.upsert_review_thread("forge", "feature-x", review_thread("a"));
@@ -9520,7 +9544,7 @@ provider = "anthropic"
         );
     }
 
-    /// Despawning a git worker deletes both the review threads AND the
+    /// Despawning a git thread deletes both the review threads AND the
     /// submitted reviews for the torn-down worktree's branch once that
     /// branch is gone, leaving other branches' rows intact (else a reused
     /// branch inherits phantoms).
@@ -9586,7 +9610,7 @@ provider = "anthropic"
     }
 
     /// A dirty worktree without `force` BLOCKS the despawn: nothing is
-    /// torn down, the worker stays live, the worktree is intact.
+    /// torn down, the thread stays live, the worktree is intact.
     #[tokio::test]
     async fn despawn_dirty_worktree_without_force_blocks() {
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
@@ -9601,7 +9625,7 @@ provider = "anthropic"
         assert_eq!(
             workspace.list_live_threads(&project_key).len(),
             1,
-            "worker stays live when blocked"
+            "thread stays live when blocked"
         );
         assert!(wt.exists(), "worktree intact when blocked");
         assert!(
@@ -9622,7 +9646,7 @@ provider = "anthropic"
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
             "force despawns a dirty worktree: {result:?}"
         );
-        assert!(workspace.list_live_threads(&project_key).is_empty(), "worker removed under force");
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "thread removed under force");
         assert!(!wt.exists(), "worktree discarded under force");
     }
 
@@ -9643,15 +9667,15 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
-        workspace.mark_session_connected_for_test(&worker_key, "builder-session");
-        let lead_key = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead_key, "lead-session");
-        workspace.mark_session_connected_for_test(&lead_key, "lead-session");
+            .insert_live_thread(&project, connected_thread_entry(&thread_key, "builder-session"));
+        workspace.mark_session_connected_for_test(&thread_key, "builder-session");
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator_key, "orchestrator-session");
+        workspace.mark_session_connected_for_test(&orchestrator_key, "orchestrator-session");
         // Both seats are mid-turn: a prompt is in flight at the CLI.
-        for key in [&worker_key, &lead_key] {
+        for key in [&thread_key, &orchestrator_key] {
             workspace
                 .domain_session_for(key)
                 .expect("a connected seat has a domain")
@@ -9663,7 +9687,7 @@ provider = "anthropic"
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_deliver_thread_prompt(
             &workspace,
-            &lead_key,
+            &orchestrator_key,
             &project,
             "builder",
             fixture_wrapped(),
@@ -9674,8 +9698,8 @@ provider = "anthropic"
             .expect("a mid-turn delivery is accepted: the CLI queues it");
         handle_deliver_thread_prompt_to_orchestrator(
             &workspace,
-            &worker_key,
-            &lead_key,
+            &thread_key,
+            &orchestrator_key,
             fixture_wrapped(),
             None,
         );
@@ -9690,7 +9714,7 @@ provider = "anthropic"
             .collect();
         assert_eq!(
             delivered.iter().map(|(key, _)| key).collect::<Vec<_>>(),
-            vec![&worker_key, &lead_key],
+            vec![&thread_key, &orchestrator_key],
             "both mid-turn deliveries reach the CLI at arrival",
         );
         assert!(
@@ -9698,7 +9722,7 @@ provider = "anthropic"
             "each written under an id the CLI's lifecycle frames name: {delivered:?}",
         );
         assert_ne!(delivered[0].1, delivered[1].1, "and under its own id, not a shared one");
-        for key in [&worker_key, &lead_key] {
+        for key in [&thread_key, &orchestrator_key] {
             assert!(
                 workspace
                     .parked_by_slot
@@ -9722,12 +9746,12 @@ provider = "anthropic"
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.seed_test_project("forge", "/tmp/forge");
-        let lead_key = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead_key, "lead-session");
-        workspace.mark_session_connected_for_test(&lead_key, "lead-session");
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator_key, "orchestrator-session");
+        workspace.mark_session_connected_for_test(&orchestrator_key, "orchestrator-session");
         workspace
-            .domain_session_for(&lead_key)
-            .expect("a connected lead has a domain")
+            .domain_session_for(&orchestrator_key)
+            .expect("a connected orchestrator has a domain")
             .lock()
             .turn_pending = true;
         workspace.enable_test_dispatch_intercept();
@@ -9779,7 +9803,7 @@ provider = "anthropic"
             "each written under an id the CLI's lifecycle frames name: {delivered:?}",
         );
         assert!(
-            workspace.parked_by_slot.lock().get(&lead_key).is_none_or(|parked| parked
+            workspace.parked_by_slot.lock().get(&orchestrator_key).is_none_or(|parked| parked
                 .cron
                 .is_empty()
                 && parked.gotify.is_empty()
@@ -9803,15 +9827,15 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
-        workspace.mark_session_connected_for_test(&worker_key, "builder-session");
+            .insert_live_thread(&project, connected_thread_entry(&thread_key, "builder-session"));
+        workspace.mark_session_connected_for_test(&thread_key, "builder-session");
         // No turn pending and no turn open - the Result-clearable signals
         // are both down - but the sticky mirror reads Running.
         workspace
-            .domain_session_for(&worker_key)
-            .expect("connected worker has a domain")
+            .domain_session_for(&thread_key)
+            .expect("connected thread has a domain")
             .lock()
             .runtime_state = Some(forge_primitives::RuntimeSessionState::Running);
         workspace.enable_test_dispatch_intercept();
@@ -9837,8 +9861,8 @@ provider = "anthropic"
     }
 
     /// `handle_deliver_thread_prompt` refuses a target label with no
-    /// live worker, and says so down the reply channel. Mirrors the
-    /// close_worker_unknown branch - the upstream Tool gate
+    /// live thread, and says so down the reply channel. Mirrors the
+    /// close_thread_unknown branch - the upstream Tool gate
     /// (agents__send_message facade) rejects synchronously; the spawn
     /// handler is defence in depth. Silence here is the defect this pins:
     /// the sender's ack is built from this answer, so a drop nobody
@@ -9860,7 +9884,7 @@ provider = "anthropic"
         );
         let answer = rx.await.expect("the handler answers");
         let Err(reason) = answer else {
-            panic!("a label with no live worker must be refused, got {answer:?}");
+            panic!("a label with no live thread must be refused, got {answer:?}");
         };
         assert!(
             reason.contains("missing"),
@@ -9868,11 +9892,11 @@ provider = "anthropic"
         );
     }
 
-    /// A worker addressed before it Connects (session_id still None)
+    /// A thread addressed before it Connects (session_id still None)
     /// must have the prompt parked for its label, not dropped - its
     /// Connected handler drains the bucket.
     #[tokio::test]
-    async fn deliver_to_unconnected_worker_buffers_the_prompt() {
+    async fn deliver_to_unconnected_thread_buffers_the_prompt() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/deliver-unconnected");
         let project = workspace
@@ -9881,14 +9905,14 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        // The slot production derives for the seeded project's worker.
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
+        // The slot production derives for the seeded project's thread.
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace.insert_live_thread(
             &project,
             crate::mcp::threads::types::ThreadEntry {
                 label: "builder".into(),
                 charter: "c".into(),
-                slot: worker_key.clone(),
+                slot: thread_key.clone(),
                 session_id: None,
                 status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -9902,9 +9926,9 @@ provider = "anthropic"
         );
         // Pre-Connect DomainSession: session_id is None.
         let domain = std::sync::Arc::new(parking_lot::Mutex::new(
-            crate::domain_session::DomainSession::new(worker_key.clone(), None),
+            crate::domain_session::DomainSession::new(thread_key.clone(), None),
         ));
-        workspace.domain_handles.lock().insert(worker_key.clone(), domain.clone());
+        workspace.domain_handles.lock().insert(thread_key.clone(), domain.clone());
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         handle_deliver_thread_prompt(
@@ -9924,7 +9948,7 @@ provider = "anthropic"
                 .get(&crate::SessionSlot::thread("TestOrg", "forge", "builder"))
                 .map_or(0, |parked| parked.peer.len()),
             1,
-            "prompt parked for the worker's Connected drain, not dropped"
+            "prompt parked for the thread's Connected drain, not dropped"
         );
     }
 
@@ -9942,9 +9966,9 @@ provider = "anthropic"
             .expect("the peer envelope is dispatched as a prompt")
     }
 
-    /// A worker entry for `label`, connected, so the delivery dispatches
+    /// A thread entry for `label`, connected, so the delivery dispatches
     /// now rather than parking on the pre-Connect bucket.
-    fn connected_worker_entry(
+    fn connected_thread_entry(
         slot: &SessionSlot,
         session_id: &str,
     ) -> crate::mcp::threads::types::ThreadEntry {
@@ -9964,23 +9988,23 @@ provider = "anthropic"
         }
     }
 
-    /// A peer envelope delivered to a sibling worker is recorded with the
+    /// A peer envelope delivered to a sibling thread is recorded with the
     /// peer source, not forge's: the prose IS a peer envelope, and every
     /// other peer path labels its queued row `peer`.
     #[tokio::test]
-    async fn deliver_to_a_worker_records_the_peer_source() {
+    async fn deliver_to_a_thread_records_the_peer_source() {
         let (workspace, _rx) = Workspace::testing_stub();
-        workspace.seed_test_project("forge", "/tmp/deliver-worker-peer-source");
+        workspace.seed_test_project("forge", "/tmp/deliver-thread-peer-source");
         let project = workspace
             .list_projects()
             .into_iter()
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
-        workspace.mark_session_connected_for_test(&worker_key, "builder-session");
+            .insert_live_thread(&project, connected_thread_entry(&thread_key, "builder-session"));
+        workspace.mark_session_connected_for_test(&thread_key, "builder-session");
         workspace.enable_test_dispatch_intercept();
 
         handle_deliver_thread_prompt(
@@ -9996,27 +10020,27 @@ provider = "anthropic"
         assert_eq!(
             source,
             PromptSource::Peer,
-            "a worker-to-worker peer envelope is recorded with the peer source",
+            "a thread-to-thread peer envelope is recorded with the peer source",
         );
         assert!(text.contains("[Message id="), "the dispatched text is the peer envelope: {text}");
     }
 
-    /// The same for the worker-to-lead path: the lead's queued row must
+    /// The same for the thread-to-orchestrator path: the orchestrator's queued row must
     /// read the peer source too, since the envelope is a peer message.
     #[tokio::test]
-    async fn deliver_to_the_lead_records_the_peer_source() {
+    async fn deliver_to_the_orchestrator_records_the_peer_source() {
         let (workspace, _rx) = Workspace::testing_stub();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        // The handler drops a lead that is not pooled, and a connected
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        // The handler drops an orchestrator that is not pooled, and a connected
         // domain keeps the delivery a dispatch rather than a park.
-        workspace.seed_test_running_session_id(&lead, "lead-session");
-        workspace.mark_session_connected_for_test(&lead, "lead-session");
+        workspace.seed_test_running_session_id(&orchestrator, "orchestrator-session");
+        workspace.mark_session_connected_for_test(&orchestrator, "orchestrator-session");
         workspace.enable_test_dispatch_intercept();
 
         handle_deliver_thread_prompt_to_orchestrator(
             &workspace,
             &SessionSlot::thread("TestOrg", "forge", "builder"),
-            &lead,
+            &orchestrator,
             fixture_wrapped(),
             None,
         );
@@ -10025,18 +10049,18 @@ provider = "anthropic"
         assert_eq!(
             source,
             PromptSource::Peer,
-            "a worker-to-lead peer envelope is recorded with the peer source",
+            "a thread-to-orchestrator peer envelope is recorded with the peer source",
         );
         assert!(text.contains("[Message id="), "the dispatched text is the peer envelope: {text}");
     }
 
-    /// `handle_deliver_thread_prompt` for a worker carrying
+    /// `handle_deliver_thread_prompt` for a thread carrying
     /// `needs_tag = true` must kick off an opportunistic tag-write
-    /// retry. The worker was spawned idle (no initial_prompt), claude
+    /// retry. The thread was spawned idle (no initial_prompt), claude
     /// only writes the JSONL once the first turn arrives, and this
     /// handler runs as that first turn is being routed.
     ///
-    /// Verifies the integration end-to-end: pre-seed a Running worker
+    /// Verifies the integration end-to-end: pre-seed a Running thread
     /// with `needs_tag = true`, install the testing-stub agent (its
     /// `config_dir` resolves to `/tmp/forge-testing-stub`), seed the
     /// JSONL at the path `tag_session` expects, and assert that after
@@ -10087,13 +10111,13 @@ provider = "anthropic"
         // the shared /tmp/forge-testing-stub. Must be a valid UUID
         // since `tag_session` rejects non-UUID with `MessageParse`.
         let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
-        // The slot production derives for the worker under this project.
+        // The slot production derives for the thread under this project.
         let session_key = SessionSlot::thread(&project_view.org, &project_view.name, "idle");
 
         // Install the testing stub so config_dir_for resolves (to
         // /tmp/forge-testing-stub via the bridge's default config_dir).
         let _agent_rx = workspace.install_testing_stub(&session_key);
-        // A Running worker has completed its Connected handshake, so
+        // A Running thread has completed its Connected handshake, so
         // stamp session_id - otherwise the pre-Connect buffer guard in
         // handle_deliver_thread_prompt would park the prompt and the
         // tag retry (asserted below) would never fire.
@@ -10101,7 +10125,7 @@ provider = "anthropic"
             domain.lock().session_id = Some(forge_primitives::SessionId::new(&session_id));
         }
 
-        // Pre-seed the worker entry: Running but needs_tag = true,
+        // Pre-seed the thread entry: Running but needs_tag = true,
         // matching the post-deferred-NotFound state from the
         // `apply_thread_tag_or_rollback` deferred branch.
         workspace.insert_live_thread(
@@ -10110,7 +10134,7 @@ provider = "anthropic"
                 label: "idle".into(),
                 charter: "c".into(),
                 slot: session_key.clone(),
-                // The entry carries the id the worker runs under: the
+                // The entry carries the id the thread runs under: the
                 // opportunistic tag retry reads it from here.
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
                 status: forge_primitives::ThreadLiveness::Running,
@@ -10179,13 +10203,13 @@ provider = "anthropic"
         let _ = fs::remove_file(&jsonl_path);
     }
 
-    /// The opportunistic tag retry composes the tree from the worker's
-    /// OWN tree, not the project's: a worker the spawn pointed at another
+    /// The opportunistic tag retry composes the tree from the thread's
+    /// OWN tree, not the project's: a thread the spawn pointed at another
     /// repository keeps its JSONL under that repository's worktree, so a
-    /// retry aimed at the project path never finds it and the worker
+    /// retry aimed at the project path never finds it and the thread
     /// stays untagged - which is what the resume-by-tag path reads.
     #[tokio::test]
-    async fn deliver_prompt_kicks_the_tag_retry_at_the_workers_own_tree() {
+    async fn deliver_prompt_kicks_the_tag_retry_at_the_threads_own_tree() {
         let toml_dir = tempdir().expect("toml dir");
         let project_root = tempdir().expect("project root");
         let project_path = project_root.path().to_string_lossy().into_owned();
@@ -10218,12 +10242,12 @@ provider = "anthropic"
             .expect("forge project");
         let project_key = project_view.key.clone();
 
-        // The worker's own tree: a sibling repository the spawn pointed
+        // The thread's own tree: a sibling repository the spawn pointed
         // it at, with the worktree claude's `--worktree` would have
         // forked there.
         let sibling = tempdir().expect("sibling repo");
         let sibling_root = std::fs::canonicalize(sibling.path()).expect("canonical sibling");
-        let worker_wt = sibling_root.join(".claude").join("worktrees").join("idle");
+        let thread_wt = sibling_root.join(".claude").join("worktrees").join("idle");
 
         let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
         let session_key = SessionSlot::thread(&project_view.org, &project_view.name, "idle");
@@ -10249,11 +10273,11 @@ provider = "anthropic"
             },
         );
 
-        // The JSONL sits where the worker's own tree puts it.
+        // The JSONL sits where the thread's own tree puts it.
         let stub_config_dir = std::path::PathBuf::from("/tmp/forge-testing-stub");
-        std::fs::create_dir_all(&worker_wt).expect("worker worktree dir");
+        std::fs::create_dir_all(&thread_wt).expect("thread worktree dir");
         let sanitized = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
-            &worker_wt.to_string_lossy(),
+            &thread_wt.to_string_lossy(),
         ));
         let projects_dir = forge_sdk::projects_dir_for(&stub_config_dir).join(&sanitized);
         fs::create_dir_all(&projects_dir).expect("project dir");
@@ -10290,14 +10314,14 @@ provider = "anthropic"
         let body = fs::read_to_string(&jsonl_path).expect("read jsonl");
         assert!(
             body.contains("\"tag\":\"forge:thread:idle\""),
-            "the tag lands in the worker's own tree: {body:?}",
+            "the tag lands in the thread's own tree: {body:?}",
         );
 
         let _ = fs::remove_file(&jsonl_path);
     }
 
-    /// `build_worker_extra_args` returns `[("worktree", Some(label))]`
-    /// when the project path is a git repo so the worker spawn picks
+    /// `build_thread_extra_args` returns `[("worktree", Some(label))]`
+    /// when the project path is a git repo so the thread spawn picks
     /// up `--worktree=<label>` and lands inside an auto-created
     /// `<repo>/.claude/worktrees/<label>/`. The helper takes a
     /// pre-computed `is_git_repo` boolean (caller probes the path
@@ -10306,7 +10330,7 @@ provider = "anthropic"
     /// `forge_agent::env::worktree::is_git_repo` probe the spawn
     /// path uses so the two layers stay in sync.
     #[test]
-    fn worker_in_git_repo_gets_worktree_flag() {
+    fn thread_in_git_repo_gets_worktree_flag() {
         let dir = tempdir().expect("tempdir");
         std::process::Command::new("git")
             .args(["init", "-q"])
@@ -10315,7 +10339,7 @@ provider = "anthropic"
             .expect("git init");
         let is_git = forge_agent::env::worktree::is_git_repo(dir.path());
         assert!(is_git, "freshly-initialised tempdir must register as git repo");
-        let args = build_worker_extra_args(is_git, "reviewer", false);
+        let args = build_thread_extra_args(is_git, "reviewer", false);
         assert!(
             args.iter()
                 .any(|(flag, value)| flag == "worktree" && value.as_deref() == Some("reviewer")),
@@ -10323,15 +10347,15 @@ provider = "anthropic"
         );
     }
 
-    /// `build_worker_extra_args` returns no `worktree` entry when the
-    /// project path isn't a git repo - the worker just spawns into
+    /// `build_thread_extra_args` returns no `worktree` entry when the
+    /// project path isn't a git repo - the thread just spawns into
     /// the project's plain cwd and skips the worktree path entirely.
     #[test]
-    fn worker_in_non_git_repo_gets_no_worktree_flag() {
+    fn thread_in_non_git_repo_gets_no_worktree_flag() {
         let dir = tempdir().expect("tempdir"); // empty, not a repo
         let is_git = forge_agent::env::worktree::is_git_repo(dir.path());
         assert!(!is_git, "empty tempdir must not register as git repo");
-        let args = build_worker_extra_args(is_git, "reviewer", false);
+        let args = build_thread_extra_args(is_git, "reviewer", false);
         assert!(
             !args.iter().any(|(flag, _)| flag == "worktree"),
             "expected no worktree entry in {args:?}"
@@ -10370,11 +10394,11 @@ provider = "anthropic"
         "RemoteTrigger",
     ];
 
-    /// The change's whole point: a lead loses the tools forge has
-    /// replaced. Before this, `--disallowedTools` was the worker path's
-    /// flag alone and a lead ran with the CLI's full set.
+    /// The change's whole point: an orchestrator loses the tools forge has
+    /// replaced. Before this, `--disallowedTools` was the thread path's
+    /// flag alone and an orchestrator ran with the CLI's full set.
     #[test]
-    fn a_lead_is_blocked_from_the_tools_forge_replaced() {
+    fn an_orchestrator_is_blocked_from_the_tools_forge_replaced() {
         let blocked = blocked_names(crate::mcp::SessionKind::Orchestrator, true);
         for tool in [
             "CronCreate",
@@ -10389,12 +10413,15 @@ provider = "anthropic"
             "Workflow",
             "RemoteTrigger",
         ] {
-            assert!(blocked.iter().any(|name| name == tool), "{tool} is blocked for a lead");
+            assert!(
+                blocked.iter().any(|name| name == tool),
+                "{tool} is blocked for an orchestrator"
+            );
         }
     }
 
     /// The question is a property of the spawn, not of the kind: one
-    /// worker may ask (its row is open) and another may not.
+    /// thread may ask (its row is open) and another may not.
     #[test]
     fn ask_user_question_follows_interactive_not_kind() {
         for (kind, interactive, expected) in [
@@ -10432,26 +10459,26 @@ provider = "anthropic"
         assert_eq!(
             blocked_names(crate::mcp::SessionKind::Orchestrator, true).len(),
             11,
-            "a lead loses the eleven replaced tools and nothing else",
+            "an orchestrator loses the eleven replaced tools and nothing else",
         );
         assert_eq!(
             blocked_names(crate::mcp::SessionKind::Thread, false).len(),
             14,
-            "a worker adds the two worktree pins and the question it may not ask",
+            "a thread adds the two worktree pins and the question it may not ask",
         );
         assert_eq!(
             blocked_names(crate::mcp::SessionKind::Thread, true).len(),
             13,
-            "an interactive worker keeps the question",
+            "an interactive thread keeps the question",
         );
     }
 
-    /// The worker's own entry carries its own denials - the worktree pins
+    /// The thread's own entry carries its own denials - the worktree pins
     /// and, for a session that cannot ask its row's user, the question -
     /// alongside the replaced tools, because one builder writes every
     /// name. Nothing outside the decided set is swept in with them.
     #[test]
-    fn a_worker_carries_its_denials_and_the_replaced_tools_in_one_entry() {
+    fn a_thread_carries_its_denials_and_the_replaced_tools_in_one_entry() {
         let list = blocked_names(crate::mcp::SessionKind::Thread, false);
         for tool in [
             "EnterWorktree",
@@ -10464,7 +10491,7 @@ provider = "anthropic"
         ] {
             assert!(
                 list.iter().any(|name| name == tool),
-                "{tool} must be denied to a worker; got {list:?}"
+                "{tool} must be denied to a thread; got {list:?}"
             );
         }
         for tool in [
@@ -10480,13 +10507,13 @@ provider = "anthropic"
         }
     }
 
-    /// The cold spawn - the one a project's first lead and every worker go
+    /// The cold spawn - the one a project's first orchestrator and every thread go
     /// through - hands its child the denial. Nothing else observes this
     /// path: a pooled slot never reaches a launch, and a cold one otherwise
     /// ends in a real subprocess, so the test stands a stub handle in for
     /// the one the spawn would create and reads the setting it forwards.
     ///
-    /// This is a lead's launch, which is the half that used to carry no
+    /// This is an orchestrator's launch, which is the half that used to carry no
     /// denial at all.
     #[tokio::test]
     async fn a_cold_spawn_hands_its_child_the_replaced_tool_denial() {
@@ -10677,9 +10704,9 @@ provider = "anthropic"
     }
 
     /// A one-project config whose project carries `engine`, for the
-    /// worker-spawn engine cases. The project path is not a git repo, so
+    /// thread-spawn engine cases. The project path is not a git repo, so
     /// the spawn needs no worktree.
-    fn write_worker_engine_config(dir: &std::path::Path, project_engine: Option<&str>) {
+    fn write_thread_engine_config(dir: &std::path::Path, project_engine: Option<&str>) {
         let forge_dir = crate::config::ensure_forge_data_dir(dir).expect("forge dir");
         let engine_line =
             project_engine.map(|engine| format!("engine = \"{engine}\"\n")).unwrap_or_default();
@@ -10709,14 +10736,14 @@ provider = "anthropic"
 
     /// Spawn `port-hand` with `stated` as the engine argument and answer
     /// the engine block its child was handed, the seat's recorded engine,
-    /// and the engine the worker's own row carries.
+    /// and the engine the thread's own row carries.
     ///
     /// **Through the command bus, not the handler directly.** `dispatch`
     /// is the only production route from the facade into
     /// `handle_spawn_thread`, and a `Command::SpawnThread` arm that dropped
     /// a field would leave every launch-level test green while the field
     /// never reached a spawn.
-    async fn worker_engine_spawn(
+    async fn thread_engine_spawn(
         dir: &std::path::Path,
         stated: Option<forge_agent::client::Engine>,
     ) -> (
@@ -10752,7 +10779,7 @@ provider = "anthropic"
         let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
             agent_rx.try_recv().ok()
         else {
-            panic!("the worker spawn has to reach a launch");
+            panic!("the thread spawn has to reach a launch");
         };
         let recorded = ws
             .domain_session_for(&SessionSlot::thread("TestOrg", "proj", "port-hand"))
@@ -10760,14 +10787,14 @@ provider = "anthropic"
             .lock()
             .configured_engine;
         let row = ws
-            .stored_worker_row(&key, "port-hand")
-            .expect("read the worker's row")
+            .stored_thread_row(&key, "port-hand")
+            .expect("read the thread's row")
             .and_then(|row| row.engine);
         (launch_settings.get("engine").cloned(), recorded, row)
     }
 
     /// The spawn's own `engine` argument outranks the project's key, and
-    /// it is written on the worker's row - which is what makes a later
+    /// it is written on the thread's row - which is what makes a later
     /// resume, heal or restart land back on the same binary. Both
     /// directions are pinned: a stated `cli` reaches the child, and a
     /// stated `forge` beats a project set to the CLI - its own block
@@ -10775,10 +10802,10 @@ provider = "anthropic"
     #[tokio::test]
     async fn a_spawn_argument_outranks_the_projects_engine() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("cli"));
+        write_thread_engine_config(dir.path(), Some("cli"));
 
         let (launch, recorded, row) =
-            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
+            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
 
         assert_eq!(
             launch,
@@ -10796,15 +10823,15 @@ provider = "anthropic"
         assert_eq!(
             row,
             Some(forge_agent::client::Engine::Cli),
-            "the worker's row carries the choice, so a resume can resolve it",
+            "the thread's row carries the choice, so a resume can resolve it",
         );
 
         // The other direction: the project's `cli` block must be the one
         // that does not reach the child.
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("cli"));
+        write_thread_engine_config(dir.path(), Some("cli"));
         let (launch, recorded, row) =
-            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Forge)).await;
+            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Forge)).await;
         assert_eq!(
             launch,
             Some(serde_json::json!({
@@ -10817,7 +10844,7 @@ provider = "anthropic"
         assert_eq!(
             row,
             Some(forge_agent::client::Engine::Forge),
-            "the worker's row still carries the stated choice",
+            "the thread's row still carries the stated choice",
         );
     }
 
@@ -10827,9 +10854,9 @@ provider = "anthropic"
     #[tokio::test]
     async fn a_spawn_with_no_argument_takes_the_projects_engine() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("cli"));
+        write_thread_engine_config(dir.path(), Some("cli"));
 
-        let (launch, recorded, row) = worker_engine_spawn(dir.path(), None).await;
+        let (launch, recorded, row) = thread_engine_spawn(dir.path(), None).await;
 
         assert_eq!(
             launch,
@@ -10837,7 +10864,7 @@ provider = "anthropic"
                 "engine": "cli",
                 "scope": { "kind": "project", "org": "TestOrg", "project": "proj" },
             })),
-            "the project's key reaches a worker whose spawn stated nothing",
+            "the project's key reaches a thread whose spawn stated nothing",
         );
         assert_eq!(recorded, Some(forge_agent::client::Engine::Cli));
         assert_eq!(row, None, "nothing was stated, so the row records nothing");
@@ -10847,8 +10874,8 @@ provider = "anthropic"
         // missing `claude-headless` names that key rather than saying no
         // key chose it.
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("forge"));
-        let (launch, recorded, row) = worker_engine_spawn(dir.path(), None).await;
+        write_thread_engine_config(dir.path(), Some("forge"));
+        let (launch, recorded, row) = thread_engine_spawn(dir.path(), None).await;
         assert_eq!(
             launch,
             Some(serde_json::json!({
@@ -10861,16 +10888,16 @@ provider = "anthropic"
         assert_eq!(row, None, "nothing was stated, so the row records nothing");
     }
 
-    /// `engine = "cli"` is a value, not an omission: a worker told to run
+    /// `engine = "cli"` is a value, not an omission: a thread told to run
     /// the `claude` CLI launches on it even though its project names the
     /// built-in port.
     #[tokio::test]
     async fn an_explicit_cli_beats_a_project_set_to_forge() {
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("forge"));
+        write_thread_engine_config(dir.path(), Some("forge"));
 
         let (launch, recorded, row) =
-            worker_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
+            thread_engine_spawn(dir.path(), Some(forge_agent::client::Engine::Cli)).await;
 
         assert_eq!(
             launch,
@@ -10889,27 +10916,27 @@ provider = "anthropic"
             row,
             Some(forge_agent::client::Engine::Cli),
             "and the explicit CLI is stored, so a project that moves to `forge` cannot \
-             pull the worker along",
+             pull the thread along",
         );
     }
 
-    /// A resume resolves the engine the worker's row records, not the key
-    /// the project names now: a worker spawned with `forge` whose project
+    /// A resume resolves the engine the thread's row records, not the key
+    /// the project names now: a thread spawned with `forge` whose project
     /// moved to `cli` comes back on `claude-headless`.
     #[tokio::test]
-    async fn a_resume_keeps_the_workers_recorded_engine_after_the_key_moves() {
+    async fn a_resume_keeps_the_threads_recorded_engine_after_the_key_moves() {
         use forge_agent::client::Engine;
 
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("forge"));
+        write_thread_engine_config(dir.path(), Some("forge"));
         let ws = std::sync::Arc::new(
             Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
         );
         ws.seed_test_ready_account("acct-a");
         let key = ws.list_projects().into_iter().find(|v| v.name == "proj").expect("project").key;
         // What a spawn with `engine = "forge"` leaves behind: the row is
-        // the worker's durable handle to the binary it was spawned with.
-        ws.record_worker_row(
+        // the thread's durable handle to the binary it was spawned with.
+        ws.record_thread_row(
             &key,
             "port-hand",
             "550e8400-e29b-41d4-a716-446655440042",
@@ -10921,10 +10948,10 @@ provider = "anthropic"
             None,
             Some(Engine::Forge),
         )
-        .expect("seed the worker's row");
+        .expect("seed the thread's row");
 
         // The project's key moves after the spawn.
-        write_worker_engine_config(dir.path(), Some("cli"));
+        write_thread_engine_config(dir.path(), Some("cli"));
         ws.reload_config().expect("the edited config loads");
 
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
@@ -10977,13 +11004,13 @@ provider = "anthropic"
         // would erase the durable choice while the launch above still
         // looked right.
         let row = ws
-            .stored_worker_row(&key, "port-hand")
-            .expect("read the worker's row")
-            .expect("the worker's row is there");
+            .stored_thread_row(&key, "port-hand")
+            .expect("read the thread's row")
+            .expect("the thread's row is there");
         assert_eq!(row.engine, Some(Engine::Forge), "the row keeps the engine the resume resolved");
     }
 
-    /// A resume that states an engine revises the worker's record: the
+    /// A resume that states an engine revises the thread's record: the
     /// stated value wins over the row's, and `cli` states the CLI even
     /// though the project and the row both name the built-in port.
     #[tokio::test]
@@ -10991,14 +11018,14 @@ provider = "anthropic"
         use forge_agent::client::Engine;
 
         let dir = tempfile::tempdir().expect("tempdir");
-        write_worker_engine_config(dir.path(), Some("forge"));
+        write_thread_engine_config(dir.path(), Some("forge"));
         let ws = std::sync::Arc::new(
             Workspace::new_for_test(dir.path().to_owned()).expect("boot from the fixture"),
         );
         ws.seed_test_ready_account("acct-a");
         let key = ws.list_projects().into_iter().find(|v| v.name == "proj").expect("project").key;
         let resuming = "550e8400-e29b-41d4-a716-446655440042";
-        ws.record_worker_row(
+        ws.record_thread_row(
             &key,
             "port-hand",
             resuming,
@@ -11010,7 +11037,7 @@ provider = "anthropic"
             None,
             Some(Engine::Forge),
         )
-        .expect("seed the worker's row");
+        .expect("seed the thread's row");
 
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
@@ -11047,9 +11074,9 @@ provider = "anthropic"
             "a stated cli sets the engine block the project and row would not have set",
         );
         let row = ws
-            .stored_worker_row(&key, "port-hand")
-            .expect("read the worker's row")
-            .expect("the worker's row is there");
+            .stored_thread_row(&key, "port-hand")
+            .expect("read the thread's row")
+            .expect("the thread's row is there");
         assert_eq!(
             row.engine,
             Some(Engine::Cli),
@@ -11057,9 +11084,9 @@ provider = "anthropic"
         );
     }
 
-    /// A lead's settings carry no denial of their own, so the call adds
-    /// the flag. `--disallowedTools` used to be a worker-only flag, and a
-    /// lead kept the CLI's tools.
+    /// An orchestrator's settings carry no denial of their own, so the call adds
+    /// the flag. `--disallowedTools` used to be a thread-only flag, and a
+    /// orchestrator kept the CLI's tools.
     #[test]
     fn the_denial_adds_the_flag_when_there_is_none() {
         let mut settings = SessionLaunchSettings::default();
@@ -11068,20 +11095,20 @@ provider = "anthropic"
         for tool in REPLACED {
             assert!(
                 list.split(',').any(|name| name == tool),
-                "{tool} must be denied to a lead; got {list:?}",
+                "{tool} must be denied to an orchestrator; got {list:?}",
             );
         }
         assert!(
             !list.contains("EnterWorktree") && !list.contains("ExitWorktree"),
-            "a lead still hops worktrees; got {list:?}",
+            "an orchestrator still hops worktrees; got {list:?}",
         );
         assert!(
             !list.contains("AskUserQuestion"),
-            "a lead is exactly the session that must be able to ask; got {list:?}",
+            "an orchestrator is exactly the session that must be able to ask; got {list:?}",
         );
     }
 
-    /// A session whose settings already carry denials - a worker's, which
+    /// A session whose settings already carry denials - a thread's, which
     /// hold the worktree tools in the same value - gains the names it does
     /// not already have inside that value rather than a second
     /// `--disallowedTools` flag for the CLI to reconcile. A name both
@@ -11089,7 +11116,7 @@ provider = "anthropic"
     #[test]
     fn the_denial_merges_into_a_list_that_is_already_there() {
         let mut settings = SessionLaunchSettings {
-            extra_args: build_worker_extra_args(false, "reviewer", false),
+            extra_args: build_thread_extra_args(false, "reviewer", false),
             ..SessionLaunchSettings::default()
         };
         apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Thread, false);
@@ -11104,7 +11131,7 @@ provider = "anthropic"
                 "{tool} appears once; got {list:?}",
             );
         }
-        assert!(list.contains("EnterWorktree"), "the worker's own denial survives; got {list:?}");
+        assert!(list.contains("EnterWorktree"), "the thread's own denial survives; got {list:?}");
     }
 
     /// A `--disallowedTools` entry with no value is still an entry: the
@@ -11135,18 +11162,18 @@ provider = "anthropic"
         );
     }
 
-    /// Workers are pinned to their worktree (when they have one) and
+    /// Threads are pinned to their worktree (when they have one) and
     /// must not be able to call claude's built-in `EnterWorktree` /
-    /// `ExitWorktree` tools to hop elsewhere. `build_worker_extra_args`
+    /// `ExitWorktree` tools to hop elsewhere. `build_thread_extra_args`
     /// emits a `--disallowedTools` flag carrying both tool names as a
     /// single comma-separated value (empirically confirmed to be
     /// accepted by the claude CLI's variadic `<tools...>` parser).
     /// This test covers the git-repo case: the `worktree` flag is
     /// still present, and the `disallowedTools` flag is added on top.
     #[test]
-    fn worker_in_git_repo_blocks_enter_and_exit_worktree() {
+    fn thread_in_git_repo_blocks_enter_and_exit_worktree() {
         let is_git = true;
-        let args = build_worker_extra_args(is_git, "reviewer", false);
+        let args = build_thread_extra_args(is_git, "reviewer", false);
         let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
         let (_, value) = blocked.expect("expected --disallowedTools entry");
         let value = value.as_deref().expect("expected value for --disallowedTools");
@@ -11155,13 +11182,13 @@ provider = "anthropic"
     }
 
     /// The non-git-repo case still blocks the worktree-hop tools even
-    /// though the worker isn't running inside a worktree - the tool
-    /// surface is uniform across project shapes so workers can't be
+    /// though the thread isn't running inside a worktree - the tool
+    /// surface is uniform across project shapes so threads can't be
     /// nudged into surprising behaviour by the project layout.
     #[test]
-    fn worker_in_non_git_repo_also_blocks_worktree_tools() {
+    fn thread_in_non_git_repo_also_blocks_worktree_tools() {
         let is_git = false;
-        let args = build_worker_extra_args(is_git, "reviewer", false);
+        let args = build_thread_extra_args(is_git, "reviewer", false);
         let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
         let (_, value) = blocked.expect("expected --disallowedTools entry even outside git-repo");
         let value = value.as_deref().expect("expected value for --disallowedTools");
@@ -11169,34 +11196,34 @@ provider = "anthropic"
         assert!(value.contains("ExitWorktree"));
     }
 
-    /// An answer to a worker's `AskUserQuestion` is indistinguishable
+    /// An answer to a thread's `AskUserQuestion` is indistinguishable
     /// from a decision the user made, and reaches it only if someone
-    /// happens to be looking at that worker's row. The default is that
+    /// happens to be looking at that thread's row. The default is that
     /// the tool is never offered.
     #[test]
-    fn worker_spawned_without_interactive_is_denied_ask_user_question() {
-        let args = build_worker_extra_args(true, "reviewer", false);
+    fn thread_spawned_without_interactive_is_denied_ask_user_question() {
+        let args = build_thread_extra_args(true, "reviewer", false);
         let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
         let (_, value) = blocked.expect("expected --disallowedTools entry");
         let value = value.as_deref().expect("expected value for --disallowedTools");
         assert!(
             value.contains("AskUserQuestion"),
-            "a worker spawned without interactive must not be offered AskUserQuestion, got {value:?}",
+            "a thread spawned without interactive must not be offered AskUserQuestion, got {value:?}",
         );
     }
 
-    /// The opt-in keeps the tool, and changes nothing else: a worker
+    /// The opt-in keeps the tool, and changes nothing else: a thread
     /// spawned to be talked to directly is one whose row the user has
     /// open, but it is still pinned to its spawn location.
     #[test]
-    fn worker_spawned_interactive_keeps_ask_user_question() {
-        let args = build_worker_extra_args(true, "reviewer", true);
+    fn thread_spawned_interactive_keeps_ask_user_question() {
+        let args = build_thread_extra_args(true, "reviewer", true);
         let blocked = args.iter().find(|(flag, _)| flag == "disallowedTools");
         let (_, value) = blocked.expect("expected --disallowedTools entry");
         let value = value.as_deref().expect("expected value for --disallowedTools");
         assert!(
             !value.contains("AskUserQuestion"),
-            "an interactive worker must keep AskUserQuestion, got {value:?}",
+            "an interactive thread must keep AskUserQuestion, got {value:?}",
         );
         assert!(
             value.contains("EnterWorktree") && value.contains("ExitWorktree"),
@@ -11204,11 +11231,11 @@ provider = "anthropic"
         );
     }
 
-    /// A worker closed while it was still spawning drops whatever was buffered
+    /// A thread closed while it was still spawning drops whatever was buffered
     /// for it. The delivery already committed, so nothing re-delivers it, and
     /// the release is the last point that can record the loss.
     #[test]
-    fn close_worker_records_the_delivery_parked_for_its_label() {
+    fn close_thread_records_the_delivery_parked_for_its_label() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/close-parked");
         let project = workspace
@@ -11218,20 +11245,20 @@ provider = "anthropic"
             .expect("seeded project")
             .key;
         // Teardown expires the parked bucket by the entry's slot, so the
-        // fixture carries the one production derives for this worker.
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        let mut entry = fake_worker_entry("reviewer", "worker-1");
-        entry.slot = worker_key.clone();
+        // fixture carries the one production derives for this thread.
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        let mut entry = fake_thread_entry("reviewer", "thread-1");
+        entry.slot = thread_key.clone();
         workspace.insert_live_thread(&project, entry);
-        workspace.register_domain_session(worker_key.clone(), None);
-        workspace.park_slack(&worker_key, vec![slack_msg("buffered while spawning")]);
+        workspace.register_domain_session(thread_key.clone(), None);
+        workspace.park_slack(&thread_key, vec![slack_msg("buffered while spawning")]);
 
         handle_close_thread(&workspace, &project, "reviewer");
 
         assert_eq!(
-            workspace.parked_by_slot.lock().get(&worker_key).map_or(0, |parked| parked.slack.len()),
+            workspace.parked_by_slot.lock().get(&thread_key).map_or(0, |parked| parked.slack.len()),
             0,
-            "the closed worker's parked delivery is recorded, not left for a later session",
+            "the closed thread's parked delivery is recorded, not left for a later session",
         );
     }
 }
@@ -11240,7 +11267,7 @@ provider = "anthropic"
 mod orchestrator_charter_tests {
     use super::*;
 
-    /// A lead with no charter set gets the bundled one.
+    /// An orchestrator with no charter set gets the bundled one.
     #[test]
     fn orchestrator_without_a_charter_gets_the_bundled_one() {
         let mut settings = SessionLaunchSettings::default();
@@ -11248,7 +11275,7 @@ mod orchestrator_charter_tests {
         assert_eq!(settings.charter.as_deref(), Some(DEFAULT_ORCHESTRATOR_CHARTER));
     }
 
-    /// An already-set charter (a worker spawn's inline persona) is
+    /// An already-set charter (a thread spawn's inline persona) is
     /// never overwritten - the guard short-circuits first.
     #[test]
     fn existing_charter_is_preserved_not_overwritten() {
@@ -11260,11 +11287,11 @@ mod orchestrator_charter_tests {
         assert_eq!(settings.charter.as_deref(), Some("pre-existing"));
     }
 
-    /// A teaching's lesson reaches the project's next lead: the notes are
+    /// A teaching's lesson reaches the project's next orchestrator: the notes are
     /// appended to the charter at spawn, one per class, and an empty set
     /// adds no empty section.
     #[test]
-    fn a_leads_charter_carries_the_projects_policy_notes() {
+    fn an_orchestrators_charter_carries_the_projects_policy_notes() {
         let mut settings = SessionLaunchSettings::default();
         apply_orchestrator_charter(&mut settings);
         let note = crate::store::policy::PolicyNote {
@@ -11276,7 +11303,7 @@ mod orchestrator_charter_tests {
             at: std::time::SystemTime::UNIX_EPOCH,
         };
         append_policy_notes(&mut settings, std::slice::from_ref(&note));
-        let charter = settings.charter.expect("the lead keeps its charter");
+        let charter = settings.charter.expect("the orchestrator keeps its charter");
         assert!(charter.contains("## The project's policy notes"), "the section is named");
         assert!(
             charter.contains("- **pre-push-suite**: run the full suite before pushing"),
@@ -11308,23 +11335,23 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The standard worker mission is the sentence every fresh install's
-    /// lead copies into a worker's charter, so the gate rule rides there:
-    /// the worker runs the project's own targeted checks while iterating
+    /// The standard thread mission is the sentence every fresh install's
+    /// orchestrator copies into a thread's charter, so the gate rule rides there:
+    /// the thread runs the project's own targeted checks while iterating
     /// and CI is the full gate for the pull request; a project with no CI
     /// runs its full local gate once before hand-over instead, and the
     /// merge step names which gate green means. The old instruction - a
     /// full check/test command before handover - and the deleted lock's
     /// own word, "machine-wide", are pinned out so neither comes back.
     #[test]
-    fn the_charter_sends_a_worker_to_targeted_checks_and_ci() {
+    fn the_charter_sends_a_thread_to_targeted_checks_and_ci() {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "never the project's full local gate where the project has CI (CI is the full \
                  gate), and run that full local gate once before hand-over where the project has \
                  no CI"
             ),
-            "the worker mission names targeted checks, CI as the gate and the no-CI \
+            "the thread mission names targeted checks, CI as the gate and the no-CI \
              exception: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
@@ -11343,20 +11370,20 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The order is universal: the worker commits locally and does not
+    /// The order is universal: the thread commits locally and does not
     /// push while the review loop runs, and the push comes after
     /// convergence. The push authority is per-project: an auto-push
     /// override pushes the reviewed SHA exactly, and a project without
     /// one stays local and waits for the user's word. The reviewed-SHA
     /// invariant holds in both classes, and the old mission - an
-    /// unreviewed PR opened as the worker's hand-over - must not come
+    /// unreviewed PR opened as the thread's hand-over - must not come
     /// back.
     #[test]
     fn the_charter_reviews_before_the_push() {
         for (clause, why) in [
             (
                 "commit locally with every commit GPG-signed and do NOT push",
-                "the worker's hand-over is a local head, not a pushed branch",
+                "the thread's hand-over is a local head, not a pushed branch",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
@@ -11445,13 +11472,13 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not state the review-before-push order ({why}): {clause}",
+                "the orchestrator charter does not state the review-before-push order ({why}): {clause}",
             );
         }
         assert!(
             !DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "open a PR with its body from a file rather than inline so it isn't mangled, \
-                 ping the lead"
+                 ping the orchestrator"
             ),
             "the old push-first mission must not come back",
         );
@@ -11475,9 +11502,9 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// A plan, spec or design the lead writes for the USER's own review
+    /// A plan, spec or design the orchestrator writes for the USER's own review
     /// reaches them as a document, not as a path in chat. Pinned on the
-    /// plan step, which is the moment the file is written - a lead reads
+    /// plan step, which is the moment the file is written - an orchestrator reads
     /// "write the spec/plan as a file" there and nothing else in the
     /// charter tells it how the USER is meant to receive it.
     #[test]
@@ -11525,14 +11552,14 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 !DEFAULT_ORCHESTRATOR_CHARTER.contains(token),
-                "bundled lead charter names '{token}' ({why})"
+                "bundled orchestrator charter names '{token}' ({why})"
             );
         }
     }
 
     /// `review` cannot be withheld any more, so the charter must not talk
     /// about the family argument at all: any sentence about it either
-    /// tells a lead to select a family it can never leave out or implies
+    /// tells an orchestrator to select a family it can never leave out or implies
     /// one can be withheld. The tool description is where a caller meets
     /// the argument.
     #[test]
@@ -11543,13 +11570,13 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// **The project handoff is the lead's**, and a worker's note is never
-    /// the project's: the project's memory directory holds the lead's rolling
-    /// handoff, so a worker writing `handoff.md` there overwrites it. Both
+    /// **The project handoff is the orchestrator's**, and a thread's note is never
+    /// the project's: the project's memory directory holds the orchestrator's rolling
+    /// handoff, so a thread writing `handoff.md` there overwrites it. Both
     /// addresses are pinned so a reword fails here rather than in whichever
-    /// seat writes the lead's file.
+    /// seat writes the orchestrator's file.
     #[test]
-    fn the_charter_says_the_project_handoff_is_the_leads() {
+    fn the_charter_says_the_project_handoff_is_the_orchestrators() {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "`handoff.md` in the project's memory directory is the project's rolling \
@@ -11566,9 +11593,9 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The charter's systemone cues ship to every lead on every install, and
+    /// The charter's systemone cues ship to every orchestrator on every install, and
     /// the names in them are tools that can be renamed - pinned so a rename
-    /// fails here instead of handing a lead a call it cannot make.
+    /// fails here instead of handing an orchestrator a call it cannot make.
     #[test]
     fn the_charter_carries_its_systemone_cues() {
         assert!(
@@ -11608,7 +11635,7 @@ mod orchestrator_charter_tests {
     }
 
     /// A merge conflict is a cost, not a barrier (#2509). The charter used
-    /// to forbid parallel branches that edit the same files, and a lead
+    /// to forbid parallel branches that edit the same files, and an orchestrator
     /// held a fix behind another cut for it. Only genuine shared-state
     /// ordering still serializes, and the old same-files ban is pinned
     /// absent so a reversion fails here rather than in a silent queue.
@@ -11635,7 +11662,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not carry the parallel rule ({why}): {clause}",
+                "the orchestrator charter does not carry the parallel rule ({why}): {clause}",
             );
         }
         assert!(
@@ -11644,8 +11671,8 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The one-shot rule ships to every lead, and its handle is the same
-    /// sentence the conduct block and the lead-facing tool text carry -
+    /// The one-shot rule ships to every orchestrator, and its handle is the same
+    /// sentence the conduct block and the orchestrator-facing tool text carry -
     /// pinned so a paraphrase drifting between surfaces fails here. The
     /// planning half rides with it: the ban starts at the plan, and a cut
     /// that cannot land whole goes to the user before it is cut down.
@@ -11685,7 +11712,7 @@ mod orchestrator_charter_tests {
     /// the implementation against the spec, so a spec that changed the
     /// product passes every lens; the plan step is the only gate that runs
     /// before the branch is cut. Pinned because the step read as "write the
-    /// plan the worker implements", which let a visibility change travel as
+    /// plan the thread implements", which let a visibility change travel as
     /// an implementation detail of a bug fix.
     #[test]
     fn the_charter_settles_a_product_change_in_the_plan() {
@@ -11713,7 +11740,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not settle a product change in the plan ({why}): {clause}",
+                "the orchestrator charter does not settle a product change in the plan ({why}): {clause}",
             );
         }
     }
@@ -11743,7 +11770,7 @@ mod orchestrator_charter_tests {
     /// The charter's board lines carry the landing rule (#2377): a landed
     /// row with no epic above it is deleted in the same pass, a landed
     /// child of an open epic is left terminal so the epic can read `to
-    /// close`, and the delete is never that child's - the lead is the
+    /// close`, and the delete is never that child's - the orchestrator is the
     /// pile's author, so a charter line still saying "complete the row
     /// when it is merged" would reproduce the 36-completed-rows board the
     /// tool text was fixed to prevent.
@@ -11753,7 +11780,7 @@ mod orchestrator_charter_tests {
         // its epic carve-out live in the `tasks__update` and `tasks__delete`
         // descriptions, where a caller meets them at the moment it acts; a
         // test beside those pins the clauses. The charter carries the pointer
-        // and the lead's own obligation, and restating the mechanics here is
+        // and the orchestrator's own obligation, and restating the mechanics here is
         // the drift this test forbids.
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER
@@ -11763,7 +11790,7 @@ mod orchestrator_charter_tests {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("state the completion's evidence before the row lands"),
-            "the charter keeps the lead's obligation to end a row with its evidence",
+            "the charter keeps the orchestrator's obligation to end a row with its evidence",
         );
         assert!(
             !DEFAULT_ORCHESTRATOR_CHARTER.contains("is deleted in the same pass"),
@@ -11776,7 +11803,7 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// Every client text box takes dictation, and a lead planning client
+    /// Every client text box takes dictation, and an orchestrator planning client
     /// work names the mechanism with the box - pinned so a charter rewrite
     /// keeps the rule beside the mockup step it applies from.
     #[test]
@@ -11791,7 +11818,7 @@ mod orchestrator_charter_tests {
     }
 
     /// A defect the review or the look of a cut surfaces belongs to that
-    /// cut, not to the board: the lead sends it to the authoring worker,
+    /// cut, not to the board: the orchestrator sends it to the authoring thread,
     /// which fixes it on the cut's branch, and only work outside the cut
     /// gets a row. Pinned because the charter's filing rule reads as
     /// "file everything" without the carve-out, and the fix ownership is
@@ -11822,13 +11849,13 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not send a cut's findings to its author: {clause}",
+                "the orchestrator charter does not send a cut's findings to its author: {clause}",
             );
         }
-        for retired in ["with the worker frozen", "fix it in line"] {
+        for retired in ["with the thread frozen", "fix it in line"] {
             assert!(
                 !DEFAULT_ORCHESTRATOR_CHARTER.contains(retired),
-                "the retired lead-fixes-in-line model must not come back: {retired}",
+                "the retired orchestrator-fixes-in-line model must not come back: {retired}",
             );
         }
         assert!(
@@ -11837,12 +11864,12 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// A user-decision wait or a `verify: user` gate is the lead's to
-    /// mint. A worker-parked decision outlives its answer and the lead
-    /// cannot close it afterward, so the ask travels to the lead instead
-    /// of parking on the user from a worker's row.
+    /// A user-decision wait or a `verify: user` gate is the orchestrator's to
+    /// mint. A thread-parked decision outlives its answer and the orchestrator
+    /// cannot close it afterward, so the ask travels to the orchestrator instead
+    /// of parking on the user from a thread's row.
     #[test]
-    fn the_charter_keeps_the_user_decision_mint_with_the_lead() {
+    fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
         for clause in [
             "Only you mint a `verify: user` gate or a `kind: user` wait",
             "a thread hands the ask to you instead",
@@ -11851,7 +11878,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not keep the user-decision mint with the lead: {clause}",
+                "the orchestrator charter does not keep the user-decision mint with the orchestrator: {clause}",
             );
         }
     }
@@ -11893,12 +11920,12 @@ mod orchestrator_charter_tests {
         }
     }
 
-    /// A queued message can die with the worker's session, so the
+    /// A queued message can die with the thread's session, so the
     /// review step re-sends its list after a restart and the health
     /// check proves the new session actually holds it - never by the
     /// earlier `sent`, which reported only the queue's receipt.
     #[test]
-    fn the_charter_resends_after_a_worker_restart() {
+    fn the_charter_resends_after_a_thread_restart() {
         for clause in [
             "A message still queued to a thread when its session restarted can be gone",
             "re-send it and confirm it landed by a distinctive phrase in the thread's transcript \
@@ -11907,7 +11934,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not resend after a worker restart: {clause}",
+                "the orchestrator charter does not resend after a thread restart: {clause}",
             );
         }
     }
@@ -11926,7 +11953,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not check the object before reporting done: {clause}",
+                "the orchestrator charter does not check the object before reporting done: {clause}",
             );
         }
     }
@@ -11949,18 +11976,18 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not pull the merge queue from GitHub: {clause}",
+                "the orchestrator charter does not pull the merge queue from GitHub: {clause}",
             );
         }
     }
 
     /// A turn that ends on stated intent schedules nothing, so making a
-    /// worker the trigger for a timed or external condition leaves both
+    /// thread the trigger for a timed or external condition leaves both
     /// sides idle. The report-only one-shot and the ban on one that
     /// performs the action itself are pinned with it, because either
     /// alone reads as a licence to schedule the work twice.
     #[test]
-    fn the_charter_forbids_making_a_worker_a_trigger() {
+    fn the_charter_forbids_making_a_thread_a_trigger() {
         for clause in [
             "Never make a thread the trigger for a timed or external condition",
             "A turn that ends on stated intent schedules nothing",
@@ -11972,18 +11999,18 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not forbid a worker as trigger: {clause}",
+                "the orchestrator charter does not forbid a thread as trigger: {clause}",
             );
         }
         assert!(
-            !DEFAULT_ORCHESTRATOR_CHARTER.contains("A worker has no autonomous wake"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("A thread has no autonomous wake"),
             "the false absolute must not come back beside the correct wording",
         );
     }
 
-    /// The charter is shipped text every lead reads, so a blocked CLI tool
+    /// The charter is shipped text every orchestrator reads, so a blocked CLI tool
     /// named here would send it to a surface its own launch denies. The
-    /// preamble is the other lead-facing text and carries the same test in
+    /// preamble is the other orchestrator-facing text and carries the same test in
     /// its own file.
     #[test]
     fn the_orchestrator_charter_names_no_blocked_cli_tool() {
@@ -12002,7 +12029,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 !DEFAULT_ORCHESTRATOR_CHARTER.contains(tool),
-                "the lead charter must not name the blocked CLI tool {tool}",
+                "the orchestrator charter must not name the blocked CLI tool {tool}",
             );
         }
     }
@@ -12026,9 +12053,9 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The wind-down used to tell leads to have the worker reset its
+    /// The wind-down used to tell orchestrators to have the thread reset its
     /// worktree to main and drop its branch; measured 2026-10-17, a
-    /// worker seat's permission engine refuses that reset, and the
+    /// thread seat's permission engine refuses that reset, and the
     /// despawn reaped the branch and closed clean without it. Pinned so
     /// the refusable step does not come back, and the honest half - the
     /// tree clean, the reap the despawn's - does not drift away either.
@@ -12047,7 +12074,7 @@ mod orchestrator_charter_tests {
         );
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains("the despawn reaps the worktree branch"),
-            "the reap is the despawn's, not the worker's: {DEFAULT_ORCHESTRATOR_CHARTER}",
+            "the reap is the despawn's, not the thread's: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER.contains("once its commits are reachable elsewhere"),
@@ -12085,7 +12112,7 @@ mod orchestrator_charter_tests {
 
     /// A worktree is a live cut's tree, not a cache: removing one by hand to
     /// reclaim disk loses its branch and forces a full rebuild. Pinned with
-    /// the reclaim's owner and the in-tree clean that survives a live worker.
+    /// the reclaim's owner and the in-tree clean that survives a live thread.
     #[test]
     fn orchestrator_charter_never_prunes_a_worktree_by_hand() {
         assert!(
@@ -12109,7 +12136,7 @@ mod orchestrator_charter_tests {
     }
 
     /// The 2026-12-05 memory sweep promoted four learned rules into the
-    /// charter: a spawned worker is explained in the same turn, a direct
+    /// charter: a spawned thread is explained in the same turn, a direct
     /// ask's session cost and the proceed-on-recommendation route, and the
     /// two despawn hazards (a reaped cwd, gitignored deliverables). Pinned
     /// here as fourteen clauses so a reword drops none of them silently.
@@ -12119,7 +12146,7 @@ mod orchestrator_charter_tests {
             (
                 "**Say what you are spawning in the same turn** - its label, its one-line job \
                  and what it will hand back",
-                "a spawned worker is explained in the same turn",
+                "a spawned thread is explained in the same turn",
             ),
             (
                 "when the drive's nudge sends you to dispatch a ready row, say what is being \
@@ -12186,7 +12213,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter drops '{clause}' ({why})",
+                "the orchestrator charter drops '{clause}' ({why})",
             );
         }
     }
@@ -12266,15 +12293,15 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The charter is the only shipped text telling a lead how to maintain
+    /// The charter is the only shipped text telling an orchestrator how to maintain
     /// the task list, and the only task surface forge ships is `tasks__*`
     /// over forge's own store. Guidance written against the CLI's tools
-    /// names fields no tool offers, and sends every lead to a tool its
+    /// names fields no tool offers, and sends every orchestrator to a tool its
     /// session is denied.
     #[test]
     fn orchestrator_charter_maintains_the_task_list_through_forge_s_own_tools() {
-        // The whole family the board is worked through: the lead cuts and
-        // dispatches, workers claim and wait, and the list is read.
+        // The whole family the board is worked through: the orchestrator cuts and
+        // dispatches, threads claim and wait, and the list is read.
         for tool in [
             "tasks__create",
             "tasks__update",
@@ -12289,7 +12316,7 @@ mod orchestrator_charter_tests {
             );
         }
         // Case-insensitively: the CLI spells its removal status lowercase
-        // `deleted`, and a lead reading it as a state here would go looking
+        // `deleted`, and an orchestrator reading it as a state here would go looking
         // for it in `tasks__update`. The landed-row rule legitimately uses
         // the verb - "is deleted in the same pass", `tasks__delete` named
         // in the same clause - so the ban is the status spelling: the
@@ -12428,7 +12455,7 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
-                "the lead charter does not carry the board sweep ({why}): {clause}",
+                "the orchestrator charter does not carry the board sweep ({why}): {clause}",
             );
         }
 
@@ -12605,11 +12632,11 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The guardrails say what a lead serializes; this rule says what a
-    /// lead must NOT - a read-only stage queued behind a write idles for
+    /// The guardrails say what an orchestrator serializes; this rule says what a
+    /// orchestrator must NOT - a read-only stage queued behind a write idles for
     /// the whole write and reads as waiting rather than blocked. The
     /// one-question test is pinned with its verdict, since the verdict is
-    /// what stops a cautious lead from holding a whole chain.
+    /// what stops a cautious orchestrator from holding a whole chain.
     #[test]
     fn orchestrator_charter_carries_the_serialize_the_write_rule() {
         assert!(
@@ -12630,7 +12657,7 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// The gate is independent review lenses, not the lead's own read of
+    /// The gate is independent review lenses, not the orchestrator's own read of
     /// the diff - pinned with the fresh-install guard, so the sentence can
     /// never read as a mandate for tooling that is not there.
     #[test]
@@ -12705,7 +12732,7 @@ mod orchestrator_charter_tests {
 
     /// Two workflows fire per push and their ids sit adjacent in no stable
     /// order, so a verdict is only checkable when it names its workflow.
-    /// Pinned at the merge gate and the health check, where a lead reports.
+    /// Pinned at the merge gate and the health check, where an orchestrator reports.
     #[test]
     fn orchestrator_charter_quotes_the_workflow_beside_a_verdict() {
         assert!(
@@ -12725,13 +12752,13 @@ mod orchestrator_charter_tests {
         assert!(
             DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("quote each run's workflow name with its verdict"),
-            "the health check repeats the rule where a lead reconciles: {DEFAULT_ORCHESTRATOR_CHARTER}",
+            "the health check repeats the rule where an orchestrator reconciles: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
     /// A permission decision belongs to the conversation that raised it, so
-    /// a lead relaying the user's go-ahead cannot clear a worker's gated
-    /// action. Pinned at the merge step, where the lead is most likely to
+    /// an orchestrator relaying the user's go-ahead cannot clear a thread's gated
+    /// action. Pinned at the merge step, where the orchestrator is most likely to
     /// pass one on.
     #[test]
     fn orchestrator_charter_carries_the_relayed_approval_rule() {
@@ -12783,7 +12810,7 @@ mod orchestrator_charter_tests {
     }
 
     /// `gh pr merge --delete-branch` on a branch checked out in a locked
-    /// worker worktree deletes that worktree's admin dir and half its files
+    /// thread worktree deletes that worktree's admin dir and half its files
     /// while only warning that it could not remove the tree, so the merge
     /// gate merges without the flag and leaves the branch to the despawn.
     #[test]
@@ -12816,8 +12843,8 @@ mod orchestrator_charter_tests {
         );
     }
 
-    /// Forge mints `worktree-<label>` for a worker by default, but a
-    /// worker may switch away from it: the merge gate must not read the
+    /// Forge mints `worktree-<label>` for a thread by default, but a
+    /// thread may switch away from it: the merge gate must not read the
     /// worktree's branch as the PR's head, because a fix pushed to the
     /// wrong branch is silently absent after a squash merge.
     #[test]
@@ -12846,12 +12873,12 @@ mod orchestrator_charter_tests {
         ] {
             assert!(
                 DEFAULT_ORCHESTRATOR_CHARTER.contains(token),
-                "bundled lead charter drops '{token}' ({why})"
+                "bundled orchestrator charter drops '{token}' ({why})"
             );
         }
     }
 
-    /// A recreated worker tree can sit a day behind origin/main with a clean
+    /// A recreated thread tree can sit a day behind origin/main with a clean
     /// `git status`, because status answers "uncommitted changes", not
     /// "current". The re-spawn sentence carries the lineage check.
     #[test]

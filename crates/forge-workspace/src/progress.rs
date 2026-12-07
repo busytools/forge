@@ -301,7 +301,7 @@ mod tests {
 
     /// **Every seat-carrying arm of the table names its seat.** One case per
     /// arm: the six answer variants are app-level by routing but still say
-    /// which seat they are about, and the worker, close and review commands
+    /// which seat they are about, and the thread, close and review commands
     /// name the seat they act for or on.
     #[test]
     fn every_seat_carrying_command_names_its_seat() {
@@ -369,7 +369,7 @@ mod tests {
                 Command::DeliverThreadPrompt {
                     caller: seat(),
                     project_key: crate::ProjectKey::new("forge"),
-                    target_label: "worker".to_owned(),
+                    target_label: "thread".to_owned(),
                     wrapped: wrapped.clone(),
                     respond: None,
                 },
@@ -379,7 +379,7 @@ mod tests {
                 Command::DeliverThreadPromptToOrchestrator {
                     caller: seat(),
                     // A distinct recipient, so naming the wrong field reds.
-                    target_lead_key: SessionSlot::new("Busytools", "forge", "someone-else"),
+                    target_orchestrator_key: SessionSlot::new("Busytools", "forge", "someone-else"),
                     wrapped,
                     respond: None,
                 },
@@ -388,7 +388,7 @@ mod tests {
                 "SpawnThread",
                 Command::SpawnThread {
                     project_key: crate::ProjectKey::new("forge"),
-                    label: "worker".to_owned(),
+                    label: "thread".to_owned(),
                     charter: "a charter".to_owned(),
                     spawned_by: seat(),
                     resume_existing: None,

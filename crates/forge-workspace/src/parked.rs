@@ -251,23 +251,23 @@ mod tests {
         assert_eq!(taken.cron[0].description.as_deref(), Some("c1 summary"));
     }
 
-    /// The label is half the address. A payload parked for a team worker
-    /// must not land on the project's lead, which is the silent miss this
+    /// The label is half the address. A payload parked for a team thread
+    /// must not land on the project's orchestrator, which is the silent miss this
     /// bucket shape exists to prevent.
     #[test]
-    fn a_workers_parked_payload_is_not_the_leads() {
+    fn a_threads_parked_payload_is_not_the_orchestrators() {
         let (ws, _rx) = crate::Workspace::testing_stub();
         let id = MessageId::mint();
         ws.park_peer_prompt(&slot(Some("planner")), &sender(), wrapped(&id, "planner"));
 
         assert!(
             ws.take_parked_for_slot(&slot(None)).peer.is_empty(),
-            "the lead does not drain a worker's bucket",
+            "the orchestrator does not drain a thread's bucket",
         );
         assert_eq!(
             ws.take_parked_for_slot(&slot(Some("planner"))).peer.len(),
             1,
-            "the worker drains its own",
+            "the thread drains its own",
         );
     }
 

@@ -1,4 +1,4 @@
-//! `agents()`: every project's lead and workers as one row type.
+//! `agents()`: every project's orchestrator and threads as one row type.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -9,13 +9,13 @@ use forge_workspace::{ProjectKey, Workspace};
 
 use crate::surface::ViewSurface;
 
-/// One agent as a view reads it. A lead and a worker are the same row:
+/// One agent as a view reads it. An orchestrator and a thread are the same row:
 /// which project spawned it, and what nests under what, are the view's
 /// business rather than the row's.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentRow {
     pub slot: SessionSlot,
-    /// The worker's own label, or `"orchestrator"` for a project's own agent.
+    /// The thread's own label, or `"orchestrator"` for a project's own agent.
     pub label: String,
     pub lifecycle: SessionLifecycleState,
     /// Which heal attempt is next while the seat is `Restarting`; `None`
@@ -35,7 +35,7 @@ pub struct AgentRow {
     /// batch is not.
     pub pending_seq: u64,
     pub last_activity: Option<SystemTime>,
-    /// Why this session failed, from the core's own record: a worker's
+    /// Why this session failed, from the core's own record: a thread's
     /// spawn diagnostic, or the failure the slot's last connection left
     /// behind. `None` for a session that has not failed.
     pub reason: Option<String>,
@@ -49,8 +49,8 @@ pub struct AgentRow {
     /// watched, and this is what tells a seat that never came up (which
     /// stays parked with its reason) from one that should be started again.
     pub died: bool,
-    /// The seat's own tree, home-shortened, when the worker runs somewhere
-    /// other than its project's directory. `None` for a lead, for a worker
+    /// The seat's own tree, home-shortened, when the thread runs somewhere
+    /// other than its project's directory. `None` for an orchestrator, for a thread
     /// in its project's tree, and for one this cannot place - so a row
     /// drawn with one can name the tree beside its project's siblings.
     pub tree: Option<String>,
@@ -91,13 +91,13 @@ pub struct Agents {
 
 impl Agents {
     pub(super) fn collect(workspace: &Workspace) -> Self {
-        let labels = workspace.worker_labels_by_project();
-        let live = workspace.live_worker_states_by_project();
+        let labels = workspace.thread_labels_by_project();
+        let live = workspace.live_thread_states_by_project();
         let mut rows = Vec::new();
         let mut spans = HashMap::new();
 
         for project in workspace.list_projects() {
-            let lead = SessionSlot::orchestrator(&project.org, &project.name);
+            let orchestrator = SessionSlot::orchestrator(&project.org, &project.name);
             // A project with no session behind it is the home's Start row
             // rather than an agent, so it contributes no rows at all - but a
             // row is still owed while a failure stands, and while a death no
@@ -106,14 +106,14 @@ impl Agents {
             // revived under a standing death would otherwise lose its row
             // between the revival and the next show, and the show after that
             // would draw the old death on a session that never died.
-            if workspace.domain_session_for(&lead).is_none()
-                && workspace.spawn_failure(&lead).is_none()
-                && !workspace.death_stands(&lead)
+            if workspace.domain_session_for(&orchestrator).is_none()
+                && workspace.spawn_failure(&orchestrator).is_none()
+                && !workspace.death_stands(&orchestrator)
             {
                 continue;
             }
             let start = rows.len();
-            rows.push(row_for(workspace, lead, "orchestrator".to_owned(), None, None));
+            rows.push(row_for(workspace, orchestrator, "orchestrator".to_owned(), None, None));
             for label in labels.get(&project.key).into_iter().flatten() {
                 let slot = SessionSlot::thread(&project.org, &project.name, label);
                 let state = live
@@ -133,7 +133,7 @@ impl Agents {
         Self { rows, spans }
     }
 
-    /// The rows for `key`, lead first, empty for a project that
+    /// The rows for `key`, orchestrator first, empty for a project that
     /// contributed none.
     pub fn for_project(&self, key: &ProjectKey) -> &[AgentRow] {
         // `rows` is contiguous per project because `collect` builds it one
@@ -148,7 +148,7 @@ impl Agents {
 }
 
 /// One row, with the two liveness states the slot derivation cannot see:
-/// a worker that has not connected yet, and one whose spawn failed.
+/// a thread that has not connected yet, and one whose spawn failed.
 fn row_for(
     workspace: &Workspace,
     slot: SessionSlot,
@@ -175,8 +175,8 @@ fn row_for(
         pending,
         pending_depth,
         pending_seq: workspace.pending_request_seq(&slot),
-        // A worker's own spawn diagnostic is the more specific record, so
-        // it wins; a lead has only the slot's, which is why the fallback
+        // A thread's own spawn diagnostic is the more specific record, so
+        // it wins; an orchestrator has only the slot's, which is why the fallback
         // is here rather than at the call sites. **A standing death is the
         // last of the three**: the recovering connect clears the failure
         // (the lifecycle has to tell the truth about now), and the reason
@@ -184,7 +184,7 @@ fn row_for(
         reason: reason
             .or_else(|| workspace.spawn_failure(&slot))
             .or_else(|| workspace.death_reason(&slot)),
-        tree: workspace.worker_tree_for_session(&slot).map(|root| short_path(&root)),
+        tree: workspace.thread_tree_for_session(&slot).map(|root| short_path(&root)),
         engine: workspace.configured_engine(&slot),
         lifecycle,
         label,
@@ -193,7 +193,7 @@ fn row_for(
 }
 
 impl ViewSurface {
-    /// Every project's agents: its lead, then its workers.
+    /// Every project's agents: its orchestrator, then its threads.
     pub fn agents(&self) -> Agents {
         Agents::collect(&self.workspace)
     }
@@ -261,30 +261,33 @@ mod tests {
         }
     }
 
-    /// The row set the home draws: a project's lead first, then its
-    /// workers in the persisted-label order. Catches a collect that heads
-    /// the list with the workers, that reads labels from the live registry
-    /// rather than the persisted rows, or that drops the lead row because
+    /// The row set the home draws: a project's orchestrator first, then its
+    /// threads in the persisted-label order. Catches a collect that heads
+    /// the list with the threads, that reads labels from the live registry
+    /// rather than the persisted rows, or that drops the orchestrator row because
     /// no `ThreadEntry` describes it.
     #[test]
-    fn agents_rows_a_projects_lead_first_then_its_workers() {
+    fn agents_rows_a_projects_orchestrator_first_then_its_threads() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
 
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.register_domain_session(lead.clone(), None);
-        workspace.seed_test_worker_row(&project, "probe-a");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.register_domain_session(orchestrator.clone(), None);
+        workspace.seed_test_thread_row(&project, "probe-a");
         workspace.register_domain_session(SessionSlot::thread("TestOrg", "forge", "probe-a"), None);
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
 
-        assert_eq!(rows.len(), 2, "the lead and the one worker label the registry holds");
-        assert_eq!(rows[0].slot, lead, "the lead's row comes first");
-        assert_eq!(rows[0].label, "orchestrator", "the lead's row is labelled for what it is");
-        assert_eq!(rows[1].label, "probe-a", "then each worker under its own label");
+        assert_eq!(rows.len(), 2, "the orchestrator and the one thread label the registry holds");
+        assert_eq!(rows[0].slot, orchestrator, "the orchestrator's row comes first");
+        assert_eq!(
+            rows[0].label, "orchestrator",
+            "the orchestrator's row is labelled for what it is"
+        );
+        assert_eq!(rows[1].label, "probe-a", "then each thread under its own label");
         assert_eq!(rows[1].slot, SessionSlot::thread("TestOrg", "forge", "probe-a"));
         assert_eq!(agents.all().len(), 2, "all() carries every row for_project answers");
     }
@@ -309,15 +312,16 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("engine-proj").expect("seeded project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "engine-proj");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "engine-proj");
         let cli = SessionSlot::thread("TestOrg", "engine-proj", "cli-hand");
         let unlaunched = SessionSlot::thread("TestOrg", "engine-proj", "never-ran");
 
-        workspace.register_domain_session(lead.clone(), None).lock().configured_engine = None;
-        workspace.seed_test_worker_row(&project, "cli-hand");
+        workspace.register_domain_session(orchestrator.clone(), None).lock().configured_engine =
+            None;
+        workspace.seed_test_thread_row(&project, "cli-hand");
         workspace.register_domain_session(cli.clone(), None).lock().configured_engine =
             Some(Engine::Cli);
-        workspace.seed_test_worker_row(&project, "never-ran");
+        workspace.seed_test_thread_row(&project, "never-ran");
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -329,9 +333,9 @@ mod tests {
         };
 
         assert_eq!(
-            engine_of(&lead),
+            engine_of(&orchestrator),
             None,
-            "the lead runs the built-in port it launched on, which the row does not carry",
+            "the orchestrator runs the built-in port it launched on, which the row does not carry",
         );
         assert_eq!(
             engine_of(&cli),
@@ -347,7 +351,7 @@ mod tests {
 
     /// A project nobody has started is drawn by the home as a dormant row
     /// with a Start rather than as an agent, so it contributes no rows
-    /// here. Catches a collect that emits a lead row for a slot with no
+    /// here. Catches a collect that emits an orchestrator row for a slot with no
     /// session behind it.
     #[test]
     fn a_project_with_no_live_session_contributes_no_rows() {
@@ -356,7 +360,7 @@ mod tests {
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
 
-        workspace.seed_test_worker_row(&project, "probe-a");
+        workspace.seed_test_thread_row(&project, "probe-a");
 
         let agents = surface.agents();
 
@@ -367,12 +371,12 @@ mod tests {
         assert!(agents.all().is_empty(), "and it contributes nothing to the fleet count");
     }
 
-    /// A worker row carries the worker's own live state rather than the
+    /// A thread row carries the thread's own live state rather than the
     /// slot derivation's: a spawn that has not connected reads `Spawning`
     /// and a dead one reads `Failed`, where `session_activity` alone would
     /// call both `Idle` or `Sleeping` and hide them behind a calm mark.
     #[test]
-    fn a_worker_row_carries_its_liveness_over_the_slot_derivation() {
+    fn a_thread_row_carries_its_liveness_over_the_slot_derivation() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
@@ -381,10 +385,10 @@ mod tests {
 
         let spawning = SessionSlot::thread("TestOrg", "forge", "probe-spawn");
         let failed = SessionSlot::thread("TestOrg", "forge", "probe-failed");
-        workspace.seed_test_worker_row(&project, "probe-spawn");
-        workspace.seed_test_worker_row(&project, "probe-failed");
-        workspace.insert_live_thread(&project, worker_row("probe-spawn", ThreadLiveness::Spawning));
-        workspace.insert_live_thread(&project, worker_row("probe-failed", ThreadLiveness::Failed));
+        workspace.seed_test_thread_row(&project, "probe-spawn");
+        workspace.seed_test_thread_row(&project, "probe-failed");
+        workspace.insert_live_thread(&project, thread_row("probe-spawn", ThreadLiveness::Spawning));
+        workspace.insert_live_thread(&project, thread_row("probe-failed", ThreadLiveness::Failed));
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -392,13 +396,13 @@ mod tests {
             rows.iter()
                 .find(|row| &row.slot == slot)
                 .map(|row| row.lifecycle)
-                .expect("the worker has a row")
+                .expect("the thread has a row")
         };
 
         assert_eq!(
             lifecycle_of(&spawning),
             SessionLifecycleState::Spawning,
-            "a worker that has not connected is starting, not idle",
+            "a thread that has not connected is starting, not idle",
         );
         assert_eq!(
             lifecycle_of(&failed),
@@ -408,9 +412,9 @@ mod tests {
     }
 
     /// A seat between heal attempts draws `Restarting` with its attempt and
-    /// cap, and a lead's row - which has no worker entry - carries the same
+    /// cap, and an orchestrator's row - which has no thread entry - carries the same
     /// state from the workspace. Catches a row builder that maps the liveness
-    /// but drops the fields, and a lead path that reads the slot derivation
+    /// but drops the fields, and an orchestrator path that reads the slot derivation
     /// without the heal state.
     #[test]
     fn a_restarting_row_carries_its_attempt() {
@@ -418,46 +422,47 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.register_domain_session(lead.clone(), None);
-        let worker = SessionSlot::thread("TestOrg", "forge", "probe-heal");
-        workspace.seed_test_worker_row(&project, "probe-heal");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.register_domain_session(orchestrator.clone(), None);
+        let thread = SessionSlot::thread("TestOrg", "forge", "probe-heal");
+        workspace.seed_test_thread_row(&project, "probe-heal");
         workspace
-            .insert_live_thread(&project, worker_row("probe-heal", ThreadLiveness::Restarting));
+            .insert_live_thread(&project, thread_row("probe-heal", ThreadLiveness::Restarting));
         let next_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
-        workspace.set_heal_progress(&worker, 1, next_at);
-        workspace.set_heal_progress(&lead, 2, next_at);
+        workspace.set_heal_progress(&thread, 1, next_at);
+        workspace.set_heal_progress(&orchestrator, 2, next_at);
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
-        let worker_row = rows.iter().find(|row| row.slot == worker).expect("the worker's row");
+        let thread_row = rows.iter().find(|row| row.slot == thread).expect("the thread's row");
         assert_eq!(
-            worker_row.lifecycle,
+            thread_row.lifecycle,
             SessionLifecycleState::Restarting,
             "a seat between attempts is restarting, not failed or asleep",
         );
-        assert_eq!(worker_row.heal_attempt, Some(1), "the attempt the row names");
+        assert_eq!(thread_row.heal_attempt, Some(1), "the attempt the row names");
 
-        let lead_row = rows.iter().find(|row| row.slot == lead).expect("the lead's row");
+        let orchestrator_row =
+            rows.iter().find(|row| row.slot == orchestrator).expect("the orchestrator's row");
         assert_eq!(
-            lead_row.lifecycle,
+            orchestrator_row.lifecycle,
             SessionLifecycleState::Restarting,
-            "a lead has no worker entry, so its row reads the heal state from the workspace",
+            "an orchestrator has no thread entry, so its row reads the heal state from the workspace",
         );
-        assert_eq!(lead_row.heal_attempt, Some(2));
+        assert_eq!(orchestrator_row.heal_attempt, Some(2));
     }
 
-    /// A worker label with no live registry entry still gets a row, and
-    /// the row reads asleep: the despawned worker's row is shown until it
+    /// A thread label with no live registry entry still gets a row, and
+    /// the row reads asleep: the despawned thread's row is shown until it
     /// is despawned, so it must not be silently absent.
     #[test]
-    fn a_persisted_worker_label_with_no_live_entry_reads_asleep() {
+    fn a_persisted_thread_label_with_no_live_entry_reads_asleep() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        workspace.seed_test_worker_row(&project, "probe-gone");
+        workspace.seed_test_thread_row(&project, "probe-gone");
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -486,8 +491,8 @@ mod tests {
 
         let asked = SessionSlot::thread("TestOrg", "forge", "probe-asked");
         let quiet = SessionSlot::thread("TestOrg", "forge", "probe-quiet");
-        workspace.seed_test_worker_row(&project, "probe-asked");
-        workspace.seed_test_worker_row(&project, "probe-quiet");
+        workspace.seed_test_thread_row(&project, "probe-asked");
+        workspace.seed_test_thread_row(&project, "probe-quiet");
         workspace.seed_test_pending_interaction(&asked, PendingKind::Question);
 
         let agents = surface.agents();
@@ -521,7 +526,7 @@ mod tests {
     /// A failed row says why. The reason is the core's own record of the
     /// failure, carried through the projection a render path reads rather
     /// than re-fetched by the view. Catches a row that drops it, and one
-    /// that answers a live worker with another session's reason.
+    /// that answers a live thread with another session's reason.
     #[test]
     fn a_row_carries_the_reason_the_core_recorded() {
         let (workspace, _dir) = crate::surface::testing::workspace();
@@ -529,13 +534,13 @@ mod tests {
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        workspace.seed_test_worker_row(&project, "probe-dead");
-        workspace.seed_test_worker_row(&project, "probe-live");
+        workspace.seed_test_thread_row(&project, "probe-dead");
+        workspace.seed_test_thread_row(&project, "probe-live");
 
-        let mut dead = worker_row("probe-dead", ThreadLiveness::Failed);
+        let mut dead = thread_row("probe-dead", ThreadLiveness::Failed);
         dead.diagnostic = Some("OAuth token expired; run /login to retry".to_owned());
         workspace.insert_live_thread(&project, dead);
-        workspace.insert_live_thread(&project, worker_row("probe-live", ThreadLiveness::Running));
+        workspace.insert_live_thread(&project, thread_row("probe-live", ThreadLiveness::Running));
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -548,11 +553,11 @@ mod tests {
             Some("OAuth token expired; run /login to retry"),
             "a failed row carries the reason the core recorded",
         );
-        assert_eq!(reason_of("probe-live"), None, "a live worker has no failure to explain");
+        assert_eq!(reason_of("probe-live"), None, "a live thread has no failure to explain");
         assert_eq!(
             reason_of("orchestrator"),
             None,
-            "a lead that has not failed carries none, the same as a live worker",
+            "an orchestrator that has not failed carries none, the same as a live thread",
         );
     }
 
@@ -569,8 +574,8 @@ mod tests {
 
         let failed = SessionSlot::thread("TestOrg", "forge", "probe-failed-turn");
         let quiet = SessionSlot::thread("TestOrg", "forge", "probe-quiet-turn");
-        workspace.seed_test_worker_row(&project, "probe-failed-turn");
-        workspace.seed_test_worker_row(&project, "probe-quiet-turn");
+        workspace.seed_test_thread_row(&project, "probe-failed-turn");
+        workspace.seed_test_thread_row(&project, "probe-quiet-turn");
         workspace.register_domain_session(failed.clone(), None);
         let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
         workspace.record_failed_turn_for_test(&failed, at);
@@ -585,25 +590,25 @@ mod tests {
         assert_eq!(failed_of(&quiet), None, "a seat that never failed carries none");
     }
 
-    /// The row names the tree a worker runs in when a lead pointed it at
-    /// one of its own, and names nothing for a worker in its project's own
+    /// The row names the tree a thread runs in when an orchestrator pointed it at
+    /// one of its own, and names nothing for a thread in its project's own
     /// directory - where the project's name already says it.
     #[test]
-    fn a_row_names_the_tree_a_worker_was_pointed_at() {
+    fn a_row_names_the_tree_a_thread_was_pointed_at() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         // A project with no session behind it contributes no rows at all,
-        // so the lead has to be up for the workers' rows to be drawn.
+        // so the orchestrator has to be up for the threads' rows to be drawn.
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        // The worker's own tree, with the worktree a spawn would have
+        // The thread's own tree, with the worktree a spawn would have
         // forked there - the row's `where` names the tree, and the row is
         // only offered when that tree's worktree is there.
-        let tree = tempfile::tempdir().expect("worker tree");
+        let tree = tempfile::tempdir().expect("thread tree");
         let root = std::fs::canonicalize(tree.path()).expect("canonical tree");
         std::fs::create_dir_all(root.join(".claude").join("worktrees").join("probe-moved"))
-            .expect("worker worktree");
+            .expect("thread worktree");
         let entry = |label: &str, slot: &SessionSlot, cwd: Option<std::path::PathBuf>| {
             forge_workspace::ThreadEntry {
                 label: label.to_owned(),
@@ -622,10 +627,10 @@ mod tests {
         };
         let moved = SessionSlot::thread("TestOrg", "forge", "probe-moved");
         workspace.insert_live_thread(&project, entry("probe-moved", &moved, Some(root.clone())));
-        workspace.seed_test_worker_row_at(&project, "probe-moved", &root.to_string_lossy(), true);
+        workspace.seed_test_thread_row_at(&project, "probe-moved", &root.to_string_lossy(), true);
         let at_home = SessionSlot::thread("TestOrg", "forge", "probe-at-home");
         workspace.insert_live_thread(&project, entry("probe-at-home", &at_home, None));
-        workspace.seed_test_worker_row(&project, "probe-at-home");
+        workspace.seed_test_thread_row(&project, "probe-at-home");
 
         let agents = surface.agents();
         let tree_of = |slot: &SessionSlot| {
@@ -641,12 +646,12 @@ mod tests {
         assert_eq!(
             tree_of(&moved).as_deref(),
             Some(root.to_string_lossy().as_ref()),
-            "the worker's own tree is named",
+            "the thread's own tree is named",
         );
         assert_eq!(
             tree_of(&at_home),
             None,
-            "a worker in its project's own directory names no tree of its own",
+            "a thread in its project's own directory names no tree of its own",
         );
     }
 
@@ -666,14 +671,16 @@ mod tests {
     /// row because no domain session is left behind - the shape the fleet
     /// showed nothing for.
     #[test]
-    fn a_lead_whose_session_died_keeps_a_failed_row() {
+    fn an_orchestrator_whose_session_died_keeps_a_failed_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace
-            .record_spawn_failure_for_test(&lead, "the claude subprocess closed its output stream");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_spawn_failure_for_test(
+            &orchestrator,
+            "the claude subprocess closed its output stream",
+        );
 
         let agents = surface.agents();
         let row = agents
@@ -681,7 +688,7 @@ mod tests {
             .first()
             .expect("a crashed seat still has a row, with no domain session behind it");
 
-        assert_eq!(row.slot, lead, "the row is the seat that died");
+        assert_eq!(row.slot, orchestrator, "the row is the seat that died");
         assert_eq!(
             row.lifecycle,
             SessionLifecycleState::Failed,
@@ -706,10 +713,10 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.register_domain_session(orchestrator.clone(), None);
         workspace.record_death_for_test(
-            &lead,
+            &orchestrator,
             "dead-occupant",
             "the claude subprocess closed its output stream",
         );
@@ -730,7 +737,7 @@ mod tests {
         );
 
         // Shown: the trace goes, the row stays.
-        assert!(surface.seat_shown(&lead), "the show takes the trace");
+        assert!(surface.seat_shown(&orchestrator), "the show takes the trace");
         let agents = surface.agents();
         let row = agents.for_project(&project).first().expect("the row is still there");
         assert!(!row.died, "the spent death is off the row");
@@ -746,11 +753,13 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace
-            .record_spawn_failure_for_test(&lead, "the claude subprocess closed its output stream");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_spawn_failure_for_test(
+            &orchestrator,
+            "the claude subprocess closed its output stream",
+        );
         workspace.record_death_for_test(
-            &lead,
+            &orchestrator,
             "dead-occupant",
             "the claude subprocess closed its output stream",
         );
@@ -782,11 +791,11 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         // No domain session (the release took it) and no failure (the
         // recovering connect cleared it): the death alone.
         workspace.record_death_for_test(
-            &lead,
+            &orchestrator,
             "dead-occupant",
             "the claude subprocess closed its output stream",
         );
@@ -810,21 +819,21 @@ mod tests {
         );
     }
 
-    /// A lead's failed spawn reaches its row, which is what the slot's own
+    /// An orchestrator's failed spawn reaches its row, which is what the slot's own
     /// failure record is for: the failure releases the session, so a row
     /// reading only the lifecycle would call the slot dormant.
     #[test]
-    fn a_lead_carries_the_reason_its_spawn_failed() {
+    fn an_orchestrator_carries_the_reason_its_spawn_failed() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.register_domain_session(lead.clone(), None);
-        workspace.record_spawn_failure_for_test(&lead, "the subprocess exited");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.register_domain_session(orchestrator.clone(), None);
+        workspace.record_spawn_failure_for_test(&orchestrator, "the subprocess exited");
 
         let agents = surface.agents();
-        let row = agents.for_project(&project).first().expect("the lead's row");
+        let row = agents.for_project(&project).first().expect("the orchestrator's row");
 
         assert_eq!(
             row.lifecycle,
@@ -840,13 +849,13 @@ mod tests {
     /// starts clean next time. Catches a close that releases the session and
     /// leaves the failure holding the row red.
     #[test]
-    fn closing_a_failed_lead_dismisses_its_spawn_failure() {
+    fn closing_a_failed_orchestrator_dismisses_its_spawn_failure() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.record_spawn_failure_for_test(&lead, "the account was rate limited");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_spawn_failure_for_test(&orchestrator, "the account was rate limited");
 
         let agents = surface.agents();
         assert_eq!(
@@ -856,11 +865,11 @@ mod tests {
         );
 
         workspace
-            .dispatch(forge_workspace::Command::CloseSession { session_key: lead.clone() })
-            .expect("a close on a failed lead is dispatched");
+            .dispatch(forge_workspace::Command::CloseSession { session_key: orchestrator.clone() })
+            .expect("a close on a failed orchestrator is dispatched");
 
         assert_eq!(
-            workspace.session_activity(&lead),
+            workspace.session_activity(&orchestrator),
             SessionLifecycleState::Sleeping,
             "the dismissed seat reads asleep rather than failed",
         );
@@ -871,21 +880,21 @@ mod tests {
         );
     }
 
-    /// A worker whose spawn failed before an entry outlived it is still on the
+    /// A thread whose spawn failed before an entry outlived it is still on the
     /// roster through its persisted row, and the close has only a failure
     /// trace to dismiss. The row stays - it is what lets the label start
     /// again - and reads asleep rather than failed.
     #[test]
-    fn closing_a_stranded_failed_worker_dismisses_its_failure_and_keeps_its_row() {
+    fn closing_a_stranded_failed_thread_dismisses_its_failure_and_keeps_its_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        // A project with no lead behind it contributes no rows at all, so the
-        // project keeps a lead here for its worker row to be on the roster.
+        // A project with no orchestrator behind it contributes no rows at all, so the
+        // project keeps an orchestrator here for its thread row to be on the roster.
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        workspace.seed_test_worker_row(&project, "reviewer");
+        workspace.seed_test_thread_row(&project, "reviewer");
         workspace.record_spawn_failure_for_test(&slot, "the account was rate limited");
 
         let agents = surface.agents();
@@ -893,7 +902,7 @@ mod tests {
             .for_project(&project)
             .iter()
             .find(|row| row.slot == slot)
-            .expect("the failed worker has a row");
+            .expect("the failed thread has a row");
         assert_eq!(
             row.lifecycle,
             SessionLifecycleState::Failed,
@@ -905,7 +914,7 @@ mod tests {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
-            .expect("a close on a failed worker is dispatched");
+            .expect("a close on a failed thread is dispatched");
 
         assert_eq!(workspace.spawn_failure(&slot), None, "the failure trace is dismissed");
         let agents = surface.agents();
@@ -921,27 +930,27 @@ mod tests {
         );
     }
 
-    /// A failed worker whose entry survived as a tombstone draws its failure
+    /// A failed thread whose entry survived as a tombstone draws its failure
     /// from the entry rather than the slot record, so the close has to take
     /// the entry too. The persisted row stays for the same reason.
     #[test]
-    fn closing_a_failed_worker_with_a_tombstone_entry_keeps_its_row() {
+    fn closing_a_failed_thread_with_a_tombstone_entry_keeps_its_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        // The project needs a lead behind it for its worker rows to be drawn.
+        // The project needs an orchestrator behind it for its thread rows to be drawn.
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.insert_live_thread(&project, worker_row("reviewer", ThreadLiveness::Failed));
+        workspace.seed_test_thread_row(&project, "reviewer");
+        workspace.insert_live_thread(&project, thread_row("reviewer", ThreadLiveness::Failed));
 
         workspace
             .dispatch(forge_workspace::Command::CloseThread {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
-            .expect("a close on a failed worker is dispatched");
+            .expect("a close on a failed thread is dispatched");
 
         assert!(workspace.list_live_threads(&project).is_empty(), "the tombstone entry goes");
         let agents = surface.agents();
@@ -957,20 +966,20 @@ mod tests {
         );
     }
 
-    /// **A worker that ran and then died carries BOTH traces**, and the close
+    /// **A thread that ran and then died carries BOTH traces**, and the close
     /// is the reader acting on the row: the death is spent with the failure,
     /// or the row keeps drawing `session ended` and stays in needs-you with
     /// nothing left to dismiss it.
     #[test]
-    fn closing_a_crashed_worker_spends_its_death_and_keeps_its_row() {
+    fn closing_a_crashed_thread_spends_its_death_and_keeps_its_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
         let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
-        workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.insert_live_thread(&project, worker_row("reviewer", ThreadLiveness::Failed));
+        workspace.seed_test_thread_row(&project, "reviewer");
+        workspace.insert_live_thread(&project, thread_row("reviewer", ThreadLiveness::Failed));
         workspace.record_spawn_failure_for_test(&slot, "the subprocess exited");
         workspace.record_death_for_test(
             &slot,
@@ -983,7 +992,7 @@ mod tests {
             .for_project(&project)
             .iter()
             .find(|row| row.slot == slot)
-            .expect("the crashed worker has a row");
+            .expect("the crashed thread has a row");
         assert!(row.died, "the death is on the row before the close");
         assert_eq!(row.lifecycle, SessionLifecycleState::Failed, "beside the failed lifecycle");
 
@@ -992,7 +1001,7 @@ mod tests {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
-            .expect("a close on a crashed worker is dispatched");
+            .expect("a close on a crashed thread is dispatched");
 
         assert!(
             !workspace.death_stands(&slot),
@@ -1013,32 +1022,32 @@ mod tests {
         );
     }
 
-    /// The lead's close takes the same two traces: a lead that connected and
+    /// The orchestrator's close takes the same two traces: an orchestrator that connected and
     /// then died is a crash the reader answered, so its row goes rather than
     /// staying red with nothing left to dismiss it.
     #[test]
-    fn closing_a_crashed_lead_spends_its_death() {
+    fn closing_a_crashed_orchestrator_spends_its_death() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.record_spawn_failure_for_test(&lead, "the subprocess exited");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_spawn_failure_for_test(&orchestrator, "the subprocess exited");
         workspace.record_death_for_test(
-            &lead,
+            &orchestrator,
             "dead-occupant",
             "the claude subprocess closed its output stream",
         );
 
         let agents = surface.agents();
-        let row = agents.for_project(&project).first().expect("the crashed lead has a row");
+        let row = agents.for_project(&project).first().expect("the crashed orchestrator has a row");
         assert!(row.died, "the death is on the row before the close");
 
         workspace
-            .dispatch(forge_workspace::Command::CloseSession { session_key: lead.clone() })
-            .expect("a close on a crashed lead is dispatched");
+            .dispatch(forge_workspace::Command::CloseSession { session_key: orchestrator.clone() })
+            .expect("a close on a crashed orchestrator is dispatched");
 
-        assert!(!workspace.death_stands(&lead), "the close spends the death");
+        assert!(!workspace.death_stands(&orchestrator), "the close spends the death");
         let agents = surface.agents();
         assert!(
             agents.for_project(&project).is_empty(),
@@ -1046,61 +1055,61 @@ mod tests {
         );
     }
 
-    /// **A lead's close takes its whole project's failure set**, including a
-    /// stranded worker's record: one whose live entry was already gone when
+    /// **An orchestrator's close takes its whole project's failure set**, including a
+    /// stranded thread's record: one whose live entry was already gone when
     /// its failure was recorded has nothing else to clear it, and the next
-    /// lead start would draw that worker failed.
+    /// orchestrator start would draw that thread failed.
     #[test]
-    fn closing_a_lead_dismisses_its_stranded_workers_failure() {
+    fn closing_an_orchestrator_dismisses_its_stranded_threads_failure() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        let worker = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        workspace.register_domain_session(lead.clone(), None);
-        workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.record_spawn_failure_for_test(&worker, "the account was rate limited");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let thread = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        workspace.register_domain_session(orchestrator.clone(), None);
+        workspace.seed_test_thread_row(&project, "reviewer");
+        workspace.record_spawn_failure_for_test(&thread, "the account was rate limited");
 
         workspace
-            .dispatch(forge_workspace::Command::CloseSession { session_key: lead.clone() })
-            .expect("a close on the lead is dispatched");
+            .dispatch(forge_workspace::Command::CloseSession { session_key: orchestrator.clone() })
+            .expect("a close on the orchestrator is dispatched");
 
         assert_eq!(
-            workspace.spawn_failure(&worker),
+            workspace.spawn_failure(&thread),
             None,
-            "the lead's close takes the project's failure set with it",
+            "the orchestrator's close takes the project's failure set with it",
         );
         assert_eq!(
-            workspace.worker_labels_by_project().get(&project).cloned().unwrap_or_default(),
+            workspace.thread_labels_by_project().get(&project).cloned().unwrap_or_default(),
             vec!["reviewer".to_owned()],
-            "and the worker's row stays, so the seat can be started again",
+            "and the thread's row stays, so the seat can be started again",
         );
         let agents = surface.agents();
         assert!(
             agents.for_project(&project).is_empty(),
-            "a project with no lead behind it contributes no rows at all",
+            "a project with no orchestrator behind it contributes no rows at all",
         );
     }
 
-    /// **A lead's close takes a crashed worker's death too.** The failure
-    /// record alone is not the whole trace: a worker that ran and died draws
-    /// from `death_stands`, so the next lead would bring back a red row that
-    /// no close could dismiss. Closing the lead and starting it again is the
+    /// **An orchestrator's close takes a crashed thread's death too.** The failure
+    /// record alone is not the whole trace: a thread that ran and died draws
+    /// from `death_stands`, so the next orchestrator would bring back a red row that
+    /// no close could dismiss. Closing the orchestrator and starting it again is the
     /// state a reader meets after the close.
     #[test]
-    fn closing_a_lead_spends_its_crashed_workers_death() {
+    fn closing_an_orchestrator_spends_its_crashed_threads_death() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
-        let worker = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        workspace.register_domain_session(lead.clone(), None);
-        workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.record_spawn_failure_for_test(&worker, "the subprocess exited");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let thread = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        workspace.register_domain_session(orchestrator.clone(), None);
+        workspace.seed_test_thread_row(&project, "reviewer");
+        workspace.record_spawn_failure_for_test(&thread, "the subprocess exited");
         workspace.record_death_for_test(
-            &worker,
+            &thread,
             "dead-occupant",
             "the claude subprocess closed its output stream",
         );
@@ -1109,26 +1118,29 @@ mod tests {
         let row = agents
             .for_project(&project)
             .iter()
-            .find(|row| row.slot == worker)
-            .expect("the crashed worker has a row");
+            .find(|row| row.slot == thread)
+            .expect("the crashed thread has a row");
         assert!(row.died, "the death is on the row before the close");
 
         workspace
-            .dispatch(forge_workspace::Command::CloseSession { session_key: lead.clone() })
-            .expect("a close on the lead is dispatched");
+            .dispatch(forge_workspace::Command::CloseSession { session_key: orchestrator.clone() })
+            .expect("a close on the orchestrator is dispatched");
 
-        // The next lead is the state a reader meets after the close: the
-        // project's rows draw again, and the worker's must not bring its
+        // The next orchestrator is the state a reader meets after the close: the
+        // project's rows draw again, and the thread's must not bring its
         // tombstone back.
-        workspace.register_domain_session(lead, None);
+        workspace.register_domain_session(orchestrator, None);
 
-        assert!(!workspace.death_stands(&worker), "the lead's close spent the worker's death");
+        assert!(
+            !workspace.death_stands(&thread),
+            "the orchestrator's close spent the thread's death"
+        );
         let agents = surface.agents();
         let row = agents
             .for_project(&project)
             .iter()
-            .find(|row| row.slot == worker)
-            .expect("the persisted worker row draws again under the restarted lead");
+            .find(|row| row.slot == thread)
+            .expect("the persisted thread row draws again under the restarted orchestrator");
         assert!(!row.died, "the row no longer draws a death");
         assert_eq!(
             row.lifecycle,
@@ -1137,7 +1149,7 @@ mod tests {
         );
     }
 
-    fn worker_row(label: &str, status: ThreadLiveness) -> forge_workspace::ThreadEntry {
+    fn thread_row(label: &str, status: ThreadLiveness) -> forge_workspace::ThreadEntry {
         forge_workspace::ThreadEntry {
             label: label.to_owned(),
             charter: format!("charter for {label}"),

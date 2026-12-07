@@ -1,4 +1,4 @@
-//! Workers MCP shared types. `ThreadStatus` is re-exported from
+//! Threads MCP shared types. `ThreadStatus` is re-exported from
 //! `forge-primitives`; this module owns the workspace-internal
 //! `ThreadEntry` which adds routing metadata (session_key) on top
 //! of the wire shape.
@@ -10,22 +10,22 @@ use forge_primitives::{ThreadLiveness, ThreadStatus};
 
 use crate::SessionSlot;
 
-/// Cwd a worker's tag-write should land at. For git-repo workers,
+/// Cwd a thread's tag-write should land at. For git-repo threads,
 /// claude's `--worktree <label>` flag forks the subprocess into
 /// `<base>/.claude/worktrees/<label>/` and writes the session JSONL under
 /// THAT sanitised path, not the tree's root. The tag-write must follow.
 ///
-/// `root` is the tree the worker's spawn resolved: its own when the spawn
+/// `root` is the tree the thread's spawn resolved: its own when the spawn
 /// pointed it somewhere other than the project's directory, else the
 /// project's `forge.toml` path (`forge-workspace::list_projects().path`).
-/// `label` is the worker's charter label; `is_git_repo_at_spawn` is the
-/// cached flag on `ThreadEntry`. Non-git workers run in that root
+/// `label` is the thread's charter label; `is_git_repo_at_spawn` is the
+/// cached flag on `ThreadEntry`. Non-git threads run in that root
 /// unmodified.
 ///
 /// The base is the CLI's canonical root, not `root` itself:
 /// [`forge_agent::env::worktree::worktree_base`] resolves a project that
 /// is a linked worktree to the main checkout, which is where the CLI
-/// creates the worker's worktree (#2460).
+/// creates the thread's worktree (#2460).
 pub fn thread_tag_dir(root: &Path, label: &str, is_git_repo_at_spawn: bool) -> PathBuf {
     if !is_git_repo_at_spawn {
         return root.to_path_buf();
@@ -33,16 +33,16 @@ pub fn thread_tag_dir(root: &Path, label: &str, is_git_repo_at_spawn: bool) -> P
     forge_agent::env::worktree::worktree_base(root).join(".claude/worktrees").join(label)
 }
 
-/// Whether a persisted worker row can still start a session. The boot
+/// Whether a persisted thread row can still start a session. The boot
 /// wave asks this before re-spawning the row and the launchpad asks it
-/// before offering one, so the two cannot disagree about which workers
+/// before offering one, so the two cannot disagree about which threads
 /// are still real.
 ///
 /// A resume starts in [`thread_tag_dir`] on the row's own git flag, so a
 /// worktree that is gone leaves it nowhere to start. Inferring that flag
 /// from the project's filesystem instead would put the two on different
 /// directories: a `.git` entry git itself refuses, or a repo initialised
-/// after the worker was spawned, is enough to separate them. A fresh
+/// after the thread was spawned, is enough to separate them. A fresh
 /// spawn (`resuming` false) answers `true` unconditionally: it passes
 /// `--worktree` and refuses the spawn outright when git reports the
 /// worktree cannot be created there, so there is nothing here to pre-empt.
@@ -60,7 +60,7 @@ pub fn thread_tag_dir(root: &Path, label: &str, is_git_repo_at_spawn: bool) -> P
 /// The launchpad calls this per row per frame: the first call per root
 /// resolves the canonical base once (memoised), and every later call is a
 /// stat.
-pub fn worker_row_can_start(
+pub fn thread_row_can_start(
     project_root: &Path,
     label: &str,
     is_git_repo: Option<bool>,
@@ -88,21 +88,21 @@ pub(crate) fn resolve_spawn_cwd(raw: &str) -> Result<PathBuf, String> {
     let expanded = crate::config::expand_home(named);
     if !expanded.is_absolute() {
         return Err(format!(
-            "cwd must be an absolute path or start with ~ (got '{named}'), so the worker's \
+            "cwd must be an absolute path or start with ~ (got '{named}'), so the thread's \
              tree does not depend on the directory forge happens to run in"
         ));
     }
     Ok(expanded)
 }
 
-/// The tree a spawned worker runs in, and - when the spawn stated one -
+/// The tree a spawned thread runs in, and - when the spawn stated one -
 /// whether that tree is a git repo: the project's own path when the spawn
 /// states no `cwd` (today's behaviour, unchanged), else the stated path
 /// resolved to its repo root, so the record, every read-back and the
 /// claude CLI's `--worktree` fork all name the same directory.
 ///
 /// The gitness is `None` for a spawn that states no tree: that answer
-/// comes from the worker's row or a probe of the project the caller
+/// comes from the thread's row or a probe of the project the caller
 /// already has, and probing here would pay a filesystem walk for a value
 /// the caller discards.
 pub(crate) fn thread_root_and_git(
@@ -118,9 +118,9 @@ pub(crate) fn thread_root_and_git(
     Ok((root, Some(is_git)))
 }
 
-/// The tree a worker's row records, as one value: whether that tree is a
+/// The tree a thread's row records, as one value: whether that tree is a
 /// git repo - which is what forks a worktree under it - and the root
-/// itself when the spawn pointed the worker somewhere other than the
+/// itself when the spawn pointed the thread somewhere other than the
 /// project's own path. The two travel together because every reader
 /// composes one directory out of both, and two adjacent fields of the
 /// same shape invite a silent transposition.
@@ -130,9 +130,9 @@ pub struct ThreadTree {
     pub cwd: Option<String>,
 }
 
-/// One live worker's liveness, without the spawn args. A render path
+/// One live thread's liveness, without the spawn args. A render path
 /// reads only these three fields, and cloning a `ThreadEntry` to get
-/// them copies the worker's whole charter.
+/// them copies the thread's whole charter.
 #[derive(Debug, Clone)]
 pub struct LiveThreadState {
     pub label: String,
@@ -143,55 +143,55 @@ pub struct LiveThreadState {
     pub diagnostic: Option<String>,
 }
 
-/// In-memory entry stored in `Workspace.live_workers[project_key]`.
-/// `ThreadStatus` is the wire shape `agents__list` carries for a worker;
+/// In-memory entry stored in `Workspace.live_threads[project_key]`.
+/// `ThreadStatus` is the wire shape `agents__list` carries for a thread;
 /// `session_key` is the workspace-internal routing handle.
 ///
 /// `needs_tag` is workspace-internal scratch state (not part of the
-/// wire shape) that tracks whether the on-disk `forge:worker:<label>`
+/// wire shape) that tracks whether the on-disk `forge:thread:<label>`
 /// tag has been appended to the session's JSONL yet. claude CLI
 /// writes the JSONL lazily on the first user turn, so an idle-spawned
-/// worker has no JSONL at `Connected`. The tag-write is retried
+/// thread has no JSONL at `Connected`. The tag-write is retried
 /// opportunistically when the first `DeliverThreadPrompt` arrives.
 #[derive(Debug, Clone)]
 pub struct ThreadEntry {
     pub label: String,
     pub charter: String,
-    /// The slot this worker fills, which is what addresses it.
+    /// The slot this thread fills, which is what addresses it.
     pub slot: SessionSlot,
-    /// The session id the worker runs under: the one minted and recorded
+    /// The session id the thread runs under: the one minted and recorded
     /// at spawn (or the one resumed), refreshed if the CLI ever adopts
     /// another. `None` before the spawn's id is known.
     pub session_id: Option<forge_primitives::SessionId>,
     pub status: ThreadLiveness,
     pub spawned_at: SystemTime,
-    /// The slot of the session that spawned this worker - its project's
-    /// lead.
+    /// The slot of the session that spawned this thread - its project's
+    /// orchestrator.
     pub spawned_by: SessionSlot,
     pub needs_tag: bool,
     /// Cached at spawn time: was the project's path a git repo?
     /// Drives the Inspector pane's WORKTREE section render and
     /// the "in worktree" status-string suffix. `true` means the
-    /// worker was spawned with `--worktree=<label>` and is operating
+    /// thread was spawned with `--worktree=<label>` and is operating
     /// in claude's auto-created `<base>/.claude/worktrees/<label>/`;
     /// `false` means non-git-repo project (no worktree, plain cwd).
     pub is_git_repo_at_spawn: bool,
-    /// Cached at spawn time: the tree this worker runs in when the spawn
+    /// Cached at spawn time: the tree this thread runs in when the spawn
     /// pointed it somewhere other than the project's own path. Every
-    /// read-back composes the worker's directory from it - the entry
+    /// read-back composes the thread's directory from it - the entry
     /// holds it so a seat read does not go to the store per frame, the
     /// way the gitness above is held.
     pub cwd: Option<std::path::PathBuf>,
     /// Human-readable failure reason when `status == Failed` (set by
-    /// `transition_worker_to_failed` on `Connected`-never-arrived
+    /// `transition_thread_to_failed` on `Connected`-never-arrived
     /// outcomes). `None` otherwise. The Projects pane renders this
-    /// as a DIM sub-row beneath the worker label so the failure
-    /// cause is visible without having to switch into the worker's
+    /// as a DIM sub-row beneath the thread label so the failure
+    /// cause is visible without having to switch into the thread's
     /// chat view.
     pub diagnostic: Option<String>,
-    /// First-turn message, delivered as the worker's first user turn on
-    /// Connected (see `maybe_kick_worker_on_connected`). `None` for a
-    /// kick-less spawn, where the worker idles until the lead sends an
+    /// First-turn message, delivered as the thread's first user turn on
+    /// Connected (see `maybe_kick_thread_on_connected`). `None` for a
+    /// kick-less spawn, where the thread idles until the orchestrator sends an
     /// `agents__send_message`.
     pub kick: Option<String>,
 }
@@ -205,8 +205,8 @@ impl ThreadEntry {
         matches!(self.status, ThreadLiveness::Spawning | ThreadLiveness::Running)
     }
 
-    /// Holding a cap slot: a `Restarting` worker still spends the user's
-    /// worker budget until its heal gives up, so the cap does not free a
+    /// Holding a cap slot: a `Restarting` thread still spends the user's
+    /// thread budget until its heal gives up, so the cap does not free a
     /// slot the heal's own resume is about to take.
     fn holds_slot(&self) -> bool {
         matches!(
@@ -216,7 +216,7 @@ impl ThreadEntry {
     }
 
     /// Project the workspace-internal entry to the wire shape.
-    /// `session_id` is the worker's claude-issued session UUID.
+    /// `session_id` is the thread's claude-issued session UUID.
     ///
     /// `activity` is left `None`: deriving it needs the entry's
     /// `DomainSession`, which this method has no handle on. Every
@@ -245,8 +245,8 @@ impl ThreadEntry {
     }
 }
 
-/// The first worker holding `label` in the label-gate sense, if any. The
-/// one-live-worker-per-label guard: a `Spawning`/`Running` worker already
+/// The first thread holding `label` in the label-gate sense, if any. The
+/// one-live-thread-per-label guard: a `Spawning`/`Running` thread already
 /// holds the label so another spawn for it is a duplicate, while a
 /// `Failed` entry is ignored (its label may be re-spawned) and a
 /// `Restarting` one too - the heal's own resume is the spawn that takes
@@ -259,11 +259,11 @@ pub(crate) fn live_thread_with_label<'a>(
     entries.iter().find(|w| w.label == label && w.is_live())
 }
 
-/// Workers that count against the cap, a seat between heal attempts
+/// Threads that count against the cap, a seat between heal attempts
 /// included: its slot is not free until the heal gives up. The cap check
 /// and the `agents__capacity` read both go through here, so the reported
 /// number cannot drift from the enforced one.
-pub(crate) fn live_worker_count(entries: &[ThreadEntry]) -> usize {
+pub(crate) fn live_thread_count(entries: &[ThreadEntry]) -> usize {
     entries.iter().filter(|w| w.holds_slot()).count()
 }
 
@@ -281,7 +281,7 @@ mod is_git_repo_at_spawn_tests {
             session_id: None,
             status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::from_str_for_test("lead-uuid"),
+            spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
             needs_tag: false,
             is_git_repo_at_spawn: is_git,
             cwd: None,
@@ -291,13 +291,13 @@ mod is_git_repo_at_spawn_tests {
     }
 
     #[test]
-    fn worker_entry_carries_is_git_repo_at_spawn_true() {
+    fn thread_entry_carries_is_git_repo_at_spawn_true() {
         let entry = fake_entry(true);
         assert!(entry.is_git_repo_at_spawn);
     }
 
     #[test]
-    fn worker_entry_carries_is_git_repo_at_spawn_false() {
+    fn thread_entry_carries_is_git_repo_at_spawn_false() {
         let entry = fake_entry(false);
         assert!(!entry.is_git_repo_at_spawn);
     }
@@ -307,7 +307,7 @@ mod is_git_repo_at_spawn_tests {
     /// the cap still counts a seat the user's budget is holding until the
     /// heal gives up.
     #[test]
-    fn a_restarting_worker_frees_the_label_but_holds_its_cap_slot() {
+    fn a_restarting_thread_frees_the_label_but_holds_its_cap_slot() {
         let mut entry = fake_entry(false);
         entry.status = ThreadLiveness::Restarting;
 
@@ -315,7 +315,7 @@ mod is_git_repo_at_spawn_tests {
             live_thread_with_label(std::slice::from_ref(&entry), "reviewer").is_none(),
             "the heal's resume must be allowed to take the label",
         );
-        assert_eq!(live_worker_count(std::slice::from_ref(&entry)), 1, "the cap still counts it");
+        assert_eq!(live_thread_count(std::slice::from_ref(&entry)), 1, "the cap still counts it");
     }
 }
 
@@ -330,8 +330,8 @@ mod thread_tag_dir_tests {
         assert!(status.success(), "git {args:?} in {}", dir.display());
     }
 
-    /// A project that is a linked worktree composes its workers' tag
-    /// directory under the MAIN checkout; a non-git worker runs in its
+    /// A project that is a linked worktree composes its threads' tag
+    /// directory under the MAIN checkout; a non-git thread runs in its
     /// tree itself.
     #[test]
     fn thread_tag_dir_composes_the_cli_location() {
@@ -357,7 +357,7 @@ mod thread_tag_dir_tests {
         assert_eq!(
             thread_tag_dir(&linked, "old", false),
             linked,
-            "a non-git worker runs in the tree itself",
+            "a non-git thread runs in the tree itself",
         );
     }
 }
@@ -427,7 +427,7 @@ mod spawn_cwd_tests {
 
     /// D9: a spawn that states no tree keeps today's behaviour exactly -
     /// the project's own path, and no gitness answer: that one comes from
-    /// the worker's row or the caller's own probe.
+    /// the thread's row or the caller's own probe.
     #[test]
     fn thread_root_and_git_without_a_cwd_keeps_the_project_root() {
         let dir = tempdir().expect("tempdir");

@@ -45,15 +45,15 @@ impl SettingsError {
                  catalogue keys and the instances this config declares"
             ),
             Self::ForeignProject { key, org, project } => format!(
-                "`{key}` belongs to project {org}/{project}. Ask that project's lead through \
+                "`{key}` belongs to project {org}/{project}. Ask that project's orchestrator through \
                  the peer channel - agents__send_message to org \"{org}\", project \
-                 \"{project}\", label \"lead\" - or, if you have no peer channel, report the \
+                 \"{project}\", label \"orchestrator\" - or, if you have no peer channel, report the \
                  need to your reader instead"
             ),
             Self::ForeignOrg { key, org, caller_org } => format!(
                 "`{key}` belongs to org {org}; you are in {caller_org}. Ask one of that org's \
-                 project leads through the peer channel - agents__send_message to org \"{org}\" \
-                 and one of its projects, label \"lead\" - or, if you have no peer channel, \
+                 project orchestrators through the peer channel - agents__send_message to org \"{org}\" \
+                 and one of its projects, label \"orchestrator\" - or, if you have no peer channel, \
                  report the need to your reader instead"
             ),
             Self::Wanted(message) => message.clone(),
@@ -555,7 +555,7 @@ provider = "anthropic"
     }
 
     /// The caller's own project's keys and the global keys read freely, a
-    /// worker sees the same own-project view its lead does, and another
+    /// thread sees the same own-project view its orchestrator does, and another
     /// project's key is refused by name with the owning project and the
     /// request path.
     #[tokio::test]
@@ -572,12 +572,12 @@ provider = "anthropic"
             .expect("the caller's own project key reads");
         assert_eq!(own.value, json!(2));
 
-        let worker = SessionSlot::thread("Default", "forge", "settings-worker");
+        let thread = SessionSlot::thread("Default", "forge", "settings-thread");
         let same = facade
-            .get(&worker, "orgs.Default.projects.forge.max_threads")
+            .get(&thread, "orgs.Default.projects.forge.max_threads")
             .await
-            .expect("a worker reads its own project");
-        assert_eq!(same, own, "a lead and a worker share the own-project view");
+            .expect("a thread reads its own project");
+        assert_eq!(same, own, "an orchestrator and a thread share the own-project view");
 
         let error = facade
             .get(&caller(), "orgs.Default.projects.web.max_threads")
@@ -643,11 +643,11 @@ provider = "anthropic"
         );
         assert!(!port.set, "and the file names no port");
 
-        let workers = facade
+        let max_threads = facade
             .get(&caller(), "orgs.Default.projects.forge.max_threads")
             .await
             .expect("max_threads reads");
-        assert!(workers.set, "a key the file names reads set");
+        assert!(max_threads.set, "a key the file names reads set");
     }
 
     /// **A file-named key with no document row still answers its value.**

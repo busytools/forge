@@ -402,12 +402,12 @@ impl TerminalReason {
 }
 
 /// Lifecycle state of a session. `forge-workspace` derives one per
-/// session for the roster a view reads, and one per worker for
+/// session for the roster a view reads, and one per thread for
 /// `ThreadStatus::activity`. The two derivations are
 /// independent and need not agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SessionLifecycleState {
-    /// No subprocess yet; lead exists conceptually but has never
+    /// No subprocess yet; orchestrator exists conceptually but has never
     /// been spawned (or has been freed).
     #[default]
     Sleeping,

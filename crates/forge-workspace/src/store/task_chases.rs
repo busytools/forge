@@ -310,7 +310,7 @@ mod tests {
 
         forget(&db, "forge", ChaseRung::Unaccounted, None, Some("w-1")).expect("forget");
         let forge = list_for_project(&db, "forge").expect("list");
-        assert_eq!(forge.len(), 1, "the cleared worker's firing is gone: {forge:?}");
+        assert_eq!(forge.len(), 1, "the cleared thread's firing is gone: {forge:?}");
         assert_eq!(forge[0].subject.as_deref(), Some("w-2"), "the held one stays");
     }
 
@@ -343,9 +343,9 @@ mod tests {
         );
     }
 
-    /// Two workers named by one sweep share an instant, so the label is
+    /// Two threads named by one sweep share an instant, so the label is
     /// part of the key: without it the second write would overwrite the
-    /// first and one worker's naming would vanish from the log.
+    /// first and one thread's naming would vanish from the log.
     #[test]
     fn two_seat_level_chases_at_one_instant_both_survive() {
         let dir = tempdir().expect("tempdir");

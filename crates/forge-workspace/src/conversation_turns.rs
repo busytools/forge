@@ -418,8 +418,8 @@ pub fn is_continuation(text: &str) -> bool {
 /// (`.../ui-ux-pro-max/2.13.0`) is named as its directory names it - the same
 /// reading the web client's fold makes (`skillBody` in its `units.ts`).
 pub fn skill_body_name(text: &str) -> Option<&str> {
-    let lead = text.split('\n').next()?;
-    if let Some(path) = lead.strip_prefix("Base directory for this skill:") {
+    let first_line = text.split('\n').next()?;
+    if let Some(path) = first_line.strip_prefix("Base directory for this skill:") {
         let path = path.trim();
         return path
             .split('/')
@@ -430,7 +430,7 @@ pub fn skill_body_name(text: &str) -> Option<&str> {
     // on its title heading (`# Review Loop` for `review-loop`) with no
     // plumbing line. The heading is the whole of what names it, so that is the
     // name - normalized by `names_skill`, the same match the client makes.
-    let trimmed = lead.trim();
+    let trimmed = first_line.trim();
     let title = trimmed.trim_start_matches('#');
     if title.len() == trimmed.len() || !title.starts_with(' ') {
         return None;

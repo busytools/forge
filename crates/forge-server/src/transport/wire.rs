@@ -101,7 +101,7 @@ pub struct HomeWire {
     pub projects: Vec<ProjectWire>,
     pub agents: Vec<AgentWire>,
     /// One row per project for the fleet page: the counts and the named
-    /// misses (a stalled queue, a worker holding no row). A project's own
+    /// misses (a stalled queue, a thread holding no row). A project's own
     /// rows ride [`ProjectBoardWire::rows`]; this is the glance.
     pub fleet: Vec<forge_workspace::board::FleetRow>,
     /// Why the fleet's task-derived values could not be read, or `None`
@@ -228,11 +228,11 @@ pub struct ProjectWire {
     pub project: ProjectView,
     /// The branch and the count for the project's own tree.
     ///
-    /// **Keyed by the project's LEAD slot, which exists for every declared
+    /// **Keyed by the project's ORCHESTRATOR slot, which exists for every declared
     /// project** whether or not a session has opened it, and read at the
     /// project's own path - so a row's cell is filled for a project nobody
     /// has started, which is the whole point of the cell. That is also why it
-    /// is not the read a SEAT draws: a worker's own tree is `AgentWire::work`,
+    /// is not the read a SEAT draws: a thread's own tree is `AgentWire::work`,
     /// and this one is the project's own path whichever seat is asking.
     ///
     /// This is the shared cache the transport holds, so several clients
@@ -340,8 +340,8 @@ pub struct ProjectBoardWire {
 ///
 /// A home row is a seat, and its `where` cell is that seat's own working tree.
 /// `ProjectWire::work` cannot answer it - that read is the project's own path
-/// from the lead's seat - so a worker row drew the project's branch, and on a
-/// fleet with workers in worktrees that is eight rows reading `main`.
+/// from the orchestrator's seat - so a thread row drew the project's branch, and on a
+/// fleet with threads in worktrees that is eight rows reading `main`.
 ///
 /// The fields are spelled out rather than the row being carried whole, so a
 /// field added to [`AgentRow`] has to be carried here deliberately rather than
@@ -374,7 +374,7 @@ pub struct AgentWire {
     /// since: the row's failure is the durable trace of a crash nobody
     /// watched.
     pub died: bool,
-    /// The seat's own tree as a NAME, home-shortened, when the worker runs
+    /// The seat's own tree as a NAME, home-shortened, when the thread runs
     /// somewhere other than its project's directory: the fact the row's
     /// where cell says. `None` for a seat in its project's own tree.
     pub tree: Option<String>,
@@ -387,7 +387,7 @@ pub struct AgentWire {
     /// The same tree's STATE - branch, changed count, gate - `None` for a
     /// seat forge holds no directory for.
     ///
-    /// Read through the same shared cache the project rows use, so a lead's
+    /// Read through the same shared cache the project rows use, so an orchestrator's
     /// tree is one read drawn twice rather than two reads.
     pub work: Option<WorkState>,
 }
@@ -534,7 +534,7 @@ pub struct SessionWire {
     /// `/resume` list is only asked for while a draft's argument is being
     /// typed, and a read on demand would need its own ask, its own answer and
     /// a shell command to carry it - the record already reaches every reader
-    /// the composer draws on. Both a lead's and a worker's read is one scan of
+    /// the composer draws on. Both an orchestrator's and a thread's read is one scan of
     /// the directory that seat's own resume runs in.
     pub resume_sessions: Vec<ResumableSessionWire>,
     pub reviews: ReviewsWire,
@@ -1831,7 +1831,7 @@ pub fn page(
 /// alone is over the whole budget.** A client draws turns, and a turn handed
 /// over with no handle to the rest of it is one it cannot place - but a turn
 /// over the budget served whole is the page spending the reader's fold on it,
-/// which is what cut the history above the Playground Lead's 1.31 MB open turn
+/// which is what cut the history above the Playground orchestrator's 1.31 MB open turn
 /// (#3035). So a turn that fits is served whole, and one that does not is
 /// served in pieces: the newest frames that fit, then the rest of it on the
 /// page above, then the history above that. The cursor names the row the page
@@ -2029,7 +2029,7 @@ fn wire_len(turn: &TurnWire) -> usize {
 /// alone, and the row they open on.
 ///
 /// **A piece that alone is over the budget is served in pieces** (#3035): the
-/// Playground Lead's open turn was 1.31 MB against a 512 KB page, so the page
+/// Playground orchestrator's open turn was 1.31 MB against a 512 KB page, so the page
 /// spent the reader's whole fold on that turn and the history above was cut.
 /// The tail is what the reader is looking at, so it is what the page carries,
 /// and the row above it is the handle that asks for the rest.
@@ -2559,7 +2559,7 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     }
 
     // Each seat's own tree, read at the directory `cwd_for` resolves FOR IT:
-    // the project's path for a lead, the worktree for a git worker. A seat
+    // the project's path for an orchestrator, the worktree for a git thread. A seat
     // forge holds no directory for keeps `None` rather than borrowing the
     // project's read, which is what the cell's blank has to mean.
     //
@@ -2703,7 +2703,7 @@ fn sample_since(now: SystemTime) -> SystemTime {
 
 /// **The window's attention facts.** When the board was last looked at and
 /// what changed since (the digest strip), how many seats acted inside that
-/// window, and a rotating sample of a few agent actions the leads did not
+/// window, and a rotating sample of a few agent actions the orchestrators did not
 /// escalate - tool calls and judgement-bearing acts, named with their
 /// commands and paths, because that is what supervision reads.
 fn attention(state: &TransportState, project: &str, now: SystemTime) -> Value {
@@ -3330,8 +3330,8 @@ async fn session(
     let asks = surface.pending_asks(slot);
 
     // `/resume`'s list, on the record with the composer's other sources: a
-    // lead reads the boot catalog's group, keeping a row only where its
-    // transcript is still on disk, and a worker scans its own directory -
+    // orchestrator reads the boot catalog's group, keeping a row only where its
+    // transcript is still on disk, and a thread scans its own directory -
     // filesystem work both ways, so it is timed like the other reads and kept
     // out of the tail slice.
     let resume_at = std::time::Instant::now();
@@ -6206,7 +6206,7 @@ mod tests {
         fleet.start("TestOrg", "proj").expect("the project starts");
         fleet.set_cli_version(Some("1.0.0"), Some("1.1.0"));
         fleet.set_user_preferences(serde_json::json!({}));
-        fleet.add_worker("TestOrg", "proj", "w1").expect("the worker is added");
+        fleet.add_worker("TestOrg", "proj", "w1").expect("the thread is added");
         fleet.install_agent("TestOrg", "proj", "orchestrator");
         fleet
             .seed_transcript(
@@ -6806,7 +6806,7 @@ provider = "anthropic"
         );
         assert!(
             rows.iter().all(|row| row["tool"] != "mcp__forge__tasks__list"),
-            "the board's reads are the lead polling itself: {attention}",
+            "the board's reads are the orchestrator polling itself: {attention}",
         );
         assert!(
             rows.iter().any(|row| row["tool"] == "mcp__forge__tasks__update"),
@@ -6849,7 +6849,7 @@ provider = "anthropic"
     }
 
     /// A seat's own working tree crosses on its row, which is what lets a
-    /// worker's row draw its own branch rather than its project's.
+    /// thread's row draw its own branch rather than its project's.
     ///
     /// Read through the same shared cache the project rows use, so this is one
     /// read drawn twice rather than two reads - and it is a read a page cannot
@@ -6875,7 +6875,7 @@ provider = "anthropic"
             .expect("agents is a list")
             .iter()
             .find(|row| row["slot"]["label"] == "orchestrator")
-            .expect("the started project's lead is a row");
+            .expect("the started project's orchestrator is a row");
 
         assert!(
             row.get("work").is_some(),
@@ -6892,10 +6892,10 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let lead = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
+        let orchestrator = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let next_at =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
-        fleet.workspace().set_heal_progress(&lead, 1, next_at);
+        fleet.workspace().set_heal_progress(&orchestrator, 1, next_at);
         let state = TransportState {
             surface: fleet.surface(),
             work: Arc::new(WorkCache::new()),
@@ -6912,7 +6912,7 @@ provider = "anthropic"
             .expect("agents is a list")
             .iter()
             .find(|row| row["slot"]["label"] == "orchestrator")
-            .expect("the started project's lead is a row");
+            .expect("the started project's orchestrator is a row");
 
         assert_eq!(row["lifecycle"], serde_json::json!("Restarting"), "the state the row draws");
         assert_eq!(row["heal_attempt"], serde_json::json!(1), "the attempt it names");
@@ -6928,11 +6928,11 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let lead = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
+        let orchestrator = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         fleet
             .workspace()
-            .domain_session_for(&lead)
-            .expect("the started lead holds a session")
+            .domain_session_for(&orchestrator)
+            .expect("the started orchestrator holds a session")
             .lock()
             .configured_engine = Some(forge_workspace::Engine::Cli);
         let state = TransportState {
@@ -6951,7 +6951,7 @@ provider = "anthropic"
             .expect("agents is a list")
             .iter()
             .find(|row| row["slot"]["label"] == "orchestrator")
-            .expect("the started project's lead is a row");
+            .expect("the started project's orchestrator is a row");
 
         assert_eq!(
             row["engine"],
@@ -7208,8 +7208,8 @@ provider = "anthropic"
 
     /// The occupant's id crosses on the header: the `Connected` that named it
     /// reaches nobody who was not attached when it fired, so a page opened on
-    /// a running seat has this rather than the frame. The worker registry
-    /// carries the same id for a live dynamic worker, and nothing else does.
+    /// a running seat has this rather than the frame. The thread registry
+    /// carries the same id for a live dynamic thread, and nothing else does.
     #[tokio::test]
     async fn a_session_snapshot_carries_the_occupants_id() {
         let fleet =
@@ -9249,21 +9249,21 @@ mode = \"toggle\"
         );
     }
 
-    /// A worker's row draws ITS OWN working tree, not its project's.
+    /// A thread's row draws ITS OWN working tree, not its project's.
     ///
     /// The home carried one `work` per project, read at the project's own path
-    /// from the lead's seat, so every worker row under it drew that branch and
-    /// that count. On a fleet with a worker in a worktree that is a plausible
-    /// wrong answer rather than an obviously missing one - `main` on a worker's
-    /// row reads as the worker's branch - which is why the client drew no
-    /// branch at all on a worker's row rather than another seat's.
+    /// from the orchestrator's seat, so every thread row under it drew that branch and
+    /// that count. On a fleet with a thread in a worktree that is a plausible
+    /// wrong answer rather than an obviously missing one - `main` on a thread's
+    /// row reads as the thread's branch - which is why the client drew no
+    /// branch at all on a thread's row rather than another seat's.
     #[tokio::test]
-    async fn a_workers_row_carries_its_own_tree_and_not_the_projects() {
+    async fn a_threads_row_carries_its_own_tree_and_not_the_projects() {
         let dir = tempfile::tempdir().expect("tempdir");
         // The trees go up BEFORE the fleet does. A project's registry key is
         // derived from its path and the derivation canonicalises, so a key
         // taken while the directory is absent is not the key taken once it is
-        // there - and a worker registered under the first is registered under
+        // there - and a thread registered under the first is registered under
         // one nothing looks up again.
         let root = dir.path().join("proj");
         let worktree = root.join(".claude/worktrees/w1");
@@ -9277,7 +9277,7 @@ mode = \"toggle\"
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        fleet.add_git_worker("TestOrg", "proj", "w1").expect("the worker is added");
+        fleet.add_git_worker("TestOrg", "proj", "w1").expect("the thread is added");
 
         let state = TransportState {
             surface: fleet.surface(),
@@ -9296,7 +9296,7 @@ mode = \"toggle\"
         };
 
         // The premise, so a row with no tree at all cannot pass as a row with
-        // the right one: the worker's seat resolves to its own worktree.
+        // the right one: the thread's seat resolves to its own worktree.
         assert_eq!(
             state
                 .surface
@@ -9304,12 +9304,12 @@ mode = \"toggle\"
                 .cwd_for(&SessionSlot::thread("TestOrg", "proj", "w1"))
                 .as_deref(),
             Some(worktree.as_path()),
-            "precondition: the worker's own directory is the worktree",
+            "precondition: the thread's own directory is the worktree",
         );
         assert_eq!(
             row_of("orchestrator")["work"]["branch"],
             "main",
-            "the lead's row draws the project's own tree: {encoded}",
+            "the orchestrator's row draws the project's own tree: {encoded}",
         );
         assert_eq!(
             row_of("orchestrator")["work"]["changed"],
@@ -9319,20 +9319,20 @@ mode = \"toggle\"
         assert_eq!(
             row_of("w1")["work"]["branch"],
             "worktree-em-dash-sweep",
-            "and the worker's row draws its own, which the project's read cannot answer: \
+            "and the thread's row draws its own, which the project's read cannot answer: \
              {encoded}",
         );
         assert_eq!(
             row_of("w1")["work"]["changed"],
             2,
-            "with the worker's own count beside it: {encoded}",
+            "with the thread's own count beside it: {encoded}",
         );
     }
 
     /// A seat forge holds no directory for draws NO tree, rather than the
     /// project's.
     ///
-    /// The row is real: a despawned worker leaves its label behind and is
+    /// The row is real: a despawned thread leaves its label behind and is
     /// drawn until the label goes, and the registry has nothing to compose a
     /// directory from. `None` is what says so, and the tempting repair - fall
     /// back to `ProjectWire::work` so the cell is not blank - is the bug this
@@ -9383,7 +9383,7 @@ mode = \"toggle\"
 
     /// A git repository at `dir` on `branch`, with `changed` uncommitted files.
     ///
-    /// `.claude/` is ignored so a worker's worktree, nested inside the
+    /// `.claude/` is ignored so a thread's worktree, nested inside the
     /// project, does not land in the project's own count as an untracked
     /// directory.
     fn repo_at(dir: &Path, branch: &str, changed: usize) {
@@ -9528,7 +9528,7 @@ mode = \"toggle\"
             .unwrap_or_default()
     }
 
-    /// A fleet whose lead seat has a six-row transcript, the seat's copy held
+    /// A fleet whose orchestrator seat has a six-row transcript, the seat's copy held
     /// from it, and a budget that the seat plus one more seat's copy exceeds
     /// by a single byte.
     fn an_evictable_seat() -> (
@@ -9542,7 +9542,7 @@ mode = \"toggle\"
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let rows = transcript_rows(6);
         let refs: Vec<&str> = rows.iter().map(String::as_str).collect();

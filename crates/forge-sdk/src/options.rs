@@ -426,7 +426,7 @@ mod tests_options_build {
         assert!(pred("mcp__forge__agents__whoami"));
         assert!(pred("mcp__forge__agents__send_message"));
         assert!(pred("mcp__forge__agents__list"));
-        // The lead-only verbs live under the same `mcp__forge__`
+        // The orchestrator-only verbs live under the same `mcp__forge__`
         // namespace - auto-approve must cover them with one predicate.
         assert!(pred("mcp__forge__agents__spawn"));
         assert!(pred("mcp__forge__agents__capacity"));

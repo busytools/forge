@@ -150,19 +150,20 @@ impl WorkspaceFacade for ProdWorkspaceFacade {
     fn whoami(&self, caller: &SessionSlot) -> Option<PeerStatus> {
         let ws = self.0.upgrade()?;
         let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
-        // Liveness keys off the LEAD's session, not the caller's:
+        // Liveness keys off the ORCHESTRATOR's session, not the caller's:
         // `PeerStatus` represents project-level peer identity. A thread
         // calling `whoami` sees its project's peer identity (the same
         // identity another peer would see when targeting this project),
         // not its own session - the orchestrator-only match the pre-#298 impl
         // gated on was wrong because threads also legitimately ask "who
         // am I as a peer?".
-        let status = if cx.lead_running { PeerLiveness::Running } else { PeerLiveness::Sleeping };
+        let status =
+            if cx.orchestrator_running { PeerLiveness::Running } else { PeerLiveness::Sleeping };
         // The stamp is the caller's own seat, the value the row
         // `agents__list` shows for it: a live thread's row carries its
         // spawn time, a project's own row its session's last activity.
         let spawned_at = if cx.is_orchestrator {
-            ws.session_last_activity(&cx.lead)
+            ws.session_last_activity(&cx.orchestrator)
         } else {
             ws.list_live_threads(&cx.project_key)
                 .iter()

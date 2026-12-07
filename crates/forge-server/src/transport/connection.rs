@@ -4418,7 +4418,7 @@ fn mark_patches(
 /// own frame.** `diff` and the review placements ride `WorkChanged`; the
 /// review rows ride a review turn's tally (`ReviewActivityNotice`) and a
 /// review store write (`ReviewsChanged`); `/resume`'s list rides another
-/// non-worker session's occupant and the boot catalog; `composer` rides
+/// non-thread session's occupant and the boot catalog; `composer` rides
 /// `MachineTurn`, the resolved machine the handoff and a compaction both
 /// feed. A variant that carries none of them leaves the seat alone, which is
 /// what keeps a token append from buying a seat encode.
@@ -4477,8 +4477,8 @@ fn seat_slices_moved(
             held.stamp = Some(moved_stamp);
             moved
         }
-        // **A lead's `/resume` list is the project's catalog group.** The
-        // mirror that fills it runs for a non-worker session's occupant
+        // **An orchestrator's `/resume` list is the project's catalog group.** The
+        // mirror that fills it runs for a non-thread session's occupant
         // change, so another seat's connect moves this seat's list - and so
         // does the boot scan landing, which switches the list from a
         // directory scan to the catalog.
@@ -5650,7 +5650,7 @@ fn dispatch_answering(
     // the core's own sentence rather than this layer's opinion of it.
     //
     // A reply-carrying command takes a sender the wire deliberately does not
-    // carry, and each carries its OWN reply type - a spawned worker answers
+    // carry, and each carries its OWN reply type - a spawned thread answers
     // with a `ThreadSpawnReply`, a despawn with a `DespawnResult`, the review
     // writes with a `bool` and a `ReviewSet`, and a biometric release with the
     // blob. So the channel is built per arm and handed to the shared helper
@@ -7701,7 +7701,7 @@ mod tests {
         // queued before the showing lands; the showing is the observable
         // proof that the read half served inbound while the frame was in
         // flight.
-        let seat = lead();
+        let seat = orchestrator();
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
@@ -7908,7 +7908,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -7953,7 +7953,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, peer_in) = mpsc::unbounded_channel();
         let (writing, stuck) = oneshot::channel();
         let mut socket = ClientSocket::new(
@@ -8086,7 +8086,7 @@ mod tests {
                 wedge: WRITE_BOUND * 10,
             }));
         let peer = attached_from();
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, inbound) = mpsc::unbounded_channel();
         let progress = Arc::new(Progress::new());
         let settings = crate::transport::settings_channel();
@@ -8164,7 +8164,7 @@ mod tests {
                 wedge: WRITE_BOUND * 10,
             }));
         let peer = attached_from();
-        let slot = lead();
+        let slot = orchestrator();
         let (to_server, inbound) = mpsc::unbounded_channel();
         let (outbound, _from_server) = mpsc::unbounded_channel();
         // The greeting path rather than the supervisor alone: the ending is
@@ -9731,7 +9731,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(80);
         fleet
             .seed_transcript(
@@ -9822,7 +9822,7 @@ mod tests {
             "[server]\nmore_page_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows: Vec<String> = (0..12)
             .map(|at| {
                 format!(
@@ -9886,7 +9886,7 @@ mod tests {
             "[server]\nmore_page_cap_kb = 0\ntool_record_cap_kb = 1\n",
         )
         .expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let mut rows = transcript_rows(80);
         // Turn 23 carries a record past the 1 KB cap, inside the page below
         // the anchor.
@@ -9969,7 +9969,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(TURNS);
         fleet
             .seed_transcript(
@@ -10070,7 +10070,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(ROWS);
         fleet
             .seed_transcript(
@@ -10156,7 +10156,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         // **Arm one: a forged row at the front, and a real row just under it.**
@@ -10314,7 +10314,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         // The seed sizes the count cut's next landing for the first append,
@@ -10384,7 +10384,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
-        fleet.start("TestOrg", "proj").expect("a live lead session");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let rows = transcript_rows(TURNS);
         fleet
             .seed_transcript(
@@ -10738,7 +10738,7 @@ mod tests {
             .expect("the message goes");
     }
 
-    fn lead() -> SessionSlot {
+    fn orchestrator() -> SessionSlot {
         SessionSlot::orchestrator("TestOrg", "proj")
     }
 
@@ -10789,7 +10789,7 @@ mod tests {
         // through `seed_from_transcript` -> `ViewSurface::conversation`, which
         // is the production read this case exists for: a test that inserted
         // the copy itself would pass with the production attach deleted.
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -10928,11 +10928,12 @@ mod tests {
             .expect("the CLI's own row");
         // This process drew the prompt under its own id, so the read re-keys
         // the row before the attach looks it up.
-        fleet
-            .workspace()
-            .seed_test_delivered_prompts(&lead(), &[("forge_prompt_cron_2", "the absorbed sweep")]);
+        fleet.workspace().seed_test_delivered_prompts(
+            &orchestrator(),
+            &[("forge_prompt_cron_2", "the absorbed sweep")],
+        );
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -10996,7 +10997,7 @@ mod tests {
             .seed_transcript("TestOrg", "proj", "orchestrator", &[queued_row, taken_row])
             .expect("the queued attachment row and the start that serves it");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11033,7 +11034,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11071,7 +11072,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
         subscribed(&to_server, &slot);
@@ -11122,7 +11123,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         // **A mark is drawn on a row**, so the seat needs an agent: the home
         // lists a project's agents, and a seat nothing has started is not
         // among them - its diamond would have nowhere to appear.
@@ -11184,7 +11185,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
 
         let Driven { to_server: first, written: first_written, driven: first_driven, .. } =
             connection(&state);
@@ -11247,14 +11248,14 @@ mod tests {
     async fn a_connection_that_switched_seats_does_not_detach_the_old_one_twice() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let first = lead();
+        let first = orchestrator();
         let second = SessionSlot::thread("TestOrg", "proj", "w1");
         // Both seats have to be answerable, because a showing only spends
         // once its seat is actually watched - and a refused subscribe never
-        // watches one. A worker needs its fleet row as well as an agent: the
-        // roster resolves its cwd from the live worker entry.
+        // watches one. A thread needs its fleet row as well as an agent: the
+        // roster resolves its cwd from the live thread entry.
         fleet.install_agent("TestOrg", "proj", "orchestrator");
-        fleet.add_worker("TestOrg", "proj", "w1").expect("the worker row");
+        fleet.add_worker("TestOrg", "proj", "w1").expect("the thread row");
         fleet.install_agent("TestOrg", "proj", "w1");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
 
@@ -11505,7 +11506,7 @@ mod tests {
         // The seat on screen before the wedge, so the record can be held to
         // naming it: a wedge that named no seat would leave a reader with a
         // connection number and nothing to act on.
-        let slot = lead();
+        let slot = orchestrator();
         showing(&to_server, Some(slot.clone()));
         until(
             || progress.showing_seat().as_ref() == Some(&slot),
@@ -11517,7 +11518,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -11580,7 +11581,7 @@ mod tests {
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::BrowserView {
-                    seat: lead(),
+                    seat: orchestrator(),
                     tab: None,
                     reply_to: None,
                 })
@@ -11698,7 +11699,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         let Driven { to_server, progress, .. } = connection(&state);
 
         subscribed(&to_server, &slot);
@@ -11717,7 +11718,7 @@ mod tests {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let slot = lead();
+        let slot = orchestrator();
         // **A mark is drawn on a row**, so the seat needs an agent: the home's
         // `unseen` is filtered by the roster, and a diamond with no row to sit
         // on is not in the record at all.
@@ -12023,7 +12024,7 @@ mod tests {
         }
 
         fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
 
         until(
             || {
@@ -12146,7 +12147,7 @@ mod tests {
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let Driven { to_server, written, driven, .. } = connection(&state);
         // **A second seat is on the base**, so "only the moved one crosses"
-        // is a claim the fixture can fail: this lead holds no ask and is
+        // is a claim the fixture can fail: this orchestrator holds no ask and is
         // registered before the first read.
         fleet.workspace().seed_test_prompt_queue(
             &SessionSlot::orchestrator("TestOrg", "proj-two"),
@@ -12156,9 +12157,9 @@ mod tests {
         subscribed_home(&to_server, &written).await;
 
         // The parking is the seat's own state, and the update is what marks
-        // the home; the lead's row appears with it because the seat now holds
+        // the home; the orchestrator's row appears with it because the seat now holds
         // an ask.
-        let seat = lead();
+        let seat = orchestrator();
         fleet.workspace().seed_test_prompt_queue(
             &seat,
             forge_workspace::PendingInteractionKind::Permission,
@@ -12213,7 +12214,7 @@ mod tests {
         // One project's row moves and the other's does not, so the entry
         // count is a claim the fixture can fail.
         fleet.seed_task(waited_task("proj", "t-wait", "sign this off"));
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
 
         until(
             || !patches_of(&written, &Subject::Home).is_empty(),
@@ -12320,7 +12321,7 @@ mod tests {
         subscribed_home(&to_server, &written).await;
 
         fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
-        fleet.emit(SessionUpdate::TasksChanged { key: lead(), tasks: Vec::new() });
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
         // The mark is set by the frame above; the release lands before the
         // coalescing window closes.
         to_server
@@ -12426,7 +12427,7 @@ mod tests {
     /// that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
-        let slot = lead();
+        let slot = orchestrator();
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
@@ -12547,18 +12548,18 @@ mod tests {
         assert!(watching.patches_due.is_some(), "the re-read is scheduled");
     }
 
-    /// **`/resume`'s list moves on the boot scan landing, for a lead only.**
-    /// A lead's list is the project's catalog group; a worker's is its own
+    /// **`/resume`'s list moves on the boot scan landing, for an orchestrator only.**
+    /// An orchestrator's list is the project's catalog group; a thread's is its own
     /// directory, which no catalog fills.
     #[tokio::test]
-    async fn the_boot_catalogs_landing_dirts_a_lead_seat_and_not_a_worker() {
+    async fn the_boot_catalogs_landing_dirts_an_orchestrator_seat_and_not_a_thread() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
         let surface = fleet.surface();
         let mut watching = Watching::default();
-        let worker = SessionSlot::thread("TestOrg", "proj", "w");
-        for seat in [&lead(), &worker] {
+        let thread = SessionSlot::thread("TestOrg", "proj", "w");
+        for seat in [&orchestrator(), &thread] {
             watching.subjects.push(Subject::Session(seat.clone()));
             watching.streams.insert(
                 Subject::Session(seat.clone()),
@@ -12573,21 +12574,21 @@ mod tests {
         mark_patches(&surface, &mut watching, &SessionUpdate::CatalogLoaded, Instant::now());
 
         assert!(
-            watching.dirty.contains(&Subject::Session(lead())),
-            "the boot catalog's landing left the lead's resume list stale",
+            watching.dirty.contains(&Subject::Session(orchestrator())),
+            "the boot catalog's landing left the orchestrator's resume list stale",
         );
         assert!(
-            !watching.dirty.contains(&Subject::Session(worker)),
-            "a worker's resume list is its own directory, which no catalog fills",
+            !watching.dirty.contains(&Subject::Session(thread)),
+            "a thread's resume list is its own directory, which no catalog fills",
         );
     }
 
-    /// **Another session's turn moves a lead's `/resume` list.** A fresh
+    /// **Another session's turn moves an orchestrator's `/resume` list.** A fresh
     /// session's catalog row is filtered out until its transcript is on disk,
     /// so the row appears at its first turn - and a turn on the seat itself
     /// moves none of the four slices.
     #[tokio::test]
-    async fn another_sessions_turn_dirts_the_lead_in_the_same_tree() {
+    async fn another_sessions_turn_dirts_the_orchestrator_in_the_same_tree() {
         // Two projects declared on ONE directory: the second seat stands in
         // for another client's session in the same tree, which is what the
         // resume catalogue groups by.
@@ -12613,9 +12614,9 @@ mod tests {
         );
         let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
-        watching.subjects.push(Subject::Session(lead()));
+        watching.subjects.push(Subject::Session(orchestrator()));
         watching.streams.insert(
-            Subject::Session(lead()),
+            Subject::Session(orchestrator()),
             StreamRecord {
                 version: StreamVersion(1),
                 projection: serde_json::Value::Null,
@@ -12623,7 +12624,7 @@ mod tests {
             },
         );
 
-        // The other project's lead finishing a turn: the same tree, so the
+        // The other project's orchestrator finishing a turn: the same tree, so the
         // list gains its session's row.
         mark_patches(
             &surface,
@@ -12635,8 +12636,8 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            watching.dirty.contains(&Subject::Session(lead())),
-            "another session's first turn left the lead's resume list stale",
+            watching.dirty.contains(&Subject::Session(orchestrator())),
+            "another session's first turn left the orchestrator's resume list stale",
         );
         watching.dirty.clear();
 
@@ -12645,11 +12646,11 @@ mod tests {
         mark_patches(
             &surface,
             &mut watching,
-            &SessionUpdate::TurnComplete { key: lead(), terminal_reason: None },
+            &SessionUpdate::TurnComplete { key: orchestrator(), terminal_reason: None },
             Instant::now(),
         );
         assert!(
-            !watching.dirty.contains(&Subject::Session(lead())),
+            !watching.dirty.contains(&Subject::Session(orchestrator())),
             "a turn on the seat itself dirtied it",
         );
     }
@@ -12661,7 +12662,7 @@ mod tests {
     /// once the seed has landed.
     #[test]
     fn a_mark_during_a_read_is_kept_for_the_seed() {
-        let slot = lead();
+        let slot = orchestrator();
         let subject = Subject::Session(slot.clone());
         let at = Instant::now();
 

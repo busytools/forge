@@ -86,7 +86,7 @@ impl Composer {
             // the words seconds after they landed, mid-turn. `source` says
             // who dispatched it, and only `You` is a person's send (#2198's
             // rule): a tool result carries none, and forge's own machinery
-            // (auto-continue, a worker kick) carries `Forge`.
+            // (auto-continue, a thread kick) carries `Forge`.
             SessionUpdate::ChatAppended {
                 key,
                 source: Some(forge_workspace::PromptSource::You),
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(
             composer.landed(&seat()).map(|words| words.text.as_str()),
             Some("mine"),
-            "a worker kick or an auto-continue is not the reader's send",
+            "a thread kick or an auto-continue is not the reader's send",
         );
     }
 

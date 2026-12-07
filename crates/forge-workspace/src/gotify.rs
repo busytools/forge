@@ -33,8 +33,8 @@ impl Workspace {
     }
 
     /// Register a Gotify subscription in the active set. Durable ones
-    /// (lead / team-worker) also persist to the redb store; ephemeral
-    /// ad-hoc-worker ones stay in memory only and drop on restart.
+    /// (orchestrator / team-thread) also persist to the redb store; ephemeral
+    /// ad-hoc-thread ones stay in memory only and drop on restart.
     pub(crate) fn add_gotify_subscription(
         &self,
         sub: forge_primitives::GotifySubscription,
@@ -56,13 +56,13 @@ impl Workspace {
     }
 
     /// Remove the subscription `id` in `project` only when its owner
-    /// matches `owner` (`None` = a lead subscription, `Some(label)` =
-    /// that worker's), from both the active set and (when present) the
+    /// matches `owner` (`None` = an orchestrator subscription, `Some(label)` =
+    /// that thread's), from both the active set and (when present) the
     /// redb store. Returns the row as it stood (`None` when nothing
     /// matched). Backs the owner-scoped `gotify__unsubscribe` so a caller
     /// removes only what it subscribed, mirroring the cron family's
-    /// owner-scoped delete. Worker teardown uses
-    /// [`Self::remove_gotify_subscriptions_for_worker`] instead and is
+    /// owner-scoped delete. Thread teardown uses
+    /// [`Self::remove_gotify_subscriptions_for_thread`] instead and is
     /// deliberately not owner-gated.
     pub(crate) fn remove_gotify_subscription_owned_by(
         &self,
@@ -93,14 +93,14 @@ impl Workspace {
         removed
     }
 
-    /// Remove the worker `label`'s Gotify subscriptions in `project_key`
+    /// Remove the thread `label`'s Gotify subscriptions in `project_key`
     /// from both the active set and the redb store, scoped to
     /// `(project name, team_role == Some(label))`. Backs
-    /// `spawn::teardown_worker` so a despawned durable dynamic worker can't
+    /// `spawn::teardown_thread` so a despawned durable dynamic thread can't
     /// orphan a persisted sub. Subscriptions are project-scoped by NAME, so
     /// the key is resolved to a name via the same view lookup
     /// `resolve_identity` uses when subscribing.
-    pub(crate) fn remove_gotify_subscriptions_for_worker(
+    pub(crate) fn remove_gotify_subscriptions_for_thread(
         &self,
         project_key: &ProjectKey,
         label: &str,
@@ -112,7 +112,7 @@ impl Workspace {
                 target: "forge_workspace::gotify",
                 project = %project_key.as_str(),
                 label = %label,
-                "could not resolve a project name at worker teardown; its Gotify subs may be stranded",
+                "could not resolve a project name at thread teardown; its Gotify subs may be stranded",
             );
             return;
         };
@@ -135,14 +135,14 @@ impl Workspace {
             for id in removed_ids {
                 if let Err(error) = crate::store::gotify::remove(db, id) {
                     // Same zombie-durable-state class as a stranded
-                    // dynamic-worker row: match its error! severity.
+                    // dynamic-thread row: match its error! severity.
                     tracing::error!(
                         target: "forge_workspace::gotify",
                         %error,
                         id = %id,
                         project = %project_name,
                         label = %label,
-                        "deleting a persisted Gotify subscription failed; it reloads into the active set on restart and a future same-label worker inherits it",
+                        "deleting a persisted Gotify subscription failed; it reloads into the active set on restart and a future same-label thread inherits it",
                     );
                 }
             }
@@ -164,7 +164,7 @@ impl Workspace {
     }
 
     /// Tell every view the project's connector subscriptions moved, as the
-    /// two sets the core holds, on the project's lead seat. One update
+    /// two sets the core holds, on the project's orchestrator seat. One update
     /// carries both connectors: they are one section of the board's project
     /// row, and a reader that patches it needs the pair. A name no project
     /// carries has no seat to route on and announces nothing.
@@ -172,7 +172,7 @@ impl Workspace {
     /// Lives here rather than on either connector: the section is the pair,
     /// so both seams announce through the one site.
     pub(crate) fn announce_connector_subscriptions_changed(&self, project_name: &str) {
-        let Some(key) = self.lead_slot_for_project(project_name) else {
+        let Some(key) = self.orchestrator_slot_for_project(project_name) else {
             tracing::debug!(
                 target: "forge_workspace::gotify",
                 event_name = "connector_subscriptions_changed_unroutable",
@@ -487,19 +487,19 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// Persist a worker row for `label` in `project_key`, the registry
+    /// Persist a thread row for `label` in `project_key`, the registry
     /// entry the durability checks read, failing loudly when it did not
     /// land. The key must resolve to a configured project: the row lands
     /// in the `(org, project name, label)` keyed `sessions` table.
-    fn seed_worker_row(ws: &crate::Workspace, project_key: &ProjectKey, label: &str) {
-        ws.seed_test_worker_row(project_key, label);
+    fn seed_thread_row(ws: &crate::Workspace, project_key: &ProjectKey, label: &str) {
+        ws.seed_test_thread_row(project_key, label);
         assert!(
-            ws.stored_worker_row(project_key, label).expect("read the seeded row").is_some(),
-            "the worker row for {label} did not land; does {project_key:?} resolve to a project?",
+            ws.stored_thread_row(project_key, label).expect("read the seeded row").is_some(),
+            "the thread row for {label} did not land; does {project_key:?} resolve to a project?",
         );
     }
 
-    fn live_worker_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
+    fn live_thread_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
         crate::mcp::threads::types::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
@@ -603,17 +603,17 @@ mod tests {
         assert_eq!(
             ws.remove_gotify_subscription_owned_by("p", durable.id, None).map(|s| s.id),
             Some(durable.id),
-            "the lead's own durable id removes, and the row comes back",
+            "the orchestrator's own durable id removes, and the row comes back",
         );
         assert!(persisted().is_empty(), "removal cleared the persisted record");
     }
 
-    /// `remove_gotify_subscriptions_for_worker` drops only the target
-    /// worker's subs (matched by project name + label) from both the
-    /// in-memory set and redb; the lead's sub and a sibling worker's sub
+    /// `remove_gotify_subscriptions_for_thread` drops only the target
+    /// thread's subs (matched by project name + label) from both the
+    /// in-memory set and redb; the orchestrator's sub and a sibling thread's sub
     /// survive, proving the removal is scoped, not a blanket project wipe.
     #[test]
-    fn remove_gotify_subscriptions_for_worker_is_scoped_to_project_and_label() {
+    fn remove_gotify_subscriptions_for_thread_is_scoped_to_project_and_label() {
         let (ws, _rx) = Workspace::testing_stub();
         let dir = tempdir().expect("tempdir");
         ws.install_db_for_test(
@@ -629,24 +629,24 @@ mod tests {
 
         let mut scratch_sub = gotify_sub("forge", &[], None);
         scratch_sub.team_role = Some("scratch".to_owned());
-        let lead_sub = gotify_sub("forge", &[], None);
+        let orchestrator_sub = gotify_sub("forge", &[], None);
         let mut sibling_sub = gotify_sub("forge", &[], None);
         sibling_sub.team_role = Some("other".to_owned());
         ws.add_gotify_subscription(scratch_sub.clone(), true);
-        ws.add_gotify_subscription(lead_sub.clone(), true);
+        ws.add_gotify_subscription(orchestrator_sub.clone(), true);
         ws.add_gotify_subscription(sibling_sub.clone(), true);
 
-        ws.remove_gotify_subscriptions_for_worker(&view_key, "scratch");
+        ws.remove_gotify_subscriptions_for_thread(&view_key, "scratch");
 
         let in_mem = ws.gotify_subscriptions_for_project("forge");
         assert!(
             in_mem.iter().all(|s| s.id != scratch_sub.id),
-            "the scratch worker's sub is gone from memory",
+            "the scratch thread's sub is gone from memory",
         );
         assert!(
-            in_mem.iter().any(|s| s.id == lead_sub.id)
+            in_mem.iter().any(|s| s.id == orchestrator_sub.id)
                 && in_mem.iter().any(|s| s.id == sibling_sub.id),
-            "the lead sub and the sibling worker's sub survive in memory",
+            "the orchestrator sub and the sibling thread's sub survive in memory",
         );
 
         let persisted = {
@@ -655,19 +655,19 @@ mod tests {
         };
         assert!(
             persisted.iter().all(|s| s.id != scratch_sub.id),
-            "the scratch worker's sub is gone from redb",
+            "the scratch thread's sub is gone from redb",
         );
         assert!(
-            persisted.iter().any(|s| s.id == lead_sub.id)
+            persisted.iter().any(|s| s.id == orchestrator_sub.id)
                 && persisted.iter().any(|s| s.id == sibling_sub.id),
             "the survivors are still persisted in redb",
         );
     }
 
-    /// Closing a worker drops its durable Gotify subs alongside its
-    /// dynamic-worker row; the lead's sub survives.
+    /// Closing a thread drops its durable Gotify subs alongside its
+    /// dynamic-thread row; the orchestrator's sub survives.
     #[tokio::test]
-    async fn closing_a_worker_drops_the_workers_durable_gotify_subs() {
+    async fn closing_a_thread_drops_the_threads_durable_gotify_subs() {
         let (ws, _rx) = Workspace::testing_stub();
         let dir = tempdir().expect("tempdir");
         ws.install_db_for_test(
@@ -680,22 +680,25 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        ws.insert_live_thread(&view_key, live_worker_entry("forge", "scratch"));
+        ws.insert_live_thread(&view_key, live_thread_entry("forge", "scratch"));
 
         let mut scratch_sub = gotify_sub("forge", &[], None);
         scratch_sub.team_role = Some("scratch".to_owned());
-        let lead_sub = gotify_sub("forge", &[], None);
+        let orchestrator_sub = gotify_sub("forge", &[], None);
         ws.add_gotify_subscription(scratch_sub.clone(), true);
-        ws.add_gotify_subscription(lead_sub.clone(), true);
+        ws.add_gotify_subscription(orchestrator_sub.clone(), true);
 
         crate::spawn::handle_close_thread(&ws, &view_key, "scratch");
 
         let in_mem = ws.gotify_subscriptions_for_project("forge");
         assert!(
             in_mem.iter().all(|s| s.id != scratch_sub.id),
-            "teardown removed the worker's sub from memory",
+            "teardown removed the thread's sub from memory",
         );
-        assert!(in_mem.iter().any(|s| s.id == lead_sub.id), "the lead sub survives teardown");
+        assert!(
+            in_mem.iter().any(|s| s.id == orchestrator_sub.id),
+            "the orchestrator sub survives teardown"
+        );
 
         let persisted = {
             let guard = ws.db.lock();
@@ -703,17 +706,20 @@ mod tests {
         };
         assert!(
             persisted.iter().all(|s| s.id != scratch_sub.id),
-            "teardown removed the worker's sub from redb",
+            "teardown removed the thread's sub from redb",
         );
-        assert!(persisted.iter().any(|s| s.id == lead_sub.id), "the lead sub is still persisted");
+        assert!(
+            persisted.iter().any(|s| s.id == orchestrator_sub.id),
+            "the orchestrator sub is still persisted"
+        );
     }
 
     /// The seam the bug lived in: `resolve_identity` gathers the caller's
-    /// dynamic-worker labels from the table and marks a table-backed
-    /// worker durable, so its sub persists through the subscribe path even
-    /// though the worker is not the lead.
+    /// dynamic-thread labels from the table and marks a table-backed
+    /// thread durable, so its sub persists through the subscribe path even
+    /// though the thread is not the orchestrator.
     #[test]
-    fn resolve_identity_persists_a_table_backed_dynamic_workers_sub() {
+    fn resolve_identity_persists_a_table_backed_dynamic_threads_sub() {
         let (ws, _rx) = Workspace::testing_stub();
         let dir = tempdir().expect("tempdir");
         ws.install_db_for_test(
@@ -727,18 +733,18 @@ mod tests {
             .map(|v| v.key)
             .expect("seeded project view");
 
-        // "scratch" is not the lead: durability
-        // must come solely from its persisted worker row.
-        seed_worker_row(&ws, &view_key, "scratch");
+        // "scratch" is not the orchestrator: durability
+        // must come solely from its persisted thread row.
+        seed_thread_row(&ws, &view_key, "scratch");
         let caller = SessionSlot::thread("TestOrg", "forge", "scratch");
-        ws.insert_live_thread(&view_key, live_worker_entry("forge", "scratch"));
+        ws.insert_live_thread(&view_key, live_thread_entry("forge", "scratch"));
 
         let (name, team_role, durable) = crate::mcp::gotify::facade::resolve_identity(&ws, &caller)
-            .expect("the worker caller resolves to its project");
+            .expect("the thread caller resolves to its project");
         assert_eq!(
             (name.as_str(), team_role.as_deref(), durable),
             ("forge", Some("scratch"), true),
-            "a table-backed dynamic worker resolves as a durable subscriber",
+            "a table-backed dynamic thread resolves as a durable subscriber",
         );
 
         // The durable identity persists through the subscribe path's write.
@@ -758,14 +764,14 @@ mod tests {
         };
         assert!(
             persisted.iter().any(|s| s.id == sub_id),
-            "the table-backed worker's sub is persisted to redb",
+            "the table-backed thread's sub is persisted to redb",
         );
     }
 
     /// A `ProjectKey` that matches no project resolves to no name, so the
     /// removal is a safe no-op that leaves every sub intact.
     #[test]
-    fn remove_gotify_subscriptions_for_worker_unknown_project_is_a_no_op() {
+    fn remove_gotify_subscriptions_for_thread_unknown_project_is_a_no_op() {
         let (ws, _rx) = Workspace::testing_stub();
         let dir = tempdir().expect("tempdir");
         ws.install_db_for_test(
@@ -777,7 +783,7 @@ mod tests {
         scratch_sub.team_role = Some("scratch".to_owned());
         ws.add_gotify_subscription(scratch_sub.clone(), true);
 
-        ws.remove_gotify_subscriptions_for_worker(&ProjectKey::new("ghost"), "scratch");
+        ws.remove_gotify_subscriptions_for_thread(&ProjectKey::new("ghost"), "scratch");
 
         assert!(
             ws.gotify_subscriptions_for_project("forge").iter().any(|s| s.id == scratch_sub.id),
@@ -795,9 +801,9 @@ mod tests {
 
     /// With no store installed the removal still scrubs the in-memory set;
     /// the redb delete is simply skipped (mirrors
-    /// `record_worker_row_errors_when_store_unavailable`).
+    /// `record_thread_row_errors_when_store_unavailable`).
     #[test]
-    fn remove_gotify_subscriptions_for_worker_scrubs_memory_without_a_db() {
+    fn remove_gotify_subscriptions_for_thread_scrubs_memory_without_a_db() {
         let (ws, _rx) = Workspace::testing_stub();
         // No install_db_for_test: the store is closed for this session.
         ws.seed_test_project("forge", "/tmp/gotify-durability-nodb");
@@ -812,7 +818,7 @@ mod tests {
         scratch_sub.team_role = Some("scratch".to_owned());
         ws.add_gotify_subscription(scratch_sub.clone(), true);
 
-        ws.remove_gotify_subscriptions_for_worker(&view_key, "scratch");
+        ws.remove_gotify_subscriptions_for_thread(&view_key, "scratch");
 
         assert!(
             ws.gotify_subscriptions_for_project("forge").iter().all(|s| s.id != scratch_sub.id),
@@ -830,9 +836,9 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        let mut worker_sub = gotify_sub("p1", &[], None);
-        worker_sub.team_role = Some("reviewer".to_owned());
-        ws.add_gotify_subscription(worker_sub.clone(), false);
+        let mut thread_sub = gotify_sub("p1", &[], None);
+        thread_sub.team_role = Some("reviewer".to_owned());
+        ws.add_gotify_subscription(thread_sub.clone(), false);
         ws.add_gotify_subscription(gotify_sub("p2", &[], None), false);
 
         let host = SubsystemHost::new(&ws);
@@ -847,7 +853,7 @@ mod tests {
         assert_eq!(host.subscriptions().len(), 2, "the pump matches against the active set");
 
         ws.enable_test_dispatch_intercept();
-        host.deliver(&worker_sub, "alerts", &gotify_msg(3, 5));
+        host.deliver(&thread_sub, "alerts", &gotify_msg(3, 5));
         let dispatched = ws.drain_test_dispatch_buffer();
         let Some(crate::protocol::Command::DeliverGotifyMessage {
             project,
@@ -891,7 +897,7 @@ mod tests {
         assert_eq!(
             parked_gotify(&ws, "forge", None),
             vec![notif],
-            "the notification is parked for the project's lead",
+            "the notification is parked for the project's orchestrator",
         );
     }
 
@@ -915,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn deliver_gotify_message_delivers_to_running_team_worker() {
+    fn deliver_gotify_message_delivers_to_running_team_thread() {
         let dir = tempdir().expect("tempdir");
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/gotify-team");
@@ -925,13 +931,13 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
         ws.insert_live_thread(
             &view_key,
             crate::mcp::threads::types::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "review".to_owned(),
-                slot: worker_key.clone(),
+                slot: thread_key.clone(),
                 session_id: None,
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -944,7 +950,7 @@ mod tests {
             },
         );
 
-        ws.mark_session_connected_for_test(&worker_key, "worker-reviewer");
+        ws.mark_session_connected_for_test(&thread_key, "thread-reviewer");
         let notif = gotify_notif("Backups", "Nightly backup", "done", 5);
         ws.enable_test_dispatch_intercept();
         crate::spawn::deliver_gotify_message(&ws, "forge", Some("reviewer"), notif.clone());
@@ -955,16 +961,16 @@ mod tests {
                 c,
                 crate::protocol::Command::Prompt { key, .. }
                     | crate::protocol::Command::PromptUnder { key, .. }
-                    if key == &worker_key
+                    if key == &thread_key
             )),
-            "a running team worker receives the notification directly",
+            "a running team thread receives the notification directly",
         );
         assert!(
             dispatched.iter().all(|c| !matches!(c, crate::protocol::Command::SpawnProject { .. })),
-            "no project spawn when the target worker is already running",
+            "no project spawn when the target thread is already running",
         );
 
-        // The delivery ALSO echoes the notification block into the worker's
+        // The delivery ALSO echoes the notification block into the thread's
         // chat so the user sees what arrived (mirrors the peer echo).
         let echoed = drain_updates(&mut rx).into_iter().any(|update| {
             matches!(
@@ -973,20 +979,20 @@ mod tests {
                     key,
                     notification,
                     ..
-                } if key == worker_key && notification == notif
+                } if key == thread_key && notification == notif
             )
         });
         assert!(echoed, "a running-target delivery emits a GotifyNotificationAppended echo");
     }
 
     #[test]
-    fn deliver_gotify_message_team_worker_asleep_falls_through_to_lead() {
+    fn deliver_gotify_message_team_thread_asleep_falls_through_to_orchestrator() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/gotify-team");
 
-        // No live worker of that role: the subscription falls through to
-        // lead delivery, which spawns the asleep project (the lead brings up
+        // No live thread of that role: the subscription falls through to
+        // orchestrator delivery, which spawns the asleep project (the orchestrator brings up
         // its team) and buffers the envelope for the Connected drain.
         let notif = gotify_notif("Backups", "backup", "env", 5);
         ws.enable_test_dispatch_intercept();
@@ -1000,26 +1006,26 @@ mod tests {
                     if project_name == "forge")
             })
             .count();
-        assert_eq!(spawns, 1, "an asleep team-worker subscription spawns the project lead");
+        assert_eq!(spawns, 1, "an asleep team-thread subscription spawns the project orchestrator");
 
         assert_eq!(
             parked_gotify(&ws, "forge", None),
             vec![notif],
-            "the notification is parked for the project's lead",
+            "the notification is parked for the project's orchestrator",
         );
     }
 
     /// A `Failed` entry is kept by design but is NOT live, so it is no more
     /// of a delivery target than a label with no entry at all: routing to it
     /// would park the notification in a bucket nothing drains. It falls
-    /// through to the lead exactly like the gone-worker case beside this one.
+    /// through to the orchestrator exactly like the gone-thread case beside this one.
     #[test]
-    fn deliver_gotify_message_failed_team_worker_falls_through_to_lead() {
+    fn deliver_gotify_message_failed_team_thread_falls_through_to_orchestrator() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/gotify-team");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
-        let mut failed = live_worker_entry("forge", "reviewer");
+        let mut failed = live_thread_entry("forge", "reviewer");
         failed.status = forge_primitives::ThreadLiveness::Failed;
         failed.diagnostic = Some("connection closed".to_owned());
         ws.insert_live_thread(&view_key, failed);
@@ -1032,7 +1038,7 @@ mod tests {
         assert_eq!(
             parked_gotify(&ws, "forge", Some("reviewer")),
             Vec::new(),
-            "nothing parks for a failed worker's slot",
+            "nothing parks for a failed thread's slot",
         );
         let spawns = dispatched
             .iter()
@@ -1045,16 +1051,16 @@ mod tests {
         assert_eq!(
             parked_gotify(&ws, "forge", None),
             vec![notif],
-            "and the notification waits for the project's lead",
+            "and the notification waits for the project's orchestrator",
         );
     }
 
-    /// A team-worker subscription whose worker is a live entry but still
-    /// Spawning (session_id None) must buffer on the worker's own
+    /// A team-thread subscription whose thread is a live entry but still
+    /// Spawning (session_id None) must buffer on the thread's own
     /// DomainSession for its Connected drain - not dispatch a bare
-    /// Command::Prompt (dropped) and not fall through to the lead.
+    /// Command::Prompt (dropped) and not fall through to the orchestrator.
     #[test]
-    fn deliver_gotify_message_to_spawning_team_worker_buffers_on_its_domain() {
+    fn deliver_gotify_message_to_spawning_team_thread_buffers_on_its_domain() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/gotify-spawning");
@@ -1064,10 +1070,10 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
-        ws.insert_live_thread(&view_key, live_worker_entry("forge", "reviewer"));
+        let thread_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        ws.insert_live_thread(&view_key, live_thread_entry("forge", "reviewer"));
         // Register the domain WITHOUT stamping session_id: still Spawning.
-        ws.register_domain_session(worker_key.clone(), None);
+        ws.register_domain_session(thread_key.clone(), None);
 
         let notif = gotify_notif("Backups", "backup", "env", 5);
         ws.enable_test_dispatch_intercept();
@@ -1076,12 +1082,12 @@ mod tests {
 
         assert!(
             dispatched.is_empty(),
-            "no bare Prompt (dropped) and no lead fallback for a spawning worker",
+            "no bare Prompt (dropped) and no orchestrator fallback for a spawning thread",
         );
         assert_eq!(
             parked_gotify(&ws, "forge", Some("reviewer")),
             vec![notif],
-            "parked for the worker's own label, for its Connected drain",
+            "parked for the thread's own label, for its Connected drain",
         );
     }
 
@@ -1106,8 +1112,8 @@ mod tests {
         }
     }
 
-    /// A gotify subscribe, unsubscribe and worker teardown each announce the
-    /// project's connector sets on its lead seat - BOTH connectors, because
+    /// A gotify subscribe, unsubscribe and thread teardown each announce the
+    /// project's connector sets on its orchestrator seat - BOTH connectors, because
     /// the section a client patches is one - so the inspector's GOTIFY
     /// section pops on the frame that moved it.
     ///
@@ -1120,7 +1126,7 @@ mod tests {
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/tp-gotify");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
         // The sibling connector carries a set of its own, so an announcer
         // that sent a hardcoded empty beside the moved set cannot pass: the
@@ -1143,7 +1149,7 @@ mod tests {
         let subscription = gotify_sub("forge", &["alerts"], Some(5));
         ws.add_gotify_subscription(subscription.clone(), true);
         let (key, gotify, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(key, lead, "a subscribe routes on the project's lead seat");
+        assert_eq!(key, orchestrator, "a subscribe routes on the project's orchestrator seat");
         assert_eq!(
             gotify.iter().map(|sub| sub.id).collect::<Vec<_>>(),
             [subscription.id],
@@ -1153,21 +1159,21 @@ mod tests {
 
         assert!(
             ws.remove_gotify_subscription_owned_by("forge", subscription.id, None).is_some(),
-            "precondition: the lead removes its own subscription",
+            "precondition: the orchestrator removes its own subscription",
         );
         let (_, gotify, slack) = next_connectors_changed(&mut rx);
         assert!(gotify.is_empty(), "an unsubscribe announces the set it left behind");
         assert_eq!(slack.len(), 1, "and still carries the sibling's set: {slack:?}");
 
-        // A worker's teardown announces the survivors.
-        let mut worker_subscription = gotify_sub("forge", &[], None);
-        worker_subscription.team_role = Some("reviewer".to_owned());
-        ws.add_gotify_subscription(worker_subscription, true);
+        // A thread's teardown announces the survivors.
+        let mut thread_subscription = gotify_sub("forge", &[], None);
+        thread_subscription.team_role = Some("reviewer".to_owned());
+        ws.add_gotify_subscription(thread_subscription, true);
         let (_, gotify, _) = next_connectors_changed(&mut rx);
-        assert_eq!(gotify.len(), 1, "precondition: the worker's subscribe announced it");
-        ws.remove_gotify_subscriptions_for_worker(&view_key, "reviewer");
+        assert_eq!(gotify.len(), 1, "precondition: the thread's subscribe announced it");
+        ws.remove_gotify_subscriptions_for_thread(&view_key, "reviewer");
         let (announced_key, gotify, _) = next_connectors_changed(&mut rx);
-        assert_eq!(announced_key, lead, "a teardown routes the same way");
+        assert_eq!(announced_key, orchestrator, "a teardown routes the same way");
         assert!(gotify.is_empty(), "and announces what the teardown left");
     }
 
@@ -1373,7 +1379,7 @@ mod tests {
     }
 
     /// A write that changed nothing announces nothing: an unsubscribe for an
-    /// id nothing holds and a teardown matching no worker subscription are
+    /// id nothing holds and a teardown matching no thread subscription are
     /// both no-ops.
     ///
     /// Mutant: emit unconditionally, where each of these is news the section
@@ -1389,7 +1395,7 @@ mod tests {
             ws.remove_gotify_subscription_owned_by("forge", uuid::Uuid::new_v4(), None).is_none(),
             "precondition: no subscription carries the id",
         );
-        ws.remove_gotify_subscriptions_for_worker(&view_key, "nobody");
+        ws.remove_gotify_subscriptions_for_thread(&view_key, "nobody");
 
         let announced = rx.try_recv();
         assert!(

@@ -77,7 +77,7 @@ const SEAT_RING: usize = crate::conversation_window::CONVERSATION_CAP;
 ///
 /// **A ring exists to fill a copy that is behind**, so a ring allowed to weigh
 /// more than the copy it repairs bounds nothing a reader feels. The count alone
-/// left a released seat (a despawned worker, a lead closed for the day) pinning
+/// left a released seat (a despawned thread, an orchestrator closed for the day) pinning
 /// up to the full frame count for the process's life, and one
 /// `FileIndexChanged` frame holds a whole tree's index: at a hundred thousand
 /// files that is 15 MB per retained frame.
@@ -997,26 +997,30 @@ mod tests {
     fn two_seats_keep_independent_counters() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let lead = seat("orchestrator");
-        let worker = seat("worker");
+        let orchestrator = seat("orchestrator");
+        let thread = seat("thread");
 
-        assert!(fanout.send(a_turn_ends(&lead)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&worker)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&lead)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&worker)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&orchestrator)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&thread)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&orchestrator)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&thread)), "a subscribed fan-out delivers");
 
         assert_eq!(
             next_seq(&mut rx, "orchestrator"),
             Some(1),
-            "the lead's first frame is number 1"
+            "the orchestrator's first frame is number 1"
         );
         assert_eq!(
-            next_seq(&mut rx, "worker"),
+            next_seq(&mut rx, "thread"),
             Some(1),
-            "the worker's own run opens at 1 rather than continuing the lead's",
+            "the thread's own run opens at 1 rather than continuing the orchestrator's",
         );
-        assert_eq!(next_seq(&mut rx, "orchestrator"), Some(2), "the lead's next is the successor");
-        assert_eq!(next_seq(&mut rx, "worker"), Some(2), "and so is the worker's");
+        assert_eq!(
+            next_seq(&mut rx, "orchestrator"),
+            Some(2),
+            "the orchestrator's next is the successor"
+        );
+        assert_eq!(next_seq(&mut rx, "thread"), Some(2), "and so is the thread's");
     }
 
     /// **An occupant change leaves the ring holding only the new epoch.** The

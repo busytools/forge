@@ -829,7 +829,7 @@ pub struct PluginSettings {
     pub auto_update: bool,
 }
 
-/// Cap on a project's concurrently live dynamic workers when its
+/// Cap on a project's concurrently live dynamic threads when its
 /// `max_threads` override is absent.
 pub(crate) const DEFAULT_MAX_THREADS_PER_PROJECT: usize = 2;
 
@@ -1170,7 +1170,7 @@ pub(crate) struct LoadedProject {
     /// The `env_file` path the entry declared, kept for the settings document;
     /// its entries are already folded into `env`.
     pub env_file: Option<String>,
-    /// Cap on this project's live dynamic workers; `None` keeps the
+    /// Cap on this project's live dynamic threads; `None` keeps the
     /// default. See `ProjectEntry::max_threads`.
     pub max_threads: Option<usize>,
     /// CLI permission mode stamped onto every session this project

@@ -24,14 +24,14 @@ pub enum TranscriptError {
 }
 
 /// The newest transcript in `run_dir`'s directory that carries `label`'s
-/// worker tag AND was tagged by `project`: its session id and whether its
+/// thread tag AND was tagged by `project`: its session id and whether its
 /// row predates the project field (`true` means the adopting project must
 /// stamp it). `None` when the directory holds no match.
 ///
 /// The tag is what says whose session a transcript is, not the
 /// directory: everything that ran with that cwd writes there, the
-/// worker's own subagents included, so the newest file in the directory
-/// is often not the worker's. The project (the tag row's `project`
+/// thread's own subagents included, so the newest file in the directory
+/// is often not the thread's. The project (the tag row's `project`
 /// field) is the second half: the composed worktree directory is shared
 /// across a repository's projects, so a label alone would let another
 /// project resume this session. A tag row written before the field
@@ -143,7 +143,7 @@ mod tests {
     }
 
     /// Everything that ran in this directory writes here, so the newest
-    /// file is often not the worker's: a subagent of its own, or a
+    /// file is often not the thread's: a subagent of its own, or a
     /// session a person started by hand. The tag is what says whose
     /// history this is.
     #[test]
@@ -152,7 +152,7 @@ mod tests {
         let run_dir = Path::new("/p/.claude/worktrees/w");
         let dir = transcript_dir(root.path(), run_dir);
         write_session(&dir, "mine", "steward", 1_700_000_000);
-        write_session(&dir, "other-worker", "reviewer", 1_800_000_000);
+        write_session(&dir, "other-thread", "reviewer", 1_800_000_000);
         write_untagged_session(&dir, "untagged", 1_900_000_000);
         let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
             .expect("lookup");
@@ -299,7 +299,7 @@ mod tests {
         write_file(&dir.join(format!("{session_id}.jsonl")), &tag, modified);
     }
 
-    /// A session that ran in this directory and carries no worker tag.
+    /// A session that ran in this directory and carries no thread tag.
     fn write_untagged_session(dir: &Path, session_id: &str, modified: u64) {
         write_file(&dir.join(format!("{session_id}.jsonl")), "", modified);
     }

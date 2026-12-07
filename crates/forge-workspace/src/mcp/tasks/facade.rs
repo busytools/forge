@@ -18,7 +18,7 @@ use forge_primitives::tasks::{
 use crate::SessionSlot;
 use crate::mcp::caller_context::caller_context;
 use crate::store::policy::PolicyNote;
-use crate::tasks::{ClaimError, IdError, LEAD_WAIT_TIMER_REFUSAL, MoveError};
+use crate::tasks::{ClaimError, IdError, MoveError, ORCHESTRATOR_WAIT_TIMER_REFUSAL};
 use crate::workspace::Workspace;
 
 /// Why a `tasks__*` call failed.
@@ -879,7 +879,9 @@ impl TasksFacade for ProdTasksFacade {
                     // own, wherever it stands.
                     match wait.kind {
                         Some(WaitingKind::User) => {}
-                        Some(WaitingKind::Orchestrator) => return Err(MoveError::TimerOnLeadWait),
+                        Some(WaitingKind::Orchestrator) => {
+                            return Err(MoveError::TimerOnOrchestratorWait);
+                        }
                         Some(WaitingKind::Dependency) => {
                             return Err(MoveError::TimerOnDependencyWait);
                         }
@@ -1019,7 +1021,7 @@ impl TasksFacade for ProdTasksFacade {
                 ));
             }
             if ask.is_some() {
-                return Err(TasksError::Refused(LEAD_WAIT_TIMER_REFUSAL.to_owned()));
+                return Err(TasksError::Refused(ORCHESTRATOR_WAIT_TIMER_REFUSAL.to_owned()));
             }
         }
         // **An ask on the person is the orchestrator's to raise.** The
@@ -2544,7 +2546,7 @@ mod prod_facade_tests {
             .expect_err("an orchestrator wait carries no timer");
         assert_eq!(
             refused,
-            TasksError::Refused(LEAD_WAIT_TIMER_REFUSAL.to_owned()),
+            TasksError::Refused(ORCHESTRATOR_WAIT_TIMER_REFUSAL.to_owned()),
             "the update door states the wait door's sentence",
         );
         assert_eq!(stored(&row.id), before, "and the refusal moved nothing");

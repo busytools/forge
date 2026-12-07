@@ -63,7 +63,7 @@ async fn thread_spawn_scenario() {
     // returns the spawned worker without needing the spawn-side
     // dispatch path to mutate state (the mock's spawn_thread captures
     // the call but does not update its own `workers` map).
-    mock.workers.lock().insert(
+    mock.threads.lock().insert(
         "forge".to_string(),
         vec![forge_primitives::ThreadStatus {
             label: "reviewer".into(),

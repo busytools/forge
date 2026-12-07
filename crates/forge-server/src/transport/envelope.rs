@@ -233,9 +233,9 @@ fn board_detail(update: &SessionUpdate) -> bool {
 
 /// The seat events a board row's `stale` mark is read from.
 ///
-/// `seat_is_live` reads the domain/agent registry and the worker registry,
+/// `seat_is_live` reads the domain/agent registry and the thread registry,
 /// and these are the frames that change either: a seat starting, connecting,
-/// being replaced, releasing, failing to connect, or a worker's status
+/// being replaced, releasing, failing to connect, or a thread's status
 /// moving. Turn frames are not here - a task write is what moves a row's work,
 /// and a page's own beat advances its clocks.
 ///
@@ -1756,7 +1756,7 @@ mod tests {
                 action: forge_workspace::protocol::ThreadStatusAction::Removed,
                 status: forge_primitives::ThreadStatus {
                     label: "w1".to_owned(),
-                    charter: "a worker".to_owned(),
+                    charter: "a thread".to_owned(),
                     status: forge_primitives::ThreadLiveness::Running,
                     session_id: "s".to_owned(),
                     slot: seat.clone(),

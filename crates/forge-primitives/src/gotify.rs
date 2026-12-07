@@ -47,19 +47,19 @@ pub struct GotifyMessage {
     pub date: String,
 }
 
-/// An active subscription: which project (and optional team-worker
+/// An active subscription: which project (and optional team-thread
 /// role) receives notifications matching the `applications` +
 /// `min_priority` filter. Durable ones persist to redb; ephemeral
-/// ad-hoc-worker ones stay in memory only.
+/// ad-hoc-thread ones stay in memory only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "GotifySubscriptionRepr")]
 pub struct GotifySubscription {
     pub id: uuid::Uuid,
     pub project: String,
-    /// Worker label owning this subscription; `None` targets the
-    /// project lead. Named `team_role` for the stored shape - a rename
+    /// Thread label owning this subscription; `None` targets the
+    /// project orchestrator. Named `team_role` for the stored shape - a rename
     /// would decode cleanly to `None` and silently reroute every
-    /// worker's subscription to the lead.
+    /// thread's subscription to the orchestrator.
     pub team_role: Option<String>,
     /// Gotify application NAME filters; empty matches any application,
     /// otherwise the message's app must be one of the listed names.

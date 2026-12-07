@@ -37,7 +37,7 @@ pub struct ReviewScope {
 /// Which step of [`ReviewFacade::resolve_scope`]'s chain failed. One
 /// variant per step so the caller-facing [`Self::message`] states only
 /// what was observed: the prior single string asserted a detached HEAD
-/// for every failure, and workers chased their own HEAD over a step that
+/// for every failure, and threads chased their own HEAD over a step that
 /// had failed earlier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeError {
@@ -197,7 +197,7 @@ fn warn_unresolved(
         step = error.step(),
         caller = %caller.display(),
         project = cx.map_or("-", |c| c.project_name.as_str()),
-        worker_label = cx.and_then(|c| c.worker_label.as_deref()).unwrap_or("-"),
+        thread_label = cx.and_then(|c| c.thread_label.as_deref()).unwrap_or("-"),
         cwd_raw = cwd_raw.unwrap_or("-"),
         scan_cwd = %error.scan_cwd().unwrap_or(Path::new("-")).display(),
         gate = ?error.gate(),
@@ -219,7 +219,7 @@ impl ReviewFacade for ProdReviewFacade {
         let Some(cx) = crate::mcp::caller_context::caller_context(&ws, caller) else {
             return Err(warn_unresolved(caller, None, None, ScopeError::UnknownCaller));
         };
-        let author_label = cx.worker_label.as_deref().unwrap_or("agent").to_owned();
+        let author_label = cx.thread_label.as_deref().unwrap_or("agent").to_owned();
         // An explicit scope (a document's) is the store key itself, so the
         // checkout never enters it: no cwd, no git query.
         if let Some(branch) = scope {
@@ -231,7 +231,7 @@ impl ReviewFacade for ProdReviewFacade {
             });
         }
         // The branch keys the review store; resolve it from the caller's
-        // git dir the same way the /diff overlay does. A worker's git dir
+        // git dir the same way the /diff overlay does. A thread's git dir
         // is its worktree, so route the raw cwd through the scan-dir
         // adjustment before querying.
         let Some(cwd_raw) = ws.cwd_for_session(caller) else {
@@ -477,7 +477,7 @@ mod resolve_scope_tests {
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let reviewer = SessionSlot::from_str_for_test("lead-uuid");
+        let reviewer = SessionSlot::from_str_for_test("orchestrator-uuid");
         ws.submit_review("myproj", "feat/theirs", None, &[], reviewer.clone())
             .expect("submit theirs");
         ws.submit_review("other", "feat/elsewhere", None, &[], reviewer).expect("submit elsewhere");
@@ -534,8 +534,8 @@ mod resolve_scope_tests {
     }
 
     /// A workspace holding one project rooted at `cwd`, which the
-    /// returned lead caller resolves through. The project is declared in
-    /// the config rather than seeded into the test overlay: a lead's cwd
+    /// returned orchestrator caller resolves through. The project is declared in
+    /// the config rather than seeded into the test overlay: an orchestrator's cwd
     /// comes from `project_for_slot`, which reads `config.projects`.
     fn ws_with_session_cwd(cwd: &str) -> (Arc<Workspace>, SessionSlot) {
         let mut config = crate::config::LoadedConfig::empty_for_test();
@@ -567,12 +567,12 @@ mod resolve_scope_tests {
         (ws, SessionSlot::orchestrator("TestOrg", "myproj"))
     }
 
-    /// Register `label` as a live worker of the project rooted at
+    /// Register `label` as a live thread of the project rooted at
     /// `project_root`, with NO catalog row - the state every spawned
-    /// worker is in (the boot scan hides worker-tagged sessions and the
-    /// Connected handler skips the catalog mirror for workers), so the
-    /// worker registry is the only place its cwd can come from.
-    fn seed_worker(
+    /// thread is in (the boot scan hides thread-tagged sessions and the
+    /// Connected handler skips the catalog mirror for threads), so the
+    /// thread registry is the only place its cwd can come from.
+    fn seed_thread(
         ws: &Arc<Workspace>,
         project_root: &str,
         label: &str,
@@ -661,12 +661,12 @@ mod resolve_scope_tests {
         assert!(!err.message().contains("detached"), "{}", err.message());
     }
 
-    /// A worker's cwd comes from the worker registry, not the sessions
-    /// catalog - the catalog never holds a worker row. The review the
-    /// worker must read is the one keyed to its worktree's branch, not
+    /// A thread's cwd comes from the thread registry, not the sessions
+    /// catalog - the catalog never holds a thread row. The review the
+    /// thread must read is the one keyed to its worktree's branch, not
     /// the project's default branch.
     #[tokio::test]
-    async fn worker_without_a_catalog_row_reads_its_worktree_branch() {
+    async fn thread_without_a_catalog_row_reads_its_worktree_branch() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("myproj");
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -677,35 +677,35 @@ mod resolve_scope_tests {
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let caller = seed_worker(&ws, &root.to_string_lossy(), "pyth-review-fixes", true);
+        let caller = seed_thread(&ws, &root.to_string_lossy(), "pyth-review-fixes", true);
         ws.submit_review(
             "myproj",
             "worktree-pyth-review-fixes",
             Some("round 1".to_owned()),
             &[],
-            SessionSlot::from_str_for_test("lead-uuid"),
+            SessionSlot::from_str_for_test("orchestrator-uuid"),
         )
-        .expect("submit review on the worker's branch");
+        .expect("submit review on the thread's branch");
 
         let facade = ProdReviewFacade(Arc::downgrade(&ws));
-        let scope = facade.resolve_scope(&caller, None).await.expect("worker scope resolves");
+        let scope = facade.resolve_scope(&caller, None).await.expect("thread scope resolves");
         assert_eq!(scope.branch, "worktree-pyth-review-fixes");
         assert_eq!(scope.author_label, "pyth-review-fixes");
         assert_eq!(
             facade.list(&scope).expect("list").len(),
             1,
-            "the worker reads the review filed on its worktree branch",
+            "the thread reads the review filed on its worktree branch",
         );
     }
 
-    /// A non-git worker never forked into a worktree, so the registry
+    /// A non-git thread never forked into a worktree, so the registry
     /// resolves it to the project root. The root here is not a repo, so
     /// git is what fails - the cwd step no longer does.
     #[tokio::test]
-    async fn non_git_worker_without_a_catalog_row_resolves_the_project_root() {
+    async fn non_git_thread_without_a_catalog_row_resolves_the_project_root() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub();
-        let caller = seed_worker(&ws, &dir.path().to_string_lossy(), "researcher", false);
+        let caller = seed_thread(&ws, &dir.path().to_string_lossy(), "researcher", false);
         let err = scope_err(&ws, &caller).await;
         assert!(
             matches!(&err, ScopeError::NoBranchFromGit { scan_cwd, .. } if scan_cwd == dir.path()),
@@ -767,7 +767,7 @@ mod resolve_scope_tests {
             .expect("a named branch resolves");
         assert_eq!(scope.project, "myproj");
         assert_eq!(scope.branch, "feat/wgpu-plotter");
-        assert_eq!(scope.author_label, "agent", "a non-worker caller falls back to 'agent'");
+        assert_eq!(scope.author_label, "agent", "a non-thread caller falls back to 'agent'");
         assert_eq!(scope.caller, caller);
     }
 }

@@ -3,7 +3,7 @@
 //!
 //! The ground truth is the capture facts: what the seat was, where it worked,
 //! the branch and HEAD at the swap, and where the rest of the truth lives.
-//! **It prints no live list.** The board, the workers, the crons and the
+//! **It prints no live list.** The board, the threads, the crons and the
 //! files are all one query away, and a list captured here is a second copy
 //! that goes stale while the successor reads it. The judgment is the old
 //! session's reply to forge's own prompt, captured before the swap while its
@@ -58,8 +58,8 @@ const JUDGMENT_CAP: usize = 5_000;
 /// without repeating a charter the launch already carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Role {
-    Lead,
-    Worker { charter_opening: Option<String> },
+    Orchestrator,
+    Thread { charter_opening: Option<String> },
 }
 
 /// The seat a brief is written for.
@@ -373,10 +373,10 @@ fn fact(label: &str, line: String) -> HandoffSection {
 
 fn role_section(role: &Role) -> HandoffSection {
     let lines = match role {
-        Role::Lead => vec!["project lead".to_owned()],
-        Role::Worker { charter_opening } => match charter_opening {
-            Some(opening) => vec![format!("worker, charter opens: {opening}")],
-            None => vec!["worker".to_owned()],
+        Role::Orchestrator => vec!["project orchestrator".to_owned()],
+        Role::Thread { charter_opening } => match charter_opening {
+            Some(opening) => vec![format!("thread, charter opens: {opening}")],
+            None => vec!["thread".to_owned()],
         },
     };
     HandoffSection { label: "role".to_owned(), lines }
@@ -421,7 +421,7 @@ fn record_section(seat: &HandoffSeat<'_>) -> HandoffSection {
             seat.transcript_path.display().to_string(),
             format!("session {}", seat.from),
             "anything this brief does not carry is in that transcript, not guessed".to_owned(),
-            "live state is queried, not printed: the board (tasks__list), workers \
+            "live state is queried, not printed: the board (tasks__list), threads \
              (agents__list), crons (cron__list), files (git status)"
                 .to_owned(),
         ],
@@ -858,7 +858,7 @@ fn judgment_contract() -> String {
          each; what you tried that failed, and what stopped it; and the exact next action, \
          anchored at the repo root or worktree it starts in, with the stable ids that name \
          the work (epic, board row, PR, branch) and the commit hash it is pinned to. It must \
-         also carry the live state this session started: every live worker it started, by label \
+         also carry the live state this session started: every live thread it started, by label \
          and slot; every subagent by task and transcript; every running background command or \
          monitor by command and output path; and every worktree this session created by path \
          and branch, each with the door that continues or restarts it. The live crons and the \
@@ -2093,7 +2093,7 @@ mod tests {
             from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd",
             cwd: Path::new("/tmp/forge"),
             transcript_path: Path::new("/tmp/projects/forge/9cfe315c.jsonl"),
-            role: Role::Worker { charter_opening: Some("You build the cut.".to_owned()) },
+            role: Role::Thread { charter_opening: Some("You build the cut.".to_owned()) },
         }
     }
 
@@ -2180,7 +2180,7 @@ mod tests {
         let role = ground.sections.iter().find(|section| section.label == "role").expect("role");
         assert_eq!(
             role.lines,
-            vec!["worker, charter opens: You build the cut.".to_owned()],
+            vec!["thread, charter opens: You build the cut.".to_owned()],
             "the role line says which charter this brief belongs to",
         );
     }
@@ -2428,7 +2428,7 @@ mod tests {
 
     /// **PART 1 is the capture facts and nothing else, in order.** A live
     /// list added back - the seat's board block, the open rows, the files,
-    /// the workers, the crons, a child list or the process tree - changes
+    /// the threads, the crons, a child list or the process tree - changes
     /// this list and fails. That equality is the mutation check for every
     /// removal, and the production path is pinned again in
     /// `a_handoff_swaps_under_the_id_its_row_names`.
@@ -2467,7 +2467,7 @@ mod tests {
             "background",
             "monitors",
             "processes",
-            "live workers",
+            "live threads",
             "live crons",
             "open board rows",
         ] {
@@ -2491,15 +2491,15 @@ mod tests {
         }
     }
 
-    /// **PART 1 carries no project live state.** The workers, the crons and
+    /// **PART 1 carries no project live state.** The threads, the crons and
     /// the open rows are queries, and the record section names each tool.
     /// A captured copy goes stale while the successor reads it.
     #[test]
-    fn the_brief_prints_no_workers_crons_or_open_rows() {
+    fn the_brief_prints_no_threads_crons_or_open_rows() {
         let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
         let text = render_ground(&ground);
         for gone in [
-            "live workers:",
+            "live threads:",
             "live crons:",
             "open board rows:",
             "none live",
@@ -2512,7 +2512,7 @@ mod tests {
             );
         }
         assert!(
-            text.contains("workers (agents__list)") && text.contains("crons (cron__list)"),
+            text.contains("threads (agents__list)") && text.contains("crons (cron__list)"),
             "the query it is reached by is named instead: {text}",
         );
     }
@@ -2544,7 +2544,7 @@ mod tests {
         for gone in [
             "board",
             "files",
-            "live workers",
+            "live threads",
             "live crons",
             "open board rows",
             "agents",
@@ -3034,7 +3034,7 @@ fix the parser, then the client row.";
             reason: forge_primitives::HandoffReason::Manual,
             fill: None,
             at_percent: 85,
-            role: Role::Lead,
+            role: Role::Orchestrator,
             judgment: Vec::new(),
             cwd: "/tmp/handoff-build".to_owned(),
             launch_settings: crate::SessionLaunchSettings::default(),
@@ -3252,7 +3252,7 @@ fix the parser, then the client row.";
             from: "missing-session",
             cwd: dir.path(),
             transcript_path: &transcript_path,
-            role: Role::Worker { charter_opening: None },
+            role: Role::Thread { charter_opening: None },
         };
         let ground = ground_truth(dir.path(), &seat).await;
         assert_eq!(ground.sections[0].label, "note", "the failure leads the brief");
@@ -3359,7 +3359,7 @@ fix the parser, then the client row.";
             "the stable ids that name the work",
             "the commit hash it is pinned to",
             "It must also carry the live state this session started",
-            "every live worker it started, by label and slot",
+            "every live thread it started, by label and slot",
             "every subagent by task and transcript",
             "every running background command or monitor by command and output path",
             "every worktree this session created by path and branch",
@@ -3468,7 +3468,7 @@ fix the parser, then the client row.";
                  `resume_session: true`, reusing the charter `agents__list` reports",
                 "a failed thread's resume",
             ),
-            ("a restarting one is already being healed", "a restarting worker's heal"),
+            ("a restarting one is already being healed", "a restarting thread's heal"),
             (
                 "every subagent this session dispatched, by its task and where its transcript lives",
                 "subagents",
@@ -5184,7 +5184,7 @@ fix the parser, then the client row.";
             from: session,
             cwd: &cwd,
             transcript_path: &transcript,
-            role: Role::Worker { charter_opening: None },
+            role: Role::Thread { charter_opening: None },
         };
         let ground = ground_truth(config, &seat).await;
         assert_eq!(

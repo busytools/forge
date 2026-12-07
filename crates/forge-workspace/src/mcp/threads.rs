@@ -1,4 +1,4 @@
-//! The in-project engine the `agents__*` family drives: the workers
+//! The in-project engine the `agents__*` family drives: the threads
 //! facade, its shared types, and the spawn / despawn / update lifecycle
 //! behind them.
 //!

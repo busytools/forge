@@ -1,25 +1,25 @@
-//! `workers()`: the live workers, per project.
+//! `threads()`: the live threads, per project.
 
 use std::sync::Arc;
 
 use forge_primitives::SessionSlot;
 use forge_workspace::{ProjectKey, ThreadEntry, Workspace};
 
-/// The live workers a view draws under their projects.
+/// The live threads a view draws under their projects.
 pub struct Threads {
     workspace: Arc<Workspace>,
 }
 
-/// One live worker as a view reads it, named rather than a tuple.
+/// One live thread as a view reads it, named rather than a tuple.
 pub struct ThreadRef {
-    /// The project the worker belongs to.
+    /// The project the thread belongs to.
     pub project: ProjectKey,
-    /// The worker's label, which is also its slot's label.
+    /// The thread's label, which is also its slot's label.
     pub label: String,
     /// Whether the project's path was a git repo at spawn, and so
-    /// whether the worker runs in a worktree.
+    /// whether the thread runs in a worktree.
     pub is_git_repo_at_spawn: bool,
-    /// Whether the worker's on-disk tag write has yet to land.
+    /// Whether the thread's on-disk tag write has yet to land.
     pub needs_tag: bool,
 }
 
@@ -28,14 +28,14 @@ impl Threads {
         Self { workspace }
     }
 
-    /// The live workers registered under `project`, empty when it has
+    /// The live threads registered under `project`, empty when it has
     /// none.
     pub fn for_project(&self, project: &ProjectKey) -> Vec<ThreadEntry> {
         self.workspace.list_live_threads(project)
     }
 
-    /// `slot`'s worker registration, or `None` when the slot is not a
-    /// live worker - a project lead, or a closed worker.
+    /// `slot`'s thread registration, or `None` when the slot is not a
+    /// live thread - a project orchestrator, or a closed thread.
     pub fn lookup(&self, slot: &SessionSlot) -> Option<ThreadRef> {
         self.workspace.thread_lookup_for_session(slot).map(
             |(project, label, is_git_repo_at_spawn, needs_tag, _)| ThreadRef {
@@ -47,7 +47,7 @@ impl Threads {
         )
     }
 
-    /// Every live worker's slot, across every project.
+    /// Every live thread's slot, across every project.
     pub fn all_keys(&self) -> Vec<SessionSlot> {
         self.workspace.all_live_thread_session_keys()
     }
@@ -67,7 +67,7 @@ mod tests {
         workspace
     }
 
-    fn worker_row(project: &str, label: &str) -> ThreadEntry {
+    fn thread_row(project: &str, label: &str) -> ThreadEntry {
         ThreadEntry {
             label: label.to_owned(),
             charter: format!("charter for {label}"),
@@ -84,53 +84,53 @@ mod tests {
         }
     }
 
-    /// Catches worker rows that come from anywhere but the registry:
+    /// Catches thread rows that come from anywhere but the registry:
     /// a per-project list that leaks across projects, a lookup that
-    /// answers for a lead, or a key set missing a live worker.
+    /// answers for an orchestrator, or a key set missing a live thread.
     #[test]
-    fn worker_reads_agree_with_the_workspace() {
+    fn thread_reads_agree_with_the_workspace() {
         let workspace = stub_workspace();
-        workspace.seed_test_project("forge", "/tmp/forge-workers");
-        workspace.seed_test_project("other", "/tmp/forge-workers-other");
+        workspace.seed_test_project("forge", "/tmp/forge-threads");
+        workspace.seed_test_project("other", "/tmp/forge-threads-other");
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let roster = surface.roster();
         let project = roster.project_named("forge").expect("seeded project").key.clone();
         let elsewhere = roster.project_named("other").expect("seeded project").key.clone();
-        workspace.insert_live_thread(&project, worker_row("forge", "probe-a"));
+        workspace.insert_live_thread(&project, thread_row("forge", "probe-a"));
 
-        let workers = surface.threads();
+        let threads = surface.threads();
 
         assert_eq!(
-            workers.for_project(&project).len(),
+            threads.for_project(&project).len(),
             workspace.list_live_threads(&project).len(),
-            "for_project must return the project's own live workers"
+            "for_project must return the project's own live threads"
         );
         assert_eq!(
-            workers.for_project(&project).first().map(|w| w.label.clone()),
+            threads.for_project(&project).first().map(|w| w.label.clone()),
             Some("probe-a".to_owned()),
-            "the seeded worker must be the row for_project returns"
+            "the seeded thread must be the row for_project returns"
         );
         assert!(
-            workers.for_project(&elsewhere).is_empty(),
-            "a project with no workers must list none"
+            threads.for_project(&elsewhere).is_empty(),
+            "a project with no threads must list none"
         );
 
         let seeded = workspace.list_live_threads(&project).first().cloned().expect("seeded row");
-        let lookup = workers.lookup(&seeded.slot).expect("a live worker is found by its slot");
-        assert_eq!(lookup.label, seeded.label, "lookup must answer with the worker's own label");
-        assert_eq!(lookup.project, project, "lookup must answer with the worker's own project");
+        let lookup = threads.lookup(&seeded.slot).expect("a live thread is found by its slot");
+        assert_eq!(lookup.label, seeded.label, "lookup must answer with the thread's own label");
+        assert_eq!(lookup.project, project, "lookup must answer with the thread's own project");
         assert!(
-            workers.lookup(&SessionSlot::orchestrator("TestOrg", "forge")).is_none(),
-            "a lead slot must not resolve as a worker"
+            threads.lookup(&SessionSlot::orchestrator("TestOrg", "forge")).is_none(),
+            "an orchestrator slot must not resolve as a thread"
         );
         assert_eq!(
-            workers.all_keys(),
+            threads.all_keys(),
             workspace.all_live_thread_session_keys(),
             "all_keys must be the registry's own key set"
         );
         assert!(
-            workers.all_keys().contains(&seeded.slot),
-            "all_keys must carry the seeded worker's slot"
+            threads.all_keys().contains(&seeded.slot),
+            "all_keys must carry the seeded thread's slot"
         );
     }
 }

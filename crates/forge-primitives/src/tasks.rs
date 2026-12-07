@@ -53,8 +53,8 @@ impl TaskStatus {
 
 /// What a waiting row waits on. `user` routes to the person - a look, a
 /// decision, a clarification, an exception's disposition or a lesson; a
-/// dependency and a resource route to the lead, and `lead` is the lead's
-/// own answer.
+/// dependency and a resource route to the orchestrator, and `orchestrator` is
+/// the orchestrator's own answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingKind {
@@ -77,7 +77,7 @@ pub enum WaitingKind {
 /// answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attestation {
-    /// The approval quoted from the user, as the lead read it.
+    /// The approval quoted from the user, as the orchestrator read it.
     pub evidence: String,
     pub at: SystemTime,
 }
@@ -96,8 +96,8 @@ pub enum ReservedBy {
 pub struct Waiting {
     pub kind: Option<WaitingKind>,
     pub detail: Option<String>,
-    /// A lead wait's ask in one sentence: what the worker needs its lead to
-    /// answer. The ask on the person keeps its question on `request`, which
+    /// An orchestrator wait's ask in one sentence: what the thread needs its
+    /// orchestrator to answer. The ask on the person keeps its question on `request`, which
     /// also carries its kind, options and class.
     #[serde(default)]
     pub question: Option<String>,
@@ -106,7 +106,7 @@ pub struct Waiting {
     /// The verify gate: the board's action is approve / send back rather
     /// than answer.
     pub verification: bool,
-    /// The lead classified this wait as parked by design - the user's own
+    /// The orchestrator classified this wait as parked by design - the user's own
     /// deferral - so the chase leaves it alone rather than nudging it. An
     /// identical restate on a row that has not ended keeps it beside
     /// `replan`; a restate that changes the wait, or lands on a row that
@@ -267,11 +267,11 @@ impl Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultIfIgnored {
-    /// Tell the project's lead the item went unanswered, and keep waiting.
+    /// Tell the project's orchestrator the item went unanswered, and keep waiting.
     Escalate,
     /// End the row canceled with the reason, keeping the record.
     Expire,
-    /// Re-notify the lead that the person is owed the ask again, and
+    /// Re-notify the orchestrator that the person is owed the ask again, and
     /// re-arm the deadline one period out.
     Reask,
 }
@@ -455,13 +455,13 @@ pub const EVIDENCE_EXCERPT_MAX: usize = 4_000;
 /// A row that changes code, docs or a page cannot move to completed
 /// without one of the artifact forms: a commit that must exist in the
 /// repository the claim names, a path that must exist at that commit (or
-/// at `HEAD` when no commit is named), or the project lead's own
+/// at `HEAD` when no commit is named), or the project orchestrator's own
 /// verification for an artifact the mechanical check cannot reach (a
 /// non-git artifact). The excerpt travels beside them for the reader; it
 /// is never the whole claim, because output cannot be checked.
 ///
 /// `verified_at` is stamped by the gate on the move that last verified
-/// the claim - a check of the artifact, or the project lead's word
+/// the claim - a check of the artifact, or the project orchestrator's word
 /// standing for one the check cannot reach - and `verified_repo` records
 /// the repository the check ran against when one was read. `problem` is
 /// never set on a live row:
@@ -491,7 +491,7 @@ pub struct Evidence {
     #[serde(default)]
     pub excerpt: Option<String>,
     /// When the claim last verified: the gate's check of the artifact,
-    /// or a move that accepted the project lead's word for one the check
+    /// or a move that accepted the project orchestrator's word for one the check
     /// cannot reach (the quote rides `orchestrator_verified`; a later approve
     /// re-stamps it).
     #[serde(default)]
@@ -499,7 +499,7 @@ pub struct Evidence {
     /// The repository path the last passing check ran against: the
     /// stated `repo`, or the project's root when the claim named none.
     /// Absent when no repository was read - on an unchecked claim, and on
-    /// a move the project lead's word carried.
+    /// a move the project orchestrator's word carried.
     #[serde(default)]
     pub verified_repo: Option<String>,
     #[serde(default)]
@@ -615,7 +615,7 @@ pub struct Task {
     /// the epic's own completion; a child never inherits it.
     #[serde(default)]
     pub verify: Option<Verify>,
-    /// The lead's attestation when it completed the look on the user's
+    /// The orchestrator's attestation when it completed the look on the user's
     /// behalf; `None` for the user's own approve and for rows never gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attested: Option<Attestation>,
@@ -699,7 +699,7 @@ pub enum ChaseRung {
     EstimateNudge,
     /// A row still past its estimate 30 minutes after its re-plan ask,
     /// while it is in progress or waiting in the chase's own overrun park:
-    /// the lead hears once per estimate.
+    /// the orchestrator hears once per estimate.
     Escalate,
     QueueStall,
     WaitStall,
@@ -730,7 +730,7 @@ pub enum ChaseRung {
 pub struct TaskChase {
     pub task_id: Option<TaskId>,
     /// The rung's subject where a row id does not identify it: the
-    /// worker a seat-level rung names, or the estimate a nudge fired
+    /// thread a seat-level rung names, or the estimate a nudge fired
     /// against - so an estimate restated to a different duration arms the
     /// nudge again. `default` reads a row written before the field.
     #[serde(default)]
@@ -748,8 +748,8 @@ mod tests {
         Task {
             id: TaskId::from("t-1"),
             project_name: "forge".to_owned(),
-            subject: "Merge peers and workers into agents".to_owned(),
-            active_form: Some("Merging peers and workers into agents".to_owned()),
+            subject: "Merge peers and threads into agents".to_owned(),
+            active_form: Some("Merging peers and threads into agents".to_owned()),
             detail: Some("One agents__ MCP family.".to_owned()),
             status: TaskStatus::InProgress,
             kind: TaskKind::Finite,
@@ -834,7 +834,7 @@ mod tests {
     }
 
     /// The board records answers, not conversations: the ask, the options
-    /// the lead enumerated, and the value the person returned - the choice
+    /// the orchestrator enumerated, and the value the person returned - the choice
     /// for a decision, the text for a clarification, the disposition for an
     /// exception. Nothing else is written to it.
     #[test]
@@ -1058,15 +1058,15 @@ mod tests {
         assert_eq!(back, evidence, "every part of the claim survives the store");
 
         // The field is additive: a block stored before it existed reads
-        // with no lead verification rather than failing the load.
+        // with no orchestrator verification rather than failing the load.
         let older: Evidence = serde_json::from_slice(
             br#"{"commit":"0123456789abcdef","path":null,"excerpt":null,
                 "verified_at":null,"problem":null}"#,
         )
         .expect("a block written before the field existed still reads");
-        assert_eq!(older.orchestrator_verified, None, "absence is no lead verification");
+        assert_eq!(older.orchestrator_verified, None, "absence is no orchestrator verification");
 
-        // The field's own key: a reader of the wire finds the lead's word
+        // The field's own key: a reader of the wire finds the orchestrator's word
         // under `orchestrator_verified`, not folded into the excerpt.
         let vouched = Evidence {
             orchestrator_verified: Some("read the sibling repo at this sha".to_owned()),
@@ -1075,7 +1075,7 @@ mod tests {
         let json = serde_json::to_value(&vouched).expect("serialize");
         assert_eq!(
             json["orchestrator_verified"], "read the sibling repo at this sha",
-            "the lead's verification crosses the wire under its own key",
+            "the orchestrator's verification crosses the wire under its own key",
         );
 
         let unchecked = Evidence { verified_at: None, problem: None, ..evidence.clone() };
@@ -1146,11 +1146,11 @@ mod tests {
         assert_eq!(back, waiting, "a dependency wait keeps its blocker");
     }
 
-    /// A worker's block on its lead is a wait of its own: it names no row,
-    /// and it carries its ask as a sentence the lead answers without
+    /// A thread's block on its orchestrator is a wait of its own: it names no row,
+    /// and it carries its ask as a sentence the orchestrator answers without
     /// parsing prose out of `detail`.
     #[test]
-    fn a_lead_wait_keeps_its_question() {
+    fn an_orchestrator_wait_keeps_its_question() {
         let waiting = Waiting {
             kind: Some(WaitingKind::Orchestrator),
             detail: None,
@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(json["kind"], "orchestrator", "the kind crosses the wire under its own name");
         assert_eq!(
             json["question"], "Should the wire stay additive?",
-            "the lead's ask is a field, not prose inside detail",
+            "the orchestrator's ask is a field, not prose inside detail",
         );
         let back: Waiting = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back, waiting, "the ask survives the store");
@@ -1297,7 +1297,7 @@ mod tests {
     }
 
     /// A chase may belong to a seat rather than a row - the unaccounted
-    /// rung names a worker, not a task.
+    /// rung names a thread, not a task.
     #[test]
     fn a_chase_records_its_rung_and_may_have_no_task() {
         let chase = TaskChase {

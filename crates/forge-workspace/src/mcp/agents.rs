@@ -371,7 +371,7 @@ impl Tool for List {
                 Err(err) => return tool_error(err),
             }
         }
-        for thread in self.dispatcher.workers().list_all_threads() {
+        for thread in self.dispatcher.threads().list_all_threads() {
             if filter.is_some_and(|name| name != thread.slot.project()) {
                 continue;
             }
@@ -1304,11 +1304,11 @@ mod tests {
         // `core` is the key both callers resolve to, so its own pool is
         // what `list` reads; `proj` is what a cross-project target
         // resolves against.
-        facade.workers.lock().insert(
+        facade.threads.lock().insert(
             "core".to_owned(),
             vec![thread_status("acme", "core", "w1"), thread_status("acme", "core", "w2")],
         );
-        facade.workers.lock().insert("proj".to_owned(), vec![thread_status("other", "proj", "w1")]);
+        facade.threads.lock().insert("proj".to_owned(), vec![thread_status("other", "proj", "w1")]);
         for (slot, is_orchestrator) in [(caller(), true), (thread_caller(), false)] {
             facade.callers.lock().insert(
                 slot,
@@ -2133,7 +2133,7 @@ mod tests {
         let host = host();
         let mut failed = thread_status("other", "proj", "crashed");
         failed.status = ThreadLiveness::Failed;
-        host.threads.workers.lock().entry("proj".to_owned()).or_default().push(failed);
+        host.threads.threads.lock().entry("proj".to_owned()).or_default().push(failed);
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
             rows.iter()
@@ -2145,7 +2145,7 @@ mod tests {
     #[tokio::test]
     async fn a_project_without_live_threads_keeps_its_orchestrator_row() {
         let host = host();
-        host.threads.workers.lock().remove("proj");
+        host.threads.threads.lock().remove("proj");
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
             rows.iter().any(|row| row["slot"]["project"] == "proj"
@@ -2236,7 +2236,7 @@ mod tests {
         }));
         // The live entry the spawn just created, as `agents__list` reads it.
         host.threads
-            .workers
+            .threads
             .lock()
             .entry("core".to_owned())
             .or_default()
@@ -2297,7 +2297,7 @@ mod tests {
         stale.diagnostic = Some("spawn failed".to_owned());
         let mut fresh = thread_status("acme", "core", "reviewer");
         fresh.session_id = "fresh-session".to_owned();
-        host.threads.workers.lock().insert("core".to_owned(), vec![stale, fresh]);
+        host.threads.threads.lock().insert("core".to_owned(), vec![stale, fresh]);
         let tool =
             Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 

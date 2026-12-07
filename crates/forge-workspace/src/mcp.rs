@@ -305,7 +305,7 @@ pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'sta
 /// plus one per toggleable family.
 pub struct ForgeServerFacades {
     pub workspace: Arc<dyn WorkspaceFacade>,
-    pub worker: Arc<dyn ThreadFacade>,
+    pub threads: Arc<dyn ThreadFacade>,
     pub browser: Arc<dyn BrowserFacade>,
     pub terminal: Arc<dyn crate::mcp::terminal::facade::TerminalFacade>,
     pub documents: Arc<dyn DocumentFacade>,
@@ -372,7 +372,7 @@ pub fn build_forge_server(
 ) -> McpServer {
     let ForgeServerFacades {
         workspace,
-        worker,
+        threads,
         browser,
         terminal,
         documents,
@@ -387,10 +387,10 @@ pub fn build_forge_server(
         vault,
     } = facades;
     let mut builder = McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
-    let dispatcher = Arc::new(AgentDispatcher::new(workspace, worker.clone()));
+    let dispatcher = Arc::new(AgentDispatcher::new(workspace, threads.clone()));
     builder = agents::add_shared_tools(builder, dispatcher, slot.clone());
     if matches!(kind, SessionKind::Orchestrator) {
-        builder = agents::add_orchestrator_tools(builder, worker, slot.clone());
+        builder = agents::add_orchestrator_tools(builder, threads, slot.clone());
     }
     // Unconditional for both kinds: the browser is the SERVER's fleet rather
     // than a per-project scope, so every session may drive it, and a server
@@ -828,7 +828,7 @@ mod tests {
         build_forge_server(
             ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
-                worker: MockThreadFacade::new().into_arc(),
+                threads: MockThreadFacade::new().into_arc(),
                 browser: MockBrowserFacade::new().into_arc(),
                 terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                 documents: MockDocumentFacade::new().into_arc(),
@@ -1159,7 +1159,7 @@ mod tests {
             let server = build_forge_server(
                 ForgeServerFacades {
                     workspace: MockWorkspaceFacade::new().into_arc(),
-                    worker: MockThreadFacade::new().into_arc(),
+                    threads: MockThreadFacade::new().into_arc(),
                     browser: MockBrowserFacade::new().into_arc(),
                     terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                     documents: documents.into_arc(),

@@ -1574,7 +1574,7 @@ impl Conversations {
     }
 }
 
-/// The board's READS are the lead polling the board, not actions nobody
+/// The board's READS are the orchestrator polling the board, not actions nobody
 /// escalated, so the sample leaves them out; a board WRITE - an approve, an
 /// answer, a cancel - is a judgement call and samples like any other.
 fn is_board_tool(name: &str) -> bool {

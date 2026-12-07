@@ -3,11 +3,11 @@
 use crate::mcp::peers::types::PeerStatus;
 
 /// The reserved spelling for a project's own agent - the same one the
-/// worker and cron paths already resolve a slot with.
+/// thread and cron paths already resolve a slot with.
 pub use forge_primitives::ORCHESTRATOR_LABEL;
 
 /// A seat named the way forge names one: the `(org, project, label)`
-/// slot, with `lead` reserved for a project's own agent.
+/// slot, with `orchestrator` reserved for a project's own agent.
 ///
 /// Only [`AgentTarget::parse`] builds one, so a target that reaches a
 /// tool always names a project configured under the org it claims.
@@ -75,7 +75,7 @@ impl AgentTarget {
         &self.project
     }
 
-    /// Label naming the seat within the project; `lead` for the project
+    /// Label naming the seat within the project; `orchestrator` for the project
     /// agent itself.
     pub fn label(&self) -> &str {
         &self.label

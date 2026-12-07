@@ -81,7 +81,7 @@ provider = "anthropic"
 
     let h2 = workspace
         .get_agent_handle(
-            // A named target is a project's lead.
+            // A named target is a project's orchestrator.
             SessionTarget::Named("dotfiles".to_owned()),
             SessionLaunchSettings::default(),
             &SpawnRole::Orchestrator,
@@ -142,7 +142,7 @@ ACCOUNT_KEY = "account-value"
 
     let handle = workspace
         .get_agent_handle(
-            // A named target is a project's lead.
+            // A named target is a project's orchestrator.
             SessionTarget::Named("forge".to_owned()),
             SessionLaunchSettings::default(),
             &SpawnRole::Orchestrator,
@@ -167,7 +167,7 @@ ACCOUNT_KEY = "account-value"
 
     let other = workspace
         .get_agent_handle(
-            // A named target is a project's lead.
+            // A named target is a project's orchestrator.
             SessionTarget::Named("airmail".to_owned()),
             SessionLaunchSettings::default(),
             &SpawnRole::Orchestrator,

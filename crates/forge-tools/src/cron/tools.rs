@@ -744,7 +744,7 @@ mod tests {
         const DISCLOSING: &[&str] = &[
             "another session",
             "other session",
-            "other worker",
+            "other thread",
             "other owner",
             "each session",
             "sibling",
@@ -936,7 +936,7 @@ mod tests {
         }
     }
 
-    /// A worker's directory can be gone with its row kept, and then
+    /// A thread's directory can be gone with its row kept, and then
     /// nothing starts the owner and the fire does not land - so the
     /// spawn promise cannot be unconditional.
     #[test]
@@ -949,7 +949,7 @@ mod tests {
         );
     }
 
-    /// The `wake: false` example is what a fresh lead meets when it reaches
+    /// The `wake: false` example is what a fresh orchestrator meets when it reaches
     /// for the tool, so it names the flag's own meaning rather than the
     /// standing sweep the charter forbids. Both places that describe the
     /// parameter are pinned together.
@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     /// Any-caller is an affordance a caller-scoped description cannot
-    /// carry, and a worker cannot infer it: it is who may CALL, not what
+    /// carry, and a thread cannot infer it: it is who may CALL, not what
     /// another session's crons hold.
     #[test]
     fn tool_descriptions_keep_the_any_caller_sentence() {
@@ -1061,8 +1061,8 @@ mod tests {
     }
 
     /// The fired prompt lands in the session that registered the cron,
-    /// which for a worker is its own - so a description naming the
-    /// project's session points that worker at a session it is not
+    /// which for a thread is its own - so a description naming the
+    /// project's session points that thread at a session it is not
     /// talking to.
     #[test]
     fn cron_create_description_names_the_registering_session_as_the_fire_target() {

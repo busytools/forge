@@ -140,7 +140,7 @@ impl Workspace {
     /// Mark a session as having completed its Connected handshake by
     /// stamping `session_id` on its `DomainSession` (registering one if
     /// absent). Delivery paths gate dispatch-vs-buffer on this, so tests
-    /// that assert a live worker/lead receives a prompt need it set -
+    /// that assert a live thread/orchestrator receives a prompt need it set -
     /// in production every Running session has it stamped by `Connected`.
     #[cfg(test)]
     pub(crate) fn mark_session_connected_for_test(&self, key: &SessionSlot, session_id: &str) {
@@ -786,7 +786,7 @@ impl Workspace {
 
     /// Append a synthetic project to the test overlay searched first
     /// by `find_project_view_by_name`. Used by respawn tests
-    /// to drive the Connected-hook worker-spawn trigger without
+    /// to drive the Connected-hook thread-spawn trigger without
     /// writing a real `forge.toml`. Test-only.
     pub fn seed_test_project(&self, name: &str, path: &str) {
         self.seed_test_project_inner(
@@ -1281,12 +1281,12 @@ impl Workspace {
         }
     }
 
-    /// Persist a dynamic-worker row directly, bypassing `agents__spawn`.
+    /// Persist a dynamic-thread row directly, bypassing `agents__spawn`.
     /// Cross-crate test access to the otherwise `pub(crate)` store write
-    /// so a view can render launchpad worker rows against a seeded row.
+    /// so a view can render launchpad thread rows against a seeded row.
     #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_worker_row(&self, project_key: &ProjectKey, label: &str) {
-        let _ = self.record_worker_row(
+    pub fn seed_test_thread_row(&self, project_key: &ProjectKey, label: &str) {
+        let _ = self.record_thread_row(
             project_key,
             label,
             &format!("{label}-test-id"),
@@ -1302,17 +1302,17 @@ impl Workspace {
         );
     }
 
-    /// [`Self::seed_test_worker_row`] with the worker pointed at its own
+    /// [`Self::seed_test_thread_row`] with the thread pointed at its own
     /// tree, the way a spawn with `cwd` records it.
     #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_worker_row_at(
+    pub fn seed_test_thread_row_at(
         &self,
         project_key: &ProjectKey,
         label: &str,
         cwd: &str,
         is_git_repo: bool,
     ) {
-        let _ = self.record_worker_row(
+        let _ = self.record_thread_row(
             project_key,
             label,
             &format!("{label}-test-id"),
@@ -1326,14 +1326,14 @@ impl Workspace {
         );
     }
 
-    /// [`Self::seed_test_worker_row`] for a worker that was spawned in a
+    /// [`Self::seed_test_thread_row`] for a thread that was spawned in a
     /// git repo, so its tree is the worktree under the project rather than
     /// the project root. The flag is what [`crate::Workspace::cwd_for_session`]
     /// composes the directory from, so a fixture that seeds the row without
     /// it hands the test the project's own tree.
     #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_git_worker_row(&self, project_key: &ProjectKey, label: &str) {
-        let _ = self.record_worker_row(
+    pub fn seed_test_git_thread_row(&self, project_key: &ProjectKey, label: &str) {
+        let _ = self.record_thread_row(
             project_key,
             label,
             &format!("{label}-test-id"),
@@ -1350,7 +1350,7 @@ impl Workspace {
     /// Attach a store to the stub. Every other testing constructor leaves
     /// `db` as `None` so nothing touches the real machine store; this one
     /// opens the caller's own redb, for the tests that read persisted rows
-    /// (the worker-seat set, the launchpad's labels). Test-only.
+    /// (the thread-seat set, the launchpad's labels). Test-only.
     #[cfg(any(test, feature = "testing"))]
     pub fn attach_store_for_test(&self, db: crate::store::Db) {
         *self.db.lock() = Some(db);
@@ -1358,9 +1358,9 @@ impl Workspace {
 
     /// Write a session row for `slot` carrying `charter`, bypassing a
     /// spawn. A test that drives `/new` needs the store to already hold
-    /// the worker's mission, which is what the re-delivery reads; the
+    /// the thread's mission, which is what the re-delivery reads; the
     /// `interactive` flag is what its respawn reads to decide whether the
-    /// worker may put a question to its user.
+    /// thread may put a question to its user.
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_session_charter(&self, slot: &SessionSlot, charter: &str, interactive: bool) {
         let guard = self.db.lock();

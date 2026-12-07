@@ -84,7 +84,7 @@ pub trait CronStore: Send + Sync {
 
 /// The frames and notices a cron write or a deferred fire produces.
 pub trait CronEmit: Send + Sync {
-    /// A project's schedule set moved; the host composes the lead-slot
+    /// A project's schedule set moved; the host composes the orchestrator-slot
     /// frame from the set it now holds. A project no seat carries is the
     /// host's to drop, with its own debug line.
     fn schedules_changed(&self, project: &str, crons: &[CronEntry]);
@@ -225,8 +225,8 @@ impl Cron {
     }
 
     /// Remove the cron `id` in `project_name` only when the slot that
-    /// owns it matches `label` (`None` = a lead cron, `Some(label)` =
-    /// that worker's), persist, and return the entry removed (`None` when
+    /// owns it matches `label` (`None` = an orchestrator cron, `Some(label)` =
+    /// that thread's), persist, and return the entry removed (`None` when
     /// nothing matched). Backs `cron__delete` so a caller deletes only its
     /// own crons.
     pub fn remove_cron_owned_by(
@@ -251,10 +251,10 @@ impl Cron {
         removed
     }
 
-    /// Remove worker `label`'s crons in `project_name` from the in-memory
+    /// Remove thread `label`'s crons in `project_name` from the in-memory
     /// set and the store, scoped to `(project name, team_role ==
-    /// Some(label))`. Backs the host's worker teardown, so a despawned
-    /// dynamic worker's crons go with its durable row.
+    /// Some(label))`. Backs the host's thread teardown, so a despawned
+    /// dynamic thread's crons go with its durable row.
     pub fn remove_crons_for_worker(&self, project_name: &str, label: &str) {
         let removed = self.with_entries_mut(|crons| {
             let mut removed: Vec<CronId> = Vec::new();
@@ -277,7 +277,7 @@ impl Cron {
     }
 
     /// Tell the host the project's schedule set moved, as the set the write
-    /// just left. The host routes it on the project's lead seat; a project
+    /// just left. The host routes it on the project's orchestrator seat; a project
     /// no seat carries is the host's to drop.
     fn announce_cron_schedules_changed(&self, project_name: &str) {
         let crons = self.crons_for_project(project_name);
@@ -439,7 +439,7 @@ impl Cron {
                 // its next slot, remove a fired run-once.
                 CronFireOutcome::Delivered => self.advance_or_remove_cron(id, now),
                 // The slot has no session (project removed from
-                // forge.toml, or a worker label with no durable row):
+                // forge.toml, or a thread label with no durable row):
                 // remove the cron rather than advance a dead entry
                 // forever.
                 CronFireOutcome::TargetGone => {

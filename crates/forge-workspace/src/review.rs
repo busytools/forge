@@ -1,6 +1,6 @@
 //! The review-conversation cluster on [`Workspace`]: durable
 //! review-thread CRUD over the redb store, review submit / list / get,
-//! worker reply + resolve, the per-turn activity drain that notifies the
+//! thread reply + resolve, the per-turn activity drain that notifies the
 //! reviewer, and the dead-branch sweep run off the startup path.
 //!
 //! Everything here stays on `Workspace` as a second `impl` block, so
@@ -237,16 +237,16 @@ impl Workspace {
                     }
                 }
             };
-            // Claude puts a worker's worktree on `worktree-<label>`, which
+            // Claude puts a thread's worktree on `worktree-<label>`, which
             // does not exist until the worktree is created. Snapshotted
-            // here, so it covers workers registered up to this point and
+            // here, so it covers threads registered up to this point and
             // not the window from here to the delete. It is not a boot
-            // race either: `live_workers` is still empty this early, the
+            // race either: `live_threads` is still empty this early, the
             // only production insert being downstream of this call.
             let spawning: std::collections::HashSet<String> = self
                 .list_live_threads(&view.key)
                 .into_iter()
-                .map(|worker| format!("worktree-{}", worker.label))
+                .map(|thread| format!("worktree-{}", thread.label))
                 .collect();
             let dead: Vec<&String> = stored
                 .iter()
@@ -268,7 +268,7 @@ impl Workspace {
             // waters down the majority-dead ratio and makes the shallow-
             // clone guard harder to earn than it reads - a repo whose pile
             // is half scopes is refused only at a much higher dead share
-            // (the lead's gate, 2026-10-17).
+            // (the orchestrator's gate, 2026-10-17).
             let branches = stored
                 .iter()
                 .filter(|branch| !is_doc_scope(branch) && !is_tree_scope(branch))
@@ -354,7 +354,7 @@ impl Workspace {
         })
     }
 
-    /// Worker answers on `(project, branch)` still owed a reviewer turn,
+    /// Thread answers on `(project, branch)` still owed a reviewer turn,
     /// paired with when the oldest of them landed. `None` when nothing
     /// waits or the row can't be read.
     ///
@@ -410,7 +410,7 @@ impl Workspace {
     /// Seal a new review for `(project, branch)`, filing the listed
     /// still-unfiled threads into it and appending it with the optional
     /// summary. Records `origin` as the notice target for the branch (the
-    /// reviewer's session, so a later worker review-turn pings it). Returns
+    /// reviewer's session, so a later thread review-turn pings it). Returns
     /// the minted [`forge_primitives::ReviewSet`] (`None` when the store
     /// isn't open or the write failed) so the caller can surface its number.
     pub fn submit_review(
@@ -480,7 +480,7 @@ impl Workspace {
         Ok(crate::mcp::review::detail(&reviews, &threads, review_id))
     }
 
-    /// Append a worker reply to `comment_id` on `(project, branch)` and
+    /// Append a thread reply to `comment_id` on `(project, branch)` and
     /// return the comment's anchor with the status after the append (Open
     /// -> Addressed; Resolved / Outdated unchanged). Records the reply in
     /// `caller`'s turn activity buffer so the reviewer is notified at turn
@@ -701,7 +701,7 @@ impl Workspace {
         // lock (no db lock held here). When no origin was recorded (e.g. the
         // review was submitted before a restart - the map is in-memory only),
         // DROP the notice rather than falling back to the caller: routing a
-        // "worker addressed review #N" line into the worker's own chat is
+        // "thread addressed review #N" line into the thread's own chat is
         // worse than not firing. The reviewer still sees the state on /diff
         // reopen (it persists in the store).
         let origins = self.review_origin.lock();
@@ -984,7 +984,7 @@ mod tests {
             || !ws.load_reviews(project, branch).expect("load").is_empty()
     }
 
-    /// Rows outlive the worker that wrote them on purpose, so the only
+    /// Rows outlive the thread that wrote them on purpose, so the only
     /// thing that may clear them is the branch itself being gone. A
     /// remote-tracking ref counts as present - the local head is routinely
     /// deleted after a push while the PR is still open. And judgement is
@@ -1004,7 +1004,7 @@ mod tests {
         sweep_git(&root, &["update-ref", "refs/remotes/origin/feat/pushed", "HEAD"]);
 
         let (ws, _rx) = sweep_ws(dir.path(), "myproj", &root);
-        let reviewer = SessionSlot::from_str_for_test("lead-uuid");
+        let reviewer = SessionSlot::from_str_for_test("orchestrator-uuid");
         // Four live to three dead, so the pass stays under the refusal
         // bound - a sweep is meant to be a trickle, and the ratio that
         // trips the bound is asserted separately.
@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     /// **A scope does not count as a branch in the refusal's ratio** (the
-    /// lead's gate, 2026-10-17): two dead branches against a repo that
+    /// orchestrator's gate, 2026-10-17): two dead branches against a repo that
     /// knows almost none is the shallow-clone shape the guard exists for,
     /// and scopes sharing the branch column must not water the majority
     /// down until it sweeps - which is exactly what they did: with the
@@ -1140,7 +1140,7 @@ mod tests {
 
     /// **A tree scope names a SEAT, not a ref, and the sweep must not read
     /// it as a dead branch.** A seat's tree threads follow the seat - a
-    /// worker's worktree, the lead's checkout - so no repo ref will ever
+    /// thread's worktree, the orchestrator's checkout - so no repo ref will ever
     /// carry the scope's name; without the guard the sweep deletes the
     /// files page's review the first time it runs.
     #[test]
@@ -1279,11 +1279,11 @@ mod tests {
         assert_eq!(slashed, 0, "and renaming its default branch does not turn the guard off");
     }
 
-    /// The boot wave and the kick dispatcher are creating worker worktrees
-    /// at the moment the sweep runs, so a registered worker's branch being
+    /// The boot wave and the kick dispatcher are creating thread worktrees
+    /// at the moment the sweep runs, so a registered thread's branch being
     /// absent right now is routine rather than evidence it is gone.
     #[test]
-    fn the_sweep_spares_a_branch_a_live_worker_has_yet_to_create() {
+    fn the_sweep_spares_a_branch_a_live_thread_has_yet_to_create() {
         let dir = tempdir().expect("tempdir");
         let root = dir.path().join("myproj");
         std::fs::create_dir_all(&root).expect("mkdir");
@@ -1297,7 +1297,7 @@ mod tests {
             crate::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "review".to_owned(),
-                slot: SessionSlot::from_str_for_test("worker-uuid"),
+                slot: SessionSlot::from_str_for_test("thread-uuid"),
                 session_id: None,
                 status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -1417,7 +1417,7 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         seed(&ws, "forge", "feat", &[make("a"), make("b")]);
-        let caller = SessionSlot::from_str_for_test("worker");
+        let caller = SessionSlot::from_str_for_test("thread");
         let r1 = ws
             .submit_review(
                 "forge",
@@ -1547,7 +1547,7 @@ mod tests {
             .expect("second round");
         ws.submit_review("forge", "feat", None, &["c-1".to_owned()], reviewer)
             .expect("third round, c-71 in neither the first nor the last");
-        let caller = SessionSlot::from_str_for_test("worker");
+        let caller = SessionSlot::from_str_for_test("thread");
 
         let replied = ws
             .review_reply(&caller, "forge", "feat", "c-71", "implementer", "replay-only", "t")
@@ -1627,7 +1627,7 @@ mod tests {
             )
             .expect("corrupt the reviews row");
         }
-        let caller = SessionSlot::from_str_for_test("worker");
+        let caller = SessionSlot::from_str_for_test("thread");
 
         let err = ws
             .review_reply(&caller, "forge", "feat", "c-1", "implementer", "fixed", "t")
@@ -1682,7 +1682,7 @@ mod tests {
                 commit: None,
             }],
         );
-        let caller = SessionSlot::from_str_for_test("worker");
+        let caller = SessionSlot::from_str_for_test("thread");
 
         let replied = ws
             .review_reply(&caller, "forge", "feat", "c-9", "implementer", "x", "t")
@@ -1726,7 +1726,7 @@ mod tests {
         );
         seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
-        let worker = SessionSlot::from_str_for_test("worker");
+        let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(
             "forge",
             "feat",
@@ -1736,19 +1736,19 @@ mod tests {
         )
         .expect("submit");
 
-        // Nothing before the worker acts.
-        assert!(ws.drain_review_activity(&worker).is_empty(), "no activity, no notice");
+        // Nothing before the thread acts.
+        assert!(ws.drain_review_activity(&thread).is_empty(), "no activity, no notice");
 
-        // Worker replies to one comment and resolves another in one turn,
+        // Thread replies to one comment and resolves another in one turn,
         // leaving the third (c) untouched so an open count survives.
-        ws.review_reply(&worker, "forge", "feat", "a", "impl", "fixed a", "t").expect("reply a");
-        ws.review_resolve(&worker, "forge", "feat", "b").expect("resolve b");
+        ws.review_reply(&thread, "forge", "feat", "a", "impl", "fixed a", "t").expect("reply a");
+        ws.review_resolve(&thread, "forge", "feat", "b").expect("resolve b");
 
-        let notices = ws.drain_review_activity(&worker);
+        let notices = ws.drain_review_activity(&thread);
         assert_eq!(notices.len(), 1, "one batched notice for the single touched review");
         match &notices[0] {
             SessionUpdate::ReviewActivityNotice { key, branch, waiting, message } => {
-                assert_eq!(key, &reviewer, "routed to the submit origin, not the worker");
+                assert_eq!(key, &reviewer, "routed to the submit origin, not the thread");
                 assert_eq!(branch, "feat", "the notice names the branch it is about");
                 // a -> Addressed (1 replied), b -> Resolved (1 resolved), c untouched (1 open).
                 assert_eq!(*waiting, 1, "only the replied-to thread awaits the reviewer");
@@ -1762,17 +1762,17 @@ mod tests {
             other => panic!("expected ReviewActivityNotice, got {other:?}"),
         }
         // The buffer is drained - a second flush is empty.
-        assert!(ws.drain_review_activity(&worker).is_empty(), "the turn buffer drained");
+        assert!(ws.drain_review_activity(&thread).is_empty(), "the turn buffer drained");
     }
 
     /// A review's notice target is the SLOT the review was submitted
-    /// from, never the caller whose turn drained it. The worker replies
+    /// from, never the caller whose turn drained it. The thread replies
     /// on its own slot, and routing the notice there would put "the
-    /// worker addressed review #N" into the worker's own chat.
+    /// thread addressed review #N" into the thread's own chat.
     ///
     /// Before this change `review_origin` held the submitter's session
     /// id, and nothing corrected it when that id changed: a reviewer
-    /// that ran `/new` between submitting and the worker's reply carried
+    /// that ran `/new` between submitting and the thread's reply carried
     /// an id no bucket held, so the batched notice was routed onto
     /// nothing and dropped silently.
     #[test]
@@ -1808,12 +1808,12 @@ mod tests {
         );
         seed(&ws, "forge", "feat", &[thread]);
         let reviewer = SessionSlot::thread("TestOrg", "test-project", "reviewer");
-        let worker = SessionSlot::thread("TestOrg", "test-project", "worker");
+        let thread = SessionSlot::thread("TestOrg", "test-project", "thread");
         ws.submit_review("forge", "feat", None, &["a".to_owned()], reviewer.clone())
             .expect("submit");
 
-        ws.review_reply(&worker, "forge", "feat", "a", "impl", "fixed", "t").expect("reply");
-        let notices = ws.drain_review_activity(&worker);
+        ws.review_reply(&thread, "forge", "feat", "a", "impl", "fixed", "t").expect("reply");
+        let notices = ws.drain_review_activity(&thread);
         assert_eq!(notices.len(), 1, "the reply still produces a notice");
         match &notices[0] {
             SessionUpdate::ReviewActivityNotice { key, .. } => {
@@ -1832,8 +1832,8 @@ mod tests {
         // Post-restart shape: a thread already filed into a review on disk
         // (review_id set) + its reviews row, but `review_origin` is empty
         // (in-memory, cleared by the restart) because we seed the store
-        // directly instead of calling submit_review. A worker reply must
-        // then drain to NO notice - never mis-routed to the worker.
+        // directly instead of calling submit_review. A thread reply must
+        // then drain to NO notice - never mis-routed to the thread.
         let dir = tempdir().expect("tempdir");
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         let thread = ReviewThread {
@@ -1873,12 +1873,12 @@ mod tests {
 
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(db);
-        let worker = SessionSlot::from_str_for_test("worker");
-        ws.review_reply(&worker, "forge", "feat", "a", "impl", "fixed", "t").expect("reply");
+        let thread = SessionSlot::from_str_for_test("thread");
+        ws.review_reply(&thread, "forge", "feat", "a", "impl", "fixed", "t").expect("reply");
 
         assert!(
-            ws.drain_review_activity(&worker).is_empty(),
-            "with no recorded origin the notice is dropped, not mis-routed to the worker",
+            ws.drain_review_activity(&thread).is_empty(),
+            "with no recorded origin the notice is dropped, not mis-routed to the thread",
         );
     }
 
@@ -1920,7 +1920,7 @@ mod tests {
         );
         seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
-        let worker = SessionSlot::from_str_for_test("worker");
+        let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(
             "forge",
             "feat",
@@ -1930,7 +1930,7 @@ mod tests {
         );
 
         // Hammer the two lock-ordering-sensitive paths from separate threads:
-        // the view submit path (`db` then `review_origin`) and the worker
+        // the view submit path (`db` then `review_origin`) and the thread
         // turn-end path (`review_origin` after `db`). A regression that
         // reintroduces the opposite order deadlocks; each thread counts its
         // own iterations so the guard below can tell that deadlock from a
@@ -1941,7 +1941,7 @@ mod tests {
         let ws_submit = ws.clone();
         let reviewer2 = reviewer.clone();
         let ws_drain = ws.clone();
-        let worker2 = worker.clone();
+        let thread2 = thread.clone();
         let coordinator = std::thread::spawn(move || {
             let submitter = std::thread::spawn(move || {
                 for _ in 0..300 {
@@ -1951,8 +1951,8 @@ mod tests {
             });
             let drainer = std::thread::spawn(move || {
                 for _ in 0..300 {
-                    let _ = ws_drain.review_reply(&worker2, "forge", "feat", "a", "impl", "x", "t");
-                    let _ = ws_drain.drain_review_activity(&worker2);
+                    let _ = ws_drain.review_reply(&thread2, "forge", "feat", "a", "impl", "x", "t");
+                    let _ = ws_drain.drain_review_activity(&thread2);
                     DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });

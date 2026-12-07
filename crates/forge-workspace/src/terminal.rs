@@ -202,7 +202,7 @@ impl Workspace {
     /// **The door follows the seat read.** A declared seat answers a read
     /// before anything starts in it (its directory resolves from the
     /// declaration), so its door opens and the terminal it starts appears in
-    /// the record. A seat with no working tree - a worker never spawned, or a
+    /// the record. A seat with no working tree - a thread never spawned, or a
     /// slot naming no project - has its read refused, and the door refuses
     /// with the same sentence rather than starting a shell nobody can draw.
     pub fn open_terminal(
@@ -875,7 +875,7 @@ mod tests {
 
     /// **The door follows the seat read.** A declared seat answers its read
     /// before anything starts in it, so its door opens and the terminal it
-    /// starts appears in the record. A worker never spawned has no working
+    /// starts appears in the record. A thread never spawned has no working
     /// tree, its read is refused, and its door refuses with the same words.
     #[tokio::test]
     async fn opening_a_terminal_follows_the_seat_read() {

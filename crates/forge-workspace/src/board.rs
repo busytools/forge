@@ -16,14 +16,14 @@ use crate::workspace::Workspace;
 /// The no-estimate no-movement window when `forge.toml` says nothing.
 pub const DEFAULT_STALE_SECS: u64 = 4 * 3600;
 
-/// How long a live worker's ended turn may leave a row it owns untouched
+/// How long a live thread's ended turn may leave a row it owns untouched
 /// before the drive names it. A turn ends between steps, so a fresh
 /// assignment must not look stalled; a false name costs one look, and the
 /// missed one cost 99 minutes.
-pub const STALLED_WORKER_SECS: u64 = 10 * 60;
+pub const STALLED_THREAD_SECS: u64 = 10 * 60;
 
-/// A live worker whose turn has ended while a row it owns has not moved:
-/// distinct from `unaccounted`'s "holds no row", because this worker does
+/// A live thread whose turn has ended while a row it owns has not moved:
+/// distinct from `unaccounted`'s "holds no row", because this thread does
 /// hold one and would otherwise read as progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StalledThread {
@@ -67,7 +67,7 @@ pub struct Marks {
     /// Is anyone actually on this? No touch past the band, or an owner
     /// with no session behind it.
     pub stale: bool,
-    /// Every child terminal, its retro run - an epic the lead may close.
+    /// Every child terminal, its retro run - an epic the orchestrator may close.
     pub to_close: bool,
 }
 
@@ -168,9 +168,9 @@ pub struct DeltaItem {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Miss {
-    /// Ready rows and a free worker slot: dispatch is the lead's job.
+    /// Ready rows and a free thread slot: dispatch is the orchestrator's job.
     StalledQueue,
-    /// A live worker holding no row; it should be fed or despawned.
+    /// A live thread holding no row; it should be fed or despawned.
     UnaccountedThread(String),
 }
 
@@ -202,7 +202,7 @@ pub struct AttentionItem {
 pub struct FleetRow {
     pub project: String,
     pub live_threads: usize,
-    /// The project's worker cap, resolved (override or default).
+    /// The project's thread cap, resolved (override or default).
     pub slots: Option<usize>,
     /// Ready unowned rows.
     pub queue: usize,
@@ -362,7 +362,7 @@ impl Workspace {
             }
         }
         // Liveness is read once per owner, not once per row: the lookup
-        // resolves the project and the worker registry, so asking per row
+        // resolves the project and the thread registry, so asking per row
         // made a sweep O(rows x projects) under the same locks.
         let mut liveness: HashMap<(String, String), bool> = HashMap::new();
         tasks
@@ -481,7 +481,7 @@ impl Workspace {
                 // **A failed boot names no task-derived miss.** Both kinds
                 // below are read from the in-memory task set, which holds
                 // none of the rows on disk when the boot could not read the
-                // durable table - so a live worker would be named as holding
+                // durable table - so a live thread would be named as holding
                 // no row over a board that may be full, and the home would
                 // tell a reader to feed or despawn it. The home carries the
                 // refusal beside the row instead (#3118's flag; rule 25).
@@ -506,7 +506,7 @@ impl Workspace {
             .collect()
     }
 
-    /// Live workers of `project` holding no open row.
+    /// Live threads of `project` holding no open row.
     pub fn unaccounted(&self, project: &str) -> Vec<String> {
         let key =
             self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
@@ -529,9 +529,9 @@ impl Workspace {
         labels
     }
 
-    /// Live workers of `project` whose turn has ended with a Pending or
+    /// Live threads of `project` whose turn has ended with a Pending or
     /// InProgress row they own untouched past `threshold_secs`. The join
-    /// sits here beside `unaccounted` so the worker-to-row facts share one
+    /// sits here beside `unaccounted` so the thread-to-row facts share one
     /// home, and the two stay distinct: that one answers "holds no row",
     /// this one "idle with a row that has not moved".
     pub(crate) fn stalled_threads(
@@ -552,8 +552,8 @@ impl Workspace {
                 self.session_activity(&entry.slot) == forge_primitives::SessionLifecycleState::Idle
             })
             .filter_map(|entry| {
-                // The longest-untouched row is the one the lead hears
-                // about: a worker with two unmoved rows is one stall, not
+                // The longest-untouched row is the one the orchestrator hears
+                // about: a thread with two unmoved rows is one stall, not
                 // two facts.
                 let (task, untouched) = tasks
                     .iter()
@@ -676,7 +676,7 @@ mod tests {
         }
     }
 
-    fn live_worker(ws: &Workspace, label: &str) {
+    fn live_thread(ws: &Workspace, label: &str) {
         let key = ws
             .list_projects()
             .into_iter()
@@ -921,7 +921,7 @@ mod tests {
         let ws = fixture(dir.path());
         // Held work: a row nobody owns is backlog, and backlog is not
         // stale - the mark answers whether anyone is on the row.
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
         let mut stale_row = task("old", TaskStatus::InProgress);
         stale_row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         stale_row.updated_at = epoch(0);
@@ -954,7 +954,7 @@ mod tests {
         live.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         live.updated_at = epoch(1_000);
         ws.seed_test_task(live);
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
 
         let rows = ws.board_rows(PROJECT, epoch(1_001), WINDOW);
         assert!(row(&rows, "t-dead").marks.stale, "a dead holder is nobody on the row");
@@ -1014,7 +1014,7 @@ mod tests {
             snoozed: None,
             expired_at: None,
         };
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
         let mut parked = task("t-parked", TaskStatus::Waiting);
         parked.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         parked.waiting_on = Some(wait(true));
@@ -1503,70 +1503,70 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_live_with_no_open_row_is_unaccounted() {
+    fn a_thread_live_with_no_open_row_is_unaccounted() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
         assert_eq!(
             ws.unaccounted(PROJECT),
             vec!["w-1".to_owned()],
-            "a live worker holding no row is unaccounted",
+            "a live thread holding no row is unaccounted",
         );
 
         let mut held = task("t-1", TaskStatus::Pending);
         held.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         ws.seed_test_task(held);
-        assert!(ws.unaccounted(PROJECT).is_empty(), "a held row accounts for its worker");
+        assert!(ws.unaccounted(PROJECT).is_empty(), "a held row accounts for its thread");
     }
 
-    /// **A live worker whose turn ended while its row has not moved is
-    /// stalled.** `unaccounted` deliberately says nothing here - the worker
+    /// **A live thread whose turn ended while its row has not moved is
+    /// stalled.** `unaccounted` deliberately says nothing here - the thread
     /// holds a row - and this is the fact the 99-minute wait left missing.
     #[test]
-    fn a_live_idle_worker_on_an_unmoved_row_is_stalled() {
+    fn a_live_idle_thread_on_an_unmoved_row_is_stalled() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _rx = ws.install_testing_stub(&worker);
-        live_worker(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&thread);
+        live_thread(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Pending);
-        held.owner = Some(worker.clone());
+        held.owner = Some(thread.clone());
         held.updated_at = epoch(1_000);
         ws.seed_test_task(held);
 
-        let stalled_at = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        let stalled_at = epoch(1_000 + STALLED_THREAD_SECS + 1);
         assert_eq!(
-            ws.stalled_threads(PROJECT, stalled_at, STALLED_WORKER_SECS),
+            ws.stalled_threads(PROJECT, stalled_at, STALLED_THREAD_SECS),
             vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
-                untouched_secs: STALLED_WORKER_SECS + 1,
+                untouched_secs: STALLED_THREAD_SECS + 1,
             }],
-            "an idle worker on a row untouched past the window is named with it",
+            "an idle thread on a row untouched past the window is named with it",
         );
         assert!(
-            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_THREAD_SECS), STALLED_THREAD_SECS)
                 .is_empty(),
             "a row inside the window is not a stall",
         );
         assert!(
             ws.unaccounted(PROJECT).is_empty(),
-            "the worker holds a row; the unaccounted fact is a different one",
+            "the thread holds a row; the unaccounted fact is a different one",
         );
 
-        // A turn in flight is the worker working, not stalled.
+        // A turn in flight is the thread working, not stalled.
         let running = SessionSlot::thread("TestOrg", PROJECT, "w-2");
         let _rx2 = ws.install_testing_stub(&running);
-        live_worker(&ws, "w-2");
+        live_thread(&ws, "w-2");
         let mut held_by_runner = task("t-2", TaskStatus::Pending);
         held_by_runner.owner = Some(running.clone());
         held_by_runner.updated_at = epoch(1_000);
         ws.seed_test_task(held_by_runner);
         ws.domain_session_for(&running).expect("domain").lock().commit_turn();
-        let stalled = ws.stalled_threads(PROJECT, stalled_at, STALLED_WORKER_SECS);
+        let stalled = ws.stalled_threads(PROJECT, stalled_at, STALLED_THREAD_SECS);
         assert!(
             stalled.iter().all(|entry| entry.label != "w-2"),
-            "a running worker is not stalled: {stalled:?}",
+            "a running thread is not stalled: {stalled:?}",
         );
         assert!(
             stalled.iter().any(|entry| entry.label == "w-1"),
@@ -1574,68 +1574,68 @@ mod tests {
         );
     }
 
-    /// Fresh work is not a stall: an idle worker whose row moved inside the
+    /// Fresh work is not a stall: an idle thread whose row moved inside the
     /// window is between steps, and naming it would cost a look per step.
     #[test]
     fn a_moved_row_is_not_a_stall() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _rx = ws.install_testing_stub(&worker);
-        live_worker(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&thread);
+        live_thread(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::InProgress);
-        held.owner = Some(worker);
-        held.updated_at = epoch(1_000 + STALLED_WORKER_SECS);
+        held.owner = Some(thread);
+        held.updated_at = epoch(1_000 + STALLED_THREAD_SECS);
         ws.seed_test_task(held);
         assert!(
-            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_THREAD_SECS), STALLED_THREAD_SECS)
                 .is_empty(),
-            "a row the worker moved inside the window is not stalled",
+            "a row the thread moved inside the window is not stalled",
         );
     }
 
-    /// **An in-progress row stalls like a pending one**: a worker that
+    /// **An in-progress row stalls like a pending one**: a thread that
     /// started the row and then went quiet is the same 99-minute hole, and
     /// the filter accepts both statuses.
     #[test]
     fn an_in_progress_row_stalls_like_a_pending_one() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _rx = ws.install_testing_stub(&worker);
-        live_worker(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&thread);
+        live_thread(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::InProgress);
-        held.owner = Some(worker);
+        held.owner = Some(thread);
         held.updated_at = epoch(1_000);
         ws.seed_test_task(held);
         assert_eq!(
             ws.stalled_threads(
                 PROJECT,
-                epoch(1_000 + STALLED_WORKER_SECS + 1),
-                STALLED_WORKER_SECS,
+                epoch(1_000 + STALLED_THREAD_SECS + 1),
+                STALLED_THREAD_SECS,
             ),
             vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
-                untouched_secs: STALLED_WORKER_SECS + 1,
+                untouched_secs: STALLED_THREAD_SECS + 1,
             }],
-            "a started row that stopped moving names its worker",
+            "a started row that stopped moving names its thread",
         );
     }
 
-    /// **A parked row is not a stall.** A worker legitimately waiting on the
+    /// **A parked row is not a stall.** A thread legitimately waiting on the
     /// user holds an old, unmoved row by design; a terminal row is ended,
     /// not stalled. Neither is named, so the claim does not double-name a
-    /// worker the wait facts already account for.
+    /// thread the wait facts already account for.
     #[test]
     fn a_waiting_or_terminal_row_is_not_a_stall() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _rx = ws.install_testing_stub(&worker);
-        live_worker(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&thread);
+        live_thread(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Waiting);
-        held.owner = Some(worker.clone());
+        held.owner = Some(thread.clone());
         held.updated_at = epoch(1_000);
         held.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
@@ -1652,30 +1652,30 @@ mod tests {
             since: None,
         });
         ws.seed_test_task(held);
-        let at = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        let at = epoch(1_000 + STALLED_THREAD_SECS + 1);
         assert!(
-            ws.stalled_threads(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            ws.stalled_threads(PROJECT, at, STALLED_THREAD_SECS).is_empty(),
             "a row parked on the user is a wait, not a stall",
         );
 
         let mut ended = task("t-2", TaskStatus::Completed);
-        ended.owner = Some(worker);
+        ended.owner = Some(thread);
         ended.updated_at = epoch(1_000);
         ws.seed_test_task(ended);
         assert!(
-            ws.stalled_threads(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            ws.stalled_threads(PROJECT, at, STALLED_THREAD_SECS).is_empty(),
             "an ended row is not a stall",
         );
     }
 
-    /// **A registered worker with no session behind it has no turn that
-    /// ended.** The claim is an `Idle` session only; a worker between spawn
+    /// **A registered thread with no session behind it has no turn that
+    /// ended.** The claim is an `Idle` session only; a thread between spawn
     /// and connect reads `Sleeping` and stays out.
     #[test]
-    fn a_worker_with_no_session_is_not_named_as_stalled() {
+    fn a_thread_with_no_session_is_not_named_as_stalled() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Pending);
         held.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         held.updated_at = epoch(1_000);
@@ -1683,8 +1683,8 @@ mod tests {
         assert!(
             ws.stalled_threads(
                 PROJECT,
-                epoch(1_000 + STALLED_WORKER_SECS + 1),
-                STALLED_WORKER_SECS,
+                epoch(1_000 + STALLED_THREAD_SECS + 1),
+                STALLED_THREAD_SECS,
             )
             .is_empty(),
             "a seat with no domain has no ended turn to name",
@@ -1698,21 +1698,21 @@ mod tests {
     fn a_future_stamp_is_not_freshness() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _rx = ws.install_testing_stub(&worker);
-        live_worker(&ws, "w-1");
-        let now = epoch(1_000 + STALLED_WORKER_SECS + 1);
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _rx = ws.install_testing_stub(&thread);
+        live_thread(&ws, "w-1");
+        let now = epoch(1_000 + STALLED_THREAD_SECS + 1);
         // A clock skewed by more than the window is a stall, not freshness.
         let mut skewed = task("t-1", TaskStatus::Pending);
-        skewed.owner = Some(worker.clone());
-        skewed.updated_at = epoch(1_000 + 2 * STALLED_WORKER_SECS + 2);
+        skewed.owner = Some(thread.clone());
+        skewed.updated_at = epoch(1_000 + 2 * STALLED_THREAD_SECS + 2);
         ws.seed_test_task(skewed);
         assert_eq!(
-            ws.stalled_threads(PROJECT, now, STALLED_WORKER_SECS),
+            ws.stalled_threads(PROJECT, now, STALLED_THREAD_SECS),
             vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
-                untouched_secs: STALLED_WORKER_SECS + 1,
+                untouched_secs: STALLED_THREAD_SECS + 1,
             }],
             "a stamp farther ahead than the window is a skew, not freshness",
         );
@@ -1720,23 +1720,23 @@ mod tests {
         // A write that lands inside the pass's own window is fresh: the
         // stamp is milliseconds ahead of `now`, not a stalled row.
         let mut fresh = task("t-2", TaskStatus::Pending);
-        fresh.owner = Some(worker);
-        fresh.updated_at = epoch(1_000 + STALLED_WORKER_SECS + 2);
+        fresh.owner = Some(thread);
+        fresh.updated_at = epoch(1_000 + STALLED_THREAD_SECS + 2);
         ws.seed_test_task(fresh);
         assert!(
-            ws.stalled_threads(PROJECT, now, STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, now, STALLED_THREAD_SECS)
                 .iter()
                 .all(|entry| entry.subject != "subject t-2"),
             "a stamp just ahead of the pass is a write that just landed",
         );
     }
 
-    /// **The join is per worker and takes its oldest row.** Two idle workers
+    /// **The join is per thread and takes its oldest row.** Two idle threads
     /// are each named against their own row, never the other's; the older of
-    /// a worker's rows is the one named; and a registry entry that is not
+    /// a thread's rows is the one named; and a registry entry that is not
     /// live is not named at all.
     #[test]
-    fn each_stalled_worker_is_named_against_its_own_oldest_row() {
+    fn each_stalled_thread_is_named_against_its_own_oldest_row() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let key = ws
@@ -1747,9 +1747,9 @@ mod tests {
             .key
             .clone();
         for label in ["w-1", "w-2"] {
-            let worker = SessionSlot::thread("TestOrg", PROJECT, label);
-            let _rx = ws.install_testing_stub(&worker);
-            live_worker(&ws, label);
+            let thread = SessionSlot::thread("TestOrg", PROJECT, label);
+            let _rx = ws.install_testing_stub(&thread);
+            live_thread(&ws, label);
         }
         let mut old = task("t-old", TaskStatus::Pending);
         old.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
@@ -1764,7 +1764,7 @@ mod tests {
         two.updated_at = epoch(700);
         ws.seed_test_task(two);
 
-        // A dead worker's old row is not a stall: there is no live seat to
+        // A dead thread's old row is not a stall: there is no live seat to
         // name.
         ws.insert_live_thread(
             &key,
@@ -1789,7 +1789,7 @@ mod tests {
         ws.seed_test_task(dead);
 
         assert_eq!(
-            ws.stalled_threads(PROJECT, epoch(2_000), STALLED_WORKER_SECS),
+            ws.stalled_threads(PROJECT, epoch(2_000), STALLED_THREAD_SECS),
             vec![
                 StalledThread {
                     label: "w-1".to_owned(),
@@ -1802,7 +1802,7 @@ mod tests {
                     untouched_secs: 1_300,
                 },
             ],
-            "each idle worker is named against its own oldest row",
+            "each idle thread is named against its own oldest row",
         );
     }
 
@@ -1876,30 +1876,30 @@ mod tests {
     fn a_stalled_queue_is_a_miss_on_the_fleet() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        live_worker(&ws, "w-1");
+        live_thread(&ws, "w-1");
         ws.seed_test_task(task("queued", TaskStatus::Pending));
 
         let fleet = ws.fleet_rows();
         let row = fleet.iter().find(|row| row.project == PROJECT).expect("the project's row");
         assert_eq!(row.queue, 1, "one ready unowned row is the queue");
-        assert_eq!(row.slots, Some(2), "the default worker cap");
+        assert_eq!(row.slots, Some(2), "the default thread cap");
         assert!(
             row.misses.contains(&Miss::StalledQueue),
             "a free slot beside a queue is a miss: {row:?}",
         );
         assert!(
             row.misses.contains(&Miss::UnaccountedThread("w-1".to_owned())),
-            "and the worker holding nothing is named",
+            "and the thread holding nothing is named",
         );
     }
 
     /// **A boot that could not read the board names no task-derived miss.**
-    /// The live-worker registry is in memory and outlives the failed store
-    /// read, so a worker spawned after such a boot is live while the task set
+    /// The live-thread registry is in memory and outlives the failed store
+    /// read, so a thread spawned after such a boot is live while the task set
     /// is empty - and an unguarded `fleet_rows` would tell the home to feed or
-    /// despawn a worker that holds a row on disk (#3118's flag; rule 25).
+    /// despawn a thread that holds a row on disk (#3118's flag; rule 25).
     #[test]
-    fn a_refused_boot_names_no_live_worker_as_holding_no_row() {
+    fn a_refused_boot_names_no_live_thread_as_holding_no_row() {
         let dir = tempdir().expect("tempdir");
         let forge = dir.path().join("forge");
         std::fs::create_dir_all(&forge).expect("forge/");
@@ -1928,7 +1928,7 @@ provider = "anthropic"
             .expect("block the app-support base");
         let ws = Workspace::new_for_test(dir.path().to_owned()).expect("workspace boots");
         assert!(ws.durable_tasks_unavailable(), "a boot with no store has not read the board");
-        live_worker(&ws, "w1");
+        live_thread(&ws, "w1");
 
         let fleet = ws.fleet_rows();
         let row = fleet.iter().find(|row| row.project == PROJECT).expect("the project's row");
@@ -1939,7 +1939,7 @@ provider = "anthropic"
         assert_eq!(row.live_threads, 1, "the seat facts still ride the row");
 
         // The clearing control is `a_stalled_queue_is_a_miss_on_the_fleet`: a
-        // board that WAS read still names the same worker, so this guard means
+        // board that WAS read still names the same thread, so this guard means
         // "unknown", not "never a miss".
     }
 }

@@ -2,12 +2,12 @@
 //!
 //! One row per `(org, project, label)`, holding the `claude` session id
 //! forge spawns or resumes that session under. The label carries the
-//! role: [`ORCHESTRATOR_LABEL`] for a project's lead, the worker's own label
+//! role: [`ORCHESTRATOR_LABEL`] for a project's orchestrator, the thread's own label
 //! otherwise, so no separate kind column is needed. The value is stored
-//! as serde-json and the worker-only fields are absent on a lead's row.
+//! as serde-json and the thread-only fields are absent on an orchestrator's row.
 //!
-//! A worker row written by [`migrate_from_dynamic_workers`] gets its
-//! spawn args from `dynamic_workers`, which never stored an id. A worker
+//! A thread row written by [`migrate_from_dynamic_workers`] gets its
+//! spawn args from `dynamic_workers`, which never stored an id. A thread
 //! that has no row yet therefore starts fresh under a newly minted id; one
 //! that already has a row keeps the occupant that row names.
 
@@ -20,7 +20,7 @@ use super::dynamic_workers;
 
 const SESSIONS: TableDefinition<(&str, &str, &str), &[u8]> = TableDefinition::new("sessions");
 
-/// The label a project's lead is stored under. A worker stores its own
+/// The label a project's orchestrator is stored under. A thread stores its own
 /// label, so the label alone says which role holds the row.
 pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 
@@ -28,7 +28,7 @@ pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 /// all, and whether a turn was in flight. The boot wave reads it to reopen
 /// the seats that were open and kick only the ones whose turn was cut off.
 ///
-/// A worker is never `closed` by this model; its row reading `closed` or
+/// A thread is never `closed` by this model; its row reading `closed` or
 /// absent is treated as `idle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,10 +50,10 @@ impl SeatState {
     }
 }
 
-/// One session's identity, plus the worker fields a re-spawn needs.
-/// `session_id` is absent on a worker row the sweep creates, because
-/// `dynamic_workers` never stored one; every other field is worker-only,
-/// so a lead's row carries none of them.
+/// One session's identity, plus the thread fields a re-spawn needs.
+/// `session_id` is absent on a thread row the sweep creates, because
+/// `dynamic_workers` never stored one; every other field is thread-only,
+/// so an orchestrator's row carries none of them.
 ///
 /// The identity is the row's key: the three fields are here because a
 /// caller building a record has to name the row it writes, but they are
@@ -82,7 +82,7 @@ pub struct SessionRecord {
     /// those `Idle` once, so from then on the state is explicit.
     #[serde(default)]
     pub seat_state: Option<SeatState>,
-    /// Whether the worker runs in a worktree, which fixes the directory
+    /// Whether the thread runs in a worktree, which fixes the directory
     /// its session starts in: `thread_tag_dir` reads it to compose the
     /// path. Absent on a row written before the field existed, and the
     /// spawn probes for it then - the row is what lets the launchpad and
@@ -90,26 +90,26 @@ pub struct SessionRecord {
     /// own.
     #[serde(default)]
     pub is_git_repo: Option<bool>,
-    /// The MCP families the spawn's allowlist restricted this worker to,
+    /// The MCP families the spawn's allowlist restricted this thread to,
     /// canonicalised by the tool that wrote it (wire order, no
     /// duplicates - both `agents__spawn` and `agents__update` validate).
     /// `None` means every family, so a row written before the field
     /// existed keeps its full surface.
     #[serde(default)]
     pub mcp_families: Option<Vec<String>>,
-    /// The tree the worker runs in, when the spawn pointed it somewhere
+    /// The tree the thread runs in, when the spawn pointed it somewhere
     /// other than the project's own directory: the resolved repo root,
     /// which is the only handle on where its JSONL lives once the session
     /// is not live. `None` is the project root, so a row written before
     /// the field existed reads as today.
     #[serde(default)]
     pub cwd: Option<String>,
-    /// The engine this worker's own `agents__spawn` argument chose:
+    /// The engine this thread's own `agents__spawn` argument chose:
     /// `cli` (the `claude` CLI) or `forge` (the certified
-    /// `claude-headless` port). Absent on a worker whose spawn stated no
+    /// `claude-headless` port). Absent on a thread whose spawn stated no
     /// engine, so its launches keep resolving the project's key exactly
     /// as they always have. `cli` is a stated choice, not absence: a
-    /// worker told to run the CLI stays on it after the project moves.
+    /// thread told to run the CLI stays on it after the project moves.
     #[serde(default)]
     pub engine: Option<forge_agent::client::Engine>,
 }
@@ -223,7 +223,7 @@ impl SweepOutcome {
 ///
 /// **A durable-store rewrite, not a decode shim.** Without it an old body
 /// fails to decode: `list_all` skips the row with a warning, so the boot
-/// wave never re-spawns that worker, and `get` errors on its seat. The
+/// wave never re-spawns that thread, and `get` errors on its seat. The
 /// enum's own serde stays strict, so `forge.toml` and the wire still refuse
 /// the old word and the boot migration is the one place it is understood.
 /// Every other row keeps its exact bytes.
@@ -272,14 +272,14 @@ pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
 /// Move any `dynamic_workers` rows onto `sessions`, and take each one out
 /// of the retired table as it lands.
 ///
-/// A worker's persisted row carries no id, so the session it names starts
+/// A thread's persisted row carries no id, so the session it names starts
 /// fresh under a newly minted one rather than resuming. An existing
 /// `sessions` row for the same `(org, project, label)` keeps its id: this
 /// merges the spawn args onto it, which is the only place they exist for a
-/// worker spawned by the release that wrote `sessions` ids and
+/// thread spawned by the release that wrote `sessions` ids and
 /// `dynamic_workers` args.
 ///
-/// A worker whose project the config no longer names cannot be keyed by
+/// A thread whose project the config no longer names cannot be keyed by
 /// `(org, project, label)`: it is left where it is, warned rather than
 /// dropped silently, and it holds the table for a later boot.
 ///
@@ -294,16 +294,16 @@ pub fn migrate_from_dynamic_workers(
     // counting the decoded rows would call a table with an unreadable
     // entry drained and let the caller drop it.
     let rows = dynamic_workers::count(db)?;
-    let workers = dynamic_workers::list_all(db)?;
+    let threads = dynamic_workers::list_all(db)?;
     let mut moved = 0;
     let mut unkeyable = 0;
-    for worker in &workers {
-        let Some(project) = projects.iter().find(|p| p.key == worker.project_key) else {
+    for thread in &threads {
+        let Some(project) = projects.iter().find(|p| p.key == thread.project_key) else {
             tracing::warn!(
                 target: "forge_workspace::store::sessions",
-                project_key = %worker.project_key,
-                label = %worker.label,
-                "no configured project for this worker's key; leaving its row in \
+                project_key = %thread.project_key,
+                label = %thread.label,
+                "no configured project for this thread's key; leaving its row in \
                  dynamic_workers",
             );
             unkeyable += 1;
@@ -312,14 +312,14 @@ pub fn migrate_from_dynamic_workers(
         let fields = SessionRecord {
             org: project.org.clone(),
             project: project.name.clone(),
-            label: worker.label.clone(),
+            label: thread.label.clone(),
             session_id: None,
-            charter: Some(worker.charter.clone()),
-            kick: worker.kick.clone(),
-            resume_kick: worker.resume_kick.clone(),
-            interactive: Some(worker.interactive),
+            charter: Some(thread.charter.clone()),
+            kick: thread.kick.clone(),
+            resume_kick: thread.resume_kick.clone(),
+            interactive: Some(thread.interactive),
             // The seat-state migration in the same boot seeds it; a newly
-            // moved row is idle until its worker's first turn.
+            // moved row is idle until its thread's first turn.
             seat_state: None,
             is_git_repo: None,
             // Nor a family selection; absent means every family.
@@ -336,27 +336,27 @@ pub fn migrate_from_dynamic_workers(
         if !update(db, &fields)? {
             put(db, &fields)?;
         }
-        dynamic_workers::delete(db, &worker.project_key, &worker.label)?;
+        dynamic_workers::delete(db, &thread.project_key, &thread.label)?;
         moved += 1;
     }
     if moved > 0 {
         tracing::info!(
             target: "forge_workspace::store::sessions",
             rows = moved,
-            "moved persisted workers onto the sessions table and out of the retired one",
+            "moved persisted threads onto the sessions table and out of the retired one",
         );
     }
     Ok(SweepOutcome { moved, unkeyable, rows })
 }
 
-/// Every row for `(org, project)`, in label order. What a project's lead
-/// reads to re-spawn its persisted workers.
+/// Every row for `(org, project)`, in label order. What a project's orchestrator
+/// reads to re-spawn its persisted threads.
 pub fn list_for_project(db: &Db, org: &str, project: &str) -> anyhow::Result<Vec<SessionRecord>> {
     Ok(list_all(db)?.into_iter().filter(|row| row.org == org && row.project == project).collect())
 }
 
 /// One persisted row, without its body: what a caller needs to decide
-/// whether that row's worker can still start.
+/// whether that row's thread can still start.
 pub struct ThreadRowIndex {
     pub org: String,
     pub project: String,
@@ -372,7 +372,7 @@ pub struct ThreadRowIndex {
 
 /// What [`ThreadRowIndex`] reads out of a row's body. Deserialising into
 /// this rather than [`SessionRecord`] is the point: serde skips what it is
-/// not asked for, so the charter - kilobytes on a project's lead row - is
+/// not asked for, so the charter - kilobytes on a project's orchestrator row - is
 /// never allocated. The identity is not here because it is not in the
 /// body: the key carries it, and this reader takes it from there.
 ///
@@ -389,14 +389,14 @@ struct RowStart {
     cwd: Option<String>,
 }
 
-/// Every row's identity plus the fields that say whether its worker can
+/// Every row's identity plus the fields that say whether its thread can
 /// still start, in key order.
 ///
 /// A caller needs this rather than `(org, project, label)` alone because
 /// the launchpad decides a row is still real from its recorded gitness
 /// and its stored id, and it needs [`list_all`] rather than this only if
 /// it also wants the charter.
-pub fn worker_row_index(db: &Db) -> anyhow::Result<Vec<ThreadRowIndex>> {
+pub fn thread_row_index(db: &Db) -> anyhow::Result<Vec<ThreadRowIndex>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(SESSIONS) {
         Ok(t) => t,
@@ -408,7 +408,7 @@ pub fn worker_row_index(db: &Db) -> anyhow::Result<Vec<ThreadRowIndex>> {
         let (key, value) = entry?;
         // A body that will not decode is not a row to offer. `list_all`
         // skips the same rows, and the boot wave reads through it, so
-        // reporting one here would draw a worker the wave never starts.
+        // reporting one here would draw a thread the wave never starts.
         // The loss is reported by `list_all`'s warn, on the wave's read.
         let Ok(start) = serde_json::from_slice::<RowStart>(value.value()) else {
             continue;
@@ -463,8 +463,8 @@ pub fn list_all(db: &Db) -> anyhow::Result<Vec<SessionRecord>> {
 
 /// Merge `fields` onto the row at `(org, project, label)`, leaving an
 /// absent field at its stored value. Returns whether a row existed; this
-/// never creates one, because the row is what makes a worker re-spawn on
-/// the next lead connect.
+/// never creates one, because the row is what makes a thread re-spawn on
+/// the next orchestrator connect.
 pub fn update(db: &Db, fields: &SessionRecord) -> anyhow::Result<bool> {
     let Some(mut row) = get(db, &fields.org, &fields.project, &fields.label)? else {
         return Ok(false);
@@ -497,7 +497,7 @@ pub fn update(db: &Db, fields: &SessionRecord) -> anyhow::Result<bool> {
     if let Some(families) = &fields.mcp_families {
         row.mcp_families = if families.is_empty() { None } else { Some(families.clone()) };
     }
-    // `cwd` has no arm on purpose: a worker's tree is fixed at spawn, so
+    // `cwd` has no arm on purpose: a thread's tree is fixed at spawn, so
     // nothing that merges onto a row moves it.
     put(db, &row)?;
     Ok(true)
@@ -589,7 +589,7 @@ pub fn clear_session_id(db: &Db, org: &str, project: &str, label: &str) -> anyho
 }
 
 /// Delete the row at `(org, project, label)`. Returns whether one
-/// existed. This is what stops a despawned worker coming back: the row is
+/// existed. This is what stops a despawned thread coming back: the row is
 /// the only thing a boot re-spawns from.
 pub fn delete(db: &Db, org: &str, project: &str, label: &str) -> anyhow::Result<bool> {
     let txn = db.database().begin_write()?;
@@ -622,7 +622,7 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn worker(project: &str, label: &str, interactive: bool) -> dynamic_workers::DynamicThread {
+    fn thread(project: &str, label: &str, interactive: bool) -> dynamic_workers::DynamicThread {
         dynamic_workers::DynamicThread {
             project_key: project.to_owned(),
             label: label.to_owned(),
@@ -695,14 +695,14 @@ mod tests {
         );
     }
 
-    /// A worker's own engine survives the store with its wire spelling, and
+    /// A thread's own engine survives the store with its wire spelling, and
     /// a row written before the field existed decodes as absent - which is
-    /// the config's key, exactly the behaviour every older worker has.
-    /// `cli` is a stated choice here, not an absence: a worker spawned
+    /// the config's key, exactly the behaviour every older thread has.
+    /// `cli` is a stated choice here, not an absence: a thread spawned
     /// with `engine = "cli"` must stay on the `claude` CLI after its
     /// project's key moves to `forge`.
     #[test]
-    fn the_workers_engine_round_trips_and_old_rows_stay_absent() {
+    fn the_threads_engine_round_trips_and_old_rows_stay_absent() {
         use forge_agent::client::Engine;
 
         let dir = tempdir().expect("tempdir");
@@ -716,7 +716,7 @@ mod tests {
         put(&db, &plain).expect("write");
 
         let read = get(&db, "Personal", "forge", "port-hand").expect("read").expect("row");
-        assert_eq!(read.engine, Some(Engine::Forge), "the worker's engine reads back whole");
+        assert_eq!(read.engine, Some(Engine::Forge), "the thread's engine reads back whole");
         let body: serde_json::Value = serde_json::from_slice(
             &raw_for_test(&db, "Personal", "forge", "port-hand").expect("raw"),
         )
@@ -741,7 +741,7 @@ mod tests {
     /// **A row written before the built-in flip still reads.** v1.2.26's
     /// stored spelling for an explicitly stated CLI was `"default"`; the
     /// enum's serde now accepts only `"cli"` and `"forge"`, so that body
-    /// fails to decode - `list_all` skips the worker and `get` errors on
+    /// fails to decode - `list_all` skips the thread and `get` errors on
     /// its seat. The boot migration rewrites the word in place, keeps the
     /// rest of the body, and leaves every other row's bytes alone.
     #[test]
@@ -835,11 +835,11 @@ mod tests {
         );
     }
 
-    /// The worker's own tree survives the store: written as spawned, read
+    /// The thread's own tree survives the store: written as spawned, read
     /// back whole; a row written before the field existed decodes as
     /// absent, which is the project's own directory.
     #[test]
-    fn the_worker_cwd_round_trips_and_older_rows_stay_absent() {
+    fn the_thread_cwd_round_trips_and_older_rows_stay_absent() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(decoded.cwd, None, "an absent tree stays absent, never an invented one");
     }
 
-    /// The launchpad's row read answers whether the worker can start, and
+    /// The launchpad's row read answers whether the thread can start, and
     /// the tree it would start in is part of that: the projection carries
     /// the recorded cwd beside the gitness.
     #[test]
@@ -873,7 +873,7 @@ mod tests {
         row.is_git_repo = Some(true);
         put(&db, &row).expect("write");
 
-        let index = worker_row_index(&db).expect("read");
+        let index = thread_row_index(&db).expect("read");
         let entry = index.iter().find(|entry| entry.label == "nazar-hand").expect("row");
         assert_eq!(
             entry.cwd.as_deref(),
@@ -987,7 +987,7 @@ mod tests {
 
     /// The first boot on this build seeds every row written before the
     /// field existed with `idle`, so the boot wave opens every project
-    /// whose lead ever spawned, once; explicit states are left alone and a
+    /// whose orchestrator ever spawned, once; explicit states are left alone and a
     /// second boot writes nothing.
     #[test]
     fn the_seat_state_migration_seeds_old_rows_once() {
@@ -1018,21 +1018,21 @@ mod tests {
     }
 
     /// The first boot after this table exists is the migration: every
-    /// persisted worker crosses over with its fields, and its id is left
+    /// persisted thread crosses over with its fields, and its id is left
     /// empty because `dynamic_workers` never stored one - so the session
     /// it names starts fresh rather than resuming.
     #[test]
-    fn the_first_open_copies_the_persisted_workers_over_once() {
+    fn the_first_open_copies_the_persisted_threads_over_once() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &worker("proj-a", "steward", true))
+        dynamic_workers::insert_for_test(&db, &thread("proj-a", "steward", true))
             .expect("seed steward");
-        dynamic_workers::insert_for_test(&db, &worker("proj-a", "quartermaster", false))
+        dynamic_workers::insert_for_test(&db, &thread("proj-a", "quartermaster", false))
             .expect("seed quartermaster");
 
         let projects = [project("proj-a", "Personal", "forge")];
         let outcome = migrate_from_dynamic_workers(&db, &projects).expect("migrate");
-        assert_eq!(outcome.moved, 2, "both persisted workers cross over");
+        assert_eq!(outcome.moved, 2, "both persisted threads cross over");
         assert!(outcome.drained(), "and nothing is left in the retired table");
 
         let steward = get(&db, "Personal", "forge", "steward").expect("read").expect("steward row");
@@ -1049,7 +1049,7 @@ mod tests {
                 interactive: Some(true),
                 seat_state: None,
                 // The retired table never held it; the spawn probes and
-                // records it on the worker's next spawn.
+                // records it on the thread's next spawn.
                 is_git_repo: None,
                 // Neither did it hold a family selection; absent means
                 // every family.
@@ -1059,7 +1059,7 @@ mod tests {
                 // Nor an engine.
                 engine: None,
             },
-            "the row carries the worker's fields and no id",
+            "the row carries the thread's fields and no id",
         );
 
         let second = migrate_from_dynamic_workers(&db, &projects).expect("second boot");
@@ -1076,19 +1076,19 @@ mod tests {
     }
 
     /// A project the config no longer names cannot be keyed by
-    /// `(org, project, label)`. Its worker is left where it is - the
+    /// `(org, project, label)`. Its thread is left where it is - the
     /// `dynamic_workers` read path is untouched in this change - and the
     /// boot carries on rather than failing over one orphan.
     #[test]
-    fn a_worker_whose_project_is_no_longer_configured_is_left_behind() {
+    fn a_thread_whose_project_is_no_longer_configured_is_left_behind() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &worker("proj-gone", "steward", false))
+        dynamic_workers::insert_for_test(&db, &thread("proj-gone", "steward", false))
             .expect("seed");
 
         let outcome = migrate_from_dynamic_workers(&db, &[project("proj-a", "Personal", "forge")])
             .expect("migrate");
-        assert_eq!(outcome.moved, 0, "a worker with no configured project is not copied");
+        assert_eq!(outcome.moved, 0, "a thread with no configured project is not copied");
         assert_eq!(outcome.unkeyable, 1, "and it is counted as left behind rather than dropped");
         assert!(
             !outcome.drained(),
@@ -1096,7 +1096,7 @@ mod tests {
         );
         assert!(get(&db, "Personal", "forge", "steward").expect("read").is_none());
         assert_eq!(
-            dynamic_workers::list_all(&db).expect("list workers").len(),
+            dynamic_workers::list_all(&db).expect("list threads").len(),
             1,
             "its row is still where it was",
         );
@@ -1110,8 +1110,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
-        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1"))).expect("put lead");
-        put(&db, &record("Personal", "forge", "steward", None)).expect("put worker");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1")))
+            .expect("put orchestrator");
+        put(&db, &record("Personal", "forge", "steward", None)).expect("put thread");
 
         assert_eq!(
             get(&db, "Personal", "forge", "orchestrator")
@@ -1126,7 +1127,7 @@ mod tests {
         assert_eq!(get(&db, "Personal", "forge", "ghost").expect("get"), None);
     }
 
-    /// The three additions the worker registry needs: a project's rows
+    /// The three additions the thread registry needs: a project's rows
     /// list, a field merge that leaves an absent field alone, and a
     /// delete that reports whether it removed anything.
     #[test]
@@ -1136,7 +1137,8 @@ mod tests {
         let mut steward = record("Personal", "forge", "steward", Some("id-1"));
         steward.charter = Some("charter".to_owned());
         put(&db, &steward).expect("put steward");
-        put(&db, &record("Personal", "forge", "orchestrator", Some("id-2"))).expect("put lead");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-2")))
+            .expect("put orchestrator");
         put(&db, &record("Personal", "other", "steward", None)).expect("put elsewhere");
 
         assert_eq!(
@@ -1202,9 +1204,9 @@ mod tests {
     fn a_table_holding_an_undecodable_entry_is_never_reported_as_drained() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &worker("proj-a", "steward", false))
+        dynamic_workers::insert_for_test(&db, &thread("proj-a", "steward", false))
             .expect("seed steward");
-        dynamic_workers::put_raw_for_test(&db, "proj-a", "unreadable", b"not a worker")
+        dynamic_workers::put_raw_for_test(&db, "proj-a", "unreadable", b"not a thread")
             .expect("plant a retired row that will not decode");
 
         let projects = [project("proj-a", "Personal", "forge")];
@@ -1217,38 +1219,38 @@ mod tests {
         );
     }
 
-    /// `worker_row_index` reads a row without its body, and reports exactly
+    /// `thread_row_index` reads a row without its body, and reports exactly
     /// the rows `list_all` reports. An undecodable body is skipped by both,
     /// which is what keeps the launchpad offering only what the boot wave
-    /// would start: a row the wave skips but the picker draws is a worker
+    /// would start: a row the wave skips but the picker draws is a thread
     /// nothing can bring back.
     ///
     /// It also has to read the same fields the launchpad decides off, and
     /// treat a blank id as absence the way `decode` does.
     #[test]
-    fn worker_row_index_reports_what_the_wave_reads_without_the_row_body() {
+    fn thread_row_index_reports_what_the_wave_reads_without_the_row_body() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
         put(&db, &record("Personal", "forge", "orchestrator", Some("id-1"))).expect("put");
-        let mut listed = record("Personal", "forge", "worker", Some("id-2"));
+        let mut listed = record("Personal", "forge", "thread", Some("id-2"));
         listed.is_git_repo = Some(true);
         put(&db, &listed).expect("put");
         put(&db, &record("Personal", "forge", "blank", Some(""))).expect("put");
         put_raw_for_test(&db, "Personal", "forge", "corrupt", b"not a record")
             .expect("plant the undecodable row");
 
-        let rows = worker_row_index(&db).expect("the index reads the key and two fields");
+        let rows = thread_row_index(&db).expect("the index reads the key and two fields");
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec!["blank", "orchestrator", "worker"],
+            vec!["blank", "orchestrator", "thread"],
             "an undecodable body is skipped, exactly as `list_all` skips it - offering it \
-             would draw a worker the boot wave never starts",
+             would draw a thread the boot wave never starts",
         );
-        let worker = rows.iter().find(|row| row.label == "worker").expect("the worker row");
-        assert_eq!(worker.session_id.as_deref(), Some("id-2"), "the stored id is projected");
+        let thread = rows.iter().find(|row| row.label == "thread").expect("the thread row");
+        assert_eq!(thread.session_id.as_deref(), Some("id-2"), "the stored id is projected");
         assert_eq!(
-            worker.is_git_repo,
+            thread.is_git_repo,
             Some(true),
             "and so is the gitness the launchpad decides off",
         );
@@ -1268,21 +1270,21 @@ mod tests {
     fn update_merges_the_gitness_flag_and_leaves_an_absent_one_alone() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        put(&db, &record("Personal", "forge", "worker", Some("id"))).expect("put");
+        put(&db, &record("Personal", "forge", "thread", Some("id"))).expect("put");
 
-        let mut supplied = record("Personal", "forge", "worker", None);
+        let mut supplied = record("Personal", "forge", "thread", None);
         supplied.is_git_repo = Some(true);
         assert!(update(&db, &supplied).expect("update"), "the row exists to merge onto");
         assert_eq!(
-            get(&db, "Personal", "forge", "worker").expect("get").and_then(|row| row.is_git_repo),
+            get(&db, "Personal", "forge", "thread").expect("get").and_then(|row| row.is_git_repo),
             Some(true),
             "a supplied gitness merges onto the row",
         );
 
-        let blank = record("Personal", "forge", "worker", None);
+        let blank = record("Personal", "forge", "thread", None);
         assert!(update(&db, &blank).expect("update"));
         assert_eq!(
-            get(&db, "Personal", "forge", "worker").expect("get").and_then(|row| row.is_git_repo),
+            get(&db, "Personal", "forge", "thread").expect("get").and_then(|row| row.is_git_repo),
             Some(true),
             "and an absent one leaves the stored value alone",
         );
@@ -1364,7 +1366,7 @@ mod tests {
             list_for_project(&db, "Personal", "elsewhere").expect("list").is_empty(),
             "and not under the one its stale body names",
         );
-        let index = worker_row_index(&db).expect("the key-only reader reads it");
+        let index = thread_row_index(&db).expect("the key-only reader reads it");
         assert_eq!(
             index
                 .iter()

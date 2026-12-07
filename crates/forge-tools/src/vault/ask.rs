@@ -458,18 +458,18 @@ mod tests {
         );
     }
 
-    /// The prompt is addressed to the session that asked, never the lead,
+    /// The prompt is addressed to the session that asked, never the orchestrator,
     /// and the ask is reported to the host's own numbering.
     #[test]
     fn a_call_is_addressed_to_the_session_that_asked() {
         let (asks, emit, sink) = harness();
-        let asked = SessionSlot::thread("Default", "forge", "vault-worker");
+        let asked = SessionSlot::thread("Default", "forge", "vault-thread");
         let _held = asks.register(&asked, a_draft(), false);
 
         let announced = emit.take();
         match announced.first().expect("the card is announced") {
             VaultUpdate::AskPending { key, .. } => {
-                assert_eq!(key, &asked, "the call is addressed to the worker that asked");
+                assert_eq!(key, &asked, "the call is addressed to the thread that asked");
             }
             other => panic!("the registration announced something else: {other:?}"),
         }

@@ -229,8 +229,8 @@ pub trait SlackStore: Send + Sync {
     /// **Nothing is inserted for a row that is gone**, which is the same
     /// guard [`Self::update_thread`] gives a followed thread: a name heal
     /// that read the durable set before an unsubscribe and wrote after it
-    /// would resurrect the removed record, and for a worker-owned row the
-    /// next boot's delivery would fall through to the lead - exactly what
+    /// would resurrect the removed record, and for a thread-owned row the
+    /// next boot's delivery would fall through to the orchestrator - exactly what
     /// the teardown exists to prevent.
     ///
     /// The host runs `update` under its database mutex, so `update` must
@@ -492,7 +492,7 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 const PARTICIPATING_IDLE_FACTOR: u64 = 4;
 
 /// The dedupe key for a delivered Slack message: one destination is
-/// (project, owner, conversation, ts, edited), so a lead and a worker in
+/// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
 /// one project never starve each other as "already delivered". The edit ts
 /// is part of the identity because an edit keeps the message's own `ts`:
 /// without it a correction reads as a re-run of the delivery it corrects and
@@ -925,7 +925,7 @@ impl Slack {
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
-    /// persist through the store; ephemeral ad-hoc-worker ones stay in
+    /// persist through the store; ephemeral ad-hoc-thread ones stay in
     /// memory only and drop on restart.
     pub fn add_slack_subscription(&self, sub: SlackSubscription, durable: bool) {
         let project = sub.project.clone();
@@ -945,7 +945,7 @@ impl Slack {
     }
 
     /// The dedupe key for one message handed to one destination. The owner
-    /// is part of it: a lead and a worker in one project are two
+    /// is part of it: an orchestrator and a thread in one project are two
     /// destinations, and one key would starve the second as "already
     /// delivered". The edit ts is part of it too: a correction is a new
     /// delivery, while a sweep re-run is not.
@@ -1110,10 +1110,10 @@ impl Slack {
             .insert(draft.id, ParkedSlackDraft { owner: seat.clone(), draft, sender });
     }
 
-    /// Remove every Slack subscription the worker `label` owns in
-    /// `project`, from the active set and the store. Worker teardown calls
-    /// this so a despawned worker cannot strand records - and so a delivery
-    /// for it does not fall through to the lead.
+    /// Remove every Slack subscription the thread `label` owns in
+    /// `project`, from the active set and the store. Thread teardown calls
+    /// this so a despawned thread cannot strand records - and so a delivery
+    /// for it does not fall through to the orchestrator.
     pub fn remove_slack_subscriptions_for_worker(&self, project: &str, label: &str) {
         let removed: Vec<SlackSubscription> = {
             let mut subs = self.slack_subs.lock();
@@ -1128,11 +1128,11 @@ impl Slack {
             removed
         };
 
-        // The participant half comes first and runs even when the worker
+        // The participant half comes first and runs even when the thread
         // held no subscription: a participant row outlives subscriptions,
         // and a delivery addressed to a dead label falls through to the
-        // lead, which is the one thing teardown must never cause. Every
-        // workspace is scanned because a participant-only worker has no
+        // orchestrator, which is the one thing teardown must never cause. Every
+        // workspace is scanned because a participant-only thread has no
         // subscription naming where it joined.
         let gone =
             SlackThreadOwner { project: project.to_owned(), team_role: Some(label.to_owned()) };
@@ -1153,7 +1153,7 @@ impl Slack {
             }
             let _ = workspaces.insert(sub.workspace.clone());
         }
-        // The worker's subscriptions are all gone by now, so the
+        // The thread's subscriptions are all gone by now, so the
         // alive-set prune drops exactly its ownership, and the cursor
         // clear drops the cursors nothing covers any more.
         for sub in &removed {
@@ -1481,11 +1481,11 @@ impl Slack {
         }
         // One guarded update per record, keyed by id: the row is re-read
         // inside the host's lock and written only if it is still there. An
-        // ephemeral ad-hoc-worker subscription has no durable row, so it is
+        // ephemeral ad-hoc-thread subscription has no durable row, so it is
         // never promoted; and a row an unsubscribe took between the memory
         // update above and this write is not re-inserted, which for a
-        // worker-owned row would resurrect it at the next boot and let its
-        // delivery fall through to the lead.
+        // thread-owned row would resurrect it at the next boot and let its
+        // delivery fall through to the orchestrator.
         for sub in &updated {
             let mut update = |stored: &mut SlackSubscription| {
                 if let SlackSubscriptionTarget::Conversation { id, name: stored_name, .. } =
@@ -2494,7 +2494,7 @@ impl Slack {
     }
 
     /// Watch `conversation` because a mention arrived in it, owned by
-    /// whoever subscribes to mentions in that workspace - not the lead,
+    /// whoever subscribes to mentions in that workspace - not the orchestrator,
     /// and not whichever session happens to be active. `All` mode is
     /// deliberate: pulled into a conversation by a mention, the agent
     /// should see what is said next rather than only the next mention.
@@ -2695,8 +2695,8 @@ impl Slack {
     }
 
     /// Remove the subscription `id` in `project` only when its owner
-    /// matches `owner` (`None` = a lead subscription, `Some(label)` =
-    /// that worker's), from both the active set and the store.
+    /// matches `owner` (`None` = an orchestrator subscription, `Some(label)` =
+    /// that thread's), from both the active set and the store.
     /// Returns the row as it stood (`None` when nothing matched). Backs
     /// the owner-scoped `slack__unsubscribe` so a caller removes only
     /// what it subscribed.
@@ -2818,8 +2818,8 @@ impl Slack {
     /// deleting a row left with neither owners nor participants. Teardown's
     /// counterpart to [`Self::prune_slack_threads`]: a participant outlives
     /// its subscriptions by design, so removing subscriptions alone would
-    /// keep a despawned worker's threads delivering - and delivery for a
-    /// dead label falls through to the project lead.
+    /// keep a despawned thread's Slack threads delivering - and delivery for a
+    /// dead label falls through to the project orchestrator.
     fn strip_thread_participant(&self, workspace: &str, owner: &SlackThreadOwner) {
         if !self.store.available() {
             return;
@@ -2831,7 +2831,7 @@ impl Slack {
                 workspace,
                 project = %owner.project,
                 team_role = ?owner.team_role,
-                "reading Slack threads at worker teardown failed; its participation may be stranded",
+                "reading Slack threads at thread teardown failed; its participation may be stranded",
             );
             return;
         };
@@ -2864,7 +2864,7 @@ impl Slack {
                     conversation,
                     parent = %parent_ts,
                     %error,
-                    "dropping a despawned worker's participation failed; its threads may still deliver to the lead",
+                    "dropping a despawned thread's participation failed; its Slack threads may still deliver to the orchestrator",
                 );
                 continue;
             }
@@ -5072,13 +5072,13 @@ mod tests {
         assert_eq!(walk.pages, 1, "the next walk is a real walk");
     }
 
-    /// A worker's draft must not surface in the lead's dock prompt: the
+    /// A thread's draft must not surface in the orchestrator's dock prompt: the
     /// approval is answered by whoever will read the reply, and the agent
     /// waiting on the oneshot is the one that asked.
     #[test]
     fn a_draft_is_addressed_to_the_session_that_asked() {
         let h = harness();
-        let asked = SessionSlot::thread("TestOrg", "forge", "worker");
+        let asked = SessionSlot::thread("TestOrg", "forge", "thread");
         let _held = h.slack.register_slack_draft(&asked, draft("acme", "C1"));
 
         let mut announced = Vec::new();
@@ -5090,7 +5090,7 @@ mod tests {
         assert_eq!(
             announced,
             vec![asked.clone()],
-            "the draft is addressed to the worker that asked, never the lead",
+            "the draft is addressed to the thread that asked, never the orchestrator",
         );
         assert_eq!(
             h.sink.noted.lock().as_slice(),
@@ -5218,7 +5218,7 @@ mod tests {
     #[test]
     fn another_session_cannot_answer_a_draft_it_was_not_addressed() {
         let h = harness();
-        let asker = SessionSlot::thread("TestOrg", "forge", "worker");
+        let asker = SessionSlot::thread("TestOrg", "forge", "thread");
         let other = SessionSlot::orchestrator("TestOrg", "forge");
         let (id, _decision) = h.slack.register_slack_draft(&asker, draft("acme", "C1"));
 
@@ -5242,7 +5242,7 @@ mod tests {
     #[test]
     fn the_ask_source_reports_the_held_draft() {
         let h = harness();
-        let seat = SessionSlot::thread("TestOrg", "forge", "worker");
+        let seat = SessionSlot::thread("TestOrg", "forge", "thread");
         let draft = draft("acme", "C1");
         let id = draft.id;
         let (_held, _receiver) = h.slack.register_slack_draft(&seat, draft);
@@ -5264,7 +5264,7 @@ mod tests {
     }
 
     /// The auto-subscription lands on whoever asked to be told about
-    /// mentions - not the lead, and not whichever session happens to be
+    /// mentions - not the orchestrator, and not whichever session happens to be
     /// active.
     #[test]
     fn the_auto_subscription_lands_on_the_mention_subscriptions_owner() {
@@ -5414,9 +5414,9 @@ mod tests {
         assert_eq!(named.get("beta"), Some(&None), "the other workspace's record is untouched");
     }
 
-    /// An ephemeral ad-hoc-worker subscription is in memory only by design,
+    /// An ephemeral ad-hoc-thread subscription is in memory only by design,
     /// so healing its name must not write it to the store and resurrect it
-    /// on the next boot under a worker label that is gone.
+    /// on the next boot under a thread label that is gone.
     #[test]
     fn naming_an_ephemeral_conversation_does_not_persist_it() {
         let h = harness();
@@ -5488,19 +5488,23 @@ mod tests {
     #[test]
     fn a_worker_cannot_remove_another_owners_subscription() {
         let h = harness();
-        let lead = sub_for("forge", None);
-        h.slack.add_slack_subscription(lead.clone(), true);
+        let orchestrator = sub_for("forge", None);
+        h.slack.add_slack_subscription(orchestrator.clone(), true);
 
         assert!(
-            h.slack.remove_slack_subscription_owned_by("forge", lead.id, Some("tester")).is_none(),
-            "a worker must not remove the lead's subscription",
+            h.slack
+                .remove_slack_subscription_owned_by("forge", orchestrator.id, Some("tester"))
+                .is_none(),
+            "a thread must not remove the orchestrator's subscription",
         );
         assert_eq!(
             h.slack.slack_subscriptions_for_project("forge").len(),
             1,
             "a refused removal removes nothing",
         );
-        assert!(h.slack.remove_slack_subscription_owned_by("forge", lead.id, None).is_some());
+        assert!(
+            h.slack.remove_slack_subscription_owned_by("forge", orchestrator.id, None).is_some()
+        );
         assert!(h.slack.slack_subscriptions_for_project("forge").is_empty());
     }
 
@@ -5723,9 +5727,9 @@ mod tests {
     /// stored row the next time a per-call listing is taken, standing in for
     /// an unsubscribe landing between the old heal's read of the durable set
     /// and its write. The guarded update never takes that read, so it cannot
-    /// resurrect the row; the two-call heal could, and a worker-owned row
+    /// resurrect the row; the two-call heal could, and a thread-owned row
     /// resurrected at the next boot is a delivery that falls through to the
-    /// lead.
+    /// orchestrator.
     ///
     /// The listing count pins the shape: the guarded heal takes the durable
     /// read zero times. The resurrection branch below is the two-call
@@ -7091,9 +7095,9 @@ mod tests {
         );
     }
 
-    /// Worker teardown removes that worker's subscriptions - and only
+    /// Thread teardown removes that thread's subscriptions - and only
     /// its own - from the active set, and prunes its thread rows in the
-    /// same pass, so a delivery for it cannot fall through to the lead.
+    /// same pass, so a delivery for it cannot fall through to the orchestrator.
     #[test]
     fn worker_teardown_removes_its_subscriptions_and_threads_only() {
         let (host, slack, _store) = host_with_c1_subscriber("forge", Some("a"));
@@ -7115,9 +7119,9 @@ mod tests {
         );
     }
 
-    /// A despawned worker's PARTICIPATION goes with it, even when it held no
+    /// A despawned thread's PARTICIPATION goes with it, even when it held no
     /// subscription at all. A participant outlives subscriptions, and
-    /// delivery for a dead label falls through to the project lead, which is
+    /// delivery for a dead label falls through to the project orchestrator, which is
     /// the one thing teardown must never cause - so the label is stripped
     /// from participants on the path that used to return early.
     #[tokio::test]
@@ -7125,7 +7129,7 @@ mod tests {
         let h = harness();
         let parent = recent_ts();
         let seat = owner("forge", Some("a"));
-        // Joining writes the row and starts the pump; the worker never
+        // Joining writes the row and starts the pump; the thread never
         // subscribed to anything.
         h.slack.join_slack_thread("acme", "C1", &parent, &seat, &parent);
 
@@ -7133,7 +7137,7 @@ mod tests {
 
         assert!(
             h.slack.slack_followed_threads("acme", "C1").is_empty(),
-            "the despawned worker's participation is gone, and the row with it",
+            "the despawned thread's participation is gone, and the row with it",
         );
     }
 
@@ -7365,7 +7369,7 @@ mod tests {
         );
     }
 
-    /// A lead and a worker in one project are two destinations: one
+    /// An orchestrator and a thread in one project are two destinations: one
     /// delivery must never mark the other as already done.
     #[test]
     fn a_delivery_to_one_owner_never_dedupes_another_owners() {
@@ -7376,7 +7380,7 @@ mod tests {
         assert_eq!(
             h.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]).0.len(),
             1,
-            "the worker's delivery is its own, never the lead's duplicate",
+            "the thread's delivery is its own, never the orchestrator's duplicate",
         );
     }
 
@@ -7739,14 +7743,14 @@ mod tests {
             .slack_subscriptions_for_project("forge")
             .into_iter()
             .find(|sub| sub.team_role.is_none())
-            .expect("the lead's subscription")
+            .expect("the orchestrator's subscription")
             .id;
         assert!(h.slack.remove_slack_subscription_owned_by("forge", lead_id, None).is_some());
 
         assert_eq!(
             h.store.watermark("acme", "C1"),
             Some("100.0".to_owned()),
-            "the worker still watches C1, so its pending window survives",
+            "the thread still watches C1, so its pending window survives",
         );
     }
 

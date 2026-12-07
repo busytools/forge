@@ -30,7 +30,7 @@ pub fn machine_turn(
 pub struct SessionState {
     /// The seat this state belongs to.
     pub slot: SessionSlot,
-    /// Where forge scans git for this session: a git worker's worktree
+    /// Where forge scans git for this session: a git thread's worktree
     /// path, else the caller's `cwd_raw` unchanged.
     pub scan_cwd: PathBuf,
     /// The prompts still waiting in the CLI's queue, oldest first - the pile a
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(turn(&surface, &composer), None, "the swap and the settle clear both");
     }
 
-    fn git_worker(slot: SessionSlot) -> ThreadEntry {
+    fn git_thread(slot: SessionSlot) -> ThreadEntry {
         ThreadEntry {
             label: slot.label().to_owned(),
             charter: "charter".to_owned(),
@@ -262,7 +262,7 @@ mod tests {
     }
 
     /// Catches a session verb that hands back the caller's own cwd for a
-    /// git worker, and one that names a seat other than the one it was
+    /// git thread, and one that names a seat other than the one it was
     /// asked about.
     #[test]
     fn session_scan_cwd_agrees_with_the_workspace() {
@@ -270,34 +270,34 @@ mod tests {
         workspace.seed_test_project("forge", "/tmp/forge-session");
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project = surface.roster().project_named("forge").expect("seeded project").key.clone();
-        let worker = SessionSlot::thread("TestOrg", "forge", "probe-a");
-        workspace.insert_live_thread(&project, git_worker(worker.clone()));
+        let thread = SessionSlot::thread("TestOrg", "forge", "probe-a");
+        workspace.insert_live_thread(&project, git_thread(thread.clone()));
 
         // Both lifecycle cwds - the project root a fresh spawn reports,
         // and the worktree path a resumed one reports - must converge on
-        // the worker's worktree.
+        // the thread's worktree.
         for cwd_raw in ["/tmp/forge-session", "/tmp/forge-session/.claude/worktrees/probe-a"] {
             let cwd = Path::new(cwd_raw);
             assert_eq!(
-                surface.session(&worker, cwd).scan_cwd,
-                workspace.git_scan_cwd_for_session(&worker, cwd),
-                "a git worker's scan cwd must be the workspace's own answer for {cwd_raw}"
+                surface.session(&thread, cwd).scan_cwd,
+                workspace.git_scan_cwd_for_session(&thread, cwd),
+                "a git thread's scan cwd must be the workspace's own answer for {cwd_raw}"
             );
             assert_eq!(
-                surface.session(&worker, cwd).scan_cwd,
+                surface.session(&thread, cwd).scan_cwd,
                 PathBuf::from("/tmp/forge-session/.claude/worktrees/probe-a"),
-                "a git worker must scan its worktree, not the cwd it was handed"
+                "a git thread must scan its worktree, not the cwd it was handed"
             );
         }
 
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         let cwd = Path::new("/tmp/elsewhere");
-        let state = surface.session(&lead, cwd);
+        let state = surface.session(&orchestrator, cwd);
         assert_eq!(
             state.scan_cwd,
             PathBuf::from("/tmp/elsewhere"),
-            "a session that is not a git worker must scan the cwd it was handed"
+            "a session that is not a git thread must scan the cwd it was handed"
         );
-        assert_eq!(state.slot, lead, "the state must name the seat it was asked about");
+        assert_eq!(state.slot, orchestrator, "the state must name the seat it was asked about");
     }
 }

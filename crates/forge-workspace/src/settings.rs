@@ -46,7 +46,7 @@ pub const AREAS: &[AreaSpec] = &[
     AreaSpec {
         id: "sessions",
         name: "sessions",
-        note: "whether a dead lead or worker comes back, and how often it tries",
+        note: "whether a dead orchestrator or thread comes back, and how often it tries",
     },
     AreaSpec {
         id: "connectors",

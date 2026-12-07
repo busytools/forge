@@ -36,8 +36,8 @@ pub enum PeerInboundKind {
     /// shape parses to this same kind, so a replayed transcript still
     /// draws its failure.
     DeliveryFailure { target: String, org: String, reason: String },
-    /// `[Worker '<label>' spawn failed id=<id>: <reason>]`
-    /// Lead-side notice that a team worker's async spawn failed
+    /// `[Thread '<label>' spawn failed id=<id>: <reason>]`
+    /// Orchestrator-side notice that a team thread's async spawn failed
     /// (subprocess crashed inside the `--worktree` machinery before
     /// reaching `Connected`). Reason text is verbatim from claude's
     /// stderr. Kept as a one-line system notice rather than a peer
@@ -87,9 +87,9 @@ impl PeerInboundKind {
     /// The `sender_org` field threaded through every variant - drives
     /// same-project envelope grouping in a view's chat iteration.
     /// Variants that carry an explicit org return it; the
-    /// worker-spawn-failure notice has no org of its own (it's
-    /// lead-local, with no sending project) so it returns an empty
-    /// string and naturally groups with adjacent lead-local envelopes.
+    /// thread-spawn-failure notice has no org of its own (it's
+    /// orchestrator-local, with no sending project) so it returns an empty
+    /// string and naturally groups with adjacent orchestrator-local envelopes.
     pub fn org(&self) -> &str {
         match self {
             Self::Message { org, .. } | Self::DeliveryFailure { org, .. } => org,
@@ -101,7 +101,7 @@ impl PeerInboundKind {
         }
     }
 
-    /// The peer/worker sender identity used for envelope grouping (the
+    /// The peer/thread sender identity used for envelope grouping (the
     /// `from` / `target` / `label` name). `None` for `Gotify`, `Cron` and
     /// `Slack`: those are not agent traffic and must never merge into a peer
     /// messaging group - the grouping predicates key off `Some(..)` here.
@@ -126,7 +126,7 @@ pub fn inbound_envelope_id(text: &str) -> Option<&str> {
     // split_once, not split: an unterminated bracket has no header at
     // all, and `detect_inbound` rejects it for the same reason.
     let (header, _) = text.strip_prefix('[')?.split_once(']')?;
-    // Anchored on the leading space: the worker-spawn-failure header
+    // Anchored on the leading space: the thread-spawn-failure header
     // puts a caller-supplied label before the id, so a label containing
     // `id=` would otherwise win the match.
     let after = header.split_once(" id=")?.1;
@@ -197,7 +197,7 @@ pub fn detect_inbound(text: &str) -> Option<PeerInboundKind> {
         }
     }
 
-    if let Some(rest) = header.strip_prefix("Worker '") {
+    if let Some(rest) = header.strip_prefix("Thread '") {
         let (label, rest) = take_until(rest, "' spawn failed id=")?;
         let (_id, reason) = take_until(rest, ": ")?;
         return Some(PeerInboundKind::ThreadSpawnFailed {
@@ -499,9 +499,9 @@ mod tests {
     }
 
     #[test]
-    fn detect_worker_spawn_failed_inbound() {
-        let text = "[Worker 'planner' spawn failed id=plan-7f3a: spawned with --worktree but git CLI not found]\n\n";
-        let kind = detect_inbound(text).expect("worker spawn failed");
+    fn detect_thread_spawn_failed_inbound() {
+        let text = "[Thread 'planner' spawn failed id=plan-7f3a: spawned with --worktree but git CLI not found]\n\n";
+        let kind = detect_inbound(text).expect("thread spawn failed");
         match kind {
             PeerInboundKind::ThreadSpawnFailed { label, reason } => {
                 assert_eq!(label, "planner");
@@ -522,19 +522,22 @@ mod tests {
     #[test]
     fn inbound_envelope_id_covers_every_header_shape() {
         let cases: &[(&str, Option<&str>)] = &[
-            ("[Message id=m-1a2b from agent 'lead' (org 'forge')]\n\nbody", Some("m-1a2b")),
+            ("[Message id=m-1a2b from agent 'orchestrator' (org 'forge')]\n\nbody", Some("m-1a2b")),
             // replay-only: a transcript recorded before the collapse.
-            ("[Question id=q-1a2b from agent 'lead' (org 'forge')]\n\nbody", Some("q-1a2b")),
-            ("[Reply id=m-9f8e from agent 'lead' (org 'forge')]\n\nbody", Some("m-9f8e")),
+            (
+                "[Question id=q-1a2b from agent 'orchestrator' (org 'forge')]\n\nbody",
+                Some("q-1a2b"),
+            ),
+            ("[Reply id=m-9f8e from agent 'orchestrator' (org 'forge')]\n\nbody", Some("m-9f8e")),
             // replay-only: the failure header recorded before the collapse.
             ("[Ask id=q-77 to agent 'x' (org 'forge') failed to deliver: gone]\n\n", Some("q-77")),
             // A failure header names no send id, so it keys positionally.
             ("[Message to agent 'x' (org 'forge') failed to deliver: gone]", None),
-            ("[Worker 'runner' spawn failed id=w-5: boom]", Some("w-5")),
+            ("[Thread 'runner' spawn failed id=w-5: boom]", Some("w-5")),
             // The label is caller-supplied and precedes the id, so the
             // `id=` anchor has to be the space-prefixed one or a label
             // containing `id=` wins the match.
-            ("[Worker 'grid=a' spawn failed id=w-5: boom]", Some("w-5")),
+            ("[Thread 'grid=a' spawn failed id=w-5: boom]", Some("w-5")),
             // No id in the header at all.
             ("[Gotify - app 'ci', priority 5]\ntitle\nbody", None),
             ("[Cron]\n\nprompt", None),
@@ -543,7 +546,7 @@ mod tests {
             ("plain user text", None),
             ("[unterminated id=t-1", None),
             // Present but empty - must not key a group on "".
-            ("[Message id= from agent 'lead' (org 'forge')]\n\nbody", None),
+            ("[Message id= from agent 'orchestrator' (org 'forge')]\n\nbody", None),
         ];
         for (text, want) in cases {
             assert_eq!(inbound_envelope_id(text), *want, "for {text:?}");
@@ -739,7 +742,7 @@ mod tests {
             matches!(detect_inbound(gotify), Some(PeerInboundKind::Gotify { .. })),
             "a Gotify notice still detects as Gotify",
         );
-        let peer = "[Message id=t-1a2b from agent 'lead' (org 'forge')]\n\nbody";
+        let peer = "[Message id=t-1a2b from agent 'orchestrator' (org 'forge')]\n\nbody";
         assert!(
             matches!(detect_inbound(peer), Some(PeerInboundKind::Message { .. })),
             "a peer wrapper still detects as a peer envelope",

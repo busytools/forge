@@ -55,7 +55,7 @@ async fn thread_to_thread_tell_scenario() {
     // Pre-seed the worker pool so agents__send_message finds a live
     // target by label. The spawn call captures the request but does not
     // mutate this map on its own.
-    mock.workers.lock().insert(
+    mock.threads.lock().insert(
         "forge".to_string(),
         vec![forge_primitives::ThreadStatus {
             label: "beta".into(),

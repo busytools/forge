@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_slot::SessionSlot;
 
-/// Lifecycle state of a review thread. A worker reply flips `Open` ->
+/// Lifecycle state of a review thread. A thread reply flips `Open` ->
 /// `Addressed`; only the user ever `Resolved`s; `Outdated` marks a
 /// thread whose anchored line drifted out from under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +160,7 @@ impl ReviewThread {
         self.comments.iter().rev().find_map(|c| c.review_id.as_deref())
     }
 
-    /// Whether a worker's answer on this thread is still waiting on the
+    /// Whether a thread's answer on this review is still waiting on the
     /// reviewer. `Open` is excluded even when an agent turn is last: that
     /// state is only reached by a reopen, which is the reviewer handing
     /// the work back.
@@ -218,7 +218,7 @@ pub fn doc_scope_path(base_ref: &str) -> Option<&str> {
 }
 
 /// A tree scope's scope prefix: a seat's own tree as the scope key, so the
-/// files page's comments follow the SEAT (a worker's worktree, the lead's
+/// files page's comments follow the SEAT (a thread's worktree, the orchestrator's
 /// checkout) rather than any branch the tree happens to be on.
 pub const TREE_SCOPE_PREFIX: &str = "tree:";
 
@@ -247,12 +247,12 @@ mod tests {
     /// without its colon.
     #[test]
     fn a_tree_scope_ref_is_recognised_and_carries_its_seat() {
-        let lead = SessionSlot::orchestrator("Busytools", "forge");
-        assert_eq!(tree_scope_ref(&lead), "tree:Busytools/forge/orchestrator");
-        assert!(is_tree_scope(&tree_scope_ref(&lead)));
+        let orchestrator = SessionSlot::orchestrator("Busytools", "forge");
+        assert_eq!(tree_scope_ref(&orchestrator), "tree:Busytools/forge/orchestrator");
+        assert!(is_tree_scope(&tree_scope_ref(&orchestrator)));
 
-        let worker = SessionSlot::thread("Busytools", "forge", "tree-review-survey");
-        assert_eq!(tree_scope_ref(&worker), "tree:Busytools/forge/tree-review-survey");
+        let thread = SessionSlot::thread("Busytools", "forge", "tree-review-survey");
+        assert_eq!(tree_scope_ref(&thread), "tree:Busytools/forge/tree-review-survey");
 
         assert!(!is_tree_scope("trees/rewrite"), "a branch is not a tree scope");
         assert!(!is_tree_scope("tree"), "the bare prefix is not one");
@@ -481,7 +481,7 @@ mod tests {
     fn an_agent_reply_on_an_addressed_thread_awaits_the_reviewer() {
         let mut thread = sample_thread();
         thread.status = ReviewStatus::Addressed;
-        assert!(thread.awaits_reviewer(), "a worker answered and nobody has acted since");
+        assert!(thread.awaits_reviewer(), "a thread answered and nobody has acted since");
 
         // A drifted anchor doesn't make the answer read.
         thread.status = ReviewStatus::Outdated;
@@ -500,7 +500,7 @@ mod tests {
         });
         assert!(
             !thread.awaits_reviewer(),
-            "the reviewer replied - the ball is back with the worker"
+            "the reviewer replied - the ball is back with the thread"
         );
     }
 
@@ -512,7 +512,7 @@ mod tests {
 
         // Reopen leaves the agent turn last but hands the work back.
         thread.status = ReviewStatus::Open;
-        assert!(!thread.awaits_reviewer(), "a reopened thread is the worker's again");
+        assert!(!thread.awaits_reviewer(), "a reopened review is the thread's again");
     }
 
     #[test]

@@ -1268,7 +1268,7 @@ mod tests {
         let (ws, _updates, _models) = crate::catalogue::tests_catalogue_view::enabled_stub();
         let (stop, _stop_rx) = tokio::sync::mpsc::channel(1);
         ws.dictate.runtime.lock().recordings.insert(
-            crate::SessionSlot::new("Busytools", "forge", "worker"),
+            crate::SessionSlot::new("Busytools", "forge", "thread"),
             crate::dictate::LiveRecording { stop, sink: None, initiator: None },
         );
 
@@ -1280,7 +1280,7 @@ mod tests {
             .expect_err("a live take refuses the run");
 
         assert!(
-            matches!(&err, crate::DispatchError::TakeLive { holder } if holder == "Busytools/forge/worker"),
+            matches!(&err, crate::DispatchError::TakeLive { holder } if holder == "Busytools/forge/thread"),
             "the refusal names the seat whose take is live, got: {err:?}"
         );
         assert_eq!(ws.dictate_bench(), BenchState::Idle, "and nothing started");
@@ -1583,7 +1583,7 @@ mod tests {
 
         let (stop, _stop_rx) = tokio::sync::mpsc::channel(1);
         ws.dictate.runtime.lock().recordings.insert(
-            crate::SessionSlot::new("Busytools", "forge", "worker"),
+            crate::SessionSlot::new("Busytools", "forge", "thread"),
             crate::dictate::LiveRecording { stop, sink: None, initiator: None },
         );
         ws.dispatch(crate::Command::DictateReadAloudStop { keep: false, initiator: Some(1) })
@@ -1592,7 +1592,7 @@ mod tests {
             .dispatch(crate::Command::DictateReadAloudStart { initiator: Some(1) })
             .expect_err("a take holds the capture");
         assert!(
-            matches!(&err, crate::DispatchError::TakeLive { holder } if holder == "Busytools/forge/worker"),
+            matches!(&err, crate::DispatchError::TakeLive { holder } if holder == "Busytools/forge/thread"),
             "the refusal names the seat whose take is live, got: {err:?}"
         );
     }

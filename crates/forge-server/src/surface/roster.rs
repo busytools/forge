@@ -69,12 +69,12 @@ impl Roster {
     }
 
     /// The directory `slot`'s agent works in: its project's root, or the
-    /// worktree a git worker was forked into.
+    /// worktree a git thread was forked into.
     ///
-    /// **A session that has not started still resolves.** A lead's directory
+    /// **A session that has not started still resolves.** An orchestrator's directory
     /// comes from the project's own declaration, so a declared-but-unstarted
     /// project answers its root; `None` is a slot naming no loaded project at
-    /// all, which for a worker means no registry row either.
+    /// all, which for a thread means no registry row either.
     pub fn cwd_for(&self, slot: &SessionSlot) -> Option<PathBuf> {
         self.workspace.cwd_for_session(slot).map(PathBuf::from)
     }
@@ -325,9 +325,9 @@ provider = "anthropic"
 
     /// Catches a cwd read that reimplements the resolution rather than
     /// forwarding it, and one that answers the project root for a git
-    /// worker whose tree is a worktree.
+    /// thread whose tree is a worktree.
     #[test]
-    fn cwd_for_resolves_a_workers_worktree_under_its_project() {
+    fn cwd_for_resolves_a_threads_worktree_under_its_project() {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-roster-cwd");
         let surface = ViewSurface::new(Arc::clone(&workspace));
@@ -337,7 +337,7 @@ provider = "anthropic"
         assert_eq!(
             roster.cwd_for(&SessionSlot::from_str_for_test("forge-nobody")),
             None,
-            "a slot with no session and no worker row has no working tree",
+            "a slot with no session and no thread row has no working tree",
         );
 
         workspace.insert_live_thread(
@@ -361,7 +361,7 @@ provider = "anthropic"
         assert_eq!(
             roster.cwd_for(&SessionSlot::thread("TestOrg", "forge", "probe-cwd")),
             Some(PathBuf::from("/tmp/forge-roster-cwd/.claude/worktrees/probe-cwd")),
-            "a git worker's tree is its worktree, so the row's branch is its own",
+            "a git thread's tree is its worktree, so the row's branch is its own",
         );
     }
 

@@ -44,7 +44,7 @@ pub enum Gate {
     /// The directory is not there at all. Git reports this as the case
     /// above, and it is true and misleading at once: a row saying a
     /// project is not a repository about a path that does not exist
-    /// claims something it cannot know. A despawned worker's worktree is
+    /// claims something it cannot know. A despawned thread's worktree is
     /// the usual one.
     Gone,
     /// Git would not run, or would not answer. Distinct from both above
@@ -78,7 +78,7 @@ pub struct WorkState {
 /// The row a scan answers, from the scan and the directory it was taken of.
 ///
 /// The directory decides one case git cannot: git calls a missing path "not a
-/// repository" too, and a row that said so about a despawned worker's
+/// repository" too, and a row that said so about a despawned thread's
 /// worktree would claim something it cannot know.
 pub fn work_from_scan(diff: &GitDiffSnapshot, cwd: &Path) -> WorkState {
     let gate = match diff.repo_gate {
@@ -1316,7 +1316,7 @@ mod tests {
         workspace.note_record_read(seat);
     }
 
-    /// A workspace whose one project IS the repository above, so a lead seat
+    /// A workspace whose one project IS the repository above, so an orchestrator seat
     /// resolves to a tree that is really there. The config dir comes back
     /// with it: the store under it is open for as long as the workspace is.
     ///

@@ -1554,7 +1554,7 @@ mod tests {
     async fn a_dropped_connection_leaves_every_seat_it_listened_to() {
         let fixture = service_with(|| StubEngine::new(Arc::new(Mutex::new(Vec::new()))));
         let first = seat();
-        let second = SessionSlot::new("Org", "project", "worker");
+        let second = SessionSlot::new("Org", "project", "thread");
         fixture.service.set_listening(&first, 1, true, false);
         fixture.service.set_listening(&first, 2, true, false);
         fixture.service.set_listening(&second, 2, true, false);

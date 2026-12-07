@@ -3,7 +3,7 @@
 //! the multi-question loop + answer-payload assembly.
 //!
 //! The actual loop driver lives in `forge_sdk_worker::run_ask_user_question`
-//! because it needs the worker's `pending` map + `event_tx` + the
+//! because it needs the dispatcher's `pending` map + `event_tx` + the
 //! oneshot machinery. This module owns the pure parsing helpers.
 
 use serde_json::{Map, Value};
@@ -210,7 +210,7 @@ pub fn derive_annotation(
     })
 }
 
-/// Helper used by the worker's loop driver: build the final
+/// Helper used by the dispatcher's loop driver: build the final
 /// `updatedInput` payload after every question has been answered.
 /// Mirrors the tail of `requestAskUserQuestionAnswers` upstream.
 pub fn build_updated_input(

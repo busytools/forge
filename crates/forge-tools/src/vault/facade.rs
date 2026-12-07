@@ -4077,7 +4077,7 @@ mod tests {
         address
     }
 
-    /// An unlocked worker session with a cwd, pointed at `address`.
+    /// An unlocked thread session with a cwd, pointed at `address`.
     fn unlocked_worker_workspace(
         address: std::net::SocketAddr,
         user_key: crate::vault::crypto::SymmetricCryptoKey,
@@ -10142,7 +10142,7 @@ mod tests {
         // panic on a tokio timeout would wait on that pool at teardown. A
         // plain thread with a channel timeout reports the wedge as red.
         let (tx, rx) = std::sync::mpsc::channel();
-        let worker = Arc::clone(&workspace);
+        let host = Arc::clone(&workspace);
         let seat = caller.clone();
         let handle = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -10150,7 +10150,7 @@ mod tests {
                 .build()
                 .expect("a runtime");
             let result = runtime.block_on(resolve_credential_file(
-                worker.as_ref(),
+                host.as_ref(),
                 &seat,
                 None,
                 Some("pipe"),

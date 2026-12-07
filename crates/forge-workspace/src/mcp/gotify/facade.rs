@@ -83,8 +83,8 @@ pub(crate) trait GotifyFacade: Send + Sync {
         min_priority: Option<u8>,
     ) -> Result<SubscribeOutcome, GotifySubscribeError>;
 
-    /// The caller's own subscriptions in its project - a lead's, or one
-    /// worker's, never another owner's.
+    /// The caller's own subscriptions in its project - an orchestrator's, or one
+    /// thread's, never another owner's.
     fn list(&self, caller: &SessionSlot) -> Vec<GotifySubscription>;
 
     /// Remove one of the caller's OWN subscriptions by id within its
@@ -168,11 +168,11 @@ impl GotifyFacade for ProdGotifyFacade {
         let Some(ws) = self.workspace.upgrade() else { return Vec::new() };
         let Some(cx) = caller_context(&ws, caller) else { return Vec::new() };
         // Symmetric with `cron__list`: every caller sees only its own
-        // subscriptions - a lead (`worker_label == None`) the lead ones,
-        // a worker its own.
+        // subscriptions - an orchestrator (`thread_label == None`) the orchestrator ones,
+        // a thread its own.
         ws.gotify_subscriptions_for_project(&cx.project_name)
             .into_iter()
-            .filter(|s| s.team_role == cx.worker_label)
+            .filter(|s| s.team_role == cx.thread_label)
             .collect()
     }
 
@@ -186,7 +186,7 @@ impl GotifyFacade for ProdGotifyFacade {
         let removed = ws.remove_gotify_subscription_owned_by(
             &cx.project_name,
             id,
-            cx.worker_label.as_deref(),
+            cx.thread_label.as_deref(),
         );
         ws.stop_gotify_subsystem_if_idle();
         if let Some(removed) = removed {
@@ -231,15 +231,15 @@ impl GotifyFacade for ProdGotifyFacade {
 }
 
 /// Resolve a caller to `(project_name, team_role, durable)`. `team_role`
-/// is the worker's role label (`None` targets the lead); `durable` is
-/// true for the lead or a worker with a persisted row in the session
-/// store, false for a worker without one.
+/// is the thread's role label (`None` targets the orchestrator); `durable` is
+/// true for the orchestrator or a thread with a persisted row in the session
+/// store, false for a thread without one.
 pub(crate) fn resolve_identity(
     ws: &Workspace,
     caller: &SessionSlot,
 ) -> Option<(String, Option<String>, bool)> {
     let cx = caller_context(ws, caller)?;
-    let worker_label = if cx.is_orchestrator {
+    let thread_label = if cx.is_orchestrator {
         None
     } else {
         ws.list_live_threads(&cx.project_key)
@@ -248,20 +248,20 @@ pub(crate) fn resolve_identity(
             .map(|w| w.label)
     };
     let dynamic_labels: Vec<String> =
-        ws.worker_rows_for_project(&cx.project_key).into_iter().map(|w| w.label).collect();
-    let (team_role, durable) = durable_identity(worker_label.as_deref(), &dynamic_labels);
+        ws.thread_rows_for_project(&cx.project_key).into_iter().map(|w| w.label).collect();
+    let (team_role, durable) = durable_identity(thread_label.as_deref(), &dynamic_labels);
     Some((cx.project_name, team_role, durable))
 }
 
-/// `(team_role, durable)` for a caller's worker label (`None` = the lead
-/// or a plain catalog session). A lead is always durable and targets
-/// itself. A worker is durable when its label holds a persisted row in
+/// `(team_role, durable)` for a caller's thread label (`None` = the orchestrator
+/// or a plain catalog session). An orchestrator is always durable and targets
+/// itself. A thread is durable when its label holds a persisted row in
 /// the session store, since that row is what brings it back.
 fn durable_identity(
-    worker_label: Option<&str>,
+    thread_label: Option<&str>,
     dynamic_labels: &[String],
 ) -> (Option<String>, bool) {
-    match worker_label {
+    match thread_label {
         None => (None, true),
         Some(label) => {
             let durable = dynamic_labels.iter().any(|t| t == label);
@@ -551,7 +551,7 @@ client_token = "Ctest"
         );
     }
 
-    fn worker_entry(project: &str, label: &str) -> ThreadEntry {
+    fn thread_entry(project: &str, label: &str) -> ThreadEntry {
         ThreadEntry {
             label: label.to_owned(),
             charter: "watch".to_owned(),
@@ -568,16 +568,16 @@ client_token = "Ctest"
         }
     }
 
-    /// A project with a live lead plus two live workers, mirroring the
+    /// A project with a live orchestrator plus two live threads, mirroring the
     /// cron facade's fixture so the two families are tested the same way.
     fn fixture() -> (Arc<Workspace>, Arc<dyn GotifyFacade>, ProjectKey, SessionSlot, SessionSlot) {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("myproj", "/tmp/gotify-scope");
         let key =
             ws.list_projects().into_iter().find(|v| v.name == "myproj").expect("seeded view").key;
-        ws.record_connected_session("/tmp/gotify-scope", "lead-uuid", None);
-        ws.insert_live_thread(&key, worker_entry("myproj", "reviewer"));
-        ws.insert_live_thread(&key, worker_entry("myproj", "analyst"));
+        ws.record_connected_session("/tmp/gotify-scope", "orchestrator-uuid", None);
+        ws.insert_live_thread(&key, thread_entry("myproj", "reviewer"));
+        ws.insert_live_thread(&key, thread_entry("myproj", "analyst"));
         let facade = ProdGotifyFacade::from_arc(&ws);
         (
             ws,
@@ -604,46 +604,46 @@ client_token = "Ctest"
 
     #[test]
     fn list_is_scoped_to_the_callers_own_subscriptions() {
-        let (ws, facade, _key, lead, worker) = fixture();
-        let lead_id = seed_sub(&ws, None);
-        let worker_id = seed_sub(&ws, Some("reviewer"));
+        let (ws, facade, _key, orchestrator, thread) = fixture();
+        let orchestrator_id = seed_sub(&ws, None);
+        let thread_id = seed_sub(&ws, Some("reviewer"));
         seed_sub(&ws, Some("analyst"));
 
-        let worker_list = facade.list(&worker);
+        let thread_list = facade.list(&thread);
         assert_eq!(
-            worker_list.iter().map(|s| s.id).collect::<Vec<_>>(),
-            vec![worker_id],
-            "a worker sees neither the lead's subscription nor a sibling's",
+            thread_list.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![thread_id],
+            "a thread sees neither the orchestrator's subscription nor a sibling's",
         );
-        let lead_list = facade.list(&lead);
+        let orchestrator_list = facade.list(&orchestrator);
         assert_eq!(
-            lead_list.iter().map(|s| s.id).collect::<Vec<_>>(),
-            vec![lead_id],
-            "a lead sees only its own subscriptions",
+            orchestrator_list.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![orchestrator_id],
+            "an orchestrator sees only its own subscriptions",
         );
     }
 
     #[test]
     fn unsubscribe_only_removes_the_callers_own_subscription() {
-        let (ws, facade, _key, lead, worker) = fixture();
-        let lead_id = seed_sub(&ws, None);
-        let worker_id = seed_sub(&ws, Some("reviewer"));
+        let (ws, facade, _key, orchestrator, thread) = fixture();
+        let orchestrator_id = seed_sub(&ws, None);
+        let thread_id = seed_sub(&ws, Some("reviewer"));
         let sibling_id = seed_sub(&ws, Some("analyst"));
 
         assert_eq!(
-            facade.unsubscribe(&worker, lead_id),
+            facade.unsubscribe(&thread, orchestrator_id),
             Err(GotifyUnsubscribeError::NotOwnedByCaller),
-            "a worker cannot unsubscribe the lead's, and the refusal says which case it is",
+            "a thread cannot unsubscribe the orchestrator's, and the refusal says which case it is",
         );
         assert_eq!(
-            facade.unsubscribe(&worker, sibling_id),
+            facade.unsubscribe(&thread, sibling_id),
             Err(GotifyUnsubscribeError::NotOwnedByCaller),
-            "a worker cannot unsubscribe a sibling worker's",
+            "a thread cannot unsubscribe a sibling thread's",
         );
         assert_eq!(
-            facade.unsubscribe(&lead, worker_id),
+            facade.unsubscribe(&orchestrator, thread_id),
             Err(GotifyUnsubscribeError::NotOwnedByCaller),
-            "a lead cannot unsubscribe a worker's",
+            "an orchestrator cannot unsubscribe a thread's",
         );
         assert_eq!(
             ws.gotify_subscriptions_for_project("myproj").len(),
@@ -652,11 +652,13 @@ client_token = "Ctest"
         );
 
         let removed = facade
-            .unsubscribe(&worker, worker_id)
-            .expect("a worker unsubscribes its own, and gets the row back");
-        assert_eq!(removed.id, worker_id, "the echoed row is the one that went");
+            .unsubscribe(&thread, thread_id)
+            .expect("a thread unsubscribes its own, and gets the row back");
+        assert_eq!(removed.id, thread_id, "the echoed row is the one that went");
         assert_eq!(removed.applications, ["alerts"], "carrying its effective filter");
-        facade.unsubscribe(&lead, lead_id).expect("a lead unsubscribes its own");
+        facade
+            .unsubscribe(&orchestrator, orchestrator_id)
+            .expect("an orchestrator unsubscribes its own");
         assert_eq!(
             ws.gotify_subscriptions_for_project("myproj").iter().map(|s| s.id).collect::<Vec<_>>(),
             vec![sibling_id],
@@ -668,10 +670,10 @@ client_token = "Ctest"
     /// different answer from one that exists under another session.
     #[test]
     fn unsubscribe_refuses_an_id_the_project_never_had() {
-        let (_ws, facade, _key, lead, _worker) = fixture();
+        let (_ws, facade, _key, orchestrator, _thread) = fixture();
 
         assert_eq!(
-            facade.unsubscribe(&lead, Uuid::from_u128(0xdead)),
+            facade.unsubscribe(&orchestrator, Uuid::from_u128(0xdead)),
             Err(GotifyUnsubscribeError::NoSuchSubscription),
             "an id with no entry in the project is reported as absent",
         );
@@ -682,7 +684,7 @@ client_token = "Ctest"
     /// subscribed by you", it is not in this project at all.
     #[test]
     fn unsubscribe_refuses_an_id_from_another_project_as_absent() {
-        let (ws, facade, _key, lead, _worker) = fixture();
+        let (ws, facade, _key, orchestrator, _thread) = fixture();
         ws.seed_test_project("otherproj", "/tmp/gotify-scope-other");
         let other = GotifySubscription {
             id: Uuid::new_v4(),
@@ -696,7 +698,7 @@ client_token = "Ctest"
         ws.add_gotify_subscription(other, true);
 
         assert_eq!(
-            facade.unsubscribe(&lead, other_id),
+            facade.unsubscribe(&orchestrator, other_id),
             Err(GotifyUnsubscribeError::NoSuchSubscription),
             "an id that lives in another project is absent here, not a subscription of this project's",
         );
@@ -709,16 +711,19 @@ client_token = "Ctest"
     /// the subscription is gone.
     #[tokio::test]
     async fn unsubscribe_refusals_name_the_case_through_the_tool() {
-        let (ws, facade, _key, _lead, worker) = fixture();
-        let lead_id = seed_sub(&ws, None);
-        let tool = Unsubscribe { facade, slot: worker };
+        let (ws, facade, _key, _orchestrator, thread) = fixture();
+        let orchestrator_id = seed_sub(&ws, None);
+        let tool = Unsubscribe { facade, slot: thread };
 
-        let not_yours =
-            tool.call(ToolInput { value: serde_json::json!({ "id": lead_id.to_string() }) }).await;
+        let not_yours = tool
+            .call(ToolInput { value: serde_json::json!({ "id": orchestrator_id.to_string() }) })
+            .await;
         assert!(not_yours.is_error, "a refused unsubscribe is an error");
         assert_eq!(
             text_of(&not_yours),
-            format!("subscription {lead_id} exists in this project but was not subscribed by you"),
+            format!(
+                "subscription {orchestrator_id} exists in this project but was not subscribed by you"
+            ),
             "a live subscription owned by another session must say so, not report it missing",
         );
 
@@ -734,35 +739,38 @@ client_token = "Ctest"
     }
 
     /// Ownership is enforced at the MCP facade, NOT in the workspace
-    /// teardown method, so a despawn still clears a departing worker's
+    /// teardown method, so a despawn still clears a departing thread's
     /// subscriptions with no MCP caller involved.
     #[test]
-    fn worker_teardown_clears_subscriptions_without_going_through_the_facade() {
-        let (ws, _facade, key, _lead, _worker) = fixture();
-        let lead_id = seed_sub(&ws, None);
-        let worker_id = seed_sub(&ws, Some("reviewer"));
+    fn thread_teardown_clears_subscriptions_without_going_through_the_facade() {
+        let (ws, _facade, key, _orchestrator, _thread) = fixture();
+        let orchestrator_id = seed_sub(&ws, None);
+        let thread_id = seed_sub(&ws, Some("reviewer"));
 
-        ws.remove_gotify_subscriptions_for_worker(&key, "reviewer");
+        ws.remove_gotify_subscriptions_for_thread(&key, "reviewer");
 
         let remaining: Vec<Uuid> =
             ws.gotify_subscriptions_for_project("myproj").iter().map(|s| s.id).collect();
-        assert!(!remaining.contains(&worker_id), "teardown removed the departing worker's");
-        assert!(remaining.contains(&lead_id), "the lead's subscription survives the despawn");
+        assert!(!remaining.contains(&thread_id), "teardown removed the departing thread's");
+        assert!(
+            remaining.contains(&orchestrator_id),
+            "the orchestrator's subscription survives the despawn"
+        );
     }
 
     #[test]
-    fn worker_is_durable_when_persisted() {
+    fn thread_is_durable_when_persisted() {
         let dynamic = vec!["scratch".to_owned()];
         assert_eq!(durable_identity(Some("scratch"), &dynamic), (Some("scratch".to_owned()), true),);
     }
 
     #[test]
-    fn lead_is_durable_and_targets_itself() {
+    fn orchestrator_is_durable_and_targets_itself() {
         assert_eq!(durable_identity(None, &[]), (None, true));
     }
 
     #[test]
-    fn worker_without_a_row_is_ephemeral() {
+    fn thread_without_a_row_is_ephemeral() {
         // No row means nothing re-spawns the label, so its subscription is
         // in-memory only rather than written to redb for an absent owner.
         assert_eq!(

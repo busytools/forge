@@ -24,9 +24,9 @@ pub fn thread_tag(label: &str) -> String {
     format!("{FORGE_THREAD_TAG_PREFIX}{label}")
 }
 
-/// Liveness of a worker session in the workspace's `live_workers`
+/// Liveness of a thread session in the workspace's `live_threads`
 /// map. `Spawning` is the brief window between
-/// `Command::SpawnWorker` dispatch and the new session's
+/// `Command::SpawnThread` dispatch and the new session's
 /// `Connected` event. `Failed` is set when spawn / resume fails
 /// terminally - claude rejected the resume (e.g.,
 /// `No conversation found`), the subprocess exited non-zero, or
@@ -39,32 +39,32 @@ pub enum ThreadLiveness {
     Spawning,
     Running,
     Failed,
-    /// The worker's subprocess died while it was up and its supervisor is
+    /// The thread's subprocess died while it was up and its supervisor is
     /// bringing it back. Not live: the label is free for that resume.
     Restarting,
 }
 
-/// Snapshot of one worker. Carried by `agents__list` and threaded
+/// Snapshot of one thread. Carried by `agents__list` and threaded
 /// through `SessionUpdate::ThreadStatusChanged` for a view to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadStatus {
     pub label: String,
     pub charter: String,
     pub status: ThreadLiveness,
-    /// The session id the worker currently runs under.
+    /// The session id the thread currently runs under.
     pub session_id: String,
-    /// The slot the worker fills, which is what addresses it.
+    /// The slot the thread fills, which is what addresses it.
     pub slot: crate::SessionSlot,
     pub spawned_at: SystemTime,
     /// The slot of the caller that issued the `agents__spawn` call.
-    /// In v1 this is always the project's lead; field exists
-    /// pre-baked for v2 worker-spawn-from-worker (currently gated).
+    /// In v1 this is always the project's orchestrator; field exists
+    /// pre-baked for v2 thread-spawn-from-thread (currently gated).
     pub spawned_by: crate::SessionSlot,
     /// Human-readable failure reason when `status == Failed` (the
     /// first line of claude's stderr, or the error variant name when
-    /// stderr was empty). `None` when the worker isn't in `Failed`
+    /// stderr was empty). `None` when the thread isn't in `Failed`
     /// state or no diagnostic could be captured. The Projects pane
-    /// renders this as a dim sub-row beneath the worker label so the
+    /// renders this as a dim sub-row beneath the thread label so the
     /// user can tell at a glance whether the failure is recoverable
     /// (e.g., "No conversation found" -> fresh spawn flow kicks in)
     /// or terminal (e.g., spawn binary missing).
@@ -77,9 +77,9 @@ pub struct ThreadStatus {
     /// When that attempt fires. `None` when no attempt is scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_next_at: Option<SystemTime>,
-    /// What the worker's session is doing right now, on the axis
+    /// What the thread's session is doing right now, on the axis
     /// `status` does not answer: `status` is the spawn outcome and
-    /// stops moving once the worker connects, so a worker idle for an
+    /// stops moving once the thread connects, so a thread idle for an
     /// hour still reads `Running` there.
     ///
     /// `None` means **this path does not derive activity**, not that
@@ -96,7 +96,7 @@ pub struct ThreadStatus {
     ///
     /// Two limits inherited from the signals this reads, not from the
     /// derivation: `Running` does not tell a live turn apart from a
-    /// worker that died mid-turn, because subprocess death reaches no
+    /// thread that died mid-turn, because subprocess death reaches no
     /// terminal path and so never clears `turn_pending`
     /// (busytools/forge#643). And a turn queued behind another reads
     /// `Idle` until its first token, because `turn_pending` is a bool
@@ -111,29 +111,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_tag_concatenates_prefix_and_label() {
+    fn thread_tag_concatenates_prefix_and_label() {
         assert_eq!(thread_tag("reviewer"), "forge:thread:reviewer");
     }
 
     #[test]
-    fn worker_tag_allows_unicode_labels() {
+    fn thread_tag_allows_unicode_labels() {
         assert_eq!(thread_tag("résumé"), "forge:thread:résumé");
     }
 
     #[test]
-    fn worker_tag_empty_label_yields_bare_prefix() {
+    fn thread_tag_empty_label_yields_bare_prefix() {
         // Empty-label validation happens at the spawn tool gate, not
         // at the format helper. The helper produces what it produces.
         assert_eq!(thread_tag(""), "forge:thread:");
     }
 
     #[test]
-    fn worker_prefix_constant_value() {
+    fn thread_prefix_constant_value() {
         assert_eq!(FORGE_THREAD_TAG_PREFIX, "forge:thread:");
     }
 
     #[test]
-    fn worker_liveness_failed_is_copy_unit_variant() {
+    fn thread_liveness_failed_is_copy_unit_variant() {
         // Failed stays a unit variant so the enum keeps `Copy`. The
         // human-readable diagnostic lives on ThreadStatus's sibling
         // field, not inside the variant. The Copy bound matters
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_status_diagnostic_round_trips_through_serde() {
+    fn thread_status_diagnostic_round_trips_through_serde() {
         let status = ThreadStatus {
             label: "reviewer".into(),
             charter: "be sharp".into(),

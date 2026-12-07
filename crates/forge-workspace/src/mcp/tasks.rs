@@ -28,7 +28,7 @@ use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
 use crate::SessionSlot;
 use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
 use crate::tasks::{
-    DEPENDENCY_WAIT_TIMER_REFUSAL, LEAD_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
+    DEPENDENCY_WAIT_TIMER_REFUSAL, ORCHESTRATOR_WAIT_TIMER_REFUSAL, RESOURCE_WAIT_TIMER_REFUSAL,
 };
 
 pub(crate) mod facade;
@@ -1539,7 +1539,7 @@ impl Tool for Wait {
         if args.kind == WaitingKind::Orchestrator
             && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
         {
-            return tool_error(LEAD_WAIT_TIMER_REFUSAL.to_owned());
+            return tool_error(ORCHESTRATOR_WAIT_TIMER_REFUSAL.to_owned());
         }
         // **The drive times only a wait on the person.** A timer on a
         // dependency or resource wait would be a deadline nothing
@@ -5180,7 +5180,7 @@ mod tests {
             assert!(out.is_error, "a orchestrator wait carries no timer ({extra})");
             assert_eq!(
                 text_of(&out),
-                LEAD_WAIT_TIMER_REFUSAL,
+                ORCHESTRATOR_WAIT_TIMER_REFUSAL,
                 "the refusal is the one sentence both write doors state ({extra})",
             );
             assert!(

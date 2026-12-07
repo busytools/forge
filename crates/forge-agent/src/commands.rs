@@ -1,5 +1,5 @@
 //! Mode-state helpers - supported-mode list filtering + `ModeState`
-//! builder. Used by the worker to assemble the Connected event payload
+//! builder. Used by the thread to assemble the Connected event payload
 //! at spawn time.
 
 use std::collections::HashSet;

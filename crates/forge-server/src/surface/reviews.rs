@@ -32,7 +32,7 @@ pub struct PlacedThread {
 /// placed against the seat's own working files, plus its review sets.
 ///
 /// The scope key is the seat (`tree_scope_ref`), so the scope never
-/// changes with the branch a worker happens to be on.
+/// changes with the branch a thread happens to be on.
 pub struct TreeReviewsView {
     pub scope: String,
     pub threads: Result<Vec<PlacedThread>, String>,
@@ -217,7 +217,7 @@ mod tests {
             forge_workspace::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
 
-        let worker = SessionSlot::thread("TestOrg", "forge", "reader");
+        let thread_slot = SessionSlot::thread("TestOrg", "forge", "reader");
         let project = ViewSurface::new(Arc::clone(&workspace))
             .roster()
             .project_named("forge")
@@ -229,7 +229,7 @@ mod tests {
             forge_workspace::ThreadEntry {
                 label: "reader".to_owned(),
                 charter: "charter".to_owned(),
-                slot: worker.clone(),
+                slot: thread_slot.clone(),
                 session_id: None,
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -247,14 +247,14 @@ mod tests {
         let file = src.join("x.rs");
         std::fs::write(&file, "fn f() {\n    let a = 1;\n    let b = 2;\n}\n").expect("write");
 
-        let scope = tree_scope_ref(&worker);
+        let scope = tree_scope_ref(&thread_slot);
         let mut seeded = thread("t1", 2);
         seeded.anchor.path = "src/x.rs".to_owned();
         seeded.anchor.content_hash = anchor_hash("    let a = 1;");
         seeded.anchor.context = vec!["fn f() {".to_owned(), "    let b = 2;".to_owned()];
         assert!(workspace.upsert_review_thread("forge", &scope, seeded), "seeded thread");
 
-        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&worker);
+        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&thread_slot);
         assert_eq!(view.scope, scope, "the read's scope is the seat's tree");
         let threads = view.threads.expect("the threads read answered");
         assert_eq!(threads.len(), 1);
@@ -267,7 +267,7 @@ mod tests {
         // The file shifts under the comment: the landing moves with it.
         std::fs::write(&file, "// header\nfn f() {\n    let a = 1;\n    let b = 2;\n}\n")
             .expect("rewrite");
-        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&worker);
+        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&thread_slot);
         let threads = view.threads.expect("the threads read answered");
         assert_eq!(
             threads[0].placement,
@@ -277,7 +277,7 @@ mod tests {
 
         // The file vanishes: the thread is carried with no landing.
         std::fs::remove_file(&file).expect("remove");
-        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&worker);
+        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&thread_slot);
         let threads = view.threads.expect("the threads read answered");
         assert_eq!(threads.len(), 1, "the thread survives an unreadable file");
         assert_eq!(threads[0].placement, None, "no landing rather than a guess");
@@ -299,7 +299,7 @@ mod tests {
         let (workspace, _dir) =
             crate::surface::testing::workspace_with_document_roots(tree.path(), documents.path());
 
-        let worker = SessionSlot::thread("TestOrg", "forge", "reader");
+        let thread_slot = SessionSlot::thread("TestOrg", "forge", "reader");
         let project = ViewSurface::new(Arc::clone(&workspace))
             .roster()
             .project_named("forge")
@@ -311,7 +311,7 @@ mod tests {
             forge_workspace::ThreadEntry {
                 label: "reader".to_owned(),
                 charter: "charter".to_owned(),
-                slot: worker.clone(),
+                slot: thread_slot.clone(),
                 session_id: None,
                 status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -324,14 +324,14 @@ mod tests {
             },
         );
 
-        let scope = tree_scope_ref(&worker);
+        let scope = tree_scope_ref(&thread_slot);
         let mut seeded = thread("v1", 2);
         seeded.anchor.path = file.to_string_lossy().into_owned();
         seeded.anchor.content_hash = anchor_hash("line two");
         seeded.anchor.context = vec!["line one".to_owned()];
         assert!(workspace.upsert_review_thread("forge", &scope, seeded), "seeded thread");
 
-        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&worker);
+        let view = ViewSurface::new(Arc::clone(&workspace)).tree_reviews(&thread_slot);
         let threads = view.threads.expect("the threads read answered");
         assert_eq!(threads.len(), 1);
         assert_eq!(

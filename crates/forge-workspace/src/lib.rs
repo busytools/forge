@@ -148,7 +148,7 @@ pub use workspace::{
     PricingFetcher, SessionChipInfo, SessionChipState, SettingsSaveError, Workspace,
 };
 
-// MCP (agents / peers / workers) public surface. The `mcp` module
+// MCP (agents / peers / threads) public surface. The `mcp` module
 // itself is crate-private now; these flat re-exports expose only the
 // types production consumers (views) need to read off
 // `SessionUpdate` payloads. The `testing`-feature block below adds the
@@ -226,7 +226,7 @@ pub use forge_primitives::permission::PermissionMode;
 pub use forge_primitives::runtime::RuntimeSessionState;
 
 // MCP test-harness re-exports. `forge-test-harness` integration tests
-// drive the workers MCP server directly against a mock facade; that
+// drive the threads MCP server directly against a mock facade; that
 // requires the server-builder and the facade trait / mock to be
 // visible cross-crate. Gating on `testing` keeps them out of
 // production builds.

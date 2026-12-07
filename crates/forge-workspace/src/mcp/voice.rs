@@ -1,7 +1,7 @@
 //! Voice MCP - speak one utterance to the person listening to this seat
 //! (`mcp__forge__voice__say`).
 //!
-//! The seventh toggleable family, so a lead can withhold it from a worker
+//! The seventh toggleable family, so an orchestrator can withhold it from a thread
 //! that should not speak. This tool is the only way the agent's words become
 //! speech: the chat it writes is never spoken.
 

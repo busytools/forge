@@ -1651,9 +1651,9 @@ async fn a_takes_surface_crosses_the_socket_into_its_end() {
 async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    fleet.add_worker("TestOrg", "proj", "worker").expect("a worker seat");
+    fleet.add_worker("TestOrg", "proj", "thread").expect("a thread seat");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
-    let other_seat = SessionSlot::thread("TestOrg", "proj", "worker");
+    let other_seat = SessionSlot::thread("TestOrg", "proj", "thread");
 
     let mut owner = connect(&url).await;
     for seat in [lead_seat(), other_seat.clone()] {
@@ -2243,7 +2243,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     // about the seat that is not the take's is still the watch's to filter.
     fleet.emit(SessionUpdate::ForgeAccountIdentity {
         key: lead_seat(),
-        display_name: "the-lead".to_owned(),
+        display_name: "the-orchestrator".to_owned(),
     });
 
     // The take ends while nothing here shows the seat - the cap, or a stop
@@ -2891,7 +2891,7 @@ fn a_permission_mode_change() -> forge_primitives::Message {
     .expect("parse a status message")
 }
 
-/// The lead seat with an agent behind it, reporting `reading`, and the receiver
+/// The orchestrator seat with an agent behind it, reporting `reading`, and the receiver
 /// that stub records what it is asked.
 ///
 /// The reading is the state the tests below have in common: a number the seat
@@ -3159,7 +3159,7 @@ async fn a_turn_finishing_on_a_seat_no_page_holds_asks_for_nothing() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_small_reading());
     // The home is every row and no seat's page, so nothing here is holding the
-    // lead's seat.
+    // orchestrator's seat.
     let _socket = a_page_on(&url, Subject::Home).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
@@ -3249,7 +3249,7 @@ async fn a_compaction_settling_on_a_seat_no_page_holds_still_asks() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_reading_past_the_gate());
     // The home is every row and no seat's page, so nothing here is holding the
-    // lead's seat.
+    // orchestrator's seat.
     let _socket = a_page_on(&url, Subject::Home).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
@@ -4847,7 +4847,7 @@ async fn a_newest_turn_over_the_budget_is_paged_within() {
 
 /// **A long agentic turn is served by pages its reader can fold.**
 ///
-/// The shape measured on the Playground Lead seat (#3035): one still-open turn
+/// The shape measured on the Playground orchestrator seat (#3035): one still-open turn
 /// of ~1,900 frames, 1,669 of them `thinking_tokens` ticks interleaved through
 /// the turn's work. Nothing pruned the ticks, so the turn grew past the whole
 /// page budget and the page could neither cut it nor carry history.
@@ -4870,7 +4870,7 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
     )
     .expect("the fleet builds");
     let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    fleet.start("TestOrg", "proj").expect("a live lead session");
+    fleet.start("TestOrg", "proj").expect("a live orchestrator session");
 
     let mut rows: Vec<serde_json::Value> = vec![
         a_turn_row("turn0-user", "turn 0"),
@@ -5414,7 +5414,7 @@ fn page_words(turns: &[forge_server::transport::wire::TurnWire]) -> Vec<String> 
 /// The seat's last session wrote its file and the store still names its id,
 /// and that is all a page needs: a column opening on an asleep seat draws the
 /// conversation now rather than waiting for a spawn to carry the same history
-/// back. Measured live 2026-10-12 on a sleeping lead: the first page waited on
+/// back. Measured live 2026-10-12 on a sleeping orchestrator: the first page waited on
 /// the connect and the client's own retry cadence, ~2.6s for a history that
 /// was already on disk.
 #[tokio::test]
@@ -8463,7 +8463,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
     .await;
 
     // While the read is in flight, the review state moves and its notice is
-    // announced - exactly what a worker's answer does.
+    // announced - exactly what a thread's answer does.
     let thread = ReviewThread {
         id: "t-during".to_owned(),
         anchor: ReviewAnchor {
@@ -8493,7 +8493,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
         key: lead_seat(),
         branch: branch.clone(),
         waiting: 1,
-        message: "a worker answered".to_owned(),
+        message: "a thread answered".to_owned(),
     });
 
     // **Nothing is patched while the read is in flight.** The window is ten
@@ -8647,7 +8647,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
         key: lead_seat(),
         branch: branch.clone(),
         waiting: 1,
-        message: "a worker answered".to_owned(),
+        message: "a thread answered".to_owned(),
     });
 
     while let Some(frame) = next_server_within(&mut conn, 1_500).await {
@@ -8746,7 +8746,7 @@ async fn a_branch_move_patches_the_diff_without_a_whole_read() {
     }
 }
 
-/// **Another session's connect patches the `/resume` list.** A lead's list is
+/// **Another session's connect patches the `/resume` list.** An orchestrator's list is
 /// the project's session catalogue, and a session connecting in the same tree
 /// adds its row there - so a page left open across a park must hear the list
 /// move without a whole read, or the picker offers what it drew hours ago.
@@ -8919,7 +8919,7 @@ async fn a_review_on_a_seats_tree_patches_tree_reviews_without_a_whole_read() {
 async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
     let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.start("TestOrg", "proj").expect("the project starts");
-    fleet.add_worker("TestOrg", "proj", "w").expect("the worker is seeded");
+    fleet.add_worker("TestOrg", "proj", "w").expect("the thread is seeded");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
 
     let mut conn = connect(&url).await;
@@ -11521,7 +11521,7 @@ async fn page_answer(socket: &mut Client) -> ServerMessage {
 #[tokio::test]
 async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     let (url, fleet, state) = a_server_with_state().await;
-    fleet.start("TestOrg", "proj").expect("a live lead session");
+    fleet.start("TestOrg", "proj").expect("a live orchestrator session");
     // A transcript longer than the window holds, one row a turn, so the held
     // copy drops a prefix of it and the floor lands on a turn's own frame.
     let rows: Vec<String> = (0..5_200)
@@ -11742,7 +11742,7 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
 #[tokio::test]
 async fn a_more_below_a_floor_whose_front_frame_has_no_row_walks_on() {
     let (url, fleet, state) = a_server_with_state().await;
-    fleet.start("TestOrg", "proj").expect("a live lead session");
+    fleet.start("TestOrg", "proj").expect("a live orchestrator session");
     // The file: turns 0..199. The copy: one frame the file never carried,
     // ahead of the newest 100 turns, behind a floor that stands above both.
     let rows: Vec<String> = (0..200)
@@ -11915,7 +11915,7 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
     const BLOCKS: usize = 1_300;
 
     let (url, fleet, state) = a_server_with_state().await;
-    fleet.start("TestOrg", "proj").expect("a live lead session");
+    fleet.start("TestOrg", "proj").expect("a live orchestrator session");
     let mut rows: Vec<serde_json::Value> = vec![
         a_turn_row("turn0-user", "turn 0"),
         a_text_row("turn0-answer", "answer 0"),

@@ -747,11 +747,11 @@ mod tests {
     /// project + team role.
     #[test]
     fn route_fans_out_to_every_matching_subscriber() {
-        let lead = sub(&["alerts"], None);
-        let mut worker = sub(&[], Some(5));
-        worker.team_role = Some("reviewer".to_owned());
+        let orchestrator = sub(&["alerts"], None);
+        let mut thread = sub(&[], Some(5));
+        thread.team_role = Some("reviewer".to_owned());
         let host = MockHost {
-            subs: vec![lead, worker],
+            subs: vec![orchestrator, thread],
             index: HashMap::from([(3u64, "alerts".to_owned())]),
             delivered: std::sync::Mutex::new(Vec::new()),
         };

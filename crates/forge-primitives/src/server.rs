@@ -108,7 +108,7 @@ pub struct ServerConfig {
     ///
     /// **The one reason this key exists is macOS Transparency, Consent, and
     /// Control (TCC).** TCC attributes a file access to the process launchd
-    /// spawned, so a daemon launched through `bash` makes every worker's
+    /// spawned, so a daemon launched through `bash` makes every session's
     /// Bash tool attribute to bash and a Full Disk Access grant on the forge
     /// binary never applies. Running forge directly as the daemon's program
     /// fixes that, and this key is what lets the machine's own infra gate

@@ -177,9 +177,9 @@ mod tests {
     use crate::workspace::Workspace;
 
     /// A workspace holding one project rooted at `cwd` with `roots` as
-    /// its document roots, and the project's lead slot. The project is
+    /// its document roots, and the project's orchestrator slot. The project is
     /// declared in the config rather than seeded into the test overlay:
-    /// a lead's cwd comes from `project_for_slot`, which reads
+    /// an orchestrator's cwd comes from `project_for_slot`, which reads
     /// `config.projects`.
     fn ws_with_project(cwd: &str, roots: Vec<PathBuf>) -> (Arc<Workspace>, SessionSlot) {
         let mut config = crate::config::LoadedConfig::empty_for_test();

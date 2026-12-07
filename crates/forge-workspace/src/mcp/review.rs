@@ -1,8 +1,8 @@
 //! Review-conversation tools (Phase 2).
 //!
-//! Worker-facing MCP tools that turn a submitted review set into a
+//! Thread-facing MCP tools that turn a submitted review set into a
 //! two-way conversation. The reviewer submits comments via `/diff`; the
-//! worker reads them, replies, and resolves through
+//! thread reads them, replies, and resolves through
 //! `mcp__forge__review__*`, and each reply appends to the comment thread
 //! and flips it `Open` -> `Addressed`.
 //!
@@ -55,7 +55,7 @@ pub struct ReviewDetail {
     pub comments: Vec<ReviewCommentView>,
 }
 
-/// One comment in `review__get`, carrying the anchored code so the worker
+/// One comment in `review__get`, carrying the anchored code so the thread
 /// can locate the spot regardless of the comment's diff scope (a
 /// commit-scoped comment's line may not match the current working tree).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -73,7 +73,7 @@ pub struct ReviewCommentView {
 }
 
 /// One turn in a comment thread: `author` is `"you"` for the reviewer or
-/// the agent's label for a worker reply. `review` is the number of the
+/// the agent's label for a thread reply. `review` is the number of the
 /// review that sealed the turn, so a thread spanning several rounds shows
 /// which turns belong to which; `None` on agent replies and on a turn no
 /// review has sealed yet.
@@ -117,7 +117,7 @@ pub(crate) fn comment_anchor(
     }
 }
 
-/// One worker review action recorded during a turn, accumulated per
+/// One thread review action recorded during a turn, accumulated per
 /// caller and drained at the turn's end into a single notice per review.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ReviewActivity {
@@ -128,12 +128,12 @@ pub(crate) struct ReviewActivity {
     pub replied: bool,
 }
 
-/// The reviewer-facing one-line summary a worker's review turn produces:
-/// `worker addressed review #N - A replied, B resolved, C open. Open /diff.`
+/// The reviewer-facing one-line summary a thread's review turn produces:
+/// `thread addressed review #N - A replied, B resolved, C open. Open /diff.`
 /// `open` is the review's current open-comment count after the turn, and
 /// `scope` names the review itself, because **each scope's comments open in
 /// a door of their own**: the document viewer, the files page, or the diff
-/// overlay (the lead's gate, 2026-10-17: a tree scope pointed at `/diff`,
+/// overlay (the orchestrator's gate, 2026-10-17: a tree scope pointed at `/diff`,
 /// which never carries one - the same hole the doc scope's door had closed).
 pub(crate) fn notice_message(
     number: u32,
@@ -150,7 +150,7 @@ pub(crate) fn notice_message(
         "Open /diff."
     };
     format!(
-        "worker addressed review #{number} - {replied} replied, {resolved} resolved, \
+        "thread addressed review #{number} - {replied} replied, {resolved} resolved, \
          {open} open. {door}"
     )
 }
@@ -235,7 +235,7 @@ pub(crate) fn detail(
 }
 
 /// Map one thread to its `review__get` view. The whole conversation is
-/// carried, not just the requested review's turns, so the worker reads a
+/// carried, not just the requested review's turns, so the thread reads a
 /// later round with the earlier exchange as context; each turn's `review`
 /// says which round it came from.
 fn comment_view(thread: &ReviewThread, reviews: &[ReviewSet]) -> ReviewCommentView {
@@ -318,7 +318,7 @@ async fn scope_or_error(
 
 /// The caller's seat-tree scope, derived from its resolved branch scope:
 /// project, author label and caller carry over; the key is the seat's own
-/// tree (a worker's worktree, the lead's checkout), which is where the
+/// tree (a thread's worktree, the orchestrator's checkout), which is where the
 /// files page's reviews live. The tools consult it beside the branch on
 /// their default (no `scope` argument) path.
 fn seat_tree_scope(scope: &ReviewScope) -> ReviewScope {
@@ -501,7 +501,7 @@ impl Tool for ReviewGet {
          it with review__reply / review__resolve), its file, line, and \
          side, its current status, the captured `context` lines of code \
          around the anchored spot, and the thread of turns so far (author \
-         'you' is the reviewer, otherwise a worker reply). Prefer the \
+         'you' is the reviewer, otherwise a thread reply). Prefer the \
          `context` code snippet over the line number to locate the spot - \
          a comment may be scoped to a commit whose line no longer matches \
          your working tree. Pass the review_id from review__list, plus \
@@ -860,7 +860,7 @@ mod tests {
     fn notice_message_reads_as_a_tally_line() {
         assert_eq!(
             notice_message(3, 2, 1, 4, "feat"),
-            "worker addressed review #3 - 2 replied, 1 resolved, 4 open. Open /diff.",
+            "thread addressed review #3 - 2 replied, 1 resolved, 4 open. Open /diff.",
         );
     }
 
@@ -873,7 +873,7 @@ mod tests {
         assert!(!message.contains("/diff"), "{message}");
     }
 
-    /// **A seat's tree has its own door too** (the lead's gate, 2026-10-17):
+    /// **A seat's tree has its own door too** (the orchestrator's gate, 2026-10-17):
     /// the files page carries the tree scope, and `/diff` never does.
     #[test]
     fn notice_message_for_a_seat_tree_names_the_files_page() {
@@ -950,7 +950,7 @@ mod tests {
     async fn review_list_names_other_branches_alongside_a_non_empty_list() {
         // The cross-branch split this hint exists to catch is exactly
         // the case where the caller's own branch has a review too - a
-        // lead reading its own review while the worker's sits beside it.
+        // orchestrator reading its own review while the thread's sits beside it.
         let mock = Arc::new(MockReviewFacade::new());
         mock.summaries.lock().push(summary("r1", 1));
         *mock.review_branches.lock() = vec!["feat".to_owned(), "worktree-impl".to_owned()];

@@ -1,6 +1,6 @@
 //! The retired `dynamic_workers` table, kept only to drain it.
 //!
-//! Worker persistence moved onto the `sessions` table, which is keyed by
+//! Thread persistence moved onto the `sessions` table, which is keyed by
 //! `(org, project, label)` and carries the same re-spawn arguments. This
 //! module survives for one thing: [`list_all`], which the boot's sweep
 //! reads, [`delete`], which removes each row once it has been copied, and
@@ -15,9 +15,9 @@ use super::Db;
 const DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
     TableDefinition::new("dynamic_workers");
 
-/// A persisted worker's re-spawn args, as the retired table stored them.
-/// The spawning lead's session_id was deliberately absent: a re-spawn
-/// re-parents to whatever lead is current on reconnect.
+/// A persisted thread's re-spawn args, as the retired table stored them.
+/// The spawning orchestrator's session_id was deliberately absent: a re-spawn
+/// re-parents to whatever orchestrator is current on reconnect.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DynamicThread {
     pub project_key: String,
@@ -25,9 +25,9 @@ pub struct DynamicThread {
     pub charter: String,
     pub kick: Option<String>,
     /// Re-orient message delivered instead of the generic forge restart
-    /// note when this worker resumes; `None` keeps the generic note.
+    /// note when this thread resumes; `None` keeps the generic note.
     pub resume_kick: Option<String>,
-    /// Whether this worker was spawned to be talked to directly, and so
+    /// Whether this thread was spawned to be talked to directly, and so
     /// keeps the built-in `AskUserQuestion` tool. `default` because a
     /// bare `bool` would otherwise fail to decode every row written
     /// before the field existed, and an undecodable row is skipped
@@ -36,7 +36,7 @@ pub struct DynamicThread {
     pub interactive: bool,
 }
 
-/// Every persisted worker, in key order. The one-time sweep into the
+/// Every persisted thread, in key order. The one-time sweep into the
 /// `sessions` table reads the whole set, not one project's slice.
 pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicThread>> {
     let txn = db.database().begin_read()?;
@@ -49,11 +49,11 @@ pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicThread>> {
     for entry in table.iter()? {
         let (key, value) = entry?;
         match serde_json::from_slice::<DynamicThread>(value.value()) {
-            Ok(worker) => out.push(worker),
+            Ok(thread) => out.push(thread),
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn. The key
             // stays readable even when the value doesn't, so name which
-            // worker lost durability.
+            // thread lost durability.
             Err(err) => {
                 let (row_project, row_label) = key.value();
                 tracing::warn!(
@@ -61,7 +61,7 @@ pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicThread>> {
                     project = %row_project,
                     label = %row_label,
                     error = %err,
-                    "skipping dynamic worker record that failed to decode",
+                    "skipping dynamic thread record that failed to decode",
                 );
             }
         }
@@ -115,8 +115,8 @@ pub fn drop_table(db: &Db) -> anyhow::Result<bool> {
 /// Plant a row, so a test can exercise the sweep against a store that
 /// still has the old table. Production has no write path here.
 #[cfg(test)]
-pub(crate) fn insert_for_test(db: &Db, worker: &DynamicThread) -> anyhow::Result<()> {
-    put_raw_for_test(db, &worker.project_key, &worker.label, &serde_json::to_vec(worker)?)
+pub(crate) fn insert_for_test(db: &Db, thread: &DynamicThread) -> anyhow::Result<()> {
+    put_raw_for_test(db, &thread.project_key, &thread.label, &serde_json::to_vec(thread)?)
 }
 
 /// Plant raw bytes at a row, so a test can exercise the sweep against an
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn worker(project: &str, label: &str) -> DynamicThread {
+    fn thread(project: &str, label: &str) -> DynamicThread {
         DynamicThread {
             project_key: project.to_owned(),
             label: label.to_owned(),
@@ -156,7 +156,7 @@ mod tests {
     /// A row persisted before `interactive` existed decodes as
     /// not-interactive. `interactive` is a bare `bool`, so without
     /// `#[serde(default)]` every already-persisted row fails to decode
-    /// and the sweep skips it - the worker silently stops being
+    /// and the sweep skips it - the thread silently stops being
     /// re-spawned at all.
     #[test]
     fn row_written_before_interactive_existed_loads_as_not_interactive() {
@@ -198,12 +198,12 @@ mod tests {
     fn list_all_round_trips_and_skips_a_corrupt_row() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        insert_for_test(&db, &worker("proj-a", "reviewer")).expect("insert reviewer");
-        insert_for_test(&db, &worker("proj-b", "tester")).expect("insert tester");
+        insert_for_test(&db, &thread("proj-a", "reviewer")).expect("insert reviewer");
+        insert_for_test(&db, &thread("proj-b", "tester")).expect("insert tester");
         let txn = db.database().begin_write().expect("begin");
         {
             let mut table = txn.open_table(DYNAMIC_WORKERS).expect("open table");
-            table.insert(("proj-a", "corrupt"), "not a worker".as_bytes()).expect("insert corrupt");
+            table.insert(("proj-a", "corrupt"), "not a thread".as_bytes()).expect("insert corrupt");
         }
         txn.commit().expect("commit");
 
@@ -228,7 +228,7 @@ mod tests {
             "a store that never had the table drops nothing",
         );
 
-        insert_for_test(&db, &worker("proj-a", "reviewer")).expect("insert reviewer");
+        insert_for_test(&db, &thread("proj-a", "reviewer")).expect("insert reviewer");
         assert!(drop_table(&db).expect("drop the table"), "a planted table drops to true");
         assert!(list_all(&db).expect("list a dropped table").is_empty(), "and its rows are gone");
     }

@@ -313,7 +313,7 @@ async fn the_file_content_read_answers_the_seats_own_file() {
 }
 
 /// A command that asked for an answer hears one, on the channel it is
-/// watching - the path a client's worker-spawn and review flows depend on.
+/// watching - the path a client's thread-spawn and review flows depend on.
 #[tokio::test]
 async fn an_awaited_command_is_answered_with_a_reply() {
     let (url, _fleet) = a_server().await;
