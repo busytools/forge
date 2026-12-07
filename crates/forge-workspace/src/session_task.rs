@@ -677,9 +677,18 @@ impl SessionTask {
                     // prompt-delivery path handles it uniformly with
                     // user-typed prompts.
                     // **A window opened before this task existed** - a
-                    // `/resume` on a seat with no live task - closes on its
-                    // first connect, and only on the successor it names:
-                    // there is no previous occupant to replace.
+                    // `/new` or `/resume` on a seat with no live task -
+                    // closes on its first connect, under whatever id the
+                    // spawn adopted.
+                    //
+                    // **By attempt, not by name.** The window names the id
+                    // the caller asked for, but a spawn whose resume and
+                    // same-id create are both refused connects under a fresh
+                    // id. On a seat with no prior occupant this connect is
+                    // that spawn's successor whatever it was named, so the
+                    // adopted attempt alone is the identity; matching the
+                    // name here stranded the window on the fallback's id
+                    // (#3225, C1).
                     //
                     // **Closed before the parked bucket drains**, so what
                     // the seat parked arrives first and routes straight to
@@ -687,7 +696,7 @@ impl SessionTask {
                     // being held behind the window's own holds. The window's
                     // holds were accepted after the parked ones and follow.
                     let held = self
-                        .close_adopted_window(&key, Some(&session_id))
+                        .close_adopted_window(&key, None)
                         .map_or_else(Vec::new, |closed| closed.held);
                     self.drain_parked();
                     if let Some(workspace) = self.workspace.upgrade()
@@ -2062,8 +2071,15 @@ impl SessionTask {
                     // `/resume` is refused with a named notice and starts no
                     // second spawn, rather than overwriting the id the first
                     // connect will match (#3225, C1).
-                    if self.connected_once {
-                        let adopted = self.domain.lock().adopted_attempt;
+                    //
+                    // **A task that has not connected yet still counts.**
+                    // One from `start_without_task` has adopted its spawn's
+                    // window while `connected_once` is false; gating on the
+                    // flag alone let a second command skip the guard, strand
+                    // that window and spawn a second successor for the one
+                    // seat (#3225, I1).
+                    let adopted = self.domain.lock().adopted_attempt;
+                    if self.connected_once || adopted.is_some() {
                         match workspace.begin_respawn(&self.key, successor) {
                             Ok(attempt) => {
                                 self.domain.lock().adopted_attempt = Some(attempt);
@@ -6425,6 +6441,122 @@ mod tests {
             notices.iter().any(|text| text.contains("already in flight on this seat")),
             "the refusal is named to the seat: {notices:?}",
         );
+    }
+
+    /// **A second replacement before the first connect is refused too.** A
+    /// task from a task-less `/new`/`/resume` has adopted the seat's window
+    /// while `connected_once` is false; a second command must not skip the
+    /// guard, strand that window and spawn a second successor for the one
+    /// seat (#3225, I1).
+    #[tokio::test]
+    async fn a_second_replacement_before_the_first_connect_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "pre-connect-second");
+        let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
+        let attempt = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("second-id".to_owned()),
+        });
+
+        assert!(
+            agent_rx.try_recv().is_err(),
+            "no second spawn reaches the handle for the one seat",
+        );
+        assert!(workspace.window_in_progress(&slot), "the adopted window survives");
+        let mut notices = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::Notice { text, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                notices.push(text);
+            }
+        }
+        assert!(
+            notices.iter().any(|text| text.contains("already in flight on this seat")),
+            "the refusal is named to the seat: {notices:?}",
+        );
+
+        // The first spawn's connect still closes the window it adopted.
+        task.translate_event(connected_event("first-id", "/tmp/forge"));
+        assert!(!workspace.window_in_progress(&slot), "and the first successor closes it");
+    }
+
+    /// **The adopted window closes on the spawn's own connect, under
+    /// whatever id it adopted.** A lead's `/resume` whose CLI refuses both
+    /// the named resume and the same-id create comes up under a fresh id;
+    /// the window names the id that was asked for, and matching the name on
+    /// this connect stranded the window and every held delivery behind it
+    /// (#3225, C1). The connect below carries the fresh id the fallback
+    /// produces.
+    #[tokio::test]
+    async fn a_first_connect_closes_an_adopted_window_under_the_spawns_fresh_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "fresh-id-close");
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("fresh-id-close"),
+            vec![message.clone()],
+        );
+        // The window names what the caller asked to resume; the held
+        // delivery lands before the spawn comes up.
+        let attempt = workspace.begin_respawn(&slot, "named-resume-id").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("fresh-id-close".to_owned()),
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // The spawn adopts the window, as `get_agent_handle_at_key` does.
+        task.domain.lock().adopted_attempt = Some(attempt);
+
+        // The fallback's fresh id, not the one the window names.
+        task.translate_event(connected_event("fresh-id", "/tmp/forge"));
+
+        assert!(
+            !workspace.window_in_progress(&slot),
+            "the adopted attempt closes on its own first connect, whatever id it adopted",
+        );
+        assert!(
+            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                command,
+                Command::PromptUnder { text, uuid, .. }
+                    if text == "a slack delivery" && uuid == "slack-1"
+            )),
+            "and the delivery it held reaches the session it started",
+        );
+        // Routed, not run: the claim stays in flight until the CLI starts
+        // it, exactly as for any other carried delivery.
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("fresh-id-close"),
+            vec![message.clone()],
+        );
+        assert!(pending.is_empty(), "route does not commit the delivery");
+        assert_eq!(held, vec!["100.000001".to_owned()], "the sweep still holds its cursor");
+        task.translate_event(command_lifecycle_event("slack-1", "started"));
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("fresh-id-close"), vec![message]);
+        assert!(pending.is_empty(), "committed at started");
+        assert!(held.is_empty(), "and not left in flight");
     }
 
     /// **A window's Slack claim goes back when the task dies with it.**
