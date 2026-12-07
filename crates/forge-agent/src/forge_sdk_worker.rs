@@ -1056,8 +1056,8 @@ fn init_data_of(msg: &forge_primitives::Message) -> Option<&serde_json::Value> {
 /// init that lacks the tools (a user toggled the server off) is never
 /// "healed" back on. The heal's OUTCOME is not checked here: init is
 /// emitted per user message, so a "next frame" may never come or may
-/// land inside the heal window; the re-add response itself carries the
-/// outcome (see `readd_sdk_mcp_servers`).
+/// land inside the heal window; the heal verifies its own result through
+/// `mcp_status` (see `readd_sdk_mcp_servers`).
 ///
 /// Detection depends on the boot init frame reaching this loop:
 /// `Client::spawn` swallows any pre-initialize init into its cached
@@ -1172,13 +1172,66 @@ fn record_reported_surface(
 /// request budget.
 const SDK_MCP_READD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long the heal's own `mcp_status` read may take. A status read is
+/// local bookkeeping for the engine, so ten seconds is generous; when it
+/// does not answer the heal records the surface as unverified rather than
+/// claiming a restore it did not observe.
+const SDK_MCP_HEAL_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One server's connection state, as the heal's record spells it.
+fn connection_status_word(status: forge_primitives::McpServerConnectionStatus) -> &'static str {
+    use forge_primitives::McpServerConnectionStatus;
+    match status {
+        McpServerConnectionStatus::Connected => "connected",
+        McpServerConnectionStatus::Failed => "failed",
+        McpServerConnectionStatus::NeedsAuth => "needs-auth",
+        McpServerConnectionStatus::Pending => "pending",
+        McpServerConnectionStatus::Disabled => "disabled",
+    }
+}
+
+/// What `mcp_status` still says is wrong with the re-added sdk servers:
+/// one sentence per server that is absent, not connected, or connected
+/// with no tools. Empty means the surface is back.
+///
+/// The re-add response's `added` list proves only that the engine accepted
+/// the dynamic set. The claude-headless port answers `added: ["forge"]`
+/// while a duplicate pending row shadows the connected one and every tool
+/// call answers "forge is not connected" (measured 2026-12-07), so a
+/// verification that stops at the echo reports tools the session cannot
+/// call.
+fn surface_problems(
+    status: &forge_primitives::McpStatusResponse,
+    server_names: &[String],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for name in server_names {
+        let Some(row) = status.mcp_servers.iter().find(|row| row.name == *name) else {
+            problems.push(format!("{name}: absent from mcp_status"));
+            continue;
+        };
+        match row.status {
+            forge_primitives::McpServerConnectionStatus::Connected => {
+                if row.tools.as_ref().map_or(0, Vec::len) == 0 {
+                    problems.push(format!("{name}: connected with no tools"));
+                }
+            }
+            other => problems.push(format!("{name}: {}", connection_status_word(other))),
+        }
+    }
+    problems
+}
+
 /// Force the CLI to re-handshake every registered sdk MCP server by
-/// removing them from its dynamic set and adding them back. The CLI
-/// sends the re-add response only after the re-handshake completes, so
-/// the response is the outcome: `errors` empty plus a non-empty `added`
-/// means the tools are registered again. Every outcome logs here - a
-/// "next init frame" is no verification signal, since init is emitted
-/// per user message.
+/// removing them from its dynamic set and adding them back.
+///
+/// A clean re-add response is not the outcome: it proves the dynamic set
+/// was accepted, not that the session serves the tools. The outcome is
+/// read from `mcp_status` after the re-add - every server connected with
+/// a non-empty tool list - so a heal that did not restore the surface
+/// says so instead of reporting tools the session cannot call. Every
+/// outcome logs here; a "next init frame" is no verification signal,
+/// since init is emitted per user message.
 async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session_id: &str) {
     if let Err(err) =
         tokio::time::timeout(SDK_MCP_READD_TIMEOUT, client.mcp_set_servers(serde_json::json!({})))
@@ -1243,12 +1296,47 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
         );
         return;
     }
-    tracing::info!(
-        target: crate::logging::targets::BRIDGE_LIFECYCLE,
-        session_id = %session_id,
-        added = ?response.added,
-        "sdk mcp tool heal: tools re-registered, outcome verified from the re-add response"
-    );
+    match tokio::time::timeout(SDK_MCP_HEAL_VERIFY_TIMEOUT, client.mcp_status()).await {
+        Ok(Ok(status)) => {
+            let problems = surface_problems(&status, server_names);
+            if problems.is_empty() {
+                tracing::info!(
+                    target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    session_id = %session_id,
+                    added = ?response.added,
+                    "sdk mcp tool heal: tools restored; mcp_status shows every sdk server \
+                     connected with tools"
+                );
+            } else {
+                tracing::warn!(
+                    target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    session_id = %session_id,
+                    added = ?response.added,
+                    problems = %problems.join("; "),
+                    "sdk mcp tool heal: the re-add answered added but mcp_status shows the \
+                     tools NOT restored; restart the session"
+                );
+            }
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                session_id = %session_id,
+                error = %error,
+                "sdk mcp tool heal: the re-add landed but mcp_status failed; the surface \
+                 is unverified - restart the session if tools are still missing"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                session_id = %session_id,
+                bound_secs = SDK_MCP_HEAL_VERIFY_TIMEOUT.as_secs(),
+                "sdk mcp tool heal: the re-add landed but mcp_status did not answer; the \
+                 surface is unverified - restart the session if tools are still missing"
+            );
+        }
+    }
 }
 
 /// Record any MCP server the init handshake reports as `failed`.
@@ -2537,6 +2625,80 @@ mod tests {
         assert!(
             super::sdk_servers_missing_tools(&empty, &["forge".to_owned()]),
             "a missing tools array hides every sdk server's tools"
+        );
+    }
+
+    fn status_row(
+        name: &str,
+        status: forge_primitives::McpServerConnectionStatus,
+        tools: usize,
+    ) -> forge_primitives::McpServerStatus {
+        forge_primitives::McpServerStatus {
+            name: name.to_owned(),
+            status,
+            tools: (tools > 0).then(|| {
+                (0..tools)
+                    .map(|index| forge_primitives::McpToolInfo {
+                        name: format!("tool-{index}"),
+                        description: None,
+                        annotations: None,
+                    })
+                    .collect()
+            }),
+            ..forge_primitives::McpServerStatus::default()
+        }
+    }
+
+    /// The heal's success signal is `mcp_status`, not the `mcp_set_servers`
+    /// echo: a re-add can answer `added: ["forge"]` while the row stays
+    /// pending (measured on the claude-headless port), so the echo alone
+    /// must never read as a restored surface.
+    #[test]
+    fn a_healed_surface_is_connected_with_tools() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Connected, 2)],
+        };
+        assert!(
+            super::surface_problems(&status, &["forge".to_owned()]).is_empty(),
+            "connected with tools is the healed surface"
+        );
+    }
+
+    #[test]
+    fn a_pending_row_is_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Pending, 0)],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: pending".to_owned()],
+            "a pending row means the tools are not served, whatever the re-add said"
+        );
+    }
+
+    #[test]
+    fn a_connected_row_with_no_tools_is_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![status_row("forge", McpServerConnectionStatus::Connected, 0)],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: connected with no tools".to_owned()],
+            "connected-but-empty is the abandoned-handshake shape"
+        );
+    }
+
+    #[test]
+    fn a_row_absent_from_the_status_is_a_problem() {
+        use forge_primitives::McpStatusResponse;
+        let status = McpStatusResponse { mcp_servers: Vec::new() };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: absent from mcp_status".to_owned()],
+            "a server the status does not know cannot be verified as healed"
         );
     }
 
