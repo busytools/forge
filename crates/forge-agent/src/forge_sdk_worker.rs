@@ -1281,14 +1281,16 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
         tokio::time::timeout(SDK_MCP_READD_TIMEOUT, client.mcp_set_servers(serde_json::json!({})))
             .await
     {
-        // The removal never landed, so the CLI-side dynamic set is
-        // untouched and the boot-time registration stands.
+        // A timeout cannot say whether the removal landed: the engine may
+        // have applied it and lost only the answer, so the boot-time
+        // registration is a possibility, not a fact.
         log_heal_failure(
             client,
             session_id,
             "sdk_mcp_tool_heal_removal_kept",
             &err.to_string(),
-            "sdk mcp tool heal: removal did not answer; boot-time registration kept",
+            "sdk mcp tool heal: removal did not answer; boot-time registration may stand; \
+             the surface is unverified - restart the session if tools are still missing",
         );
         return;
     }
@@ -1332,7 +1334,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             session_id,
             "sdk_mcp_tool_heal_server_failed",
             &format!("server {name}: {message}"),
-            "sdk mcp tool heal: server failed to re-handshake on re-add",
+            "sdk mcp tool heal: server failed to re-handshake on re-add; \
+             the tools are still missing - restart the session",
         );
     }
     if response.added.is_empty() {
@@ -1341,7 +1344,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             session_id,
             "sdk_mcp_tool_heal_not_added",
             &format!("removed: {:?}", response.removed),
-            "sdk mcp tool heal: re-add reported nothing added; tools not restored",
+            "sdk mcp tool heal: re-add reported nothing added; \
+             the tools are still missing - restart the session",
         );
         return;
     }
