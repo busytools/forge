@@ -572,7 +572,6 @@ fn slack_thread_owners(value: &Value) -> Vec<&Value> {
 
 /// Whether any review author inside a stored blob names `label`.
 fn review_names_seat(bytes: &[u8], label: &str) -> bool {
-    let Ok(value) = serde_json::from_slice::<Value>(bytes) else { return false };
     fn walk(value: &Value, label: &str) -> bool {
         match value {
             Value::Array(items) => items.iter().any(|item| walk(item, label)),
@@ -587,6 +586,7 @@ fn review_names_seat(bytes: &[u8], label: &str) -> bool {
             _ => false,
         }
     }
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else { return false };
     walk(&value, label)
 }
 
@@ -3130,9 +3130,8 @@ mod tests {
             legacy.as_str(),
             "the followed thread's owner follows its thread"
         );
-        assert_eq!(
+        assert!(
             read_bytes(&db, TASK_CHASES, &old_chase).is_none(),
-            true,
             "the chase is re-keyed off the seat's subject"
         );
         let new_chase = format!("forge\u{0}-\u{0}{legacy}\u{0}Unaccounted\u{0}{:040}", 0);
