@@ -1238,6 +1238,20 @@
       "/data/projects[]/rows[]/updated_at": [
         "nanos_since_epoch",
         "secs_since_epoch"
+      ],
+      "/data/projects[]/rows[]/waiting_on": [
+        "acknowledged_at",
+        "detail",
+        "due",
+        "expired_at",
+        "kind",
+        "on",
+        "parked",
+        "question",
+        "replan",
+        "since",
+        "snoozed",
+        "verification"
       ]
     },
     "SnapshotBoard": {

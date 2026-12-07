@@ -1895,6 +1895,32 @@ fn frames_record() -> Value {
                             "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
                         }))
                         .expect("the archived sample row decodes against the Task type"),
+                        // A second row so a wait's own shape rides the sample:
+                        // a `waiting_on` left `null` pins the key's existence
+                        // and none of the fields behind it. This is a thread
+                        // blocked on its orchestrator, decoded through the
+                        // real `WaitingKind`, so renaming the kind - or any
+                        // `Waiting` field - moves this record rather than only
+                        // the page.
+                        serde_json::from_value::<forge_primitives::tasks::Task>(json!({
+                            "id": "t-archived-orchestrator-wait",
+                            "project_name": "proj",
+                            "subject": "a thread blocked on its orchestrator",
+                            "status": "waiting",
+                            "owner": { "org": "TestOrg", "project": "proj", "label": "w2" },
+                            "waiting_on": {
+                                "kind": "orchestrator",
+                                "detail": null,
+                                "question": "Should the wire stay additive?",
+                                "on": null,
+                                "verification": false
+                            },
+                            "version": 1,
+                            "archived_at": { "secs_since_epoch": 7, "nanos_since_epoch": 0 },
+                            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+                            "updated_at": { "secs_since_epoch": 6, "nanos_since_epoch": 0 }
+                        }))
+                        .expect("the archived wait row decodes against the Task type"),
                     ],
                 }],
                 refused: None,
