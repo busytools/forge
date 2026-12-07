@@ -1310,7 +1310,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let outside = tempfile::tempdir().expect("outside");
         std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "forge-wizard")).expect("symlink");
+        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "forge-wizard"))
+            .expect("symlink");
 
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
         assert!(
