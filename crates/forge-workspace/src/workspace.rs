@@ -6407,16 +6407,11 @@ impl Workspace {
         text: String,
         source: PromptSource,
     ) -> Result<(), DispatchError> {
-        self.dispatch_workspace_prompt_under(
-            key,
-            text,
-            source,
-            match source {
-                PromptSource::Forge => forge_sdk::request_id::next_forged_prompt_id(),
-                _ => forge_sdk::request_id::next_prompt_id(),
-            },
-        )
-        .map(|_| ())
+        let uuid = match source {
+            PromptSource::Forge => forge_sdk::request_id::next_forged_prompt_id(),
+            _ => forge_sdk::request_id::next_prompt_id(),
+        };
+        self.dispatch_workspace_prompt_under(key, text, source, &uuid).map(|_| ())
     }
 
     /// [`Self::dispatch_workspace_prompt_from`] with the id supplied by the
@@ -6432,7 +6427,7 @@ impl Workspace {
         key: &SessionSlot,
         text: String,
         source: PromptSource,
-        uuid: String,
+        uuid: &str,
     ) -> Result<PromptDisposition, DispatchError> {
         self.dispatch_workspace_prompt_claiming(key, text, source, uuid, None)
     }
@@ -6445,7 +6440,7 @@ impl Workspace {
         key: &SessionSlot,
         text: String,
         source: PromptSource,
-        uuid: String,
+        uuid: &str,
         slack_delivery: Option<crate::handoff::SlackHeldDelivery>,
     ) -> Result<PromptDisposition, DispatchError> {
         // A prompt arriving while the seat swaps its occupant waits for the
@@ -6464,7 +6459,7 @@ impl Workspace {
                 text: text.clone(),
                 attachments: Vec::new(),
                 source,
-                uuid: uuid.clone(),
+                uuid: uuid.to_owned(),
                 sender: None,
                 slack_delivery,
             },
@@ -6486,7 +6481,7 @@ impl Workspace {
         // paint the failed attempt as well as the delivered one.
         let fallback =
             matches!(source, PromptSource::Peer | PromptSource::Gotify | PromptSource::Board)
-                .then(|| Message::display_only_user(text.clone(), uuid.clone()));
+                .then(|| Message::display_only_user(text.clone(), uuid.to_owned()));
         // **Recorded before the command is visible.** The task may settle or
         // die the moment `route` hands the prompt over, so a claim recorded
         // after that return can land in a domain nothing settles - or be
@@ -6496,7 +6491,7 @@ impl Workspace {
         let routed_domain = self.domain_session_for(key);
         let recorded = match (routed_claim, routed_domain.as_ref()) {
             (Some(claim), Some(domain)) => {
-                domain.lock().record_slack_claim(&uuid, claim);
+                domain.lock().record_slack_claim(uuid, claim);
                 true
             }
             (Some(claim), None) => {
@@ -6515,7 +6510,7 @@ impl Workspace {
             key: key.clone(),
             text,
             attachments: Vec::new(),
-            uuid: uuid.clone(),
+            uuid: uuid.to_owned(),
             source,
             dispatch_id: None,
         });
@@ -6527,7 +6522,7 @@ impl Workspace {
         if result.is_err()
             && recorded
             && let Some(domain) = routed_domain.as_ref()
-            && let Some(claim) = domain.lock().take_slack_claim(&uuid)
+            && let Some(claim) = domain.lock().take_slack_claim(uuid)
         {
             // The command never reached a task, so the claim goes back to
             // its sweep for a retry rather than reading as in flight.
@@ -6678,7 +6673,7 @@ impl Workspace {
         // alike only while they are one fact (#2198).
         let source = crate::protocol::PromptSource::Forge;
         let result = if holdable {
-            self.dispatch_workspace_prompt_under(key, text, source, uuid).map(|_| ())
+            self.dispatch_workspace_prompt_under(key, text, source, &uuid).map(|_| ())
         } else {
             self.route(Command::PromptUnder {
                 key: key.clone(),
@@ -11721,7 +11716,7 @@ impl Workspace {
                     &lead_slot,
                     wrapped.to_prose(),
                     PromptSource::Peer,
-                    uuid.clone(),
+                    &uuid,
                 ) {
                     tracing::warn!(
                         target: "forge_workspace::worker_async_failure",
@@ -12484,7 +12479,7 @@ impl Workspace {
             sender,
             notice.to_prose(),
             PromptSource::Forge,
-            uuid,
+            &uuid,
         ) {
             tracing::warn!(
                 target: "forge_workspace::workspace",
@@ -14939,7 +14934,7 @@ provider = "anthropic"
                     &slot,
                     "a slack delivery".to_owned(),
                     PromptSource::Slack,
-                    "slack-1".to_owned(),
+                    "slack-1",
                     None,
                 )
                 .expect("the window holds it");
@@ -15045,7 +15040,7 @@ provider = "anthropic"
                 &key,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: None,
@@ -15169,7 +15164,7 @@ provider = "anthropic"
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: None,
@@ -15248,7 +15243,7 @@ provider = "anthropic"
                 &key,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
             )
             .expect("a held prompt is an accepted prompt");
         assert_eq!(
@@ -15840,7 +15835,7 @@ provider = "anthropic"
                 &slot,
                 "a slack delivery".to_owned(),
                 crate::protocol::PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
@@ -15892,7 +15887,7 @@ provider = "anthropic"
                 &slot,
                 "a second slack delivery".to_owned(),
                 crate::protocol::PromptSource::Slack,
-                "slack-2".to_owned(),
+                "slack-2",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
@@ -21117,7 +21112,7 @@ provider = "anthropic"
             &gone,
             "a gotify push".to_owned(),
             PromptSource::Gotify,
-            "gone-gotify".to_owned(),
+            "gone-gotify",
         );
         assert!(gotify.is_err(), "no session task takes it: {gotify:?}");
         let peer = ws.dispatch_peer_prompt_under(
@@ -21136,7 +21131,7 @@ provider = "anthropic"
                 &gone,
                 "retried".to_owned(),
                 source,
-                uuid.to_owned(),
+                uuid,
             );
             assert!(retried.is_err(), "no session task takes it: {retried:?}");
         }

@@ -3552,7 +3552,7 @@ impl SessionTask {
             crate::spawn::push_peer_user_turn_into_chat(workspace, &self.key, &wrapped, &uuid);
             let text = wrapped.to_prose();
             if let Err(err) =
-                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Peer, uuid)
+                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Peer, &uuid)
             {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -3587,7 +3587,7 @@ impl SessionTask {
                 cron.description.as_deref(),
             );
             if let Err(err) =
-                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Cron, uuid)
+                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Cron, &uuid)
             {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -3627,7 +3627,7 @@ impl SessionTask {
                 &self.key,
                 notification.to_prose(),
                 PromptSource::Gotify,
-                uuid,
+                &uuid,
             ) {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -3672,7 +3672,7 @@ impl SessionTask {
                 &self.key,
                 prose,
                 PromptSource::Slack,
-                uuid,
+                &uuid,
             ) {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
@@ -6041,7 +6041,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("claim-carry".to_owned()),
@@ -6298,7 +6298,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("claim-route-teardown".to_owned()),
@@ -6355,7 +6355,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("carry-no-frames".to_owned()),
@@ -6525,7 +6525,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("claim-release".to_owned()),
@@ -6674,7 +6674,7 @@ mod tests {
                 &slot,
                 "held during the replacement".to_owned(),
                 PromptSource::You,
-                "held-1".to_owned(),
+                "held-1",
                 None,
             )
             .expect("the window holds it");
@@ -6726,7 +6726,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("adopted-close".to_owned()),
@@ -6783,7 +6783,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 None,
             )
             .expect("the window holds the copy");
@@ -6852,7 +6852,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 None,
             )
             .expect("the window holds the copy");
@@ -7121,7 +7121,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("fresh-id-close".to_owned()),
@@ -7188,7 +7188,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("claim-teardown".to_owned()),
@@ -7368,7 +7368,7 @@ mod tests {
                 &slot,
                 "[Forge] continue".to_owned(),
                 PromptSource::Forge,
-                "cont-1".to_owned(),
+                "cont-1",
             )
             .expect("the window holds it");
         assert_eq!(disposition, crate::workspace::PromptDisposition::Held);
@@ -7491,7 +7491,7 @@ mod tests {
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
                 Some(crate::handoff::SlackHeldDelivery {
                     project: "forge".to_owned(),
                     team_role: Some("resumed-window".to_owned()),
@@ -7971,7 +7971,7 @@ mod tests {
             }
         }
         assert_eq!(sent, 1, "and settles sent once, after the send returns");
-        assert!(task.domain.lock().queued_prompt("carry-1").is_none(), "the entry leaves then",);
+        assert!(task.domain.lock().queued_prompt("carry-1").is_none(), "the entry leaves then");
     }
 
     /// **A carry sent before the capability is known settles at the init

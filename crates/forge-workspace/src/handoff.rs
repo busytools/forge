@@ -2921,7 +2921,7 @@ fix the parser, then the client row.";
                 &slot,
                 "the cron fired".to_owned(),
                 PromptSource::Cron,
-                "cron-1".to_owned(),
+                "cron-1",
             )
             .expect("a held prompt is an accepted prompt");
 
@@ -2952,7 +2952,7 @@ fix the parser, then the client row.";
                 &slot,
                 "a slack delivery".to_owned(),
                 PromptSource::Slack,
-                "slack-1".to_owned(),
+                "slack-1",
             )
             .expect("a held prompt is an accepted prompt");
         let held = workspace.close_window(&slot, attempt, "test").expect("the window").held;
@@ -3175,7 +3175,7 @@ fix the parser, then the client row.";
                 &slot,
                 "held for the successor".to_owned(),
                 crate::protocol::PromptSource::You,
-                "held-1".to_owned(),
+                "held-1",
             )
             .expect("the window holds it");
 

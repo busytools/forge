@@ -477,7 +477,7 @@ mod tests {
                 &key,
                 "a held delivery".to_owned(),
                 crate::PromptSource::Forge,
-                "uuid-2".to_owned(),
+                "uuid-2",
             )
             .expect("the prompt is held for the successor, not refused");
 
@@ -562,7 +562,7 @@ mod tests {
                 &key,
                 "a cron fire".to_owned(),
                 crate::PromptSource::Forge,
-                "uuid-1".to_owned(),
+                "uuid-1",
             )
             .expect_err("the stub has no session task for the seat");
 

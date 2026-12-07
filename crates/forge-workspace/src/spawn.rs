@@ -572,7 +572,7 @@ pub(crate) fn deliver_cron_prompt(
             &target_key,
             text,
             PromptSource::Cron,
-            uuid,
+            &uuid,
         ) {
             Ok(_) => CronFireOutcome::Delivered,
             Err(err) => {
@@ -812,7 +812,7 @@ pub(crate) fn deliver_gotify_message(
                 &worker_key,
                 notification.to_prose(),
                 PromptSource::Gotify,
-                uuid,
+                &uuid,
             ) {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
@@ -844,7 +844,7 @@ pub(crate) fn deliver_gotify_message(
             &target_key,
             notification.to_prose(),
             PromptSource::Gotify,
-            uuid,
+            &uuid,
         ) {
             tracing::warn!(
                 target: "forge_workspace::spawn",
@@ -1100,7 +1100,7 @@ pub(crate) fn deliver_slack_block(
                 &worker_key,
                 prose.clone(),
                 PromptSource::Slack,
-                uuid.clone(),
+                &uuid,
                 Some(claim),
             ) {
                 Ok(PromptDisposition::Routed) => {
@@ -1177,7 +1177,7 @@ pub(crate) fn deliver_slack_block(
             &target_key,
             prose.clone(),
             PromptSource::Slack,
-            uuid.clone(),
+            &uuid,
             Some(claim),
         ) {
             Ok(PromptDisposition::Routed) => {
@@ -3168,7 +3168,7 @@ pub(crate) fn handle_deliver_worker_prompt(
     push_peer_user_turn_into_chat(workspace, &target_key, &wrapped, &uuid);
     drop(wrapped);
     if let Err(err) =
-        workspace.dispatch_workspace_prompt_under(&target_key, text, PromptSource::Peer, uuid)
+        workspace.dispatch_workspace_prompt_under(&target_key, text, PromptSource::Peer, &uuid)
     {
         tracing::warn!(
             target: "forge_workspace::spawn",
@@ -3249,7 +3249,7 @@ pub(crate) fn handle_deliver_worker_prompt_to_lead(
     push_peer_user_turn_into_chat(workspace, target_lead_key, &wrapped, &uuid);
     drop(wrapped);
     if let Err(err) =
-        workspace.dispatch_workspace_prompt_under(target_lead_key, text, PromptSource::Peer, uuid)
+        workspace.dispatch_workspace_prompt_under(target_lead_key, text, PromptSource::Peer, &uuid)
     {
         tracing::warn!(
             target: "forge_workspace::spawn",
@@ -4190,7 +4190,7 @@ provider = "anthropic"
             &worker_key,
             "a slack delivery".to_owned(),
             PromptSource::Slack,
-            "slack-1".to_owned(),
+            "slack-1",
             Some(claim),
         );
         assert!(result.is_err(), "the route has no task to reach: {result:?}");

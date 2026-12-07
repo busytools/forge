@@ -1128,7 +1128,7 @@ impl Deliver for PromptDeliver {
             slot,
             text.to_owned(),
             crate::protocol::PromptSource::Board,
-            uuid,
+            &uuid,
         ) {
             Ok(crate::workspace::PromptDisposition::Routed) => Delivery::Delivered,
             Ok(crate::workspace::PromptDisposition::Held) => Delivery::Held,
