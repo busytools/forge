@@ -5389,6 +5389,15 @@ mod tests {
             }
         }
         assert_eq!(subscribed, 1, "the new page's subscribe never reached the new server");
+        // And nothing else follows: the replaced page's reader was spent by
+        // the connect, so a late re-ask beside the new page's mount would be
+        // the second whole read this pins against.
+        let quiet = heard_quiet(&mut second).await;
+        assert_eq!(
+            reads_of(&quiet, &json!("home")),
+            0,
+            "a second read reached the live socket: {quiet:?}",
+        );
         assert_eq!(
             bridge.lock().status,
             "open",
@@ -6808,6 +6817,44 @@ mod tests {
         assert_eq!(board, 1, "one attach, one whole board read: {heard:?}");
     }
 
+    /// **A seat is spent by a re-attach like every other watch.** The
+    /// duplicate-read fix must not be keyed on string subjects: a seat watch
+    /// the replaced page left is the same reader nobody gives back, and its
+    /// record would be re-asked beside the new page's own mount. So the watch
+    /// and its record go with the connect, and the new page's subscribe is
+    /// the attach's one read.
+    #[tokio::test]
+    async fn a_page_reattach_spends_the_old_pages_seat_watch() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        let _first = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "precondition: the old page's seat read: {heard:?}"
+        );
+        let key = records::subject_key(&seat());
+        assert!(bridge.lock().held.contains_key(&key), "precondition: the seat is held");
+
+        let _second = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert!(
+            !bridge.lock().held.contains_key(&key),
+            "the replaced page's seat watch survived the connect",
+        );
+
+        bridge.subscribe(seat(), true, false);
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "one re-attach, one seat read: the new page's own mount",
+        );
+    }
+
     /// **Only the live connection's id is accepted.** An ask stamped with a
     /// connection that a later `client_connect` replaced belongs to the page
     /// instance that is gone; counting it would raise a reader nobody gives
@@ -6866,6 +6913,9 @@ mod tests {
             !bridge.lock().held.contains_key("home"),
             "the last reader's leave released the watch",
         );
-        assert!(bridge.release_if(live, &json!("home")), "a release is taken even with nothing held");
+        assert!(
+            bridge.release_if(live, &json!("home")),
+            "a release is taken even with nothing held"
+        );
     }
 }
