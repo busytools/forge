@@ -14816,6 +14816,138 @@ provider = "anthropic"
         forge_agent::set_test_sdk_binary(None);
     }
 
+    /// A capture of every tracing record emitted while `emit` runs, as
+    /// `name=value` field strings: a log site's event name and fields are
+    /// what an operator reads, so they are pinned like any other output.
+    mod log_capture {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Caught(Arc<Mutex<Vec<String>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                struct Fields(String);
+                impl tracing::field::Visit for Fields {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if !self.0.is_empty() {
+                            self.0.push(' ');
+                        }
+                        let _ = std::fmt::write(
+                            &mut self.0,
+                            format_args!("{}={value:?}", field.name()),
+                        );
+                    }
+                }
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                self.0.lock().expect("capture").push(fields.0);
+            }
+        }
+
+        pub(super) fn logged(emit: impl FnOnce()) -> Vec<String> {
+            use tracing_subscriber::layer::SubscriberExt;
+
+            let caught = Caught::default();
+            let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
+            let _guard = tracing::subscriber::set_default(subscriber);
+            emit();
+            caught.0.lock().expect("capture").clone()
+        }
+    }
+
+    /// **The replacement window's log sites name their event and fields.**
+    /// The log is how a stuck window is diagnosed, so the event names and the
+    /// seat, attempt, kind, held and via fields are pinned (#3225, RT2).
+    #[test]
+    fn the_replacement_window_sites_name_their_event_and_fields() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("Busytools", "forge");
+
+        let events = log_capture::logged(|| {
+            let opened = workspace
+                .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+                .expect("the seat is free");
+            assert!(workspace.set_successor(&slot, opened, "the-successor"));
+            let _ = workspace.close_window(&slot, opened, "start_failed");
+            let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+            assert_eq!(
+                workspace.adopt_window(&slot, "next-id"),
+                Some(attempt),
+                "premise: the spawn adopts its own window",
+            );
+            let _ = workspace.close_successor(&slot, attempt, "next-id");
+            // A window that fails while holding a prompt draws the released
+            // holds warning.
+            let failed = workspace.begin_respawn(&slot, "a-successor").expect("the seat is free");
+            workspace
+                .dispatch_workspace_prompt_claiming(
+                    &slot,
+                    "a slack delivery".to_owned(),
+                    PromptSource::Slack,
+                    "slack-1".to_owned(),
+                    None,
+                )
+                .expect("the window holds it");
+            workspace.settle_unstarted_window(
+                &slot,
+                failed,
+                "the resume failed before this prompt could run",
+            );
+        });
+
+        let has = |name: &str, fields: &[&str]| {
+            events.iter().any(|event| {
+                event.contains(&format!("event_name={name:?}"))
+                    && fields.iter().all(|field| event.contains(field))
+            })
+        };
+        assert!(
+            has(
+                "replacement_window_opened",
+                &["slot=Busytools/forge/lead", "attempt=", "kind=Respawn"],
+            ),
+            "the open site: {events:?}",
+        );
+        assert!(
+            has("replacement_window_successor", &["successor=the-successor", "attempt="]),
+            "the successor site: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_window_closed",
+                &["via=\"start_failed\"", "held=0", "kind=Respawn", "attempt="],
+            ),
+            "the close site: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_window_closed",
+                &["via=\"successor_connect\"", "successor=next-id", "held=0"],
+            ),
+            "the successor close: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_start_failed_holds_released",
+                &[
+                    "slot=Busytools/forge/lead",
+                    "released=1",
+                    "reason=the resume failed before this prompt could run",
+                ],
+            ),
+            "the failed start warn: {events:?}",
+        );
+    }
+
     /// **The whole task-less replacement, driven for real.** A `/new` on a
     /// seat with no task opens the window, its spawn adopts it under the id
     /// the spawn was told, a CLI that falls back to a different id still
