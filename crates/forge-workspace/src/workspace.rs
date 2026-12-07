@@ -6438,9 +6438,10 @@ impl Workspace {
         // one would never carry. Every machinery delivery - peer, cron,
         // Gotify, Slack - comes through here, so one gate holds them all.
         // **The claim outlives this door.** A held prompt keeps it on the
-        // hold; a routed one hands it to the domain, so the task's lifecycle
-        // settles it - a re-hold after the route, or a session that dies
-        // before starting the prompt, has a record to release (#3237).
+        // hold; a routed one records it on the domain before the command is
+        // routed, so the task's lifecycle settles it - a re-hold after the
+        // route, or a session that dies before starting the prompt, has a
+        // record to release (#3237, #3225 R1).
         let routed_claim = slack_delivery.clone();
         if self.hold_prompt(
             key,
@@ -6471,15 +6472,35 @@ impl Workspace {
         let fallback =
             matches!(source, PromptSource::Peer | PromptSource::Gotify | PromptSource::Board)
                 .then(|| Message::display_only_user(text.clone(), uuid.clone()));
+        // **Recorded before the command is visible.** The task may settle or
+        // die the moment `route` hands the prompt over, so a claim recorded
+        // after that return can land in a domain nothing settles - or be
+        // dropped with the domain gone. The record goes in first, the way
+        // the carry path records its own, and every way this door can fail
+        // takes it back (#3225, R1).
+        let routed_domain = self.domain_session_for(key);
+        let recorded = match (routed_claim, routed_domain.as_ref()) {
+            (Some(claim), Some(domain)) => {
+                domain.lock().record_slack_claim(&uuid, claim);
+                true
+            }
+            (Some(claim), None) => {
+                // No task owns this seat, so nothing here can settle the
+                // claim: give it back rather than leave it in flight for the
+                // process's life.
+                claim.release(self);
+                false
+            }
+            (None, _) => false,
+        };
         // `route` rather than `dispatch`: the prompt has no frame of its own
         // to forge. Every source draws at the CLI's `started`; a row forged
         // here would draw it at dispatch instead.
-        let routed_uuid = uuid.clone();
         let result = self.route(Command::PromptUnder {
             key: key.clone(),
             text,
             attachments: Vec::new(),
-            uuid,
+            uuid: uuid.clone(),
             source,
             dispatch_id: None,
         });
@@ -6488,11 +6509,14 @@ impl Workspace {
         {
             self.send_never_routed_row(key, frame, source);
         }
-        if result.is_ok()
-            && let Some(claim) = routed_claim
-            && let Some(domain) = self.domain_session_for(key)
+        if result.is_err()
+            && recorded
+            && let Some(domain) = routed_domain.as_ref()
+            && let Some(claim) = domain.lock().take_slack_claim(&uuid)
         {
-            domain.lock().record_slack_claim(&routed_uuid, claim);
+            // The command never reached a task, so the claim goes back to
+            // its sweep for a retry rather than reading as in flight.
+            claim.release(self);
         }
         result.map(|()| PromptDisposition::Routed)
     }

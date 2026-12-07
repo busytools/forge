@@ -4158,6 +4158,43 @@ provider = "anthropic"
         assert_eq!(held, vec!["100.000001".to_owned()], "and the sweep holds its cursor");
     }
 
+    /// **A failed route gives its claim back.** The claim is recorded in the
+    /// domain before the command is routed, so the task can settle it from
+    /// its first sight; a route that never reaches a task takes the record
+    /// back with it, or a retry would find the message in flight with
+    /// nothing running it (#3225, R1).
+    #[test]
+    fn a_failed_route_takes_its_recorded_claim_back() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-route-fail");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        let worker_key = SessionSlot::from_str_for_test("worker-uuid");
+        // The seat reads as connected, but no command sender exists and the
+        // dispatch intercept is unarmed: the route has nowhere to land.
+        ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        let claim = crate::handoff::SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: Some("tester".to_owned()),
+            messages: claimed,
+        };
+        let result = ws.dispatch_workspace_prompt_claiming(
+            &worker_key,
+            "a slack delivery".to_owned(),
+            PromptSource::Slack,
+            "slack-1".to_owned(),
+            Some(claim),
+        );
+        assert!(result.is_err(), "the route has no task to reach: {result:?}");
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![slack_msg("hello")]);
+        assert_eq!(pending.len(), 1, "the failed route frees the claim for a retry");
+        assert!(held.is_empty(), "and the retry is not told to wait on a route that never ran");
+    }
+
     /// **A delivery that arrives during a `/new` or `/resume` respawn is
     /// carried, and says so.** The window holds it for the successor rather
     /// than writing it into the process on its way out, the block answers
