@@ -1015,29 +1015,54 @@ impl Bridge {
         socket_id
     }
 
-    /// Whether `instance` names the connection this bridge holds now.
+    /// Whether `instance` names the live connection, the caller holding the
+    /// lock.
     ///
     /// **Every page ask is stamped with the id its `client_connect`
     /// answered**, and only the live instance's asks count. A page instance
     /// that a later connect replaced can still have an invoke in flight
     /// behind its successor's, and counting that ask would raise a reader
     /// nobody will ever give back. [`Bridge::connect`] spends the readers a
-    /// replaced page left; this is what keeps a late ask from adding one
-    /// back.
-    pub fn accepts(&self, instance: u64) -> bool {
-        let state = self.lock();
+    /// replaced page left; the `*_if` methods below are what keep a late ask
+    /// from adding one back.
+    fn live(state: &State, instance: u64) -> bool {
         state.socket.is_some() && state.socket_id == instance
+    }
+
+    /// Whether `instance` names the connection this bridge holds now.
+    pub fn accepts(&self, instance: u64) -> bool {
+        Self::live(&self.lock(), instance)
+    }
+
+    /// Watch one subject for a stamped page ask, or drop it.
+    ///
+    /// **The gate and the mutation are one lock**, never a check followed by
+    /// a separate write: a stale ask can pass an early check, the next
+    /// `client_connect` can replace the socket and spend the watches, and the
+    /// ask would then land on the new connection - a second whole read plus a
+    /// reader the new page never gives back. Answers whether it was taken.
+    pub fn subscribe_if(&self, instance: u64, what: Value, answering: bool, review: bool) -> bool {
+        let mut state = self.lock();
+        if !Self::live(&state, instance) {
+            return false;
+        }
+        Self::subscribe_in(&mut state, what, answering, review);
+        true
     }
 
     /// Watch one subject, as one page reader more. The wire frame is passed
     /// through per call - the server counts subscriptions, so two readers are
     /// two frames and the record's lifetime is this side's own count.
     pub fn subscribe(&self, what: Value, answering: bool, review: bool) {
+        let mut state = self.lock();
+        Self::subscribe_in(&mut state, what, answering, review);
+    }
+
+    fn subscribe_in(state: &mut State, what: Value, answering: bool, review: bool) {
         let key = records::subject_key(&what);
         if key.is_empty() {
             return;
         }
-        let mut state = self.lock();
         // **A subscribe with no socket has nowhere to go**, and the next
         // connect is the only thing that will carry it: the watch says so, so
         // that a seat is not skipped by the rule that leaves seats to the page
@@ -1073,11 +1098,27 @@ impl Bridge {
         }
     }
 
+    /// Give one reader's subscription back for a stamped page ask, or drop
+    /// it. The gate and the mutation are one lock, as on
+    /// [`Bridge::subscribe_if`].
+    pub fn unsubscribe_if(&self, instance: u64, what: &Value) -> bool {
+        let mut state = self.lock();
+        if !Self::live(&state, instance) {
+            return false;
+        }
+        Self::unsubscribe_in(&mut state, what);
+        true
+    }
+
     /// Give one reader's subscription back. The record goes when the last
     /// page reader does, the way the page's own store does on leave.
     pub fn unsubscribe(&self, what: &Value) {
-        let key = records::subject_key(what);
         let mut state = self.lock();
+        Self::unsubscribe_in(&mut state, what);
+    }
+
+    fn unsubscribe_in(state: &mut State, what: &Value) {
+        let key = records::subject_key(what);
         let last = match state.held.get_mut(&key) {
             Some(watch) => {
                 watch.readers = watch.readers.saturating_sub(1);
@@ -1149,11 +1190,27 @@ impl Bridge {
         self.lock().shown.clone()
     }
 
+    /// Ask again for a subject the page still holds for a stamped page ask,
+    /// or drop it. The gate and the mutation are one lock, as on
+    /// [`Bridge::subscribe_if`].
+    pub fn relist_if(&self, instance: u64, what: Value, answering: bool, review: bool) -> bool {
+        let mut state = self.lock();
+        if !Self::live(&state, instance) {
+            return false;
+        }
+        Self::relist_in(&mut state, what, answering, review);
+        true
+    }
+
     /// Ask again for a subject the page still holds, **without counting a
     /// reader**: the record and the page's store both survived the drop, and
     /// only the server's subscription went with the socket.
     pub fn relist(&self, what: Value, answering: bool, review: bool) {
         let mut state = self.lock();
+        Self::relist_in(&mut state, what, answering, review);
+    }
+
+    fn relist_in(state: &mut State, what: Value, answering: bool, review: bool) {
         let key = records::subject_key(&what);
         if key.is_empty() {
             return;
@@ -1213,6 +1270,20 @@ impl Bridge {
         }
     }
 
+    /// Give a subject back entirely for a stamped page ask, or drop it: a
+    /// release removes the watch and record outright, so a replaced page's
+    /// in-flight release must not take the live page's subscription with it.
+    /// The gate and the mutation are one lock, as on
+    /// [`Bridge::subscribe_if`].
+    pub fn release_if(&self, instance: u64, what: &Value) -> bool {
+        let mut state = self.lock();
+        if !Self::live(&state, instance) {
+            return false;
+        }
+        Self::release_in(&mut state, what);
+        true
+    }
+
     /// Give a subject back entirely: every page reader's subscription and
     /// the server's entries for it.
     ///
@@ -1222,8 +1293,12 @@ impl Bridge {
     /// nothing for and leave the one it does hold standing; the socket's own
     /// count is what caps the sends.
     pub fn release(&self, what: &Value) {
-        let key = records::subject_key(what);
         let mut state = self.lock();
+        Self::release_in(&mut state, what);
+    }
+
+    fn release_in(state: &mut State, what: &Value) {
+        let key = records::subject_key(what);
         state.held.remove(&key);
         state.order.retain(|held| *held != key);
         state.records.release(&key);
@@ -6738,5 +6813,47 @@ mod tests {
         assert_ne!(first, second, "precondition: the connect replaced the socket");
         assert!(!bridge.accepts(first), "a replaced connection's ask is dropped");
         assert!(bridge.accepts(second), "and the live one's is counted");
+    }
+
+    /// **The gate and the mutation are one step, on every stamped door.** A
+    /// check followed by a separate write is a window: a stale ask can pass
+    /// the check, a `client_connect` can replace the socket and spend the
+    /// watches, and the ask then lands on the new connection - a second whole
+    /// read plus a reader the new page never gives back. So each door drops
+    /// the stale ask under the same lock it would have applied it under, and
+    /// an ask that names no live instance (`0`, a stale id) crosses no wire
+    /// and moves no watch while a socket is live.
+    #[tokio::test]
+    async fn only_the_live_connections_ask_is_taken_at_the_door() {
+        let mut server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let stale = live.wrapping_add(999);
+
+        // Dropped: a stale id and the placeholder zero, on all four doors.
+        assert!(!bridge.subscribe_if(stale, json!("home"), true, false));
+        assert!(!bridge.relist_if(0, json!("home"), true, false));
+        assert!(!bridge.unsubscribe_if(stale, &json!("home")));
+        assert!(!bridge.release_if(0, &json!("home")));
+        assert!(bridge.lock().held.is_empty(), "a dropped ask touched the watches");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &json!("home")), 0, "a dropped ask crossed the wire");
+
+        // Taken: the live id's ask, on the same doors.
+        assert!(bridge.subscribe_if(live, json!("home"), true, false));
+        assert_eq!(bridge.lock().held.get("home").map(|watch| watch.readers), Some(1));
+        assert!(bridge.relist_if(live, json!("home"), true, false));
+        assert_eq!(
+            bridge.lock().held.get("home").map(|watch| watch.readers),
+            Some(1),
+            "a relist adds no reader",
+        );
+        assert!(bridge.unsubscribe_if(live, &json!("home")));
+        assert!(
+            !bridge.lock().held.contains_key("home"),
+            "the last reader's leave released the watch",
+        );
+        assert!(bridge.release_if(live, &json!("home")), "a release is taken even with nothing held");
     }
 }

@@ -145,7 +145,8 @@ mod commands {
     /// that names any other connection belongs to a page instance the bridge
     /// has already replaced - counting it would raise a reader that page
     /// will never give back. [`Bridge::connect`] spends the departed
-    /// instance's readers, so the late ask is dropped rather than added.
+    /// instance's readers, and [`Bridge::subscribe_if`] drops the late ask in
+    /// the same lock that would have counted it.
     #[tauri::command]
     pub fn client_subscribe(
         bridge: tauri::State<'_, Arc<Bridge>>,
@@ -224,7 +225,8 @@ mod commands {
     ///
     /// **`instance` is the page's live connection id**, as on
     /// [`client_subscribe`]: a relist from a replaced page instance asks for
-    /// a subject nothing on the new page holds.
+    /// a subject nothing on the new page holds, and [`Bridge::relist_if`]
+    /// drops it in the same lock that would have applied it.
     #[tauri::command]
     pub fn client_relist(
         bridge: tauri::State<'_, Arc<Bridge>>,
@@ -233,13 +235,11 @@ mod commands {
         review: bool,
         instance: u64,
     ) {
-        if !bridge.accepts(instance) {
+        if !bridge.relist_if(instance, what, answering, review) {
             tauri_plugin_log::log::debug!(
                 "client_relist_stale (event_name client_relist_stale, instance {instance})"
             );
-            return;
         }
-        bridge.relist(what, answering, review);
     }
 
     /// Older turns of a conversation; false means no socket is open and no
