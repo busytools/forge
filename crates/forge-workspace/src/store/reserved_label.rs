@@ -2220,8 +2220,13 @@ fn set_string(value: &mut Value, path: &[&str], text: &str) {
 
 /// Rewrite seat words in stored text under the vocabulary map: `lead` ->
 /// `orchestrator`, `worker` -> `thread`, with their plurals and capitals.
-/// Typographic and verb senses are left alone - `led`, `leading`, and
-/// `lead(s) to` - because they are not seats.
+///
+/// The generic senses of `03` section 2 are left alone. For `lead` those are
+/// the verb and typographic senses - `led`, `leading`, `lead(s) to`,
+/// `lead(s) with` ("lead with the recommendation"), and `lead-in`. For
+/// `worker` they are the qualified senses - a web, service, pdf.js, Rust,
+/// OS, Go or Cloudflare worker, and background work - which name a
+/// platform's or runtime's worker, not a forge seat.
 fn rewrite_seat_text(text: &str) -> String {
     let words: Vec<(usize, usize)> = word_spans(text);
     if words.is_empty() {
@@ -2245,7 +2250,7 @@ fn rewrite_seat_text(text: &str) -> String {
         let next_lower = next.map(str::to_ascii_lowercase);
         match lower.as_str() {
             "lead" | "leads" => {
-                if next_lower.as_deref() == Some("to") {
+                if matches!(next_lower.as_deref(), Some("to" | "with" | "in")) {
                     continue;
                 }
                 let plural = lower == "leads";
@@ -2258,6 +2263,22 @@ fn rewrite_seat_text(text: &str) -> String {
                 replacements[index] = Some(replacement);
             }
             "worker" | "workers" => {
+                if previous.is_some_and(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "web"
+                            | "service"
+                            | "pdf"
+                            | "js"
+                            | "rust"
+                            | "os"
+                            | "go"
+                            | "cloudflare"
+                            | "background"
+                    )
+                }) {
+                    continue;
+                }
                 let replacement = if lower == "workers" { "threads" } else { "thread" };
                 let replacement = match word {
                     "Worker" | "Workers" => capitalise(replacement),
@@ -2784,6 +2805,21 @@ mod tests {
             "Threads build; subagents review."
         );
         assert_eq!(rewrite_seat_text("leading with a patch"), "leading with a patch");
+        // The verb and typographic senses of `lead` stay (`03` section 2).
+        assert_eq!(
+            rewrite_seat_text("Lead with the recommendation, never lead with a patch."),
+            "Lead with the recommendation, never lead with a patch."
+        );
+        assert_eq!(rewrite_seat_text("a bold lead-in"), "a bold lead-in");
+        // A platform's or runtime's worker is not a forge seat.
+        assert_eq!(
+            rewrite_seat_text("The web worker and the web workers stay; the worker goes."),
+            "The web worker and the web workers stay; the thread goes."
+        );
+        assert_eq!(
+            rewrite_seat_text("A service worker and an OS worker thread."),
+            "A service worker and an OS worker thread."
+        );
     }
 
     /// Paths and identifiers inside stored text are not seats: a charter
