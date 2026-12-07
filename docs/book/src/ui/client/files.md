@@ -15,8 +15,8 @@ conversation the review page draws of a branch, through one component both
 pages use.
 
 It lives at `/session/{org}/{project}/{label}/files`. **The tree is the
-seat's own**: a worker's worktree when the seat is a worker, the lead's
-checkout on the lead, which is the directory the record already reports as
+seat's own**: a thread's worktree when the seat is a thread, the orchestrator's
+checkout on the orchestrator, which is the directory the record already reports as
 the seat's scanning cwd. Nothing here reads the launch directory, and the
 tree needs no new walk: the seat's file index - what the composer's `@`
 list already reads - is the tree.
@@ -26,9 +26,9 @@ list already reads - is the tree.
 A comment dropped here is filed under a **seat-tree scope**, spelled
 `tree:{org}/{project}/{label}` - a third scope beside the branch scopes and
 the document scopes the rest of the review plumbing uses. The scope is the
-seat and never the branch, so a worker that commits, or rebases, or moves
+seat and never the branch, so a thread that commits, or rebases, or moves
 its branch keeps its comments; a comment threads, replies, resolves and
-seals into rounds exactly as one on a diff does, and the worker addresses it
+seals into rounds exactly as one on a diff does, and the thread addresses it
 through the same review MCP. When the reader seals
 a round, `finish review` files a `submit_review` and pushes `Review #N ready -
 scope tree:{org}/{project}/{label}. Read it back under that scope` into the seat's
@@ -57,7 +57,7 @@ its own sentence (missing, unreadable, over the ceiling, outside the tree)
 and answers the file's bytes. A file that does not decode is a binary read
 rather than a refusal: the page draws its notice. The reader shows the bytes
 from when the file was opened and re-reads on a re-select: an open file is a
-snapshot, never rewritten under the reader's eyes while a worker edits it.
+snapshot, never rewritten under the reader's eyes while a thread edits it.
 
 **What a file is comes from one policy, shared with the chat's Read rows**
 (`client/src/format/policy.ts`): the extension, then a filename (`Justfile`
@@ -120,8 +120,8 @@ placed. A thread whose file has vanished, or whose seat has no resolvable
 cwd, is carried with no landing and parks.
 
 `respond` appends the reviewer's turn and flips the thread toward the
-worker; `resolve` marks it read; `reopen` returns it and nudges the seat.
-A worker's answer is pushed back: the reviews ride the seat's record, and a
+fix owner; `resolve` marks it read; `reopen` returns it and nudges the seat.
+A thread's answer is pushed back: the reviews ride the seat's record, and a
 move in them crosses as a patch of the record's review fields, which the page
 applies in place. **This page's own writes arrive the same way**: a review
 command announces `reviews_changed`, so the record's review fields are

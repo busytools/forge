@@ -232,8 +232,8 @@ of the user's own conversations, shows in `slack__list` as subscribed; a public
 channel the user never joined has no row there, though the sweep reads it and
 the followed thread's replies reach the subscribers who followed it.
 
-Subscriptions from the lead and from durable workers are stored and survive a
-restart; one created by an ad-hoc worker with no persisted row lives in memory
+Subscriptions from the orchestrator and from durable threads are stored and survive a
+restart; one created by an ad-hoc thread with no persisted row lives in memory
 only, and is gone at the next start. Followed threads are stored durably too.
 
 Every write is held for the person's approval before it is sent, because the

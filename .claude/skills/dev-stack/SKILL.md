@@ -20,16 +20,16 @@ two depths, set by what the change touches: a pure client change takes the
 shallow path (recipe step 5) - the dev client alone, no scratch forge - while
 anything touching server behaviour takes the full stack; step 5 names the
 one client cut that needs the stack too. Firing it is the
-LEAD's act at plan time, not the worker's discovery: the lead reads this file
-and threads its loop into the worker's charter, so the charter already carries
+orchestrator's act at plan time, not the thread's discovery: the orchestrator reads this file
+and threads its loop into the thread's charter, so the charter already carries
 the depth, the verification steps and the teardown.
 
 **One landing, never a piece.** A work cut - one feature, one issue, one
 fix - lands whole: one branch, one review, one look, one merge. Never slice
 it into pieces that land one after another, and never show or merge an
 intermediate step on the way. The look is the one that cut is owed: a
-feature waits for the user's own look before merge; a fix merges after the
-review loop as usual. A feature is not split to land faster - the stack
+feature waits for the user's own look before its merge; a fix merges after the
+review loop, on the user's press. A feature is not split to land faster - the stack
 exists so it can land whole and be looked at whole, exercised end to end
 before it lands. Anything deliberately left out, or lost on the way, is
 surfaced to the maintainer BEFORE merge rather than as a follow-up, and for
@@ -37,32 +37,32 @@ feature-scale work the post-review re-look (step 6) is mandatory, not a
 courtesy.
 
 **The first users refine this.** The recipe is measured, not sacred - when a
-step costs time, breaks, or reads wrong in real use, say so to the lead; the
-lead lands the correction as a small PR against this file. This file's
+step costs time, breaks, or reads wrong in real use, say so to the orchestrator; the
+orchestrator lands the correction as a small PR against this file. This file's
 history is the record.
 
 ## The loop
 
-1. **Plan the feature and pick its label** (the label names the worker, its
+1. **Plan the feature and pick its label** (the label names the thread, its
    task row and the stack directory). **A client cut's plan names both
    transports** - the browser's socket (`client/src/socket.ts`) and the
    desktop's, which the page reaches through `client/src/connect/rust.ts`
    and the shell holds in Rust (`client/src-tauri/src/socket.rs`, behind the
    commands in `lib.rs`) - **and every transition the cut touches** (seat
    switch, Home, unmount, resume), with a test listed for each.
-2. **Spawn the worker with worktree isolation** (the recipe builds and boots
+2. **Spawn the thread with worktree isolation** (the recipe builds and boots
    from that worktree, never the main checkout). Its charter is this skill's
    loop; kick it. **The
-   worker runs the model this session is running** - state which, and hold the
-   worker to it (until #1825 lands the enforced `model` field on
+   thread runs the model this session is running** - state which, and hold the
+   thread to it (until #1825 lands the enforced `model` field on
    `agents__spawn`, verify by observation and say so). Interactive: true - the
-   maintainer's verification is the worker's own question.
-3. **The worker brings the stack up** (recipe below) - the deep depth; a
+   maintainer's verification is the thread's own question.
+3. **The thread brings the stack up** (recipe below) - the deep depth; a
    shallow run has no stack and lives entirely in the client dev server
    (recipe step 7). Either way: client hot reload throughout, and server
    changes live from the branch - there is no release and no restart of
    anything of the maintainer's.
-4. **The maintainer looks**, via the worker's AskUserQuestion, one page or one
+4. **The maintainer looks**, via the thread's AskUserQuestion, one page or one
    behavior at a time, against the stack (deep) or the dev client (shallow).
    **A seat cut's look drives a real page**: leave to Home and return, and
    one suspend/resume, with a frame recorder running and the click-to-row
@@ -70,7 +70,7 @@ history is the record.
    (`client/src/perf.ts` into `client/src-tauri/src/perf.rs`) writes only
    inside Tauri - so a seat cut's look runs in the app shell, not a browser
    tab. A checklist of clicks is not a look.
-5. **The lead's review loop, then the PR.** Fixes land on the branch; the
+5. **The thread's review loop, then the PR.** Fixes land on the branch; the
    stack rebuilds and restarts from it; the loop runs on the local head, and
    under the project's push policy only the reviewed SHA is pushed and its PR
    opened.
@@ -78,11 +78,11 @@ history is the record.
    the loop's fixes, the maintainer looks once more before merge, so a fix
    round cannot change what was already approved. Small one-liners merge after
    the loop as usual. **If the re-look finds anything**: visual-only → a local
-   fix commit, then the delta read (the filing axes plus the lead) at the new
+   fix commit, then the delta read (the filing axes plus the orchestrator) at the new
    head before any push, and CI at the pushed SHA, then merge; substantive →
    back through step 5, where the
    review loop's cap applies as everywhere else: round three ends the ordinary
-   rounds, the lead presents the state, one final round fixes what remains,
+   rounds, the thread presents the state, one final round fixes what remains,
    and anything still open returns the cut to its plan. The stack is rebuilt
    from the branch before every look, so what they see is always the head.
 7. **Merge, then teardown** (invariants below). One unit, nothing left behind.
@@ -98,7 +98,7 @@ history is the record.
        from the main config (`~/.claude/forge/forge.toml`). **A non-Anthropic
        one where the config carries one** (an `openrouter` provider block) -
        a scratch must never spend the Anthropic pool; name which account in
-       the worker's report.
+       the thread's report.
      - `[[orgs]]` + `[[orgs.projects]]` - the repo's path, a project `name`
        the boot line passes, a `model`, `permission_mode = "auto"`. The boot
        opens what the store says was open, and a fresh scratch store has no
@@ -113,7 +113,7 @@ history is the record.
        same HOME - so anything but the absolute path silently fetches and
        loads its own ~3 GB of models.
 2. **The binary**
-   - **Always build from the tree** (the worker's worktree) -
+   - **Always build from the tree** (the thread's worktree) -
      `nice -n 10 cargo build -p forge-server --bin forge -p forge-server --bin forge-protocol-client`
      - warm-cache it is about a minute, and the branch's server is what runs,
      which is the point. **Never the installed binary**: its parser denies
@@ -126,7 +126,7 @@ history is the record.
    - Write `$STACK/boot.sh`: `export HOME=$STACK/home`, `export
      CLAUDE_CONFIG_DIR=$STACK/config`, then `exec <forge binary> <PROJECT>
      --log-file $STACK/forge.log` - the positional is the scratch project's
-     `name`, and it is what opens the lead on an empty store.
+     `name`, and it is what opens the orchestrator on an empty store.
    - `script -q /dev/null /bin/sh $STACK/boot.sh < /dev/null &`
    - **Launch it `nohup`-detached, never bare `&`**: a background job started
      inside a tool call can die with that call's process group (measured: a
@@ -261,7 +261,7 @@ history is the record.
    HOME redirect, so the tree delete covers it. **The stack's windows and
    browser processes are its own to reap**: whoever brought the stack up
    closes its app windows and kills its own browser processes by port or
-   PID - nothing of the stack outlives it, and another worker's windows are
+   PID - nothing of the stack outlives it, and another thread's windows are
    theirs, never yours.
 10. **Teardown invariants (prove, don't assume)**: the live forge's PID and
    start time unchanged; the real store's holder unchanged; `~/.claude` read,
@@ -269,7 +269,7 @@ history is the record.
 
 ## Gotchas that cost time (ranked)
 
-1. **A restarted worker's worktree can be at the LIVE CHECKOUT'S STALE HEAD**
+1. **A restarted thread's worktree can be at the LIVE CHECKOUT'S STALE HEAD**
    (measured: a restart re-provisioned the spike's worktree at the release
    era, pre-`[server]`, and the stack then refused its own config). Before
    booting, `git rev-parse HEAD` against the branch's base; if it lags,

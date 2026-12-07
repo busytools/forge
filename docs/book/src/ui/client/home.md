@@ -29,7 +29,7 @@ nothing to draw, and the client never falls back to bundled data.
 | Ask mark | a glyph and a count on a project row and on each seat row that holds an ask on the user, never colour alone. Opening it lists the wait's seat, its row's subject, the ask's own words - the row's detail, the look a park is owed, the subject when the ask carries none, or the board's sentence when even the subject is blank - and its age, and each item opens the project's board, where the row waits and can be answered. Opening a seat does not clear a wait: it ends when the row leaves waiting, and the mark goes with the read that drops it | `fleet[].attention` |
 
 The fleet reads in the same three sections the session rail draws, ranked
-from each project's strongest seat: a worker holding an ask lifts its
+from each project's strongest seat: a thread holding an ask lifts its
 project into `needs you`, and a project with no live seat ranks asleep.
 **An ask on the user does not move a row** (the maintainer, 2026-11-03): a task wait is
 often future work and its seat can be asleep, so the mark and its count stay
@@ -44,10 +44,10 @@ strongest of the project's seat states, drawn with the same shapes a seat
 row uses - or, for a project holding no seat, the rail's dormant mark:
 asleep once the catalog remembers a session, `never` only when nothing has
 ever run there; the counts are the server's (`slots` is the project's resolved
-worker cap); and a miss is named rather than implied - a queue stalling with
-a free slot, a worker holding no row, or a project that cannot start, which
+thread cap); and a miss is named rather than implied - a queue stalling with
+a free slot, a thread holding no row, or a project that cannot start, which
 is the refusal the row drew before the fleet. The whole row opens the
-project's lead in chat - the name's link stretches over the row's area,
+project's orchestrator in chat - the name's link stretches over the row's area,
 while a seat chip opens its own seat and `open board` opens the
 [board](./board.md). A project with no live seat is started by that same
 click, as a sleeping seat is from a session page's rail.

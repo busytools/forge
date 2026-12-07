@@ -3,7 +3,7 @@
 forge is a Rust workspace that drives an engine binary over the `claude`
 CLI's stream-json wire - the certified `claude-headless` port by default,
 or the `claude` CLI when something names it (an org or project `engine`
-key, a worker's recorded engine, or a spawn argument; see
+key, a thread's recorded engine, or a spawn argument; see
 [The engine](./configuration.md#the-engine)). It is three things sharing a
 repository:
 

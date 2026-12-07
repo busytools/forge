@@ -9,7 +9,7 @@ this page.
 
 The route is a sub-path of the seat because the seat is what a review is
 keyed to: the record's review read is the seat's own branch, so reviewing a
-worker's work means opening that worker's seat. The page is reached by its
+thread's work means opening that thread's seat. The page is reached by its
 URL, by the back link in its header, and by the strip's review row on the
 seat's own page.
 
@@ -258,9 +258,9 @@ is only reached by a reopen or by a thread's code returning - both the
 reader handing the work back - and an author this build cannot name is drawn
 without being counted, so the tally agrees with every other surface's.
 
-A worker's answer reaches this page as a patch: the reviews ride the seat's
+A thread's answer reaches this page as a patch: the reviews ride the seat's
 record, and every move in them is pushed as a patch of the record's review
-fields, applied in place. The terminal's activity line - the `worker addressed review #N` row
+fields, applied in place. The terminal's activity line - the `thread addressed review #N` row
 it drops into the chat - is that view's own and is not drawn here; the frame
 also carries nothing this page could not read from the record itself.
 
@@ -301,17 +301,17 @@ came from. The write path is the conversation half's own either way.
 also sends a `prompt_under` into the reviewed seat's own chat - one line,
 never the comments: `Review #N ready - scope <branch>. Read it back under
 that scope`, the round's own number and the scope in it, the one-line nudge the
-view this client replaced sent on its own seal. The worker therefore hears a
+view this client replaced sent on its own seal. The thread therefore hears a
 review is ready and reads it back under that scope. **Only a round with work in it is worth the nudge**: a round whose
 sealed threads are all resolved or outdated files without one, the predicate
 the view this client replaced sealed by, and a reply that carried no round
-nudges nobody - a worker sent to read a review that does not exist is worse
+nudges nobody - a thread sent to read a review that does not exist is worse
 off than one told nothing. A nudge is best-effort besides: one that could
-not leave is the worker's own line missing, never a lost review, so its
+not leave is the thread's own line missing, never a lost review, so its
 failure is drawn nowhere.
 
 **A reopen nudges the same seat the same way.** Flipping a thread back to
-open hands the work back to the worker, so the line names the round the
+open hands the work back to the thread, so the line names the round the
 reopen is about - the thread's latest filed one, never its origin:
 `Reopened a comment in review #N - scope <branch>. Take another look under
 that scope`, or the round-less `Reopened a review comment - scope <branch>. Take
@@ -335,7 +335,7 @@ serialization is the digits, and the deserializer accepts a number too,
 which is what blobs written before this held. A thread read back is echoed
 verbatim on a reply, so a round-trip cannot round the hash off.
 
-A worker's answer lands as a pushed patch, and the drawn round, the drawn
+A thread's answer lands as a pushed patch, and the drawn round, the drawn
 thread and the header are always the store's own answer - its first read and
 the patches applied to it - rather than the page's guess at what the write
 did. **This page's own writes arrive the same way**: a review command

@@ -483,7 +483,7 @@ client-tauri-test:
 #
 # Its tests and clippy ride `check` (`client-tauri-test` and
 # `client-tauri-clippy`); this build does not. The webview compile is minutes
-# and forge runs every worker in its own worktree, so it would charge each
+# and forge runs every thread in its own worktree, so it would charge each
 # Rust-only change for a crate it never touched. A cost choice rather than an
 # impossibility.
 client-tauri-check:

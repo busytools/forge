@@ -25,8 +25,8 @@
   org names, adding the key where one is absent - an absent key falls to
   the enclosing level's engine, and with no key set at any level resolves
   the built-in `forge`, which also needs the port - until they have the
-  certified port; a stored worker row that records `forge` outranks those
-  keys, so resume that worker through `agents__spawn` with `resume_session`
+  certified port; a stored thread row that records `forge` outranks those
+  keys, so resume that thread through `agents__spawn` with `resume_session`
   and the `engine` argument `cli` (a resume that states an engine revises
   the row), or despawn it. Never install the port as `claude`:
   that name is the `cli` engine's binary, and taking it over leaves every
@@ -151,7 +151,7 @@ compiled objects are shared across worktrees and branches; without it the
 recipes build normally. It is never required.
 
 The gate for a pull request is CI; run these two commands locally when you
-want the same set before pushing. No worker runs them - the recipes take no
+want the same set before pushing. No thread runs them - the recipes take no
 machine-wide lock any more (removed 2026-11-29, so two local runs may go at
 once, except a `just check-delta forge-browser` slice, which still boots the
 CEF hosts), and the CEF live tests are excluded from `test-all` locally

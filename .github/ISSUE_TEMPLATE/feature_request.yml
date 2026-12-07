@@ -34,7 +34,7 @@ body:
         - Sessions and orchestration
         - forge.toml configuration
         - SDK and wire protocol
-        - The in-process MCP server (peers, workers, review, cron, gotify)
+        - The in-process MCP server (peers, threads, review, cron, gotify)
         - Build, tooling or docs
         - Not sure
     validations:
