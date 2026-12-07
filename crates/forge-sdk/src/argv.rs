@@ -81,12 +81,14 @@ pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
         args.push(sid.clone());
     }
 
-    // MCP: pass --mcp-config '<inline-json>' when servers are registered.
-    // the CLI uses inline JSON (not a temp file) with {"type": "sdk"}
-    // entries to signal in-process hosting; external servers carry their
-    // own stdio / SSE / HTTP config verbatim.
-    let hosts = McpHosts::new(options.mcp_servers.clone(), options.external_mcp_servers.clone());
-    if !hosts.is_empty() {
+    // MCP: pass --mcp-config '<inline-json>' for EXTERNAL servers only.
+    // In-process servers are declared in the initialize control_request's
+    // `sdkMcpServers`/`sdkMcpServerConfigs` (the reference SDK contract);
+    // an engine told about the same server through both registers it
+    // twice, and the duplicate rows shadow each other - a boot dial can
+    // then land on the pending row and the session runs with zero tools.
+    if !options.external_mcp_servers.is_empty() {
+        let hosts = McpHosts::new(Vec::new(), options.external_mcp_servers.clone());
         args.push("--mcp-config".into());
         args.push(hosts.config_argv());
     }
@@ -120,4 +122,56 @@ pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
     args.push("stream-json".into());
 
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_args;
+    use crate::mcp::McpServerBuilder;
+    use crate::options::OptionsBuilder;
+    use forge_primitives::McpServerConfig;
+
+    fn args_for(options: &crate::options::Options) -> Vec<String> {
+        build_args(options).unwrap_or_else(|error| panic!("argv builds: {error}"))
+    }
+
+    /// The in-process server is declared in the initialize body
+    /// (`sdkMcpServers`), never in `--mcp-config`. An engine handed the
+    /// same server through both registers it twice: the duplicate rows
+    /// shadow each other and the boot dial can land on the pending one,
+    /// leaving the session with zero tools.
+    #[test]
+    fn sdk_servers_stay_out_of_the_mcp_config_flag() {
+        let server = McpServerBuilder::new("forge", "0.1.0").build();
+        let options = OptionsBuilder::new().mcp_server("forge", server).build();
+        let args = args_for(&options);
+        assert!(
+            !args.iter().any(|arg| arg == "--mcp-config"),
+            "no --mcp-config flag when every server is in-process: {args:?}"
+        );
+    }
+
+    /// An external server still rides `--mcp-config`, and an in-process
+    /// server beside it must not.
+    #[test]
+    fn mcp_config_carries_only_external_servers() {
+        let server = McpServerBuilder::new("forge", "0.1.0").build();
+        let mut options = OptionsBuilder::new().mcp_server("forge", server).build();
+        options.external_mcp_servers.insert(
+            "external-probe".to_owned(),
+            McpServerConfig::Stdio {
+                command: "probe".to_owned(),
+                args: Vec::new(),
+                env: std::collections::HashMap::default(),
+            },
+        );
+        let args = args_for(&options);
+        let at = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("the external server needs the flag");
+        let config = args.get(at + 1).expect("the flag carries its JSON");
+        assert!(config.contains("external-probe"), "external server present: {config}");
+        assert!(!config.contains("forge"), "in-process server absent: {config}");
+    }
 }

@@ -206,29 +206,16 @@ impl Client {
         // the same field-inclusion rules:
         // `hooks` always present (null when empty), `excludeDynamicSections`
         // only when explicitly set.
-        let exclude_dynamic_sections = match &options.system_prompt {
-            Some(crate::options::SystemPromptKind::Preset {
-                exclude_dynamic_sections: Some(v),
-                ..
-            }) => Some(*v),
-            _ => None,
-        };
         let hooks_field = if hook_payload.as_object().is_some_and(serde_json::Map::is_empty) {
             serde_json::Value::Null
         } else {
             hook_payload
         };
-        let mut init_body = serde_json::Map::new();
-        init_body.insert("subtype".into(), serde_json::Value::String("initialize".into()));
-        init_body.insert("hooks".into(), hooks_field);
-        if let Some(flag) = exclude_dynamic_sections {
-            init_body.insert("excludeDynamicSections".into(), serde_json::Value::Bool(flag));
-        }
         let init_request_id = crate::request_id::next();
         let init_envelope = serde_json::json!({
             "type": "control_request",
             "request_id": init_request_id,
-            "request": serde_json::Value::Object(init_body),
+            "request": initialize_body(&options, hooks_field),
         });
         let mut init_line = serde_json::to_string(&init_envelope)
             .map_err(|e| Error::encode("initialize body", e))?;
@@ -686,6 +673,44 @@ impl Client {
     }
 }
 
+/// The initialize control_request body.
+///
+/// In-process ("sdk") MCP servers are declared HERE, in `sdkMcpServers`
+/// (their names) and `sdkMcpServerConfigs` (an empty object per server) -
+/// the reference SDK's own contract, and the declaration an engine uses to
+/// dial an in-process server over the control channel at boot. They are
+/// kept out of `--mcp-config` on purpose: an engine handed the same
+/// server through both places registers two rows for it, and the
+/// duplicate rows shadow each other, so the boot dial can land on the
+/// pending one and the session runs with zero tools.
+fn initialize_body(options: &Options, hooks_field: serde_json::Value) -> serde_json::Value {
+    let exclude_dynamic_sections = match &options.system_prompt {
+        Some(crate::options::SystemPromptKind::Preset {
+            exclude_dynamic_sections: Some(v),
+            ..
+        }) => Some(*v),
+        _ => None,
+    };
+    let mut init_body = serde_json::Map::new();
+    init_body.insert("subtype".into(), serde_json::Value::String("initialize".into()));
+    init_body.insert("hooks".into(), hooks_field);
+    if let Some(flag) = exclude_dynamic_sections {
+        init_body.insert("excludeDynamicSections".into(), serde_json::Value::Bool(flag));
+    }
+    if !options.mcp_servers.is_empty() {
+        let mut names: Vec<&str> = Vec::with_capacity(options.mcp_servers.len());
+        let mut configs = serde_json::Map::new();
+        for (name, _) in &options.mcp_servers {
+            if configs.insert(name.clone(), serde_json::json!({})).is_none() {
+                names.push(name.as_str());
+            }
+        }
+        init_body.insert("sdkMcpServers".into(), serde_json::json!(names));
+        init_body.insert("sdkMcpServerConfigs".into(), serde_json::Value::Object(configs));
+    }
+    serde_json::Value::Object(init_body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Client, PendingGuard};
@@ -749,5 +774,28 @@ mod tests {
         })
         .await
         .expect("removal retried after the lost race");
+    }
+
+    /// The reference SDK declares in-process servers in the initialize
+    /// body; an engine without the declaration falls back to routing them
+    /// from configuration, which forge-sdk no longer sends for them.
+    #[test]
+    fn initialize_body_declares_in_process_servers() {
+        let server = crate::mcp::McpServerBuilder::new("forge", "0.1.0").build();
+        let options = OptionsBuilder::new().mcp_server("forge", server).build();
+        let body = super::initialize_body(&options, serde_json::Value::Null);
+        assert_eq!(body["sdkMcpServers"], serde_json::json!(["forge"]));
+        assert_eq!(body["sdkMcpServerConfigs"], serde_json::json!({"forge": {}}));
+        assert_eq!(body["hooks"], serde_json::Value::Null);
+    }
+
+    /// A session with no in-process servers carries neither field: the
+    /// declaration is per-spawn, not a constant.
+    #[test]
+    fn initialize_body_omits_sdk_fields_without_in_process_servers() {
+        let options = OptionsBuilder::new().build();
+        let body = super::initialize_body(&options, serde_json::Value::Null);
+        assert!(body.get("sdkMcpServers").is_none());
+        assert!(body.get("sdkMcpServerConfigs").is_none());
     }
 }
