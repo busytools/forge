@@ -737,8 +737,8 @@ impl std::fmt::Display for MoveError {
                 "a row in `waiting` holds a wait, and a status-only move states none: no \
                  approve or answer accepts it until a wait is stated; an edit or owner write \
                  lands, and its owner states the wait with `tasks__wait` - a dependency names \
-                 its row in `on`; a resource carries its kind and `detail`; the lead's answer \
-                 carries its `question`; an ask on the user carries `ask` and `question`. A \
+                 its row in `on`; a resource carries its kind and `detail`; the orchestrator's \
+                 answer carries its `question`; an ask on the user carries `ask` and `question`. A \
                  row minted `verify: \"user\"` and holding no wait needs no wait stated: a \
                  move into `waiting` parks it on the user's look, and `tasks__approve` \
                  records it; a row that still holds its wait is revived with it, not \

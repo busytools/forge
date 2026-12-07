@@ -653,7 +653,7 @@ impl TasksFacade for ProdTasksFacade {
                      (that row parks on its look, and `tasks__approve` records it): create it \
                      in `pending` with `owner` naming its holder - an unclaimed row refuses \
                      `tasks__wait` - then state the wait with `tasks__wait`; or, as the \
-                     project lead, mint the gate"
+                     project orchestrator, mint the gate"
                         .to_owned(),
                 ));
             }
@@ -3822,12 +3822,12 @@ mod prod_facade_tests {
                         ),
                     "the refusal says which doors refuse and how the row is repaired: {said}",
                 );
-                // The recipe must be true per kind: a lead wait takes no
-                // `detail` and its ask is the `question` (the wait door
+                // The recipe must be true per kind: an orchestrator wait takes
+                // no `detail` and its ask is the `question` (the wait door
                 // refuses the one and requires the other).
                 assert!(
                     said.contains("a resource carries its kind and `detail`")
-                        && said.contains("the lead's answer carries its `question`"),
+                        && said.contains("the orchestrator's answer carries its `question`"),
                     "the refusal's per-kind recipe matches the wait door: {said}",
                 );
                 // The recipe's remaining clauses and the mint's corrected
@@ -3972,7 +3972,7 @@ mod prod_facade_tests {
         // move's sentence (which points at tasks__wait on the row) cannot
         // be the whole answer. Its remedy must also be reachable: an
         // unclaimed row refuses tasks__wait, so the claim is named, and
-        // minting the gate is the lead's.
+        // minting the gate is the orchestrator's.
         assert!(
             matches!(&refused, TasksError::Refused(said)
                 if said.contains(
@@ -3980,7 +3980,7 @@ mod prod_facade_tests {
                 ) && said.contains("create it in `pending` with `owner` naming its holder")
                 && said.contains("an unclaimed row refuses `tasks__wait`")
                 && said.contains("then state the wait with `tasks__wait`")
-                && said.contains("as the project lead, mint the gate")),
+                && said.contains("as the project orchestrator, mint the gate")),
             "the create refusal names its own reachable remedy: {refused:?}",
         );
         let after = ws.tasks_for_project("myproj").len();
