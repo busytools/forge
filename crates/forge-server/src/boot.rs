@@ -1317,7 +1317,7 @@ mod tests {
             events.iter().any(|(level, fields)| {
                 *level == tracing::Level::WARN
                     && fields.contains("event_name=\"skill_dir_is_a_symlink\"")
-                    && fields.contains("skill=\"wizard\"")
+                    && fields.contains("skill=\"forge-wizard\"")
             }),
             "the refusal is a warning naming the skill: {events:?}",
         );
