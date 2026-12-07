@@ -1342,8 +1342,10 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             session_id,
             "sdk_mcp_tool_heal_server_failed",
             &format!("server {name}: {message}"),
-            "sdk mcp tool heal: server failed to re-handshake on re-add; \
-             the tools are still missing - restart the session",
+            // Factual only: mcp_status has not run yet, and this heal can
+            // still end restored. The unverified arm carries the restart
+            // instruction when the surface really is missing.
+            "sdk mcp tool heal: server failed to re-handshake on re-add",
         );
     }
     if response.added.is_empty() {
@@ -6268,6 +6270,17 @@ mod tests_reader_terminal {
             detail.chars().count() <= 210,
             "the detail stays near the bound: {} chars",
             detail.chars().count()
+        );
+        assert!(
+            detail.contains("server forge:"),
+            "the per-server record names the server and the engine's sentence: {detail:?}"
+        );
+        assert!(
+            record
+                .field("message")
+                .is_some_and(|message| !message.contains("restart the session")),
+            "the per-server record stays factual; the unverified arm owns the restart \
+             instruction: {record:?}"
         );
     }
 
