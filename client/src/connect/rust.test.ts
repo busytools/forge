@@ -220,7 +220,7 @@ describe('what the shell is told', () => {
       instance: SOCKET,
     });
     connection.unsubscribe(subject);
-    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject });
+    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject, instance: SOCKET });
     connection.refresh(subject, { review: true });
     expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, review: true });
     // **A re-ask that says nothing keeps the shell's held scope.** The bound's
@@ -449,6 +449,7 @@ describe('what the shell is told', () => {
     connection.release(subject);
     expect(invoke, 'the release crossed').toHaveBeenCalledWith('client_release', {
       what: subject,
+      instance: SOCKET,
     });
     expect(connection.store(subject), 'the release left a store open on the page').toBeUndefined();
   });

@@ -895,9 +895,18 @@ class RustConnection implements Connection {
     // is: a subject two callers watch stays held until both have gone.
     if (last) this.held.delete(subjectKey(what));
     if (last) this.streams.end(what);
-    void invoke('client_unsubscribe', { what }).catch((why: unknown) => {
-      report('an unsubscribe could not reach the shell', why);
-    });
+    // **The unsubscribe names the page instance too**: a replaced page's
+    // in-flight unsubscribe would otherwise decrement a reader the live page
+    // holds for the same subject.
+    const send = (): void => {
+      const instance = this.socket;
+      if (instance === null) return;
+      void invoke('client_unsubscribe', { what, instance }).catch((why: unknown) => {
+        report('an unsubscribe could not reach the shell', why);
+      });
+    };
+    if (this.socket === null) this.holdBeforeDial(subjectKey(what), 'client_unsubscribe', send);
+    else send();
     // The gate stops sequencing a seat the page let go, same as the websocket
     // transport: its news passes through rather than opening a hole over a
     // history nobody is reading.
@@ -991,9 +1000,18 @@ class RustConnection implements Connection {
     while (this.stores.get(what) !== undefined) this.stores.close(what);
     this.streams.end(what);
     this.held.delete(subjectKey(what));
-    void invoke('client_release', { what }).catch((why: unknown) => {
-      report('a release could not reach the shell', why);
-    });
+    // **A release names the page instance as the other asks do**: it removes
+    // the shell's watch and record outright, so a replaced page's in-flight
+    // release must not take the live page's subscription with it.
+    const send = (): void => {
+      const instance = this.socket;
+      if (instance === null) return;
+      void invoke('client_release', { what, instance }).catch((why: unknown) => {
+        report('a release could not reach the shell', why);
+      });
+    };
+    if (this.socket === null) this.holdBeforeDial(subjectKey(what), 'client_release', send);
+    else send();
     // The gate stops sequencing it: a released seat's news passes through
     // rather than opening a hole over a history nobody is reading.
     if (typeof what !== 'string') this.gate.releaseSeat(what.session);

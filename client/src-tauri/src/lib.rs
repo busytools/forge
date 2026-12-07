@@ -155,18 +155,23 @@ mod commands {
         review: bool,
         instance: u64,
     ) {
-        if !bridge.accepts(instance) {
+        if !bridge.subscribe_if(instance, what, answering, review) {
             tauri_plugin_log::log::debug!(
                 "client_subscribe_stale (event_name client_subscribe_stale, instance {instance})"
             );
-            return;
         }
-        bridge.subscribe(what, answering, review);
     }
 
+    /// Give one reader's subscription back, stamped as on
+    /// [`client_subscribe`]: a replaced page's late unsubscribe must not
+    /// decrement a reader the live page holds for the same subject.
     #[tauri::command]
-    pub fn client_unsubscribe(bridge: tauri::State<'_, Arc<Bridge>>, what: Value) {
-        bridge.unsubscribe(&what);
+    pub fn client_unsubscribe(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
+        if !bridge.unsubscribe_if(instance, &what) {
+            tauri_plugin_log::log::debug!(
+                "client_unsubscribe_stale (event_name client_unsubscribe_stale, instance {instance})"
+            );
+        }
     }
 
     #[tauri::command]
@@ -187,15 +192,26 @@ mod commands {
 
     /// Change a subject's held declaration without asking the server for
     /// anything: the page's own scope, said before a reconnect re-asks it.
+    ///
+    /// **Unstamped on purpose**, as [`Bridge::declare`] records: no reader
+    /// and no record lifetime moves, so a replaced page's late declaration
+    /// has nothing to leak.
     #[tauri::command]
     pub fn client_declare(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, review: bool) {
         bridge.declare(what, review);
     }
 
-    /// Give a subject back entirely: every reader and every server entry.
+    /// Give a subject back entirely: every reader and every server entry,
+    /// stamped as on [`client_subscribe`] - a release removes the watch
+    /// outright, so a replaced page's late release must not take the live
+    /// page's subscription with it.
     #[tauri::command]
-    pub fn client_release(bridge: tauri::State<'_, Arc<Bridge>>, what: Value) {
-        bridge.release(&what);
+    pub fn client_release(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
+        if !bridge.release_if(instance, &what) {
+            tauri_plugin_log::log::debug!(
+                "client_release_stale (event_name client_release_stale, instance {instance})"
+            );
+        }
     }
 
     /// Which seat the page has on screen; null for none.

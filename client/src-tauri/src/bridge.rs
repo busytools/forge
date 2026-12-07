@@ -1259,6 +1259,11 @@ impl Bridge {
     /// Change a subject's held declaration without asking the server for
     /// anything: the scope a page holds, said so a later reconnect does not
     /// re-ask it as a review read nobody wanted.
+    ///
+    /// **Deliberately not stamped with the page instance.** A declaration
+    /// moves no reader and no record lifetime - the two things a replaced
+    /// page's late ask could leak - and the live page restates its own scope
+    /// on its next ask of the subject.
     pub fn declare(&self, what: Value, review: bool) {
         let mut state = self.lock();
         let key = records::subject_key(&what);
@@ -1316,6 +1321,13 @@ impl Bridge {
     /// a snapshot, which replaces the record whole. **The declaration is the
     /// held one**: a refresh with flags of its own would escalate a seat
     /// watched without them, and the core parks turns on whatever answered.
+    ///
+    /// **Deliberately not stamped with the page instance.** A refresh moves
+    /// no reader and no record lifetime, and it is the one ask the page may
+    /// make before its dial answers (a bound retry on a store still loading),
+    /// so a stale-instance drop here would trade a leaked reader for a lost
+    /// refresh. The worst a replaced page's late refresh can do is one whole
+    /// read the live page would have asked for anyway.
     pub fn refresh(&self, what: &Value, review: Option<bool>) {
         let mut state = self.lock();
         let key = records::subject_key(what);
