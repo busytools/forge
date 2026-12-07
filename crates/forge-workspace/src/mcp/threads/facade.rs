@@ -490,14 +490,22 @@ impl ThreadSpawnError {
 }
 
 /// The label rules a spawn must pass wherever it enters: empty, the
-/// reserved `orchestrator`, and a slash. Shared by the tool's validation and the
-/// spawn handler so the MCP tool, the command bus and the socket cannot
-/// disagree about which labels mint a thread.
+/// reserved `orchestrator`, the `orchestrator-legacy-` prefix the
+/// reserved-label migration mints for a colliding pre-cut thread, and a
+/// slash. Shared by the tool's validation and the spawn handler so the
+/// MCP tool, the command bus and the socket cannot disagree about which
+/// labels mint a thread.
 pub(crate) fn validate_thread_label(label: &str) -> Result<(), ThreadSpawnError> {
     if label.trim().is_empty() {
         return Err(ThreadSpawnError::EmptyLabel);
     }
     if label.trim() == ORCHESTRATOR_LABEL {
+        return Err(ThreadSpawnError::ReservedLabel);
+    }
+    // A spawn may not name a label the migration minted: `record_thread_row`
+    // upserts by label, so a second thread under it would overwrite the
+    // migrated seat's durable row.
+    if label.trim().starts_with(crate::store::reserved_label::LEGACY_PREFIX) {
         return Err(ThreadSpawnError::ReservedLabel);
     }
     if label.contains('/') {
@@ -1535,6 +1543,12 @@ mod mock_tests {
         ));
         assert!(matches!(
             validate_thread_spawn(true, ORCHESTRATOR_LABEL, "c"),
+            Err(ThreadSpawnError::ReservedLabel)
+        ));
+        // The migration mints `orchestrator-legacy-<n>`; a spawn under the
+        // prefix would upsert over the migrated seat's durable row.
+        assert!(matches!(
+            validate_thread_spawn(true, "orchestrator-legacy-1", "c"),
             Err(ThreadSpawnError::ReservedLabel)
         ));
         // claude rewrites a slash before deriving the worktree's path and
