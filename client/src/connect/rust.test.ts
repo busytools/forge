@@ -343,6 +343,39 @@ describe('what the shell is told', () => {
   });
 
   /**
+   * **A surviving reader keeps its queued relist.** With two queued
+   * subscribes, one reader leaving cancels only its own ask; the subject is
+   * still held, so its queued relist must cross with the dial's id.
+   */
+  it('keeps a queued relist while a subscribed reader remains', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.subscribe('home');
+    connection.relist('home', { answering: true });
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    // The survivor's relist crossed too, stamped with the dial's id.
+    expect(invoke).toHaveBeenCalledWith('client_relist', {
+      what: 'home',
+      answering: true,
+      review: false,
+      instance: SOCKET,
+    });
+    expect(connection.holds('home'), 'the surviving reader still holds it').toBe(true);
+  });
+
+  /**
    * **A closed connection declares nothing.** Its socket id is nulled with
    * it, so a destroyed page's late clear would otherwise cross as the
    * no-instance ask and land on whatever connection is live.
