@@ -6155,6 +6155,16 @@ mod tests_reader_terminal {
             .iter()
             .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
             .unwrap_or_else(|| panic!("a pending row must warn: {events:?}"));
+        assert_eq!(
+            warning.level,
+            tracing::Level::WARN,
+            "a pending row is a warning, not information: {warning:?}"
+        );
+        assert_eq!(
+            warning.target,
+            crate::logging::targets::BRIDGE_LIFECYCLE,
+            "the record lands on the bridge lifecycle target: {warning:?}"
+        );
         assert_eq!(warning.field("outcome"), Some("failed"));
         assert!(
             warning.field("message").is_some_and(|message| message.contains("NOT restored")),
