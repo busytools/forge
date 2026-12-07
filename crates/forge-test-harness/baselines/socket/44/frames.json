@@ -1252,7 +1252,8 @@
         "since",
         "snoozed",
         "verification"
-      ]
+      ],
+      "/data/projects[]/rows[]/waiting_on/kind": "orchestrator"
     },
     "SnapshotBoard": {
       "": [

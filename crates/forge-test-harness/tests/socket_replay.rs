@@ -1866,68 +1866,74 @@ fn frames_record() -> Value {
     // reads field names this record pins: a rename here is a drawer that
     // draws blank. One row of each shape-bearing member rides the sample; an
     // empty list pins nothing.
-    payload_sampled.insert(
-        "SnapshotArchived".to_owned(),
-        shape_of(&ServerMessage::Snapshot {
-            subject: Subject::Archived,
-            version: StreamVersion(1),
-            data: serde_json::to_value(ArchivedWire {
-                projects: vec![ProjectArchivedWire {
-                    project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
-                    rows: vec![
-                        serde_json::from_value::<forge_primitives::tasks::Task>(json!({
-                            "id": "t-archived",
-                            "project_name": "proj",
-                            "subject": "a closed row",
-                            "status": "completed",
-                            "owner": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
-                            "links": [{
-                                "kind": "pr",
-                                "label": "the change",
-                                "target": "https://example.test/pr/1",
-                                "state": "merged",
-                                "last_check": null,
-                                "added_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 }
-                            }],
-                            "version": 2,
-                            "archived_at": { "secs_since_epoch": 5, "nanos_since_epoch": 0 },
-                            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
-                            "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
-                        }))
-                        .expect("the archived sample row decodes against the Task type"),
-                        // A second row so a wait's own shape rides the sample:
-                        // a `waiting_on` left `null` pins the key's existence
-                        // and none of the fields behind it. This is a thread
-                        // blocked on its orchestrator, decoded through the
-                        // real `WaitingKind`, so renaming the kind - or any
-                        // `Waiting` field - moves this record rather than only
-                        // the page.
-                        serde_json::from_value::<forge_primitives::tasks::Task>(json!({
-                            "id": "t-archived-orchestrator-wait",
-                            "project_name": "proj",
-                            "subject": "a thread blocked on its orchestrator",
-                            "status": "waiting",
-                            "owner": { "org": "TestOrg", "project": "proj", "label": "w2" },
-                            "waiting_on": {
-                                "kind": "orchestrator",
-                                "detail": null,
-                                "question": "Should the wire stay additive?",
-                                "on": null,
-                                "verification": false
-                            },
-                            "version": 1,
-                            "archived_at": { "secs_since_epoch": 7, "nanos_since_epoch": 0 },
-                            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
-                            "updated_at": { "secs_since_epoch": 6, "nanos_since_epoch": 0 }
-                        }))
-                        .expect("the archived wait row decodes against the Task type"),
-                    ],
-                }],
-                refused: None,
-            })
-            .expect("the archived read encodes"),
-        }),
+    //
+    // The second row is a thread blocked on its orchestrator. Its
+    // `waiting_on.kind` crosses through the real `WaitingKind`: a renamed
+    // wire word fails this sample's decode at runtime (this test panics, and
+    // the release build carries the same test), and the value it decoded is
+    // written into the record below, so the record itself states the word
+    // rather than only the field name.
+    let orchestrator_wait_row = json!({
+        "id": "t-archived-orchestrator-wait",
+        "project_name": "proj",
+        "subject": "a thread blocked on its orchestrator",
+        "status": "waiting",
+        "owner": { "org": "TestOrg", "project": "proj", "label": "w2" },
+        "waiting_on": {
+            "kind": "orchestrator",
+            "detail": null,
+            "question": "Should the wire stay additive?",
+            "on": null,
+            "verification": false
+        },
+        "version": 1,
+        "archived_at": { "secs_since_epoch": 7, "nanos_since_epoch": 0 },
+        "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+        "updated_at": { "secs_since_epoch": 6, "nanos_since_epoch": 0 }
+    });
+    let orchestrator_wait_kind = orchestrator_wait_row["waiting_on"]["kind"].clone();
+    let mut archived_sample = shape_of(&ServerMessage::Snapshot {
+        subject: Subject::Archived,
+        version: StreamVersion(1),
+        data: serde_json::to_value(ArchivedWire {
+            projects: vec![ProjectArchivedWire {
+                project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
+                rows: vec![
+                    serde_json::from_value::<forge_primitives::tasks::Task>(json!({
+                        "id": "t-archived",
+                        "project_name": "proj",
+                        "subject": "a closed row",
+                        "status": "completed",
+                        "owner": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
+                        "links": [{
+                            "kind": "pr",
+                            "label": "the change",
+                            "target": "https://example.test/pr/1",
+                            "state": "merged",
+                            "last_check": null,
+                            "added_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 }
+                        }],
+                        "version": 2,
+                        "archived_at": { "secs_since_epoch": 5, "nanos_since_epoch": 0 },
+                        "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+                        "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
+                    }))
+                    .expect("the archived sample row decodes against the Task type"),
+                    serde_json::from_value::<forge_primitives::tasks::Task>(
+                        orchestrator_wait_row.clone(),
+                    )
+                    .expect("the archived wait row decodes against the Task type"),
+                ],
+            }],
+            refused: None,
+        })
+        .expect("the archived read encodes"),
+    });
+    archived_sample.insert(
+        "/data/projects[]/rows[]/waiting_on/kind".to_owned(),
+        orchestrator_wait_kind,
     );
+    payload_sampled.insert("SnapshotArchived".to_owned(), archived_sample);
     // **The extensions read, built from the server's own types** so a field
     // rename moves this record rather than only the page. One of each member
     // rides the sample: an empty list pins nothing about the rows it would
