@@ -1240,10 +1240,28 @@ fn surface_problems(
                     problems.push(format!("{name}: connected with no tools"));
                 }
             }
-            other => problems.push(format!("{name}: {}", connection_status_word(other))),
+            other => {
+                let mut sentence = format!("{name}: {}", connection_status_word(other));
+                if let Some(error) = rows[0].error.as_deref().filter(|error| !error.is_empty()) {
+                    sentence.push_str(&format!(" ({})", error_excerpt(error)));
+                }
+                problems.push(sentence);
+            }
         }
     }
     problems
+}
+
+/// A row's failure sentence, bounded for a log line: the first 200
+/// characters and a plain marker when it was cut.
+fn error_excerpt(error: &str) -> String {
+    const LIMIT: usize = 200;
+    if error.chars().count() <= LIMIT {
+        return error.to_owned();
+    }
+    let mut cut: String = error.chars().take(LIMIT).collect();
+    cut.push_str("...");
+    cut
 }
 
 /// Force the CLI to re-handshake every registered sdk MCP server by
@@ -1326,6 +1344,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             if problems.is_empty() {
                 tracing::info!(
                     target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    event_name = "sdk_mcp_tool_heal_restored",
+                    outcome = "restored",
                     session_id = %session_id,
                     added = ?response.added,
                     "sdk mcp tool heal: tools restored; mcp_status shows every sdk server \
@@ -1334,6 +1354,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             } else {
                 tracing::warn!(
                     target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                    event_name = "sdk_mcp_tool_heal_unverified",
+                    outcome = "failed",
                     session_id = %session_id,
                     added = ?response.added,
                     problems = %problems.join("; "),
@@ -1345,6 +1367,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
         Ok(Err(error)) => {
             tracing::warn!(
                 target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                event_name = "sdk_mcp_tool_heal_unverified",
+                outcome = "unverified",
                 session_id = %session_id,
                 error = %error,
                 "sdk mcp tool heal: the re-add landed but mcp_status failed; the surface \
@@ -1354,6 +1378,8 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
         Err(_) => {
             tracing::warn!(
                 target: crate::logging::targets::BRIDGE_LIFECYCLE,
+                event_name = "sdk_mcp_tool_heal_unverified",
+                outcome = "unverified",
                 session_id = %session_id,
                 bound_secs = SDK_MCP_HEAL_VERIFY_TIMEOUT.as_secs(),
                 "sdk mcp tool heal: the re-add landed but mcp_status did not answer; the \
@@ -2712,6 +2738,37 @@ mod tests {
             super::surface_problems(&status, &["forge".to_owned()]),
             vec!["forge: connected with no tools".to_owned()],
             "connected-but-empty is the abandoned-handshake shape"
+        );
+    }
+
+    /// A failed row's own sentence is what a reader acts on; the heal's
+    /// record carries it (bounded), not only the bare status word.
+    #[test]
+    fn a_failed_row_carries_its_own_error_sentence() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut row = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        row.error = Some("HTTP 401 Unauthorized".to_owned());
+        let status = McpStatusResponse { mcp_servers: vec![row] };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: failed (HTTP 401 Unauthorized)".to_owned()],
+        );
+    }
+
+    #[test]
+    fn a_long_failure_sentence_is_bounded_in_the_record() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut row = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        let sentence = "x".repeat(500);
+        row.error = Some(sentence);
+        let status = McpStatusResponse { mcp_servers: vec![row] };
+        let problems = super::surface_problems(&status, &["forge".to_owned()]);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("forge: failed (xxx"), "the sentence is kept: {problems:?}");
+        assert!(problems[0].contains("...)"), "the sentence is bounded: {problems:?}");
+        assert!(
+            problems[0].chars().count() < 230,
+            "200 characters plus the prefix and marker: {problems:?}"
         );
     }
 
@@ -5962,13 +6019,11 @@ mod tests_reader_terminal {
             r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
         )
         .await;
-        assert!(
-            events.iter().any(|event| event.level == tracing::Level::INFO
-                && event
-                    .field("message")
-                    .is_some_and(|message| message.contains("tools restored"))),
-            "a connected row with tools is the restore arm: {events:?}"
-        );
+        let restored = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_restored"))
+            .unwrap_or_else(|| panic!("a connected row with tools is the restore arm: {events:?}"));
+        assert_eq!(restored.field("outcome"), Some("restored"));
         assert!(
             !events.iter().any(|event| event.level == tracing::Level::WARN),
             "a verified restore logs no warning: {events:?}"
@@ -5983,8 +6038,9 @@ mod tests_reader_terminal {
         .await;
         let warning = events
             .iter()
-            .find(|event| event.level == tracing::Level::WARN)
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
             .unwrap_or_else(|| panic!("a pending row must warn: {events:?}"));
+        assert_eq!(warning.field("outcome"), Some("failed"));
         assert!(
             warning
                 .field("message")
