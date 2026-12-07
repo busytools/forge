@@ -72,7 +72,7 @@ these changed before it landed. Each is now drawn:
   borrowing one.
   The fixture's fleet puts no session in a worktree and its project directory
   is not there, so what it pins is the field and a tree reading `gone`;
-  `a_workers_row_carries_its_own_tree_and_not_the_projects` pins the populated
+  `a_threads_row_carries_its_own_tree_and_not_the_projects` pins the populated
   one, and `a_seat_with_no_directory_borrows_no_tree` pins the `null`.
 - **A session's conversation crosses as TURNS.** `conversation` was
   `{messages, compaction_count}` and is `{turns, compaction_count}`, each turn
