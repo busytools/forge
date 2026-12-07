@@ -202,6 +202,14 @@ impl SessionTask {
         if let AgentEvent::SdkMessage { msg, .. } = &mut event {
             msg.stamp_if_absent(&crate::install::rfc3339_now());
         }
+        // **A frame is attributed at the door, before either half reads it.**
+        // The domain fold below reads the same parent a view does, and a task
+        // frame the CLI sends unparented is indistinguishable from the seat's
+        // own until this stamp names its card. One attribution here, and the
+        // live-task hold and the chat's copy read one statement.
+        if let AgentEvent::SdkMessage { msg, .. } = &mut event {
+            self.attribute_dispatch(msg);
+        }
         // First, update DomainSession in-place.
         let nudge_armed;
         // Whether this event closed a turn normally, which is the one
@@ -1312,7 +1320,9 @@ impl SessionTask {
                     if matches!(&msg, forge_primitives::Message::CompactBoundary { .. }) {
                         self.compaction_count = self.compaction_count.saturating_add(1);
                     }
-                    let msg = self.attribute_dispatch(msg);
+                    // The frame was attributed as it crossed, before the
+                    // domain fold read it; the copy a view draws carries the
+                    // same statement.
                     // `None` either way: a frame off the wire is the CLI's
                     // own, and carries no sender.
                     self.emit(SessionUpdate::ChatAppended {
@@ -2136,11 +2146,17 @@ impl SessionTask {
     /// a `permission_denied` frame names the agent and no dispatch at all.
     /// Both walk the tracker's parent links to the owning card, and a frame
     /// whose chain reaches none is left alone.
-    fn attribute_dispatch(&self, msg: forge_primitives::Message) -> forge_primitives::Message {
+    ///
+    /// **The attribution happens as the frame crosses**, before the domain
+    /// fold, because the folds downstream read the parent too: a task frame
+    /// the CLI sends unparented is the seat's own until this stamp says
+    /// otherwise, and the live-task hold would take a sub-agent's command for
+    /// the session's.
+    fn attribute_dispatch(&self, msg: &mut forge_primitives::Message) {
         let (held, owner) = {
             let domain = self.domain.lock();
             let tracker = &domain.card_tracker;
-            match &msg {
+            match &*msg {
                 forge_primitives::Message::Assistant { parent_tool_use_id, .. }
                 | forge_primitives::Message::User { parent_tool_use_id, .. }
                 | forge_primitives::Message::StopHookSummary { parent_tool_use_id, .. } => {
@@ -2179,7 +2195,7 @@ impl SessionTask {
                 | forge_primitives::Message::TaskProgress { tool_use_id, extras, .. }
                 | forge_primitives::Message::TaskNotification { tool_use_id, extras, .. } => {
                     if already_attributed(extras) {
-                        return msg;
+                        return;
                     }
                     let call = tool_use_id.as_deref().filter(|id| !id.trim().is_empty());
                     let owner = call
@@ -2189,7 +2205,7 @@ impl SessionTask {
                 }
                 forge_primitives::Message::TaskUpdated { task_id, extras, .. } => {
                     if already_attributed(extras) {
-                        return msg;
+                        return;
                     }
                     let call = tracker.call_of_task(task_id);
                     let owner = call
@@ -2197,7 +2213,7 @@ impl SessionTask {
                         .filter(|owner| Some(*owner) != call);
                     (None, owner.map(str::to_owned))
                 }
-                _ => return msg,
+                _ => return,
             }
         };
         let Some(owner) = owner else {
@@ -2211,13 +2227,12 @@ impl SessionTask {
                     "a parented frame resolves to no card; it keeps the parent the wire gave it",
                 );
             }
-            return msg;
+            return;
         };
         if held.as_deref() == Some(owner.as_str()) {
-            return msg;
+            return;
         }
-        let mut msg = msg;
-        match &mut msg {
+        match msg {
             forge_primitives::Message::Assistant { parent_tool_use_id, .. }
             | forge_primitives::Message::User { parent_tool_use_id, .. }
             | forge_primitives::Message::StopHookSummary { parent_tool_use_id, .. } => {
@@ -2232,7 +2247,6 @@ impl SessionTask {
             }
             _ => {}
         }
-        msg
     }
 
     /// Hold the assistant text of a running judgment turn.
@@ -15119,6 +15133,49 @@ provider = "anthropic"
         assert!(
             task.domain.lock().task_rows().is_empty(),
             "neither an agent's task nor a dispatched call's belongs in the processes feed",
+        );
+    }
+
+    /// **A sub-agent's backgrounded command is not the seat's process.** The
+    /// CLI sends the command's `task_started` with no dispatch at all; only
+    /// the attribution gives it a parent. The live-task hold is read during
+    /// the same walk, so it must read the attributed frame - the pre-stamped
+    /// test above only proves the guard works when something else already
+    /// stamped the wire.
+    #[test]
+    fn a_subagents_backgrounded_command_is_not_a_process_row() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("w-sub-bash");
+        let (mut task, _update_rx) = review_task_for(&workspace, &key);
+        let send = |task: &mut SessionTask, msg: forge_primitives::Message| {
+            task.translate_event(AgentEvent::SdkMessage { session_id: "worker".to_owned(), msg });
+        };
+
+        // The session dispatches an agent, and the roster opens its task.
+        send(&mut task, agent_call("toolu_task", None));
+        send(
+            &mut task,
+            serde_json::from_value(serde_json::json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "t-agent",
+                "tool_use_id": "toolu_task",
+                "description": "a dispatched agent",
+                "task_type": "local_agent",
+                "uuid": "u-agent",
+                "session_id": "worker",
+            }))
+            .expect("parse a local_agent task_started"),
+        );
+
+        // The agent runs a command: its call rides the dispatch's id, and
+        // the CLI opens the command's task with no parent at all.
+        send(&mut task, child_call("toolu_sub", Some("toolu_task")));
+        send(&mut task, a_task_started("t-sub", "toolu_sub"));
+
+        assert!(
+            task.domain.lock().task_rows().is_empty(),
+            "a sub-agent's command is the instance's, not the seat's process",
         );
     }
 
