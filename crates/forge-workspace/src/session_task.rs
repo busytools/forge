@@ -3686,6 +3686,12 @@ impl SessionTask {
                 PromptSource::Slack,
                 &uuid,
             ) {
+                // **The park's commit is withdrawn with the failed dispatch.**
+                // The delivery was marked Delivered when it parked; nothing
+                // took it now, so the marks go back and the next sweep
+                // re-offers the messages (#3225, W2).
+                let team_role = (!self.key.is_lead()).then(|| self.key.label());
+                workspace.slack.slack_delivery_release(self.key.project(), team_role, &messages);
                 tracing::warn!(
                     target: "forge_workspace::session_task",
                     slot = %self.key.display(),
@@ -6506,6 +6512,41 @@ mod tests {
             task.domain.lock().queued_prompt("slack-1").is_none(),
             "the queue entry leaves with the ending, so no later settle ends it again under the one id",
         );
+    }
+
+    /// **A parked delivery's failed drain withdraws the park's commit.** The
+    /// bucket's marks were committed when it parked; a dispatch that fails on
+    /// the drain used to drop the message behind a Delivered mark. The marks
+    /// now go back so the next sweep re-offers it (#3225, W2).
+    #[tokio::test]
+    async fn a_parked_deliverys_failed_drain_releases_its_marks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "park-drain");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        // No live connection and no intercept: the drain cannot route.
+        task.domain.lock().conn = None;
+        workspace.disable_test_dispatch_intercept();
+        // The park's marks, as the park left them: claimed, then committed.
+        let message = slack_message("100.000001", "hello");
+        let _ = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("park-drain"),
+            vec![message.clone()],
+        );
+        workspace.slack.slack_delivery_commit(
+            "forge",
+            Some("park-drain"),
+            std::slice::from_ref(&message),
+        );
+
+        task.deliver_parked_slack(&workspace, vec![message.clone()]);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("park-drain"), vec![message]);
+        assert_eq!(pending.len(), 1, "the failed drain gives the marks back");
+        assert!(held.is_empty(), "and leaves nothing in flight");
     }
 
     /// **A held prompt's failed route ends it once and gives its claim

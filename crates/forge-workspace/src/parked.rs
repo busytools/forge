@@ -160,6 +160,14 @@ impl crate::Workspace {
                 "gotify notification dropped: the spawn it was parked for failed",
             );
         }
+        if !parked.slack.is_empty() {
+            // **The park's commit is withdrawn with the drop.** The delivery
+            // was marked Delivered when it parked; nothing will ever take it
+            // now, so the marks go back and the next sweep re-offers the
+            // messages instead of passing over them (#3225, W2).
+            let team_role = (!slot.is_lead()).then(|| slot.label());
+            self.slack.slack_delivery_release(slot.project(), team_role, &parked.slack);
+        }
         for message in parked.slack {
             tracing::warn!(
                 target: "forge_workspace::spawn",

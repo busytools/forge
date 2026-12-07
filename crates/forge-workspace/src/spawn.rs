@@ -3912,6 +3912,37 @@ provider = "anthropic"
         );
     }
 
+    /// **A park expiry withdraws the park's commit.** The delivery was
+    /// marked Delivered when it parked, so a bucket dropped on a failed
+    /// spawn used to suppress the message for ever; the marks now go back
+    /// and the next sweep re-offers it (#3225, W2).
+    #[test]
+    fn a_park_expiry_releases_the_parked_batchs_marks() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-park-expiry");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        let worker_key = crate::SessionSlot::worker("TestOrg", "forge", "tester");
+        let mut entry = fake_worker_entry("tester", "worker-uuid");
+        entry.slot = worker_key.clone();
+        ws.insert_live_worker(&key, entry);
+
+        deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
+        let message = slack_msg("hello");
+        // Parked and committed: a claim finds nothing to hand out.
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]);
+        assert!(pending.is_empty(), "the park committed the mark");
+        assert!(held.is_empty(), "and nothing is in flight");
+
+        ws.expire_parked_for_slot(
+            &worker_key,
+            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+        );
+        let (pending, held) = ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message]);
+        assert_eq!(pending.len(), 1, "the dropped park gives the mark back to the next sweep");
+        assert!(held.is_empty(), "and leaves nothing in flight");
+    }
+
     /// A `Failed` entry is kept by design (its tombstone row stays visible),
     /// but it is NOT live: the worker has no session to drain a bucket and no
     /// spawn coming to make one. So it must not be a delivery target - the
