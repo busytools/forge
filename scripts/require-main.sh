@@ -34,9 +34,9 @@ fi
 # peer (the keepalives end one after about thirty seconds), but not an http
 # connect or DNS stall, a peer that answers keepalives while sending nothing,
 # or a user's own ssh command with no timeouts of its own - so the fetch also
-# runs under a wall clock. That clock is only a backstop, not the stall
-# detector: it is generous enough that a healthy transfer finishes under it
-# however slow the link is, and FORGE_FETCH_BOUND overrides it.
+# runs under a wall clock: a backstop well above an ordinary transfer, not
+# the stall detector, and FORGE_FETCH_BOUND raises it when a link needs
+# longer than the default.
 export GIT_TERMINAL_PROMPT=0
 unset GIT_ASKPASS SSH_ASKPASS
 
@@ -67,9 +67,9 @@ else
 fi
 
 # TERM first, then KILL; --no-auto-gc, like fetch_base, so a killed child
-# leaves no maintenance daemon behind. The wall clock is the backstop only:
-# the low-speed abort and the ssh keepalives are the stall bounds, so 300 s
-# kills no healthy fetch and FORGE_FETCH_BOUND lets a very slow one raise it.
+# leaves no maintenance daemon behind. The wall clock is a backstop, not the
+# stall detector - the low-speed abort and the ssh keepalives are those - and
+# FORGE_FETCH_BOUND raises it when a link needs longer than the default.
 fetch_bound=${FORGE_FETCH_BOUND:-300}
 case "$fetch_bound" in
     *[!0-9]*)
@@ -77,43 +77,86 @@ case "$fetch_bound" in
         exit 1
         ;;
 esac
-# The kill below goes to the fetch's whole process group, not git alone:
-# git's remote helper (ssh, an http child) inherits the caller's pipes, so a
-# helper left alive holds them open and a capturing caller waits past the
-# bound. `set -m` gives the background job a process group of its own.
-set -m
+# Leading zeros are decimal here, not bash's octal: 010 would otherwise mean
+# 8, and 08 or 09 would fail the arithmetic and leave the bound unenforced.
+fetch_bound=$((10#$fetch_bound))
+# The fetch stays in the guard's own process group, so a helper that reads
+# the terminal (the user's own ssh command prompting for a passphrase or host
+# key) runs in the foreground group and is not stopped with SIGTTIN. The
+# bound is enforced by a detached background watchdog that kills the fetch's
+# child tree: the pids are snapshotted children first while the tree is
+# intact, then TERMed and KILLed, so no remote helper survives holding the
+# caller's pipes. The watchdog's own streams are detached so it never holds
+# them either.
 fetch_pid=""
-# The guard itself may be signalled (a supervisor, Ctrl-C): take the fetch
-# group down with it rather than leaving a child nothing bounds any more.
+watchdog_pid=""
+fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX")
+rm -f "$fetch_stop_marker"
+fetch_tree_pids() {
+    local parent=$1 child
+    for child in $(pgrep -P "$parent" 2>/dev/null); do
+        fetch_tree_pids "$child"
+    done
+    printf '%s\n' "$parent"
+}
 stop_fetch() {
     [ -n "$fetch_pid" ] || return 0
-    kill -TERM -- "-$fetch_pid" 2>/dev/null || true
-    kill -KILL -- "-$fetch_pid" 2>/dev/null || true
+    local pids pid
+    pids=$(fetch_tree_pids "$fetch_pid")
+    for pid in $pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    sleep 0.25
+    for pid in $pids; do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
 }
-trap 'stop_fetch; exit 1' INT TERM HUP
-trap stop_fetch EXIT
-git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch --quiet --no-auto-gc origin main &
+stop_watchdog() {
+    # Wait rather than kill: the watchdog's poll ends it once the fetch is
+    # gone, and a killed background job is a notice on bash 3.2.
+    [ -n "$watchdog_pid" ] || return 0
+    wait "$watchdog_pid" 2>/dev/null || true
+}
+cleanup_fetch() {
+    stop_fetch
+    stop_watchdog
+    rm -f "$fetch_stop_marker"
+}
+trap 'cleanup_fetch; exit 1' INT TERM HUP
+trap cleanup_fetch EXIT
+# The refspec is explicit, as fetch_base's is: a checkout whose own
+# remote.origin.fetch does not map main would otherwise leave origin/main
+# stale under a bare `fetch origin main` and the guard would pass the stale
+# tree. --no-write-fetch-head keeps their FETCH_HEAD as it was.
+git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
+    fetch --quiet --no-auto-gc --no-write-fetch-head origin \
+    +refs/heads/main:refs/remotes/origin/main &
 fetch_pid=$!
-fetch_deadline=$((SECONDS + fetch_bound))
+(
+    watchdog_deadline=$((SECONDS + fetch_bound))
+    while kill -0 "$fetch_pid" 2>/dev/null; do
+        if [ "$SECONDS" -ge "$watchdog_deadline" ]; then
+            : >"$fetch_stop_marker"
+            stop_fetch
+            exit 0
+        fi
+        sleep 0.2
+    done
+) </dev/null >/dev/null 2>&1 &
+watchdog_pid=$!
 fetch_stopped=0
-while kill -0 "$fetch_pid" 2>/dev/null; do
-    if [ "$SECONDS" -ge "$fetch_deadline" ]; then
-        fetch_stopped=1
-        kill -TERM -- "-$fetch_pid" 2>/dev/null || true
-        for _ in 1 2 3 4 5; do
-            kill -0 "$fetch_pid" 2>/dev/null || break
-            sleep 0.05
-        done
-        kill -KILL -- "-$fetch_pid" 2>/dev/null || true
-        break
-    fi
-    sleep 0.2
-done
 fetch_status=0
 wait "$fetch_pid" 2>/dev/null || fetch_status=$?
-set +m
+if [ -e "$fetch_stop_marker" ]; then
+    fetch_stopped=1
+    # The watchdog is inside (or just past) its kill sequence; wait for it so
+    # a helper that ignored TERM still gets its KILL.
+    wait "$watchdog_pid" 2>/dev/null || true
+fi
+watchdog_pid=""
 fetch_pid=""
 trap - INT TERM HUP EXIT
+rm -f "$fetch_stop_marker"
 if [ "$fetch_status" -ne 0 ]; then
     if [ "$fetch_stopped" -eq 1 ]; then
         echo "[ERROR] fetching origin/main did not finish within ${fetch_bound}s - the transfer may still be healthy; run 'git fetch origin main' by hand, or raise FORGE_FETCH_BOUND, and retry" >&2

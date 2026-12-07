@@ -22,6 +22,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -101,6 +102,34 @@ class RequireMain(unittest.TestCase):
         env.update(overrides)
         return env
 
+    def test_a_non_mapping_fetch_refspec_does_not_pass_a_stale_ref(self) -> None:
+        # A checkout whose remote.origin.fetch does not map main would leave
+        # origin/main stale under a plain `fetch origin main`, and the guard
+        # would print OK on it. It must advance the ref or refuse.
+        upstream = self.push_upstream("b.txt")
+        run(
+            self.work,
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/other:refs/remotes/origin/other",
+        )
+        result = self.guard(
+            env=self.env_clean(os.environ.get("PATH", "/usr/bin:/bin"))
+        )
+        if result.returncode == 0:
+            self.assertEqual(
+                run(self.work, "rev-parse", "origin/main").stdout.strip(),
+                upstream,
+                "the guard allowed a build from a stale origin/main",
+            )
+            self.assertEqual(
+                run(self.work, "rev-parse", "HEAD").stdout.strip(),
+                upstream,
+                "the guard allowed a build from the stale local main",
+            )
+        else:
+            self.assertIn("[ERROR]", result.stderr)
+
     def test_a_clean_main_behind_origin_is_fast_forwarded(self) -> None:
         upstream = self.push_upstream("b.txt")
         # A built env, not the inherited one: a caller's GIT_TRACE must not
@@ -162,8 +191,13 @@ class RequireMain(unittest.TestCase):
         result = self.guard()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot lock ref", result.stderr)
-        self.assertIn(str(lock), result.stderr)
-        self.assertIn("remove it once no other git runs", result.stderr)
+        # The guard's own line, not git's: git's error already carries the
+        # path, so an assertion on the path alone would pass without a hint.
+        self.assertRegex(
+            result.stderr,
+            r"\[ERROR\] .*refs/remotes/origin/main\.lock exists - "
+            r"remove it once no other git runs, then retry",
+        )
 
     def test_a_tagged_commit_ahead_of_origin_is_allowed(self) -> None:
         # `just release` tags the version commit, then builds it, then pushes.
@@ -283,11 +317,14 @@ class RequireMain(unittest.TestCase):
                 for name, value in headers:
                     self.wfile.write(f"{name}: {value}\r\n".encode())
                 self.wfile.write(b"\r\n")
-                chunk = rate // 10
+                # One second of transfer per write: many small sleeps cost far
+                # more than their nominal time on this machine (0.1 s often
+                # measured 0.23 s), which ate the case's margin.
+                chunk = rate
                 for i in range(0, len(payload), chunk):
                     self.wfile.write(payload[i : i + chunk])
                     self.wfile.flush()
-                    time.sleep(chunk / rate)
+                    time.sleep(1.0)
 
             do_GET = _serve
             do_POST = _serve
@@ -357,18 +394,18 @@ class RequireMain(unittest.TestCase):
             GIT_SSH_COMMAND=str(hanging),
             # Keep the backstop short so the case runs in seconds; the
             # assertion below names the bound actually in force.
-            FORGE_FETCH_BOUND="30",
+            FORGE_FETCH_BOUND="2",
         )
         started = time.monotonic()
-        result = self.guard(env=env, timeout=60)
+        result = self.guard(env=env, timeout=20)
         elapsed = time.monotonic() - started
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertGreaterEqual(elapsed, 28, f"stopped too eagerly ({elapsed:.1f}s)")
+        self.assertGreaterEqual(elapsed, 1.5, f"stopped too eagerly ({elapsed:.1f}s)")
         self.assertLessEqual(
-            elapsed, 40, f"the caller waited past the bound ({elapsed:.1f}s)"
+            elapsed, 10, f"the caller waited past the bound ({elapsed:.1f}s)"
         )
         self.assertIn(
-            "[ERROR] fetching origin/main did not finish within 30s", result.stderr
+            "[ERROR] fetching origin/main did not finish within 2s", result.stderr
         )
         self.assertTrue(
             log.exists() and log.read_text().strip(),
@@ -383,6 +420,131 @@ class RequireMain(unittest.TestCase):
             time.sleep(0.05)
         else:
             self.fail(f"the ssh helper {helper_pid} survived the guard")
+
+    def test_forge_fetch_bound_is_decimal_and_validated(self) -> None:
+        # A leading zero must be decimal: bash reads 010 as octal and fails
+        # 08 and 09 outright, which left the bound unenforced - a silent
+        # pass. The invalid value must be refused before any fetch.
+        invalid = self.guard(
+            env=self.env_clean(
+                os.environ.get("PATH", "/usr/bin:/bin"), FORGE_FETCH_BOUND="abc"
+            )
+        )
+        self.assertEqual(invalid.returncode, 1, invalid.stderr)
+        self.assertIn(
+            "FORGE_FETCH_BOUND must be a whole number of seconds", invalid.stderr
+        )
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        hanging = bin_dir / "ssh"
+        hanging.write_text("#!/bin/bash\nsleep 60\n")
+        hanging.chmod(0o755)
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://example.invalid/repo.git",
+        )
+        bashes: list[str] = []
+        for candidate in (shutil.which("bash"), "/bin/bash"):
+            if candidate and Path(candidate).exists() and candidate not in bashes:
+                bashes.append(candidate)
+        for bash in bashes:
+            with self.subTest(bash=bash):
+                env = self.env_clean(
+                    os.pathsep.join(
+                        [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+                    ),
+                    GIT_SSH_COMMAND=str(hanging),
+                    FORGE_FETCH_BOUND="08",
+                )
+                started = time.monotonic()
+                result = subprocess.run(
+                    [bash, str(SCRIPT)],
+                    cwd=self.work,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=30,
+                )
+                elapsed = time.monotonic() - started
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("did not finish within 8s", result.stderr)
+                self.assertLessEqual(
+                    elapsed, 15, f"the bound was not enforced ({elapsed:.1f}s)"
+                )
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and shutil.which("script"),
+        "the pty case uses macOS script(1)",
+    )
+    def test_a_tty_prompting_helper_is_not_stopped(self) -> None:
+        # A helper that prompts on the terminal must run in the foreground
+        # group; when the fetch sat in a background group it stopped with
+        # SIGTTIN and the guard reported a transfer problem. Run under a pty
+        # on both bashes: the one on PATH and the system 3.2.
+        bashes: list[str] = []
+        for candidate in (shutil.which("bash"), "/bin/bash"):
+            if candidate and Path(candidate).exists() and candidate not in bashes:
+                bashes.append(candidate)
+        for bash in bashes:
+            with self.subTest(bash=bash):
+                log = self.root / ("tty-" + Path(bash).name + ".log")
+                stub = self.root / ("tty-ssh-" + Path(bash).name)
+                stub.write_text(
+                    "#!/bin/bash\n"
+                    f"printf 'tty-ask\\n' >> {shlex.quote(str(log))}\n"
+                    "if IFS= read -r answer < /dev/tty; then\n"
+                    f"    printf 'tty-answer:%s\\n' \"$answer\" >> {shlex.quote(str(log))}\n"
+                    "fi\n"
+                    "exit 255\n"
+                )
+                stub.chmod(0o755)
+                run(
+                    self.work,
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "ssh://example.invalid/repo.git",
+                )
+                env = self.env_clean(
+                    os.environ.get("PATH", "/usr/bin:/bin"),
+                    GIT_SSH_COMMAND=str(stub),
+                    FORGE_FETCH_BOUND="5",
+                    TERM=os.environ.get("TERM", "xterm-256color"),
+                )
+                proc = subprocess.Popen(
+                    ["script", "-q", "/dev/null", bash, str(SCRIPT)],
+                    cwd=self.work,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                    text=True,
+                )
+                started = time.monotonic()
+                try:
+                    time.sleep(1.0)
+                    proc.stdin.write("hello\n")
+                    proc.stdin.flush()
+                    time.sleep(1.0)
+                    proc.stdin.write("again\n")
+                    proc.stdin.flush()
+                    proc.wait(timeout=20)
+                    elapsed = time.monotonic() - started
+                    output = proc.stdout.read() + proc.stderr.read()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                    if proc.stdin and not proc.stdin.closed:
+                        proc.stdin.close()
+                self.assertIn("tty-answer:hello", log.read_text())
+                self.assertNotIn("did not finish within", output)
+                self.assertLess(
+                    elapsed, 5, f"the guard hit the bound ({elapsed:.1f}s)"
+                )
 
     def test_a_helper_that_ignores_term_is_killed_at_the_bound(self) -> None:
         # A helper, and the git that runs it, can ignore TERM. Only the KILL
@@ -635,12 +797,13 @@ class RequireMain(unittest.TestCase):
             self.assertNotIn(flag, recorded)
 
         # Case E: a whitespace-only core.sshCommand counts as no command (the
-        # ssh_is_forges rule; git would fail to run the empty value), so
-        # forge's command applies.
-        run(self.work, "config", "core.sshCommand", "")
-        recorded = run_case({})
-        for flag in forge_flags:
-            self.assertIn(flag, recorded)
+        # ssh_is_forges rule; git would fail to run it), so forge's command
+        # applies - and an empty value is the same case.
+        for empty_ish in ("   ", ""):
+            run(self.work, "config", "core.sshCommand", empty_ish)
+            recorded = run_case({})
+            for flag in forge_flags:
+                self.assertIn(flag, recorded)
 
         # Case F: a set-but-empty GIT_SSH or GIT_SSH_COMMAND is the user's
         # spelling, not an unset one: forge installs nothing, so its ssh never
@@ -690,9 +853,17 @@ class RequireMain(unittest.TestCase):
         # The shell mirrors the bounds forge's own network git children use
         # (git_command.rs, which the header comment names). A change on the
         # Rust side must not leave the release fetch on the old numbers.
-        rust = (
-            SCRIPT.parent.parent / "crates/forge-agent/src/env/git_command.rs"
-        ).read_text()
+        # Doc lines are prose about the values, not the values: a code-only
+        # change must move what is compared, so the /// lines are dropped.
+        rust = "\n".join(
+            line
+            for line in (
+                SCRIPT.parent.parent / "crates/forge-agent/src/env/git_command.rs"
+            )
+            .read_text()
+            .splitlines()
+            if not line.lstrip().startswith("///")
+        )
         shell = SCRIPT.read_text()
 
         def rust_value(pattern: str) -> str:
@@ -700,17 +871,18 @@ class RequireMain(unittest.TestCase):
             self.assertIsNotNone(match, f"git_command.rs no longer matches {pattern}")
             return match.group(1)
 
-        self.assertIn(
-            f"http.lowSpeedLimit={rust_value(r'http\.lowSpeedLimit=(\d+)')}",
-            shell,
-        )
-        self.assertIn(
-            f"http.lowSpeedTime={rust_value(r'http\.lowSpeedTime=(\d+)')}", shell
-        )
+        low_speed_limit = rust_value(r"http\.lowSpeedLimit=(\d+)")
+        self.assertIn(f"http.lowSpeedLimit={low_speed_limit}", shell)
+        low_speed_time = rust_value(r"http\.lowSpeedTime=(\d+)")
+        self.assertIn(f"http.lowSpeedTime={low_speed_time}", shell)
+        # The backstop's own default: the other cases override it to run in
+        # seconds, so this is the only place 300 is pinned.
+        self.assertIn("${FORGE_FETCH_BOUND:-300}", shell)
         self.assertIn("BatchMode=yes", rust)
         self.assertIn("BatchMode=yes", shell)
         for option in ("ConnectTimeout", "ServerAliveInterval", "ServerAliveCountMax"):
-            self.assertIn(f"-o {option}={rust_value(rf'{option}=(\d+)')}", shell)
+            value = rust_value(rf"{option}=(\d+)")
+            self.assertIn(f"-o {option}={value}", shell)
 
 
 if __name__ == "__main__":
