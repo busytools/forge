@@ -13225,6 +13225,73 @@ mod tests {
         }
     }
 
+    /// **A drop into Waiting on a row with no wait is refused on the
+    /// service line.** The board's move runs the same commit path as the
+    /// tool, so the card stays where it was and the line says why rather
+    /// than landing a waiting row the approve and the answer both refuse
+    /// (#3260 review).
+    #[tokio::test]
+    async fn a_board_drop_into_waiting_on_a_plain_row_says_why() {
+        use forge_primitives::tasks::{Task, TaskId, TaskStatus};
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-board-drop-waiting");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        ws.push_task(Task {
+            id: TaskId::from("t-1"),
+            project_name: "proj".to_owned(),
+            subject: "the plain row".to_owned(),
+            active_form: None,
+            detail: None,
+            status: TaskStatus::Pending,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner: None,
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: None,
+            version: 0,
+            archived_at: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+        });
+
+        ws.dispatch(Command::TaskMove {
+            project: "proj".to_owned(),
+            id: "t-1".to_owned(),
+            to: TaskStatus::Waiting,
+            place: None,
+        })
+        .expect("app-level commands are accepted");
+        let mut said = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let crate::protocol::SessionUpdate::ServiceStatus { message, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && message.contains("refused a move")
+            {
+                said = Some(message);
+            }
+        }
+        let said = said.expect("the refusal is said on the service line");
+        for clause in ["refused a move", "holds a wait", "tasks__wait"] {
+            assert!(said.contains(clause), "the line owes {clause:?}: {said}");
+        }
+        assert_eq!(
+            ws.tasks_for_project("proj")[0].status,
+            TaskStatus::Pending,
+            "the drop did not land",
+        );
+    }
+
     /// **A drag carries its place**: a move with a `place` lands the row at
     /// the position the drop chose, and one without it leaves the queue
     /// alone - the keyboard's lane step moves state only.

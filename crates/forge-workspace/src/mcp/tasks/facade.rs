@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use forge_primitives::tasks::{
     AnswerValue, AskKind, By, Deadline, DefaultIfIgnored, Disposition, Estimate, Evidence,
-    LinkKind, Request, Task, TaskId, TaskKind, TaskLink, TaskStatus, Verify, Waiting, WaitingKind,
+    LinkKind, Request, Task, TaskId, TaskKind, TaskLink, TaskStatus, Verify, WaitingKind,
 };
 
 use crate::SessionSlot;
@@ -631,21 +631,30 @@ impl TasksFacade for ProdTasksFacade {
             // Nor a way around the look park: a finished row whose own
             // completion waits on the user lands waiting on that look.
             if task.verify == Some(Verify::User) {
-                task.waiting_on = Some(Waiting {
-                    kind: Some(WaitingKind::User),
-                    detail: None,
-                    on: None,
-                    verification: true,
-                    parked: false,
-                    replan: false,
-                    question: None,
-                    due: Some(crate::tasks::default_user_deadline(now)),
-                    acknowledged_at: None,
-                    snoozed: None,
-                    expired_at: None,
-                    since: Some(now),
-                });
+                task.waiting_on = Some(crate::tasks::look_park(now));
                 task.status = TaskStatus::Waiting;
+            }
+        }
+        // **A row in `waiting` holds a wait, and every wait has a door.**
+        // A create states no wait, and a fresh row holds none to revive:
+        // on a row minted verify=user the waiting start is the look the
+        // gate owes, so it mints the same park a completion lands; on any
+        // other row it is refused by name (#3260).
+        if task.status == TaskStatus::Waiting && task.waiting_on.is_none() {
+            if task.verify == Some(Verify::User) {
+                task.waiting_on = Some(crate::tasks::look_park(now));
+            } else {
+                // The create door's own words: no row exists yet, so the
+                // move's refusal - which points at `tasks__wait` on the
+                // row - cannot be the whole answer.
+                return Err(TasksError::Refused(
+                    "a row cannot start in `waiting` unless it is minted `verify: \"user\"` \
+                     (that row parks on its look, and `tasks__approve` records it): create it \
+                     in `pending` with `owner` naming its holder - an unclaimed row refuses \
+                     `tasks__wait` - then state the wait with `tasks__wait`; or, as the \
+                     project lead, mint the gate"
+                        .to_owned(),
+                ));
             }
         }
         ws.push_task(task.clone());
@@ -1628,6 +1637,7 @@ mod prod_facade_tests {
     use super::*;
     use crate::WorkerEntry;
     use forge_primitives::WorkerLiveness;
+    use forge_primitives::tasks::Waiting;
 
     fn worker_entry(project: &str, label: &str) -> WorkerEntry {
         WorkerEntry {
@@ -3587,6 +3597,342 @@ mod prod_facade_tests {
         );
     }
 
+    /// The look's door, end to end (#3260): a status-only move into
+    /// `waiting` on a verify=user row holding no wait mints the look
+    /// park, and the look the lead then attests is the park that move
+    /// stated. Before the fix the move landed a waiting row holding no
+    /// wait at all, which the approve answered with "not waiting on your
+    /// look".
+    #[test]
+    fn a_move_to_waiting_on_a_verify_user_row_mints_the_look_the_approve_records() {
+        let (_ws, facade, lead, _worker) = fixture();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft { verify: Some(Verify::User), ..draft("the report", None, None) },
+            )
+            .expect("lead creates");
+        let before = SystemTime::now();
+        let parked = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("a verify=user row moves into waiting");
+        let after = SystemTime::now();
+        assert_eq!(parked.status, TaskStatus::Waiting, "the row waits");
+        let wait = parked.waiting_on.as_ref().expect("the move states the wait the row holds");
+        assert!(wait.verification, "and the wait it holds is the look: {parked:?}");
+        let since = wait.since.expect("the park carries its start");
+        assert!(
+            since >= before && since <= after,
+            "its start is the move's own clock: {since:?} not in {before:?}..={after:?}",
+        );
+        assert_eq!(
+            wait.due.as_ref().map(|due| due.default),
+            Some(DefaultIfIgnored::Escalate),
+            "the look's standard deadline, never an approval by timer: {parked:?}",
+        );
+
+        let approved = facade
+            .attest_task(&lead, &row.id, "yes, that is right", parked.version)
+            .expect("the look the move minted is the one the approve records");
+        assert_eq!(approved.status, TaskStatus::Completed, "the approval completes the row");
+        assert_eq!(approved.waiting_on, None, "and clears the wait");
+        assert_eq!(approved.verify, Some(Verify::None), "the gate is satisfied, not re-armed");
+        let mark = approved.attested.as_ref().expect("the row carries the quoted approval");
+        assert_eq!(mark.evidence, "yes, that is right", "the quote is the record");
+        assert!(
+            approved.detail.as_deref().unwrap_or_default().contains("yes, that is right"),
+            "and the quote lands on the row: {:?}",
+            approved.detail,
+        );
+    }
+
+    /// **A gated row that still holds its wait is revived with it, not
+    /// returned to the look** (#3260 review). A verify=user row asks the
+    /// person, the ask expires keeping its record, and a move back into
+    /// `waiting` revives the ask: its kind, its question and its record
+    /// stay, the spend is cleared, it is not a look - so the approve
+    /// refuses it.
+    #[test]
+    fn a_gated_row_that_still_holds_its_wait_revives_with_it() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    verify: Some(Verify::User),
+                    ..draft("the gated ask", Some("lead"), None)
+                },
+            )
+            .expect("lead creates");
+        facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the lead asks the person");
+        ws.expire_ask("myproj", &row.id, SystemTime::now(), "the ask expired")
+            .expect("the ask expires");
+        let spent = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(spent.status, TaskStatus::Canceled, "premise: the expiry canceled it");
+        assert!(
+            spent.waiting_on.as_ref().is_some_and(|wait| wait.expired_at.is_some()),
+            "premise: the spent wait is kept with its stamp",
+        );
+
+        let revived = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(spent.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the move back into waiting revives the wait");
+        let wait = revived.waiting_on.as_ref().expect("the wait it held is revived");
+        assert_eq!(wait.kind, Some(WaitingKind::User), "the ask's kind: {revived:?}");
+        assert!(!wait.verification, "the revived wait is the ask, not the look: {revived:?}");
+        assert_eq!(wait.expired_at, None, "the spend does not ride the revive");
+        assert_eq!(
+            revived.request.as_ref().map(|request| request.question.as_str()),
+            Some("Which way?"),
+            "the ask's record and question stay: {revived:?}",
+        );
+
+        let refused = facade
+            .attest_task(&lead, &row.id, "looks right", revived.version)
+            .expect_err("a revived ask is not a look");
+        assert!(
+            matches!(&refused, TasksError::Refused(said)
+                if said.contains("not waiting on your look")),
+            "the approve refuses the revived ask: {refused:?}",
+        );
+    }
+
+    /// No shape leaves a waiting row without a wait (#3260): on a row
+    /// without the gate a status-only move into `waiting` states no wait
+    /// the approve or the answer accepts, so the move is refused by name
+    /// and the row stays where it was; an edit or owner write lands, and
+    /// the owner states the wait with `tasks__wait`.
+    #[test]
+    fn a_status_only_move_to_waiting_on_a_plain_row_is_refused_naming_the_wait_door() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade.create_task(&lead, draft("plain", None, None)).expect("create");
+        let before = ws.tasks_for_project("myproj")[0].clone();
+        let refused = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(row.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect_err("a waiting row holds a wait");
+        match refused {
+            TasksError::Refused(said) => {
+                assert!(
+                    said.contains("holds a wait") && said.contains("tasks__wait"),
+                    "the refusal names what waiting means and its door: {said}",
+                );
+                // The sentence must be true for the case it fires in: an
+                // edit and an owner write DO land (the transition-keyed
+                // rule), and the wait door accepts an owned row, so the
+                // refusal says which doors refuse and how the row is
+                // repaired rather than claiming no door accepts it.
+                assert!(
+                    said.contains("no approve or answer accepts it until a wait is stated")
+                        && said.contains(
+                            "an edit or owner write lands, and its owner states the wait \
+                             with `tasks__wait`"
+                        ),
+                    "the refusal says which doors refuse and how the row is repaired: {said}",
+                );
+                // The recipe must be true per kind: a lead wait takes no
+                // `detail` and its ask is the `question` (the wait door
+                // refuses the one and requires the other).
+                assert!(
+                    said.contains("a resource carries its kind and `detail`")
+                        && said.contains("the lead's answer carries its `question`"),
+                    "the refusal's per-kind recipe matches the wait door: {said}",
+                );
+                // The recipe's remaining clauses and the mint's corrected
+                // wording are as load-bearing as the ones above: the
+                // dependency's `on`, the ask's two fields, and the look
+                // the gate owes only on a row holding no wait.
+                for clause in [
+                    "a dependency names its row in `on`",
+                    "an ask on the user carries `ask` and `question`",
+                    "A row minted `verify: \"user\"` and holding no wait needs no wait \
+                     stated: a move into `waiting` parks it on the user's look, and \
+                     `tasks__approve` records it",
+                ] {
+                    assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+                }
+            }
+            other => panic!("the move is refused by name, got {other:?}"),
+        }
+        let stored = ws.tasks_for_project("myproj");
+        assert_eq!(
+            stored[0], before,
+            "the refused move left the whole row alone - no field, no version bump",
+        );
+    }
+
+    /// A store written before the invariant can hold a `waiting` row with
+    /// no wait - the old drag dropped it for every move and the old
+    /// create accepted a waiting start. Edits and owner writes on such a
+    /// row land, so its owner stays able to reach `tasks__wait` and state
+    /// the wait the row has been missing (#3260 review).
+    #[test]
+    fn an_edit_and_owner_write_land_on_a_legacy_doorless_row() {
+        let (ws, facade, lead, _worker) = fixture();
+        let mut broken = seeded_task("broken", "a pre-fix waiting row");
+        broken.status = TaskStatus::Waiting;
+        broken.waiting_on = None;
+        ws.seed_test_task(broken);
+        ws.seed_test_task(seeded_task("blocker", "the blocker"));
+
+        let edited = facade
+            .update_task(
+                &lead,
+                &TaskId::from("broken"),
+                TaskPatch { detail: Some("the edit lands".to_owned()), ..TaskPatch::default() },
+            )
+            .expect("an edit on a pre-fix row lands");
+        assert_eq!(edited.detail.as_deref(), Some("the edit lands"));
+        assert_eq!(edited.status, TaskStatus::Waiting, "the legacy status stands");
+        assert_eq!(edited.waiting_on, None, "and the edit invents no wait");
+
+        let owned = facade
+            .update_task(
+                &lead,
+                &TaskId::from("broken"),
+                TaskPatch {
+                    owner: Some("lead".to_owned()),
+                    version: Some(edited.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the owner write lands");
+        let waited = facade
+            .wait_task(
+                &lead,
+                &TaskId::from("broken"),
+                WaitingKind::Dependency,
+                Some("the blocker lands first".to_owned()),
+                None,
+                Some(&TaskId::from("blocker")),
+                None,
+                owned.version,
+            )
+            .expect("with the owner set, the row states its wait");
+        let wait = waited.waiting_on.as_ref().expect("the row holds the wait it stated");
+        assert_eq!(wait.kind, Some(WaitingKind::Dependency), "the stated kind: {waited:?}");
+        assert_eq!(wait.on, Some(TaskId::from("blocker")), "on the blocker it named");
+    }
+
+    /// The verify=user mint is every write's (#3260 review): a pre-fix
+    /// store can hold a gated row `waiting` with no wait, and an ordinary
+    /// edit repairs it in place - the look park lands and the approve
+    /// accepts it.
+    #[test]
+    fn an_edit_repairs_a_pre_fix_gated_row_with_the_look_park() {
+        let (ws, facade, lead, _worker) = fixture();
+        let mut broken = seeded_task("gated", "a pre-fix gated waiting row");
+        broken.status = TaskStatus::Waiting;
+        broken.waiting_on = None;
+        broken.verify = Some(Verify::User);
+        ws.seed_test_task(broken);
+
+        let edited = facade
+            .update_task(
+                &lead,
+                &TaskId::from("gated"),
+                TaskPatch {
+                    detail: Some("the edit repairs it".to_owned()),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("an edit on a pre-fix gated row lands");
+        assert_eq!(edited.detail.as_deref(), Some("the edit repairs it"));
+        let wait = edited.waiting_on.as_ref().expect("the mint repaired the row");
+        assert!(wait.verification, "with the look the gate owes: {edited:?}");
+
+        let approved = facade
+            .attest_task(&lead, &TaskId::from("gated"), "looked and right", edited.version)
+            .expect("the look the edit minted is the one the approve records");
+        assert_eq!(approved.status, TaskStatus::Completed, "the approval completes it");
+    }
+
+    /// A row started in `waiting` obeys the same rule: with the gate it
+    /// parks on the look, and without it the create is refused rather
+    /// than minting a doorless row.
+    #[test]
+    fn a_waiting_start_needs_the_user_gate() {
+        let (ws, facade, lead, _worker) = fixture();
+        let parked = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    status: Some(TaskStatus::Waiting),
+                    verify: Some(Verify::User),
+                    ..draft("parked at birth", None, None)
+                },
+            )
+            .expect("a verify=user row starts parked");
+        assert_eq!(parked.status, TaskStatus::Waiting, "the row waits");
+        assert!(
+            parked.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "on the look the gate owes: {parked:?}",
+        );
+
+        let before = ws.tasks_for_project("myproj").len();
+        let refused = facade
+            .create_task(
+                &lead,
+                TaskDraft { status: Some(TaskStatus::Waiting), ..draft("doorless", None, None) },
+            )
+            .expect_err("a waiting row holds a wait");
+        // The create door's refusal is its own: no row exists yet, so the
+        // move's sentence (which points at tasks__wait on the row) cannot
+        // be the whole answer. Its remedy must also be reachable: an
+        // unclaimed row refuses tasks__wait, so the claim is named, and
+        // minting the gate is the lead's.
+        assert!(
+            matches!(&refused, TasksError::Refused(said)
+                if said.contains(
+                    "a row cannot start in `waiting` unless it is minted `verify: \"user\"`"
+                ) && said.contains("create it in `pending` with `owner` naming its holder")
+                && said.contains("an unclaimed row refuses `tasks__wait`")
+                && said.contains("then state the wait with `tasks__wait`")
+                && said.contains("as the project lead, mint the gate")),
+            "the create refusal names its own reachable remedy: {refused:?}",
+        );
+        let after = ws.tasks_for_project("myproj").len();
+        assert_eq!(after, before, "the refusal left no row behind");
+    }
+
     #[test]
     fn a_draft_is_stamped_with_the_callers_project_and_id() {
         let (_ws, facade, lead, _worker) = fixture();
@@ -4722,6 +5068,10 @@ mod prod_facade_tests {
         assert_eq!(stored.estimate.as_ref().map(|e| e.secs), Some(172_800));
         assert_eq!(stored.rank, Some(3), "rank moves");
         assert_eq!(stored.verify, Some(forge_primitives::tasks::Verify::User), "verify moves");
+        assert!(
+            stored.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "the same patch's waiting + verify=user minted the look park: {stored:?}",
+        );
 
         // The same target twice stays one link, and remove takes it off.
         facade
