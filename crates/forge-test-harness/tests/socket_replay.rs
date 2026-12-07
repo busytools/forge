@@ -1870,10 +1870,11 @@ fn frames_record() -> Value {
     // The second row is a thread blocked on its orchestrator. Its
     // `waiting_on.kind` crosses through the real `WaitingKind`: a renamed
     // wire word fails this sample's decode at runtime (this test panics, and
-    // the release build carries the same test), and the value it decoded is
-    // written into the record below, so the record itself states the word
-    // rather than only the field name.
-    let orchestrator_wait_row = json!({
+    // the release build carries the same test), and the value the DECODED
+    // task re-serialises to is written into the record below, so a rename
+    // that kept an alias for the old spelling still moves the record - the
+    // input literal alone would not.
+    let orchestrator_wait_task = serde_json::from_value::<forge_primitives::tasks::Task>(json!({
         "id": "t-archived-orchestrator-wait",
         "project_name": "proj",
         "subject": "a thread blocked on its orchestrator",
@@ -1890,8 +1891,14 @@ fn frames_record() -> Value {
         "archived_at": { "secs_since_epoch": 7, "nanos_since_epoch": 0 },
         "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
         "updated_at": { "secs_since_epoch": 6, "nanos_since_epoch": 0 }
-    });
-    let orchestrator_wait_kind = orchestrator_wait_row["waiting_on"]["kind"].clone();
+    }))
+    .expect("the archived wait row decodes against the Task type");
+    let orchestrator_wait_kind = serde_json::to_value(&orchestrator_wait_task)
+        .expect("the decoded wait row encodes")
+        .get("waiting_on")
+        .and_then(|waiting| waiting.get("kind"))
+        .cloned()
+        .expect("the decoded wait carries its kind");
     let mut archived_sample = shape_of(&ServerMessage::Snapshot {
         subject: Subject::Archived,
         version: StreamVersion(1),
@@ -1919,10 +1926,7 @@ fn frames_record() -> Value {
                         "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
                     }))
                     .expect("the archived sample row decodes against the Task type"),
-                    serde_json::from_value::<forge_primitives::tasks::Task>(
-                        orchestrator_wait_row.clone(),
-                    )
-                    .expect("the archived wait row decodes against the Task type"),
+                    orchestrator_wait_task,
                 ],
             }],
             refused: None,
