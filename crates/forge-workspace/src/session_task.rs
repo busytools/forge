@@ -4257,13 +4257,12 @@ fn held_while_swapping(
                 source: *source,
                 uuid: uuid.clone(),
                 sender: None,
-                // **The gap this leaves is known.** A claim travels only on
-                // the workspace's held path; a prompt the workspace routed
-                // just before a window opened is re-held here with no
-                // claim, and if that window fails the delivery reads as
-                // delivered while nothing runs it. Carrying the claim
-                // through the routed command is filed as its own issue, not
-                // attempted here.
+                // **The claim is the domain's, and the re-hold carries
+                // none.** The dispatcher records a routed delivery's claim
+                // on the domain before the route, and every ending path
+                // releases it there by uuid, so a prompt re-held here has
+                // its claim settled where the routed command left it
+                // (#3225, R1, R5).
                 slack_delivery: None,
             }
         }

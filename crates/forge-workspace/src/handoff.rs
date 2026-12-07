@@ -1138,9 +1138,11 @@ pub(crate) struct HeldPrompt {
     /// bucket does, rather than only telling the seat.
     pub sender: Option<SessionSlot>,
     /// The Slack claim this prompt carries, when it is one of a delivery's
-    /// messages: the drain that hands the prompt to a live session commits
-    /// it, and a window that ends without a successor releases it, so the
-    /// message is neither counted delivered before it ran nor lost (#3190).
+    /// messages: the drain records it on the domain with the queued entry,
+    /// and the prompt's own lifecycle settles it - a started prompt commits
+    /// it, and a window that ends without a successor releases it - so the
+    /// message is neither counted delivered before it ran nor lost (#3190,
+    /// #3225).
     pub slack_delivery: Option<SlackHeldDelivery>,
 }
 
