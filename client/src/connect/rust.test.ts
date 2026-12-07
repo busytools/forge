@@ -88,6 +88,37 @@ async function opened(state: State = OPEN, expected = 9): Promise<Connection> {
   return connection;
 }
 
+/**
+ * A connection whose dial the test answers itself, for the window between a
+ * greeting and `client_connect`'s answer.
+ */
+function dialed(state: State = OPEN): {
+  connection: Connection;
+  answer: (id: number) => void;
+  fail: (why: Error) => void;
+} {
+  let answer: (id: number) => void = () => {};
+  let fail: (why: Error) => void = () => {};
+  const dial = new Promise<unknown>((resolve, reject) => {
+    answer = (id: number) => resolve(id);
+    fail = (why: Error) => reject(why);
+  });
+  invoke.mockImplementation((command: string) => {
+    if (command === 'client_state') return Promise.resolve(state);
+    if (command === 'client_connect') return dial;
+    return Promise.resolve(undefined);
+  });
+  return { connection: connectRust('ws://127.0.0.1:7777/socket'), answer, fail };
+}
+
+/** Every listener in place and the dial asked, its answer still pending. */
+async function listening(): Promise<void> {
+  await vi.waitFor(() => expect(handlers.size).toBe(9));
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
+  );
+}
+
 afterEach(() => {
   invoke.mockReset();
   handlers.clear();
@@ -208,6 +239,69 @@ describe('what the shell is told', () => {
     expect(connection.holds('home'), 'the held want landed').toBe(true);
     expect(home, 'the store the effects draw is live').toBe(connection.store('home'));
     expect(board).toBeDefined();
+  });
+
+  /**
+   * **One leaving reader cancels one queued subscribe**, never every ask for
+   * the subject. Two readers of one subject before the dial is the
+   * counted-subscription pattern a role escalation holds; cancelling both
+   * would leave the remaining reader's ask never sent while `holds` still
+   * answered true, and on a loading seat that is a wait nothing ends until a
+   * reconnect.
+   */
+  it('cancels one queued subscribe per leaving reader before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    connection.subscribe(subject);
+    connection.unsubscribe(subject);
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_subscribe' && (args as { what?: unknown }).what === subject,
+        ),
+      ).toEqual([
+        ['client_subscribe', { what: subject, answering: false, review: false, instance: SOCKET }],
+      ]),
+    );
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_unsubscribe'),
+      'the leaving reader owed no ask: its subscribe never crossed',
+    ).toEqual([]);
+    expect(connection.holds(subject), 'the remaining reader still holds it').toBe(true);
+  });
+
+  /** The other side of the same edge: the only reader's ask never crosses. */
+  it('queues nothing for a subscribe and unsubscribe of its only reader before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    // The connection's own subscribe is the marker that the flush has run.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          (command === 'client_subscribe' && (args as { what?: unknown }).what === 'home') ||
+          command === 'client_unsubscribe',
+      ),
+      'a cancelled ask still crossed',
+    ).toEqual([]);
+    expect(connection.holds('home'), 'a cancelled ask is not held').toBe(false);
   });
 
   it('a subscribe, an unsubscribe and a refresh each cross as their own command', async () => {

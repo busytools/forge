@@ -339,6 +339,7 @@ class RustConnection implements Connection {
   private readonly beforeDial: {
     key: string;
     command: 'client_subscribe' | 'client_relist' | 'client_unsubscribe' | 'client_release';
+    what: Subject;
     send: () => void;
   }[] = [];
   /**
@@ -829,7 +830,7 @@ class RustConnection implements Connection {
       });
     };
     if (this.socket === null) {
-      this.holdBeforeDial(key, command, send);
+      this.holdBeforeDial(key, command, what, send);
       return;
     }
     send();
@@ -838,31 +839,44 @@ class RustConnection implements Connection {
   /**
    * Wait for the dial's id before sending an ask, cancelling one it undoes.
    *
-   * **A subscribe and the unsubscribe before the dial cancel out**: the
-   * shell never heard the first, so neither goes out. A release takes every
-   * queued ask for its subject the same way and still goes itself, because
-   * the shell may hold the subject from the page this one replaced. The
-   * rest keep the order the page made them in.
+   * **One leaving reader cancels one queued subscribe**, never every ask for
+   * the subject: two readers may both have asked before the dial (the
+   * counted-subscription pattern a role escalation uses), and the second
+   * reader's ask must still cross. The subscribe cancelled is the
+   * unsubscribe's own, so the unsubscribe itself never goes; with no queued
+   * subscribe to cancel, a leave the shell may still need to hear goes, and
+   * a queued relist - which adds no reader - loses its purpose and goes
+   * with it. A release takes every queued ask for its subject and still
+   * goes itself, because the shell may hold the subject from the page this
+   * one replaced. The rest keep the order the page made them in.
    */
   private holdBeforeDial(
     key: string,
     command: 'client_subscribe' | 'client_relist' | 'client_unsubscribe' | 'client_release',
+    what: Subject,
     send: () => void,
   ): void {
-    if (command !== 'client_subscribe' && command !== 'client_relist') {
-      const queued = this.beforeDial.length;
+    if (command === 'client_unsubscribe') {
+      const asked = this.beforeDial.findIndex(
+        (entry) => entry.key === key && entry.command === 'client_subscribe',
+      );
+      if (asked !== -1) {
+        this.beforeDial.splice(asked, 1);
+        return;
+      }
       for (let at = this.beforeDial.length - 1; at >= 0; at--) {
         const entry = this.beforeDial[at];
-        if (entry === undefined || entry.key !== key) continue;
-        const undone =
-          command === 'client_release' ||
-          entry.command === 'client_subscribe' ||
-          entry.command === 'client_relist';
-        if (undone) this.beforeDial.splice(at, 1);
+        if (entry !== undefined && entry.key === key && entry.command === 'client_relist') {
+          this.beforeDial.splice(at, 1);
+        }
       }
-      if (command === 'client_unsubscribe' && this.beforeDial.length < queued) return;
     }
-    this.beforeDial.push({ key, command, send });
+    if (command === 'client_release') {
+      for (let at = this.beforeDial.length - 1; at >= 0; at--) {
+        if (this.beforeDial[at]?.key === key) this.beforeDial.splice(at, 1);
+      }
+    }
+    this.beforeDial.push({ key, command, what, send });
   }
 
   /** Send the asks held before the dial, in the order they were made. */
@@ -905,7 +919,8 @@ class RustConnection implements Connection {
         report('an unsubscribe could not reach the shell', why);
       });
     };
-    if (this.socket === null) this.holdBeforeDial(subjectKey(what), 'client_unsubscribe', send);
+    if (this.socket === null)
+      this.holdBeforeDial(subjectKey(what), 'client_unsubscribe', what, send);
     else send();
     // The gate stops sequencing a seat the page let go, same as the websocket
     // transport: its news passes through rather than opening a hole over a
@@ -1010,7 +1025,7 @@ class RustConnection implements Connection {
         report('a release could not reach the shell', why);
       });
     };
-    if (this.socket === null) this.holdBeforeDial(subjectKey(what), 'client_release', send);
+    if (this.socket === null) this.holdBeforeDial(subjectKey(what), 'client_release', what, send);
     else send();
     // The gate stops sequencing it: a released seat's news passes through
     // rather than opening a hole over a history nobody is reading.
