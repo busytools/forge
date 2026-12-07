@@ -3980,12 +3980,13 @@ provider = "anthropic"
         }
     }
 
-    /// **A partially held block reports what it dispatched.** The
-    /// post-dispatch returns carry the tri-state too; a claim another
-    /// hand-off holds must keep this call's block from counting as
-    /// committed, while the free messages still land.
+    /// **A partially held block holds both sets in flight.** A claim
+    /// another hand-off holds must keep this call's block from counting as
+    /// committed, and this call's own routed message is accepted but not
+    /// started: the free message still lands, while the cursor waits for
+    /// both.
     #[test]
-    fn a_partially_held_block_answers_held_with_what_it_dispatched() {
+    fn a_partially_held_block_answers_held_with_what_it_took_in_flight() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-half-held");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
@@ -4003,14 +4004,17 @@ provider = "anthropic"
 
         match deliver_slack_block(&ws, "forge", Some("tester"), vec![taken.clone(), free.clone()]) {
             SlackDelivery::Held { dispatched, held } => {
-                assert_eq!(
-                    dispatched,
-                    vec![free.ts.clone()],
-                    "only the free message is this call's"
+                assert!(
+                    dispatched.is_empty(),
+                    "accepted is not done: the routed prompt has not started"
                 );
-                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+                assert_eq!(
+                    held,
+                    vec![free.ts.clone(), taken.ts.clone()],
+                    "this call's routed message and the other claim both hold the cursor",
+                );
             }
-            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
             SlackDelivery::Failed => panic!("a partial hold is not a failure"),
         }
         let dispatched = ws.drain_test_dispatch_buffer();
@@ -4025,7 +4029,7 @@ provider = "anthropic"
 
     /// **The lead path reports a partial hold too.** With a pooled lead as
     /// the destination, a block whose first ts another hand-off holds still
-    /// dispatches the free message and answers Held with both sets.
+    /// lands the free message and answers Held with both sets in flight.
     #[test]
     fn a_partially_held_block_for_a_running_lead_answers_held() {
         let (workspace, _updates) = Workspace::testing_stub();
@@ -4053,14 +4057,17 @@ provider = "anthropic"
 
         match deliver_slack_block(&workspace, "forge", None, vec![taken.clone(), free.clone()]) {
             SlackDelivery::Held { dispatched, held } => {
-                assert_eq!(
-                    dispatched,
-                    vec![free.ts.clone()],
-                    "only the free message is this call's"
+                assert!(
+                    dispatched.is_empty(),
+                    "accepted is not done: the routed prompt has not started"
                 );
-                assert_eq!(held, vec![taken.ts.clone()], "and the held one is named");
+                assert_eq!(
+                    held,
+                    vec![free.ts.clone(), taken.ts.clone()],
+                    "this call's routed message and the other claim both hold the cursor",
+                );
             }
-            SlackDelivery::Committed { .. } => panic!("a claim in flight must answer Held"),
+            SlackDelivery::Committed { .. } => panic!("a routed delivery must answer Held"),
             SlackDelivery::Failed => panic!("a partial hold is not a failure"),
         }
         let dispatched = workspace.drain_test_dispatch_buffer();
