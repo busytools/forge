@@ -1344,6 +1344,29 @@ mod tests {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
     }
 
+    /// **Every shipped handler list registers the page's own commands.** The
+    /// command-door test registers `client_subscribe` itself, so a command
+    /// dropped from the desktop or the Android list left every test green
+    /// while the real app answers "Command client_subscribe not found" on
+    /// every page subscribe. The two lists are read back from this source:
+    /// each must carry the command.
+    #[test]
+    fn the_shipped_handler_lists_register_client_subscribe() {
+        let source = include_str!("lib.rs");
+        // Composed so this test's own source is not one of the matches.
+        let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
+        let mut lists = 0;
+        for rest in source.split(needle).skip(1) {
+            let body = rest.split(']').next().unwrap_or_default();
+            assert!(
+                body.contains("commands::client_subscribe"),
+                "a shipped handler list omits client_subscribe",
+            );
+            lists += 1;
+        }
+        assert_eq!(lists, 2, "expected the desktop and Android handler lists");
+    }
+
     /// **A blur is the moment the rule must look again**, and no frame
     /// carries it. A gain of focus asks the same review; an event that says
     /// nothing about attention leaves the rule alone.
