@@ -1372,11 +1372,11 @@ describe("the palette's rows", () => {
         agent('orchestrator'),
       ],
     });
-    const leads = paletteRows(wire, ORCHESTRATOR)
+    const orchestratorRows = paletteRows(wire, ORCHESTRATOR)
       .flatMap((section) => section.rows)
       .filter((row) => row.orchestrator === true);
-    expect(leads, 'two orgs sharing a project name both wore the chip').toHaveLength(1);
-    expect(leads[0]?.id, 'the wrong org wore it').toBe('TestOrg/proj/orchestrator');
+    expect(orchestratorRows, 'two orgs sharing a project name both wore the chip').toHaveLength(1);
+    expect(orchestratorRows[0]?.id, 'the wrong org wore it').toBe('TestOrg/proj/orchestrator');
   });
 
   /// **A decision wait keeps its seat where its own state puts it**, as the

@@ -455,7 +455,7 @@ describe('what one update asks of the fleet', () => {
     expect(isBoardRefusal({ severity: 'warning', message: 'The board refused a move: nope' })).toBe(
       true,
     );
-    expect(isBoardRefusal({ severity: 'error', message: 'could not spawn a worker for x' })).toBe(
+    expect(isBoardRefusal({ severity: 'error', message: 'could not spawn a thread for x' })).toBe(
       false,
     );
   });
@@ -758,7 +758,7 @@ describe('the home variant census', () => {
    * (`envelope.rs`), so a keyless variant nobody has decided about is one
    * that reaches the home and is silently dropped here - the failure this
    * block exists to make loud, and the forward check the fleet census makes
-   * cannot see it. The board's own two are keyed on the project's lead and
+   * cannot see it. The board's own two are keyed on the project's orchestrator and
    * are named for the snapshot's history rather than for the keyless arm.
    */
   it('decides every keyless variant, in exactly one home table', () => {

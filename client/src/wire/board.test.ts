@@ -147,11 +147,11 @@ describe('the task fields the board marks', () => {
     expect(wait?.parked, 'the parked flag reached the wait').toBe(true);
   });
 
-  it("carries a lead wait's question through the parser", () => {
+  it("carries an orchestrator wait's question through the parser", () => {
     const task = parsedTask({
       id: 't-2',
       project_name: 'proj',
-      subject: 'a block on the lead',
+      subject: 'a block on the orchestrator',
       status: 'waiting',
       waiting_on: {
         kind: 'orchestrator',
@@ -193,7 +193,7 @@ describe('the task fields the board marks', () => {
     expect(wait?.question, 'a non-string question reads as none').toBeNull();
   });
 
-  it("carries the lead's verification under its own key", () => {
+  it("carries the orchestrator's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',
       project_name: 'proj',
@@ -211,7 +211,7 @@ describe('the task fields the board marks', () => {
     const evidence = task['evidence'] as { orchestrator_verified?: string } | null;
     expect(
       evidence?.orchestrator_verified,
-      "the lead's words cross the wire under `orchestrator_verified`, not folded into the excerpt",
+      "the orchestrator's words cross the wire under `orchestrator_verified`, not folded into the excerpt",
     ).toBe('read the sibling repo; the five port rows pass');
   });
 

@@ -365,7 +365,7 @@ describe('the handoff card', () => {
       { brief: note },
       result('{"status":"handoff note accepted","runs":"after this turn ends"}'),
     );
-    expect(card?.title, 'its own wording, not the workers one').toBe('handed the seat over');
+    expect(card?.title, "its own wording, not the thread's one").toBe('handed the seat over');
     expect(card?.chips).toEqual([
       { text: 'handoff note accepted', tone: 'info' },
       { text: 'after this turn ends', tone: 'dim' },
@@ -723,12 +723,13 @@ describe('the tasks card', () => {
     expect(chips({ id: 't-1', kind: 'dependency' }), 'a blocker none named').toEqual([
       { text: 'on another row', tone: 'warn' },
     ]);
-    expect(chips({ id: 't-1', kind: 'orchestrator' }), "a worker's block on its lead").toEqual([
-      { text: 'waiting on the orchestrator', tone: 'warn' },
-    ]);
+    expect(
+      chips({ id: 't-1', kind: 'orchestrator' }),
+      "a thread's block on its orchestrator",
+    ).toEqual([{ text: 'waiting on the orchestrator', tone: 'warn' }]);
   });
 
-  it("draws a lead wait's question as the words it waits on", () => {
+  it("draws an orchestrator wait's question as the words it waits on", () => {
     // The tool's echo carries no `waiting_on`, so the question has to come
     // off the call's own input - the same statement the server wrote.
     const card = forgeCardOf(
@@ -777,11 +778,11 @@ describe('the tasks card', () => {
     const onYou = labels.find((label) => label === 'waiting on you') ?? '';
     const template = labels.find((label) => label.includes('${')) ?? '';
     const resource = labels.find((label) => label.includes('resource')) ?? '';
-    const lead = labels.find((label) => label === 'waiting on the orchestrator') ?? '';
+    const orchestratorWord = labels.find((label) => label === 'waiting on the orchestrator') ?? '';
     expect(onYou, 'the board arm was found and read').toBe('waiting on you');
     expect(template, 'the dependency template was found').not.toBe('');
     expect(resource, 'the resource word was found').toBe('waiting on a resource');
-    expect(lead, 'the lead word was found').toBe('waiting on the orchestrator');
+    expect(orchestratorWord, 'the orchestrator word was found').toBe('waiting on the orchestrator');
     const withBlocker = template.replace(/\$\{[^}]*\}/g, 't-9');
     const withoutBlocker = template.replace(/\$\{[^}]*\?\?\s*'([^']*)'\}/g, '$1');
     expect(withoutBlocker, "the board's own fallback phrase, read rather than assumed").not.toBe(
@@ -805,7 +806,9 @@ describe('the tasks card', () => {
       "the board's dependency word, with its own fallback",
     ).toBe(withoutBlocker);
     expect(chatWord({ id: 't-1', kind: 'resource' }), "the board's resource word").toBe(resource);
-    expect(chatWord({ id: 't-1', kind: 'orchestrator' }), "the board's lead word").toBe(lead);
+    expect(chatWord({ id: 't-1', kind: 'orchestrator' }), "the board's orchestrator word").toBe(
+      orchestratorWord,
+    );
   });
 
   it('names a delete by the removed subject and counts the subtasks that went', () => {
@@ -1341,7 +1344,7 @@ describe('the review card', () => {
 });
 
 describe('the agents spawn card', () => {
-  it('names the worker by the label the lead asked for, and says fresh or resumed', () => {
+  it('names the thread by the label the orchestrator asked for, and says fresh or resumed', () => {
     const spawned = {
       session_id: 's-4b1e0000-0000-0000-0000-000000000000',
       tag: 'forge:thread:reviewer',
@@ -1536,7 +1539,7 @@ describe('the reads that draw a list or a fact', () => {
   });
 });
 
-describe('the worker lifecycle cards', () => {
+describe('the thread lifecycle cards', () => {
   it('names an update by its label and chips the fields the server wrote', () => {
     // The result carries the field NAMES, not their new values, so the row
     // says what moved and never what it moved to.
@@ -1545,7 +1548,7 @@ describe('the worker lifecycle cards', () => {
       { label: 'card-smoke', kick: 'stand down' },
       result(JSON.stringify({ label: 'card-smoke', updated: ['kick', 'resume_kick'] })),
     );
-    expect(card?.title, 'the worker, by the label the lead asked for').toBe(
+    expect(card?.title, 'the thread, by the label the orchestrator asked for').toBe(
       "updated thread 'card-smoke'",
     );
     expect(card?.chips, 'the field names as the server spells them').toEqual([
@@ -1585,7 +1588,7 @@ describe('the worker lifecycle cards', () => {
     ]);
   });
 
-  it('names a despawn by the worker it closed', () => {
+  it('names a despawn by the thread it closed', () => {
     const card = forgeCardOf(
       'mcp__forge__agents__despawn',
       { label: 'card-smoke' },
@@ -1607,7 +1610,7 @@ describe('the worker lifecycle cards', () => {
         }),
       ),
     );
-    expect(branch?.title, 'the worker it closed').toBe("closed thread 'card-smoke'");
+    expect(branch?.title, 'the thread it closed').toBe("closed thread 'card-smoke'");
     expect(branch?.pieces, 'the branch it could not clean, labelled as the branch').toEqual([
       { kind: 'warnline', label: 'branch', text: "branch 'worktree-w1' kept: 2 commits" },
     ]);

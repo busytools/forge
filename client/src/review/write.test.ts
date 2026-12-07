@@ -19,9 +19,9 @@ import {
 
 const SLOT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
-/** The seat whose review page is being written - the worker's own, which is
- *  the page a review is keyed to and never the lead's. */
-const WORKER = { org: 'Busytools', project: 'forge', label: 'review-nudge' };
+/** The seat whose review page is being written - the thread's own, which is
+ *  the page a review is keyed to and never the orchestrator's. */
+const THREAD = { org: 'Busytools', project: 'forge', label: 'review-nudge' };
 
 /** The page's two ways to the socket, as a case arranges them: every command
  *  is recorded, the `submit_review` answers `body`, `went: false` fails every
@@ -263,24 +263,24 @@ describe('the finish', () => {
   /**
    * **The nudge is the one-line shape the view this client replaced sent on
    * its own seal**: a prompt into the session whose branch the review belongs
-   * to, naming the round and its scope - so the worker hears a review is
+   * to, naming the round and its scope - so the thread hears a review is
    * ready and reads it back, live and on a fresh read.
    */
   it('seals the round, then nudges the seat with the line the view this client replaced sent', async () => {
     const { sent, sends } = recordingSends(LANDED);
 
-    const sealed = await finishRound(sends, WORKER, 'work/review-nudge', ['t1'], 'pass one', true);
+    const sealed = await finishRound(sends, THREAD, 'work/review-nudge', ['t1'], 'pass one', true);
 
     expect(sealed, 'the round sealed').toBe(true);
     expect(sent[0], 'the round is sealed first').toEqual(
-      submitCommand(WORKER, 'work/review-nudge', ['t1'], 'pass one'),
+      submitCommand(THREAD, 'work/review-nudge', ['t1'], 'pass one'),
     );
     const nudge = sent[1] as { prompt_under?: Record<string, unknown> } | undefined;
     expect(nudge?.prompt_under, 'the nudge was not dispatched').toBeDefined();
     expect(
       nudge?.prompt_under?.['key'],
       'the nudge goes to the seat the review belongs to',
-    ).toEqual(WORKER);
+    ).toEqual(THREAD);
     expect(
       nudge?.prompt_under?.['text'],
       'the line is the one-line nudge the view this client replaced sent',
@@ -294,23 +294,23 @@ describe('the finish', () => {
    * **A round with nothing left to act on is not worth a nudge.** The view
    * this client replaced sealed by the same predicate: when every sealed
    * thread is resolved or outdated, the finish files the round but tells the
-   * worker nothing - a worker called to read a round with no question in it
+   * thread nothing - a thread called to read a round with no question in it
    * spends a turn learning that.
    */
   it('files a round with no work in it without nudging the seat', async () => {
     const { sent, sends } = recordingSends(LANDED);
 
-    const sealed = await finishRound(sends, WORKER, 'work/review-nudge', ['t1'], null, false);
+    const sealed = await finishRound(sends, THREAD, 'work/review-nudge', ['t1'], null, false);
 
     expect(sealed, 'the round still sealed').toBe(true);
     expect(sent, 'the seal went and the seat was left alone').toEqual([
-      submitCommand(WORKER, 'work/review-nudge', ['t1'], null),
+      submitCommand(THREAD, 'work/review-nudge', ['t1'], null),
     ]);
   });
 
   /**
    * A reply that carries no round - the store refused, or the dispatch was
-   * turned down - filed nothing, so the seat is left alone (a worker told to
+   * turned down - filed nothing, so the seat is left alone (a thread told to
    * go read a review that does not exist is worse off than one told
    * nothing), and the finish did not land: the page keeps the reader's words
    * rather than clearing a round that was never filed, exactly as a write
@@ -319,11 +319,11 @@ describe('the finish', () => {
   it('seals nothing and nudges nobody when the reply carried no round', async () => {
     const { sent, sends } = recordingSends(null);
 
-    const sealed = await finishRound(sends, WORKER, 'work/review-nudge', ['t1'], null, true);
+    const sealed = await finishRound(sends, THREAD, 'work/review-nudge', ['t1'], null, true);
 
     expect(sealed, 'a reply that carried no round sealed nothing, so the words stay').toBe(false);
     expect(sent, 'the submit went and nothing else').toEqual([
-      submitCommand(WORKER, 'work/review-nudge', ['t1'], null),
+      submitCommand(THREAD, 'work/review-nudge', ['t1'], null),
     ]);
   });
 
@@ -331,14 +331,14 @@ describe('the finish', () => {
   it('nudges nobody when the submit never left', async () => {
     const { sent, sends } = recordingSends(null, { went: false });
 
-    const sealed = await finishRound(sends, WORKER, 'work/review-nudge', ['t1'], null, true);
+    const sealed = await finishRound(sends, THREAD, 'work/review-nudge', ['t1'], null, true);
 
     expect(sealed, 'a submit that never left sealed nothing').toBe(false);
     expect(sent, 'the submit is all that was dispatched').toHaveLength(1);
   });
 
   /**
-   * **A nudge that cannot leave is the worker's own line missing, never a
+   * **A nudge that cannot leave is the thread's own line missing, never a
    * lost review.** A socket that died between the seal's reply and the
    * nudge's send throws at the nudge - and the finish still says it sealed,
    * because it did: the round is filed, the drafts clear, and no refusal is
@@ -348,7 +348,7 @@ describe('the finish', () => {
   it('stays sealed when the nudge could not leave', async () => {
     const { sent, sends } = recordingSends(LANDED, { dead: true });
 
-    const sealed = await finishRound(sends, WORKER, 'work/review-nudge', ['t1'], null, true);
+    const sealed = await finishRound(sends, THREAD, 'work/review-nudge', ['t1'], null, true);
 
     expect(sealed, 'the round sealed; the nudge it lost is not the round').toBe(true);
     expect(sent, 'the nudge was attempted after the seal').toHaveLength(2);
@@ -358,25 +358,25 @@ describe('the finish', () => {
 describe('the reopen', () => {
   /**
    * **The reopen is the other trigger the view this client replaced nudged
-   * on**: flipping a thread back to open tells the worker to look again, and
+   * on**: flipping a review thread back to open tells the thread to look again, and
    * the line names the round the reviewer is unhappy with - the latest one
    * the thread is filed into, not its origin.
    */
   it('flips the thread open, then nudges the seat with the round the reopen is about', async () => {
     const { sent, sends } = recordingSends();
 
-    const went = await reopenThread(sends, WORKER, 'work/review-nudge', 't1', 2);
+    const went = await reopenThread(sends, THREAD, 'work/review-nudge', 't1', 2);
 
     expect(went, 'the flip went').toBe(true);
     expect(sent[0], 'the flip is dispatched first').toEqual(
-      statusCommand(WORKER, 'work/review-nudge', 't1', 'Open'),
+      statusCommand(THREAD, 'work/review-nudge', 't1', 'Open'),
     );
     const nudge = sent[1] as { prompt_under?: Record<string, unknown> } | undefined;
     expect(nudge?.prompt_under, 'the nudge was not dispatched').toBeDefined();
     expect(
       nudge?.prompt_under?.['key'],
       'the nudge goes to the seat the review belongs to',
-    ).toEqual(WORKER);
+    ).toEqual(THREAD);
     expect(
       nudge?.prompt_under?.['text'],
       'the line is the one-line nudge the view this client replaced sent',
@@ -390,7 +390,7 @@ describe('the reopen', () => {
   it('reopens with the round-less line when no round is filed', async () => {
     const { sent, sends } = recordingSends();
 
-    await reopenThread(sends, WORKER, 'work/review-nudge', 't1', null);
+    await reopenThread(sends, THREAD, 'work/review-nudge', 't1', null);
 
     const nudge = sent[1] as { prompt_under?: Record<string, unknown> } | undefined;
     expect(
@@ -405,7 +405,7 @@ describe('the reopen', () => {
   it('nudges nobody when the flip never left', async () => {
     const { sent, sends } = recordingSends(null, { went: false });
 
-    const went = await reopenThread(sends, WORKER, 'work/review-nudge', 't1', 1);
+    const went = await reopenThread(sends, THREAD, 'work/review-nudge', 't1', 1);
 
     expect(went, 'a flip that never left reopened nothing').toBe(false);
     expect(sent, 'the flip is all that was dispatched').toHaveLength(1);
@@ -415,7 +415,7 @@ describe('the reopen', () => {
   it('stays reopened when the nudge could not leave', async () => {
     const { sent, sends } = recordingSends(null, { dead: true });
 
-    const went = await reopenThread(sends, WORKER, 'work/review-nudge', 't1', 1);
+    const went = await reopenThread(sends, THREAD, 'work/review-nudge', 't1', 1);
 
     expect(went, 'the thread reopened; the nudge it lost is not the flip').toBe(true);
     expect(sent, 'the nudge was attempted after the flip').toHaveLength(2);

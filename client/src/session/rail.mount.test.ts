@@ -21,7 +21,7 @@ import { boxed } from './testing/props.svelte';
  * takes.
  */
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
-const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
+const THREAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
 const ELSEWHERE: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'other' };
 
 /** The rail's clock, as the production page hands it down: the fixture's
@@ -83,11 +83,11 @@ function recording(): Connection {
   };
 }
 
-/** The fixture's lead as a spawn that never came up. */
-function failedLead(): HomeWire {
+/** The fixture's orchestrator as a spawn that never came up. */
+function failedOrchestrator(): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
-  const lead: AgentRow = {
+  const orchestrator: AgentRow = {
     ...template,
     slot: ORCHESTRATOR,
     lifecycle: 'Failed',
@@ -96,15 +96,15 @@ function failedLead(): HomeWire {
     failed_turn: null,
     pending: null,
   };
-  return { ...homeWire, agents: [lead] };
+  return { ...homeWire, agents: [orchestrator] };
 }
 
 describe('the rail on a failed project row', () => {
-  it('sends the lead close when its chip is pressed', () => {
+  it('sends the orchestrator close when its chip is pressed', () => {
     app = mount(Rail, {
       target: document.body,
       props: {
-        home: failedLead(),
+        home: failedOrchestrator(),
         current: ELSEWHERE,
         now: NOW,
         connection: recording(),
@@ -117,19 +117,19 @@ describe('the rail on a failed project row', () => {
     chip?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSync();
 
-    expect(acted, 'the press sent something other than the lead close').toEqual([
+    expect(acted, 'the press sent something other than the orchestrator close').toEqual([
       { close_session: { session_key: ORCHESTRATOR } },
     ]);
   });
 });
 
 /**
- * The fixture's lead and one worker, each on the engine given.
+ * The fixture's orchestrator and one thread, each on the engine given.
  *
  * `engine` is the value the seat's last launch resolved, which the server
  * carries on the agent row; `null` is a seat holding no launch record.
  */
-function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire {
+function engines(orchestrator: AgentRow['engine'], thread: AgentRow['engine']): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
   const seat = (slot: SessionSlot, label: string, engine: AgentRow['engine']): AgentRow => ({
@@ -144,7 +144,7 @@ function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire
   });
   return {
     ...homeWire,
-    agents: [seat(ORCHESTRATOR, 'orchestrator', lead), seat(WORKER, 'w1', worker)],
+    agents: [seat(ORCHESTRATOR, 'orchestrator', orchestrator), seat(THREAD, 'w1', thread)],
   };
 }
 
@@ -162,24 +162,25 @@ describe('the rail on a seat running a named engine', () => {
    * engine's own name, and skipped for an absent one. The table covers both
    * engines on both rows, and the absent engine on each.
    */
-  const cases: { lead: AgentRow['engine']; worker: AgentRow['engine']; drawn: string[] }[] = [
-    { lead: 'cli', worker: 'cli', drawn: ['CLI', 'CLI'] },
-    { lead: 'forge', worker: 'forge', drawn: ['Forge', 'Forge'] },
-    { lead: null, worker: null, drawn: [] },
-    { lead: 'cli', worker: 'forge', drawn: ['CLI', 'Forge'] },
-    { lead: 'forge', worker: 'cli', drawn: ['Forge', 'CLI'] },
-    { lead: null, worker: 'cli', drawn: ['CLI'] },
-    { lead: 'cli', worker: null, drawn: ['CLI'] },
-    { lead: 'forge', worker: null, drawn: ['Forge'] },
-    { lead: null, worker: 'forge', drawn: ['Forge'] },
-  ];
+  const cases: { orchestrator: AgentRow['engine']; thread: AgentRow['engine']; drawn: string[] }[] =
+    [
+      { orchestrator: 'cli', thread: 'cli', drawn: ['CLI', 'CLI'] },
+      { orchestrator: 'forge', thread: 'forge', drawn: ['Forge', 'Forge'] },
+      { orchestrator: null, thread: null, drawn: [] },
+      { orchestrator: 'cli', thread: 'forge', drawn: ['CLI', 'Forge'] },
+      { orchestrator: 'forge', thread: 'cli', drawn: ['Forge', 'CLI'] },
+      { orchestrator: null, thread: 'cli', drawn: ['CLI'] },
+      { orchestrator: 'cli', thread: null, drawn: ['CLI'] },
+      { orchestrator: 'forge', thread: null, drawn: ['Forge'] },
+      { orchestrator: null, thread: 'forge', drawn: ['Forge'] },
+    ];
 
-  for (const { lead, worker, drawn } of cases) {
-    it(`marks a lead on ${lead} and a worker on ${worker} as ${drawn.join(' ') || 'nothing'}`, () => {
+  for (const { orchestrator, thread, drawn } of cases) {
+    it(`marks an orchestrator on ${orchestrator} and a thread on ${thread} as ${drawn.join(' ') || 'nothing'}`, () => {
       app = mount(Rail, {
         target: document.body,
         props: {
-          home: engines(lead, worker),
+          home: engines(orchestrator, thread),
           current: ELSEWHERE,
           now: NOW,
           connection: recording(),
@@ -197,7 +198,7 @@ describe('the rail on a seat running a named engine', () => {
 /** A wait at a second, as the wire carries it. */
 const at = (secs: number) => ({ secs_since_epoch: secs, nanos_since_epoch: 0 });
 
-/** The fixture's lead and a worker, neither holding a prompt, over three waits. */
+/** The fixture's orchestrator and a thread, neither holding a prompt, over three waits. */
 function waiting(waits: AttentionRow[]): HomeWire {
   const template = homeWire.agents[0];
   if (template === undefined) throw new Error('the fixture holds no agent');
@@ -212,7 +213,7 @@ function waiting(waits: AttentionRow[]): HomeWire {
   });
   return {
     ...homeWire,
-    agents: [seat(ORCHESTRATOR, 'orchestrator'), seat(WORKER, 'w1')],
+    agents: [seat(ORCHESTRATOR, 'orchestrator'), seat(THREAD, 'w1')],
     fleet: [
       {
         project: 'proj',
@@ -268,7 +269,7 @@ describe('the rail on a project holding decision waits', () => {
 
     const project = mark(3);
     expect(project, 'the project row carries all three waits').not.toBeNull();
-    expect(mark(1), "and the worker's own row carries its one").not.toBeNull();
+    expect(mark(1), "and the thread's own row carries its one").not.toBeNull();
     // The wait is a mark, not a lift (the maintainer, 2026-11-03): two idle seats keep
     // the project in working, and the marks above are the whole of it.
     expect(

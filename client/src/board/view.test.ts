@@ -71,7 +71,7 @@ describe("one project's board", () => {
   /**
    * Cards file into lanes, one lane per state, in the queue's own order
    * inside each: rank first, then creation, so an unranked row sorts after
-   * the ranked ones - the order a lead dispatches from is the order a lane
+   * the ranked ones - the order an orchestrator dispatches from is the order a lane
    * shows. A child carries its epic's subject, and a row waiting on the
    * reader sits in the waiting lane like any other waiting row.
    */
@@ -342,7 +342,7 @@ describe("one project's board", () => {
   });
 
   /**
-   * The lead's attested completion and the user's own reserved pick are
+   * The orchestrator's attested completion and the user's own reserved pick are
    * named in words on the card (#2423/B, /C).
    */
   it('marks a reserved pick in words', () => {
@@ -397,13 +397,13 @@ describe("one project's board", () => {
   });
 
   /**
-   * **A lead wait names the lead, and its question is the ask.** It is not
-   * the reader's to answer, so it stays out of the waiting strip; the row
-   * page leads with the question rather than making the lead parse it out
-   * of prose.
+   * **An orchestrator wait names the orchestrator, and its question is the
+   * ask.** It is not the reader's to answer, so it stays out of the waiting
+   * strip; the row page leads with the question rather than making the
+   * orchestrator parse it out of prose.
    */
-  it('words a lead wait', () => {
-    const lead = task('orchestrator', 'blocked', 'waiting', {
+  it('words an orchestrator wait', () => {
+    const orchestrator = task('orchestrator', 'blocked', 'waiting', {
       waiting_on: {
         kind: 'orchestrator',
         detail: null,
@@ -413,7 +413,11 @@ describe("one project's board", () => {
       },
     });
     const wire = wireWith([
-      row(lead, { updated_secs_ago: 18_000, wait_secs: 18_000, marks: marks({ overdue: true }) }),
+      row(orchestrator, {
+        updated_secs_ago: 18_000,
+        wait_secs: 18_000,
+        marks: marks({ overdue: true }),
+      }),
     ]);
     const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
     const card = view.lanes
@@ -423,8 +427,8 @@ describe("one project's board", () => {
       expect.arrayContaining(['waiting on the orchestrator', 'waiting 5h']),
     );
     expect(view.waiting.map((entry) => entry.id)).not.toContain('orchestrator');
-    expect(waitSentence(lead)).toBe("Waiting on the orchestrator's answer.");
-    expect(waitAsk(lead)).toBe('ship the additive shape?');
+    expect(waitSentence(orchestrator)).toBe("Waiting on the orchestrator's answer.");
+    expect(waitAsk(orchestrator)).toBe('ship the additive shape?');
     // With no question the existing detail path still leads.
     const detailOnly = task('lead2', 'blocked too', 'waiting', {
       waiting_on: {

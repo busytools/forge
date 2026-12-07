@@ -41,8 +41,8 @@ describe('a family of calls, mounted', () => {
     }
   });
 
-  it('draws a list whose seat rows share the word lead, which is one row each and no duplicate key', () => {
-    // **Every project's own agent is labelled `lead`**, so the ordinary
+  it('draws a list whose seat rows share the word orchestrator, which is one row each and no duplicate key', () => {
+    // **Every project's own agent is labelled `orchestrator`**, so the ordinary
     // unfiltered `agents__list` - the documented health check - carries two
     // rows with that word. Keyed by the label they are one key, and Svelte
     // refuses a duplicate key at mount: the whole turn stops drawing.

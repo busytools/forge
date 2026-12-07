@@ -391,7 +391,7 @@ function stub() {
     },
     /**
      * A prose turn the core forged for words that are nobody's send: forge's
-     * own machinery writing as a user row - an auto-continue, a worker kick,
+     * own machinery writing as a user row - an auto-continue, a thread kick,
      * a board notice. It rides the frame a person's own send does, and the
      * source is the one thing that tells the two apart.
      */
@@ -723,7 +723,7 @@ describe('whether the column follows the newest end', () => {
     // The seat's held page ends in the machinery's own row: a nudge queued
     // into a running turn, which the transcript carries on an attachment row
     // whose attachment.source_uuid names the prompt id - not a user row under
-    // that id (2026-12-06's lead seat). The page has no cursor, so no fill
+    // that id (2026-12-06's orchestrator seat). The page has no cursor, so no fill
     // follows it.
     server.page([
       {
@@ -3351,7 +3351,7 @@ describe('whether the column follows the newest end', () => {
 
   it('does not bring a parked reader back for a prose turn the core forged', async () => {
     // **The append half of #1614's snap, named by its arm.** forge's own
-    // machinery writes prose as a user row - an auto-continue, a worker kick,
+    // machinery writes prose as a user row - an auto-continue, a thread kick,
     // a board notice - on the same frame a person's send uses, and a re-arm
     // for one of them carries a reader parked above the foot to the bottom on
     // the next pass. Only the frame's `source` tells the two apart.

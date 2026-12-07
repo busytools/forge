@@ -294,7 +294,7 @@ describe('what one arriving frame costs the page', () => {
     const theirs: CronEntry = {
       ...mine,
       id: 'c-w1',
-      description: 'the worker sweep',
+      description: 'the thread sweep',
       team_role: 'w1',
     };
     open(

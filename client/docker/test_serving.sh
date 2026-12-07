@@ -72,7 +72,7 @@ body=$(curl -fsS "http://127.0.0.1:$port/latest.json")
 [ "$body" = "$manifest" ] || { echo "[ERROR] /latest.json did not answer the manifest" >&2; exit 1; }
 echo "[OK] /latest.json answers the manifest, no-cache"
 
-status=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/session/Some/Project/lead")
+status=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/session/Some/Project/orchestrator")
 [ "$status" = "200" ] || { echo "[ERROR] a session URL answered $status" >&2; exit 1; }
 echo "[OK] the app's own routes answer"
 

@@ -621,8 +621,8 @@ describe('the session page over a socket', () => {
 
   /**
    * The tab's name is the shell's own effect, so only a mounted shell shows
-   * it: the server-rendered Router suite never runs effects. A lead's seat
-   * names its project, a worker's adds the worker's label.
+   * it: the server-rendered Router suite never runs effects. An orchestrator's
+   * seat names its project, a thread's adds the thread's label.
    */
   it('names the tab after the seat the route holds', async () => {
     server = await stubServer(sessionFixture);
@@ -642,7 +642,7 @@ describe('the session page over a socket', () => {
       props: { ...props, route: { name: 'session', slot: ORCHESTRATOR } },
     });
     await settle();
-    expect(document.title, "a lead's tab is its project").toBe('proj');
+    expect(document.title, "an orchestrator's tab is its project").toBe('proj');
 
     await unmount(app);
     document.body.innerHTML = '';
@@ -651,7 +651,7 @@ describe('the session page over a socket', () => {
       props: { ...props, route: { name: 'session', slot: { ...ORCHESTRATOR, label: 'w1' } } },
     });
     await settle();
-    expect(document.title, 'a worker adds its own label').toBe('proj \u{b7} w1');
+    expect(document.title, 'a thread adds its own label').toBe('proj \u{b7} w1');
   });
 
   /**
@@ -779,7 +779,7 @@ describe('the session page over a socket', () => {
    * **A cold switch subscribes the seat once**, and the second subscription
    * was a whole record sent twice: the page's record and the conversation
    * both read the seat's frames, and each opened a subscription of its own -
-   * 6.5 MB encoded and sent twice on the dotfiles/lead seat (measured
+   * 6.5 MB encoded and sent twice on the dotfiles/orchestrator seat (measured
    * 2026-10-09). The conversation only listens now (the maintainer, 2026-10-25), so the
    * page's own read is the one subscription.
    */
@@ -837,11 +837,11 @@ describe('the session page over a socket', () => {
     route.set({ name: 'session', slot: ORCHESTRATOR });
     await until(
       () => document.querySelectorAll('.conv .turn').length > 0,
-      "the lead's conversation rows to draw",
+      "the orchestrator's conversation rows to draw",
     );
     expect(
       document.querySelector('.sess .nm')?.textContent,
-      'precondition: the route never came back to the lead',
+      'precondition: the route never came back to the orchestrator',
     ).toBe('proj');
 
     // Frames are written synchronously and land a hop later, so the window a
@@ -870,9 +870,9 @@ describe('the session page over a socket', () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture, {
       [subjectKey({ session: ORCHESTRATOR })]: [
-        { key: 'lead-t1', messages: [say('the lead said this')] },
+        { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
       ],
-      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the worker said this')] }],
+      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
     connection = connect(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
@@ -880,7 +880,10 @@ describe('the session page over a socket', () => {
       target: document.body,
       props: { route, props: routerProps() },
     });
-    await until(() => drawn().includes('the lead said this'), "the lead's words to draw");
+    await until(
+      () => drawn().includes('the orchestrator said this'),
+      "the orchestrator's words to draw",
+    );
 
     const before = seatSubscribesOf(ORCHESTRATOR);
     server?.drop();
@@ -895,20 +898,20 @@ describe('the session page over a socket', () => {
       before + 1,
     );
     await until(
-      () => drawn().includes('the lead said this'),
+      () => drawn().includes('the orchestrator said this'),
       'the conversation to draw again after the reconnect',
     );
     expect(drawn(), 'the reconnect left the column without its conversation').toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
 
     route.set({ name: 'session', slot: W1 });
     await until(
-      () => drawn().includes('the worker said this'),
-      "the worker's words after the switch",
+      () => drawn().includes('the thread said this'),
+      "the thread's words after the switch",
     );
     expect(drawn(), 'the switch after a reconnect kept the seat it left').not.toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
   });
 
@@ -923,9 +926,9 @@ describe('the session page over a socket', () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture, {
       [subjectKey({ session: ORCHESTRATOR })]: [
-        { key: 'lead-t1', messages: [say('the lead said this')] },
+        { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
       ],
-      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the worker said this')] }],
+      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
     connection = connect(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
@@ -940,21 +943,23 @@ describe('the session page over a socket', () => {
     route.set({ name: 'session', slot: ORCHESTRATOR });
     await until(
       () => server?.shown.at(-1)?.label === 'orchestrator',
-      'the return to show the lead again',
+      'the return to show the orchestrator again',
     );
 
-    const lead = seatSubscribesOf(ORCHESTRATOR);
-    const worker = seatSubscribesOf(W1);
+    const orchestrator = seatSubscribesOf(ORCHESTRATOR);
+    const thread = seatSubscribesOf(W1);
     server.drop();
     await until(
-      () => seatSubscribesOf(ORCHESTRATOR) > lead,
+      () => seatSubscribesOf(ORCHESTRATOR) > orchestrator,
       'the reconnect to re-attach the shown seat',
     );
-    expect(seatSubscribesOf(ORCHESTRATOR), 'the reconnect asked more than once').toBe(lead + 1);
+    expect(seatSubscribesOf(ORCHESTRATOR), 'the reconnect asked more than once').toBe(
+      orchestrator + 1,
+    );
     expect(
       seatSubscribesOf(W1),
       'a seat away from the reader re-attached by itself on resume',
-    ).toBe(worker);
+    ).toBe(thread);
     expect(server.shown.at(-1)?.label, 'the reconnect forgot which seat is shown').toBe(
       'orchestrator',
     );
@@ -970,9 +975,9 @@ describe('the session page over a socket', () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture, {
       [subjectKey({ session: ORCHESTRATOR })]: [
-        { key: 'lead-t1', messages: [say('the lead said this')] },
+        { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
       ],
-      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the worker said this')] }],
+      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
     connection = connect(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
@@ -982,30 +987,33 @@ describe('the session page over a socket', () => {
     });
     await settle();
     route.set({ name: 'session', slot: W1 });
-    await until(() => drawn().includes('the worker said this'), "w1's record to draw");
+    await until(() => drawn().includes('the thread said this'), "w1's record to draw");
     route.set({ name: 'session', slot: ORCHESTRATOR });
-    await until(() => server?.shown.at(-1)?.label === 'orchestrator', 'the return to the lead');
+    await until(
+      () => server?.shown.at(-1)?.label === 'orchestrator',
+      'the return to the orchestrator',
+    );
 
-    const lead = seatSubscribesOf(ORCHESTRATOR);
-    const worker = seatSubscribesOf(W1);
+    const orchestrator = seatSubscribesOf(ORCHESTRATOR);
+    const thread = seatSubscribesOf(W1);
     server.drop();
     await until(
-      () => seatSubscribesOf(ORCHESTRATOR) > lead,
+      () => seatSubscribesOf(ORCHESTRATOR) > orchestrator,
       'the reconnect to re-attach the shown seat',
     );
     // **The resume left the stale seat alone**, and the count is frozen here
     // so the click below cannot be credited with an attach the reconnect
-    // made: a wait on `> worker` alone passes either way.
+    // made: a wait on `> thread` alone passes either way.
     await quiet();
     const stale = seatSubscribesOf(W1);
-    expect(stale, 'the resume re-attached a seat away from the reader').toBe(worker);
+    expect(stale, 'the resume re-attached a seat away from the reader').toBe(thread);
 
     route.set({ name: 'session', slot: W1 });
     flushSync();
     expect(
       drawn(),
       'the click waited on the server instead of drawing the record it holds',
-    ).toContain('the worker said this');
+    ).toContain('the thread said this');
     await until(() => seatSubscribesOf(W1) > stale, 'the click to attach w1');
     expect(seatSubscribesOf(W1), 'the click attached w1 more than once').toBe(stale + 1);
   });
@@ -1020,7 +1028,7 @@ describe('the session page over a socket', () => {
   it('draws the held conversation after a Home round trip, with no read', async () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture, {
-      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the worker said this')] }],
+      [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
     connection = connect(server.url);
     const route = writable<Route>({ name: 'session', slot: W1 });
@@ -1028,7 +1036,7 @@ describe('the session page over a socket', () => {
       target: document.body,
       props: { route, props: routerProps() },
     });
-    await until(() => drawn().includes('the worker said this'), "w1's first draw");
+    await until(() => drawn().includes('the thread said this'), "w1's first draw");
 
     route.set({ name: 'home' });
     await until(() => document.querySelector('.conv') === null, 'the home route');
@@ -1045,7 +1053,7 @@ describe('the session page over a socket', () => {
       drawn(),
       'the return waited on the server instead of drawing the held conversation',
     ).toContain('landed while away');
-    expect(drawn(), 'the return lost the held conversation').toContain('the worker said this');
+    expect(drawn(), 'the return lost the held conversation').toContain('the thread said this');
     await settle();
     expect(seatSubscribesOf(W1), 'the return subscribed the seat again').toBe(subscribes);
     expect(server.reads.length, 'the return read the history from the server').toBe(reads);
@@ -1324,7 +1332,7 @@ describe('the session page over a socket', () => {
   it('draws a frame that arrives while the page is hidden', async () => {
     server = await stubServer(sessionFixture, {
       [subjectKey({ session: ORCHESTRATOR })]: [
-        { key: 'lead-t1', messages: [say('the lead said this')] },
+        { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
       ],
     });
     connection = connect(server.url);
@@ -1332,9 +1340,12 @@ describe('the session page over a socket', () => {
       target: document.body,
       props: { ...routerProps(), route: { name: 'session', slot: ORCHESTRATOR } },
     });
-    await until(() => drawn().includes('the lead said this'), "the lead's words to draw");
+    await until(
+      () => drawn().includes('the orchestrator said this'),
+      "the orchestrator's words to draw",
+    );
     expect(drawn(), 'precondition: the seat drew before the page was hidden').toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
 
     // The page stops painting, the way a hidden one does, and the two things
@@ -1386,7 +1397,7 @@ describe('the session page over a socket', () => {
         content: [{ type: 'text', text }],
       },
     });
-    // The worker's own row on the home: a seat the roster does not name is
+    // The thread's own row on the home: a seat the roster does not name is
     // the column's "not running" state, and the conversation is what this
     // case is about.
     const named = {
@@ -1400,9 +1411,9 @@ describe('the session page over a socket', () => {
       sessionFixture,
       {
         [subjectKey({ session: ORCHESTRATOR })]: [
-          { key: 'lead-t1', messages: [say('the lead said this')] },
+          { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
         ],
-        [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the worker said this')] }],
+        [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
       },
       named,
     );
@@ -1414,19 +1425,19 @@ describe('the session page over a socket', () => {
     });
     await settle();
     expect(drawn(), 'precondition: the first seat drew its conversation').toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
 
     route.set({ name: 'session', slot: W1 });
     await until(
-      () => drawn().includes('the worker said this'),
+      () => drawn().includes('the thread said this'),
       "the route's seat to draw its own conversation",
     );
 
     expect(drawn(), 'the chat kept drawing the conversation of the seat it left').not.toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
-    expect(drawn(), 'the seat the route moved to never drew').toContain('the worker said this');
+    expect(drawn(), 'the seat the route moved to never drew').toContain('the thread said this');
   });
 
   /**
@@ -1464,7 +1475,7 @@ describe('the session page over a socket', () => {
   /**
    * **The palette driven from the page itself.** Nothing else in the suite
    * presses the real key or reads history, which is how a stranded entry
-   * survived a round: Cmd+K opens it, the walk starts on THIS org's lead (a
+   * survived a round: Cmd+K opens it, the walk starts on THIS org's orchestrator (a
    * namesake in another org must not take it), the arrows move, and one Back
    * closes what it opened.
    */
@@ -1479,9 +1490,10 @@ describe('the session page over a socket', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }));
     flushSync();
     expect(document.querySelector('.pal'), 'Cmd+K drew no palette').not.toBeNull();
-    expect(document.querySelector('.it.sel')?.id, 'the walk started on the wrong org lead').toBe(
-      'pal-row-TestOrg/proj/orchestrator',
-    );
+    expect(
+      document.querySelector('.it.sel')?.id,
+      'the walk started on the wrong org orchestrator',
+    ).toBe('pal-row-TestOrg/proj/orchestrator');
 
     document
       .querySelector('.pal input')
@@ -2272,8 +2284,8 @@ describe('the record a page holds over an update stream', () => {
 
   /**
    * **A visited seat keeps folding.** The store runs every subscribed seat's
-   * frames, and the strip is one singleton, so a worker's commit would
-   * otherwise land beside the lead's branch. The note belongs to the shown
+   * frames, and the strip is one singleton, so a thread's commit would
+   * otherwise land beside the orchestrator's branch. The note belongs to the shown
    * seat only.
    */
   it("does not put an away seat's mutation on the shown seat's strip", () => {
@@ -2297,7 +2309,7 @@ describe('the record a page holds over an update stream', () => {
       }),
     );
 
-    expect(git.noteNow(), "the away seat's commit is not the lead's news").toBeNull();
+    expect(git.noteNow(), "the away seat's commit is not the orchestrator's news").toBeNull();
     away.stop();
   });
 
@@ -3112,7 +3124,7 @@ describe('the record a page holds over an update stream', () => {
             key: ORCHESTRATOR,
             branch: 'feat',
             waiting: 2,
-            message: 'a worker addressed review #4',
+            message: 'a thread addressed review #4',
           },
         },
         1,

@@ -330,7 +330,7 @@ describe('which decision waits are news', () => {
   /// **A wait has no focus exemption**, so the rule takes no shown seat at
   /// all: the app being frontmost does not mean its project is being looked
   /// at.
-  it("announces a raise on the project's own lead", () => {
+  it("announces a raise on the project's own orchestrator", () => {
     const state = askState();
     waitsRising(state, []);
     expect(
@@ -553,7 +553,7 @@ describe('delivering an ask', () => {
     expect(shown, 'and the asks held at refusal are dropped').not.toHaveBeenCalled();
   });
 
-  /// **The words name the seat and every ask**, and a lead's title is the
+  /// **The words name the seat and every ask**, and an orchestrator's title is the
   /// project alone - the same seat a page title spells.
   it('names the seat and the ask in the notification', () => {
     expect(askWords({ slot: ORCHESTRATOR, kind: 'question' })).toEqual({
@@ -609,7 +609,7 @@ describe('delivering an ask', () => {
   });
 
   /// **A wait's click opens its board, not the seat.** A wait raised by a
-  /// since-gone worker has no seat page to land on, and the popover's card
+  /// since-gone thread has no seat page to land on, and the popover's card
   /// goes to the board too. The tag keeps an ask and a wait on one seat
   /// apart, so either can replace only its own.
   it('opens the board for a wait, under its own tag', async () => {

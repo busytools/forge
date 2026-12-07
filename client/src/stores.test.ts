@@ -5,7 +5,7 @@ import type { SessionUpdate } from './protocol';
 import { inFlightOf, REPLACES, variantOf } from './session/apply';
 import { Stores } from './stores';
 
-const LEAD = { org: 'TestOrg', project: 'proj', label: 'orchestrator' } as const;
+const ORCHESTRATOR = { org: 'TestOrg', project: 'proj', label: 'orchestrator' } as const;
 
 describe('the stores one connection holds', () => {
   /**
@@ -35,7 +35,7 @@ describe('the stores one connection holds', () => {
    */
   it('keeps only the seat frames the running answer folds once the page has left', () => {
     const stores = new Stores();
-    const seat = { session: LEAD };
+    const seat = { session: ORCHESTRATOR };
     const store = stores.open(seat);
     store.set({ header: { turn_in_flight: false } });
     store.compact();
@@ -63,7 +63,7 @@ describe('the stores one connection holds', () => {
    */
   it('compacts a busy tail to the frames its readers fold, and runningAt answers from it', () => {
     const stores = new Stores();
-    const seat = { session: LEAD };
+    const seat = { session: ORCHESTRATOR };
     const store = stores.open(seat);
     // A stale whole read: the snapshot says nothing is running.
     store.set({ header: { turn_in_flight: false } });
@@ -78,7 +78,9 @@ describe('the stores one connection holds', () => {
     expect(store.dropped(), 'the compacted tail still read as incomplete').toBe(0);
     expect(store.updates().length, 'a left seat kept frames nothing reads').toBeLessThan(5);
     const connection = { store: () => store };
-    expect(runningAt(connection, LEAD, false), 'runningAt read the stale snapshot').toBe(true);
+    expect(runningAt(connection, ORCHESTRATOR, false), 'runningAt read the stale snapshot').toBe(
+      true,
+    );
   });
 
   /**
@@ -88,7 +90,7 @@ describe('the stores one connection holds', () => {
    */
   it('keeps only the variants its readers fold after the page has left', () => {
     const stores = new Stores();
-    const seat = { session: LEAD };
+    const seat = { session: ORCHESTRATOR };
     const store = stores.open(seat);
     store.set({ header: { turn_in_flight: false } });
     store.push(fileIndexFrame());
@@ -121,7 +123,7 @@ describe('the stores one connection holds', () => {
    */
   it('bounds a voice-busy tail, and runningAt still answers from it', () => {
     const stores = new Stores();
-    const seat = { session: LEAD };
+    const seat = { session: ORCHESTRATOR };
     const store = stores.open(seat);
     store.set({ header: { turn_in_flight: false } });
     store.compact();
@@ -138,7 +140,7 @@ describe('the stores one connection holds', () => {
     );
     expect(store.dropped(), 'voice pressure raised the ceiling count').toBe(0);
     expect(
-      runningAt({ store: () => store }, LEAD, false),
+      runningAt({ store: () => store }, ORCHESTRATOR, false),
       'runningAt read the stale snapshot',
     ).toBe(true);
   });
@@ -162,7 +164,7 @@ describe('the stores one connection holds', () => {
    */
   it('counts subscriptions per subject rather than per store', () => {
     const stores = new Stores();
-    const seat = { session: LEAD };
+    const seat = { session: ORCHESTRATOR };
     stores.open(seat);
     stores.open(seat);
 
@@ -180,7 +182,7 @@ describe('the stores one connection holds', () => {
    */
   it('carries a refusal beside the snapshot rather than in its place', () => {
     const stores = new Stores();
-    const store = stores.refused({ session: LEAD }, 'no such seat');
+    const store = stores.refused({ session: ORCHESTRATOR }, 'no such seat');
 
     expect(store.state()).toEqual({ kind: 'refused', why: 'no such seat' });
     expect(store.snapshot()).toBeNull();
@@ -205,7 +207,7 @@ describe('the stores one connection holds', () => {
     ).toEqual([...replacing].sort());
     for (const name of replacing) {
       const stores = new Stores();
-      const seat = { session: LEAD };
+      const seat = { session: ORCHESTRATOR };
       const store = stores.open(seat);
       // Someone visited the seat: answered mid-turn, then stepped by its
       // frames - and the swap lands with nobody reading, which is the case.
@@ -253,7 +255,7 @@ describe('the stores one connection holds', () => {
 function opening(sessionId = 'the-one-that-left'): SessionUpdate {
   return {
     chat_appended: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       msg: { type: 'system', subtype: 'init', session_id: sessionId, tools: [] },
     },
   };
@@ -263,7 +265,7 @@ function opening(sessionId = 'the-one-that-left'): SessionUpdate {
 function spoke(text: string, at = 0): SessionUpdate {
   return {
     chat_appended: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       msg: {
         type: 'assistant',
         uuid: `a-${at}`,
@@ -275,14 +277,14 @@ function spoke(text: string, at = 0): SessionUpdate {
 
 /** The frame a turn ends on. */
 function resultFrame(): SessionUpdate {
-  return { chat_appended: { key: LEAD, msg: { type: 'result', subtype: 'success' } } };
+  return { chat_appended: { key: ORCHESTRATOR, msg: { type: 'result', subtype: 'success' } } };
 }
 
 /** A file-index push, far larger than anything either reader folds. */
 function fileIndexFrame(): SessionUpdate {
   return {
     file_index_changed: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       index: {
         root: '/tmp',
         files: Array.from({ length: 5_000 }, (_, at) => ({
@@ -297,7 +299,7 @@ function fileIndexFrame(): SessionUpdate {
 
 /** The voice control's listener count, which its reader folds. */
 function voiceState(listeners: number): SessionUpdate {
-  return { voice_mode_state: { key: LEAD, listeners } };
+  return { voice_mode_state: { key: ORCHESTRATOR, listeners } };
 }
 
 /** What `runningAt` would answer from a tail, folded the way it folds it. */
@@ -319,7 +321,7 @@ function foldTail(updates: SessionUpdate[], from: boolean): boolean {
 function occupantAs(name: string): SessionUpdate {
   return {
     [name]: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       session_id: 'the-one-that-left',
       cwd: '/tmp',
       current_model: null,

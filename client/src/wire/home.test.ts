@@ -69,7 +69,7 @@ describe('the fleet row a task frame carries', () => {
     expect(held?.waiting_on_user, 'the decision wait is on the person').toBe(1);
     expect(held?.rows, 'the row count is the set').toBe(5);
     // The server's own derivation is not the frame's to move.
-    expect(held?.live_threads, 'a task frame moved the worker count').toBe(2);
+    expect(held?.live_threads, 'a task frame moved the thread count').toBe(2);
     expect(after?.fleet[1], 'another project was touched').toEqual(row('other'));
   });
 

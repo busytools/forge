@@ -51,7 +51,7 @@ const THREAD = {
     line: 5,
     content_hash: '1',
     context: ['# Heading'],
-    base_ref: 'tree:Busytools/forge/lead',
+    base_ref: 'tree:Busytools/forge/orchestrator',
   },
   comments: [{ author: { kind: 'user' }, text: 'the note', at: 'x', review_id: null }],
   status: 'open',
@@ -320,7 +320,7 @@ describe('the files page over markdown', () => {
 
   /** **A landing past the frozen snapshot still draws.** The read is the
    *  snapshot it was opened at while a thread is placed against the CURRENT
-   *  file, so a worker edit that grew the file can place a thread beyond the
+   *  file, so a thread edit that grew the file can place a thread beyond the
    *  snapshot's last line; the editor path clamped it to the document's last
    *  line, and dropping it here would skip a row rule 25 forbids skipping. */
   it('draws a thread placed past the snapshot under the last block', () => {

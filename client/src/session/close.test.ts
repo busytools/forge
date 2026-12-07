@@ -47,7 +47,7 @@ function home(...slots: SessionSlot[]): HomeWire {
 /**
  * The fixture's home with these projects declared and these rows on them.
  *
- * More than one project is what tells the landing's lead preference apart
+ * More than one project is what tells the landing's orchestrator preference apart
  * from its walk: with a single project both answer the same row.
  */
 function ground(projects: string[], ...slots: SessionSlot[]): HomeWire {
@@ -70,18 +70,18 @@ beforeEach(() => {
 });
 
 describe("what a row's close sends", () => {
-  it('closes a worker with close_thread, under the project key the rail holds', () => {
+  it('closes a thread with close_thread, under the project key the rail holds', () => {
     expect(closeCommand(home(ORCHESTRATOR, W1), W1)).toEqual({
       close_thread: { project_key: '<fixture>-proj', label: 'w1' },
     });
   });
 
   /**
-   * The lead's command on a worker slot only releases the session and leaves
-   * the worker's row reading Running, which is why a worker's row may not
+   * The orchestrator's command on a thread slot only releases the session and
+   * leaves the thread's row reading Running, which is why a thread's row may not
    * send it.
    */
-  it('closes a lead with close_session, on the slot itself', () => {
+  it('closes an orchestrator with close_session, on the slot itself', () => {
     expect(closeCommand(home(ORCHESTRATOR, W1), ORCHESTRATOR)).toEqual({
       close_session: { session_key: ORCHESTRATOR },
     });
@@ -94,7 +94,7 @@ describe("what a row's close sends", () => {
 });
 
 describe('where a close lands the reader', () => {
-  it("lands a worker's close on its lead, the seat that owns it", () => {
+  it("lands a thread's close on its orchestrator, the seat that owns it", () => {
     expect(closeLanding(home(ORCHESTRATOR, W1), W1)).toEqual({
       name: 'session',
       slot: ORCHESTRATOR,
@@ -102,15 +102,15 @@ describe('where a close lands the reader', () => {
   });
 
   /**
-   * **A lead's close takes its whole project with it** (#1703): the core
-   * cascades `close_session` to the project's live workers, so every seat
+   * **An orchestrator's close takes its whole project with it** (#1703): the
+   * core cascades `close_session` to the project's live threads, so every seat
    * this roster still names there is closing - offering one landed the
    * reader on a session-less seat and drew the refusal before anything else
    * happened (the maintainer's live find). The close marks the project's seats, and the
    * landing reads the rail's own order from the top: the first live row
    * outside the closing project, not the adjacent walk's pick.
    */
-  it("lands a lead's close on the first live row outside its project", () => {
+  it("lands an orchestrator's close on the first live row outside its project", () => {
     const held = ground(['proj', 'other'], ORCHESTRATOR, W1, OTHER_ORCHESTRATOR, OTHER_W1);
     const { open, dispatch } = connection();
     history.replaceState(null, '', '/session/TestOrg/proj/orchestrator');
@@ -125,7 +125,7 @@ describe('where a close lands the reader', () => {
   });
 
   it('reads the rail from the top, not the walk from the closed row', () => {
-    // The closed lead sits LAST: adjacent walking from it would wrap onto the
+    // The closed orchestrator sits LAST: adjacent walking from it would wrap onto the
     // second project, and the landing must be the rail's first live row.
     const a: SessionSlot = { org: 'TestOrg', project: 'a', label: 'orchestrator' };
     const b: SessionSlot = { org: 'TestOrg', project: 'b', label: 'orchestrator' };
@@ -172,7 +172,7 @@ describe('where a close lands the reader', () => {
     expect(closeLanding(home(ORCHESTRATOR), ORCHESTRATOR)).toEqual({ name: 'home' });
   });
 
-  it('lands a worker with no lead row on the next drawn row', () => {
+  it('lands a thread with no orchestrator row on the next drawn row', () => {
     expect(closeLanding(home(W1, W2), W1)).toEqual({ name: 'session', slot: W2 });
   });
 });
@@ -254,9 +254,9 @@ describe('closing a seat', () => {
     forgetClosed(home(ORCHESTRATOR));
     expect(closingSeat(W1), 'the mark outlived the roster catching up').toBe(false);
 
-    // The production shape for a worker: its label stays in the roster and
+    // The production shape for a thread: its label stays in the roster and
     // lands there asleep rather than vanishing, so the mark drops on the
-    // seat ARRIVING, not only on it going. (A closed lead's mark goes by the
+    // seat ARRIVING, not only on it going. (A closed orchestrator's mark goes by the
     // absent arm - the roster stops naming it.)
     const landed = connection();
     expect(closeSeat(landed.open, home(ORCHESTRATOR, W1), ORCHESTRATOR, ORCHESTRATOR)).toBe(true);
@@ -264,8 +264,10 @@ describe('closing a seat', () => {
       ...home(ORCHESTRATOR),
       agents: [agentIn(ORCHESTRATOR, 'Sleeping'), agentIn(W1, 'Sleeping')],
     });
-    expect(closingSeat(ORCHESTRATOR), 'the mark outlived the lead landing asleep').toBe(false);
-    expect(closingSeat(W1), 'and a worker that landed asleep kept its mark').toBe(false);
+    expect(closingSeat(ORCHESTRATOR), 'the mark outlived the orchestrator landing asleep').toBe(
+      false,
+    );
+    expect(closingSeat(W1), 'and a thread that landed asleep kept its mark').toBe(false);
 
     // Logged out is the other way a seat arrives asleep.
     const out = connection();
@@ -285,31 +287,32 @@ describe('closing a seat', () => {
     forgetClosed({ ...home(ORCHESTRATOR), agents: [agent(ORCHESTRATOR), agentIn(W1, 'Failed')] });
     expect(closingSeat(W1), 'a failed seat kept its closing mark').toBe(false);
 
-    // A lead's close cascades: every live row the project takes says it too.
+    // An orchestrator's close cascades: every live row the project takes says it too.
     const cascaded = connection();
     expect(closeSeat(cascaded.open, home(ORCHESTRATOR, W1), ORCHESTRATOR, ORCHESTRATOR)).toBe(true);
-    expect(closingSeat(W1), 'the cascade left a worker row reading live').toBe(true);
+    expect(closingSeat(W1), 'the cascade left a thread row reading live').toBe(true);
   });
 });
 
 /**
- * A failed lead has no session behind it - a spawn that never came up, or a
+ * A failed orchestrator has no session behind it - a spawn that never came up, or a
  * session that died and nothing brought back: a landing on one would hand
  * the reader a page about to start the project they were leaving, so the
  * walk passes it like a sleeping row.
  */
-describe('the walk passes a failed lead', () => {
-  it('never lands on a failed lead', () => {
+describe('the walk passes a failed orchestrator', () => {
+  it('never lands on a failed orchestrator', () => {
     const failed: HomeWire = { ...homeWire, agents: [agentIn(ORCHESTRATOR, 'Failed')] };
 
-    expect(closeLanding(failed, W1), 'a close landed on the failed lead').toEqual({
+    expect(closeLanding(failed, W1), 'a close landed on the failed orchestrator').toEqual({
       name: 'home',
     });
-    expect(removedLanding(failed, W1, ORCHESTRATOR), 'a removal landed on the failed lead').toEqual(
-      {
-        name: 'home',
-      },
-    );
+    expect(
+      removedLanding(failed, W1, ORCHESTRATOR),
+      'a removal landed on the failed orchestrator',
+    ).toEqual({
+      name: 'home',
+    });
   });
 });
 
@@ -320,7 +323,7 @@ const OTHER_W2: SessionSlot = { org: 'TestOrg', project: 'other', label: 'w2' };
 describe('the walk is over seats with something behind them', () => {
   /**
    * A sleeping seat is a row the rail draws with nothing running behind it,
-   * and landing on one draws a refusal - or, for a lead the roster no
+   * and landing on one draws a refusal - or, for an orchestrator the roster no
    * longer names, a page that starts the project. The candidate walk in the
    * view this client replaced could never hold such a row, so neither may
    * this one.
@@ -331,20 +334,20 @@ describe('the walk is over seats with something behind them', () => {
   });
 
   /**
-   * The lead preference and the walk answer differently once a second
-   * project is on the rail: without the preference, closing this worker
-   * walks onto the NEXT project's lead.
+   * The orchestrator preference and the walk answer differently once a second
+   * project is on the rail: without the preference, closing this thread
+   * walks onto the NEXT project's orchestrator.
    */
-  it("prefers the closed worker's own lead, not the walk's next row", () => {
+  it("prefers the closed thread's own orchestrator, not the walk's next row", () => {
     const held = ground(['proj', 'other'], ORCHESTRATOR, W1, OTHER_ORCHESTRATOR);
     expect(closeLanding(held, W1)).toEqual({ name: 'session', slot: ORCHESTRATOR });
   });
 
   /**
    * The direction, which only a middle row can tell: closing the second
-   * project's worker - a project with no live lead, so the walk answers -
+   * project's thread - a project with no live orchestrator, so the walk answers -
    * has a live row after it and rows before it, and the walk goes FORWARD
-   * first. (A lead close would land on the rail's first live row, which is
+   * first. (An orchestrator close would land on the rail's first live row, which is
    * the other describe's rule, not the walk's.)
    */
   it('walks forward from a middle row rather than back', () => {
@@ -353,7 +356,7 @@ describe('the walk is over seats with something behind them', () => {
   });
 });
 
-/** The update a removed worker arrives as. */
+/** The update a removed thread arrives as. */
 function removed(seat: SessionSlot, by: SessionSlot | null, action = 'removed'): ServerMessage {
   return {
     kind: 'update',
@@ -401,12 +404,12 @@ describe('a seat released by another view', () => {
    * **A released seat is not a landing.** The roster is a read that lags the
    * release, so it still names the seat as live for the seconds the teardown
    * takes - and a walk that consulted only the click's set offered that seat
-   * to a reader moving off it: the released lead back to itself, or a worker
-   * onto the lead next door. The page left there reads as "start this
+   * to a reader moving off it: the released orchestrator back to itself, or a
+   * thread onto the orchestrator next door. The page left there reads as "start this
    * project" once the roster catches up, which is a re-spawn.
    */
   it('never lands a reader on a seat the wire says is going', () => {
-    // One project, so every landing has exactly one right answer: the lead
+    // One project, so every landing has exactly one right answer: the orchestrator
     // is the only other live row, and a walk that may not use it must fall
     // through to the home rather than back onto it.
     const wire = ground(['proj'], ORCHESTRATOR, W1);
@@ -416,11 +419,11 @@ describe('a seat released by another view', () => {
       deliver(releasing(ORCHESTRATOR));
       expect(
         removedLanding(wire, W1, ORCHESTRATOR),
-        'a worker close landed the reader on the released lead',
+        'a thread close landed the reader on the released orchestrator',
       ).toEqual({ name: 'home' });
       expect(
         removedLanding(wire, ORCHESTRATOR, null),
-        'the released lead landed the reader back on itself',
+        'the released orchestrator landed the reader back on itself',
       ).toEqual({ name: 'session', slot: W1 });
     } finally {
       stop();
@@ -430,7 +433,7 @@ describe('a seat released by another view', () => {
 });
 
 describe('a seat removed under the reader', () => {
-  it('reads the removed seat and the lead that spawned it from the update', () => {
+  it('reads the removed seat and the orchestrator that spawned it from the update', () => {
     expect(removedSeat(removed(W1, ORCHESTRATOR))).toEqual({ seat: W1, spawnedBy: ORCHESTRATOR });
     expect(
       removedSeat(removed(W1, ORCHESTRATOR, 'status_changed')),
@@ -440,21 +443,21 @@ describe('a seat removed under the reader', () => {
   });
 
   /**
-   * The worker is not the last row and a second project is behind it, so the
-   * walk and the lead preference answer differently: the hop is what the
+   * The thread is not the last row and a second project is behind it, so the
+   * walk and the orchestrator preference answer differently: the hop is what the
    * name claims, not the wrap.
    */
-  it('lands a removed worker on its spawning lead', () => {
+  it('lands a removed thread on its spawning orchestrator', () => {
     const held = ground(['proj', 'other'], ORCHESTRATOR, W1, OTHER_ORCHESTRATOR);
     expect(removedLanding(held, W1, ORCHESTRATOR)).toEqual({ name: 'session', slot: ORCHESTRATOR });
   });
 
   /**
-   * The cascade: a lead close removes the workers under it, and the lead
+   * The cascade: an orchestrator close removes the threads under it, and the orchestrator
    * itself is gone - so the redirect must fall past the seat that just
    * went rather than back onto it.
    */
-  it('falls past a lead this client has just closed', () => {
+  it('falls past an orchestrator this client has just closed', () => {
     const held = ground(['proj', 'other'], ORCHESTRATOR, W1, OTHER_ORCHESTRATOR);
     const { open } = connection();
     history.replaceState(null, '', '/session/TestOrg/proj/orchestrator');

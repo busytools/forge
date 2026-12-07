@@ -532,14 +532,14 @@ describe('the chat column as it draws', () => {
     app = column;
     flushSync();
 
-    server.answer([{ key: 't1', messages: [say('the lead said this')] }]);
-    expect(drawn(), 'precondition: the first seat drew').toContain('the lead said this');
+    server.answer([{ key: 't1', messages: [say('the orchestrator said this')] }]);
+    expect(drawn(), 'precondition: the first seat drew').toContain('the orchestrator said this');
 
     column.flip();
     flushSync();
 
     expect(drawn(), 'the column kept drawing the conversation of the seat it left').not.toContain(
-      'the lead said this',
+      'the orchestrator said this',
     );
     // And the new seat's own state is what draws, not a blank page: the
     // column is there, it does not claim the seat is empty, and the read wait
@@ -807,10 +807,10 @@ describe('the chat column as it draws', () => {
     expect(drawn(), 'and the reader own words drew above it').toContain('go');
   });
 
-  it('leaves the wake to the band rather than drawing a lead as one nothing runs', () => {
-    // A lead's page dispatches the spawn on open, so this state is a wait
-    // with a keeper. **The composer's band carries the waking line**, so the
-    // column draws neither it nor the worker's refusal.
+  it('leaves the wake to the band rather than drawing an orchestrator as one nothing runs', () => {
+    // An orchestrator's page dispatches the spawn on open, so this state is a
+    // wait with a keeper. **The composer's band carries the waking line**, so
+    // the column draws neither it nor the thread's refusal.
     const server = stub();
     draw({ waking: true, reason: 'no model declared' }, server);
 
@@ -825,19 +825,19 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({ spawning: true }, server);
 
-    expect(drawn(), 'the spawn in flight drew the worker refusal').not.toContain('not running');
+    expect(drawn(), 'the spawn in flight drew the thread refusal').not.toContain('not running');
     expect(drawn(), 'the column kept the waking line').not.toContain('Waking up agent...');
   });
 
-  it('draws no refusal for a worker seat the core is spawning', () => {
-    // The roster can name a WORKER Spawning (its lead's spawn), and the
-    // not-running refusal there would read as a dead seat at the moment it is
-    // coming up - the inner arm has to answer for any spawning seat, not
-    // only a lead.
+  it('draws no refusal for a thread seat the core is spawning', () => {
+    // The roster can name a THREAD Spawning (its orchestrator's spawn), and
+    // the not-running refusal there would read as a dead seat at the moment it
+    // is coming up - the inner arm has to answer for any spawning seat, not
+    // only an orchestrator.
     const server = stub();
     draw({ spawning: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);
 
-    expect(drawn(), 'a spawning worker drew the refusal').not.toContain('not running');
+    expect(drawn(), 'a spawning thread drew the refusal').not.toContain('not running');
   });
 
   it('draws the history a coming-up seat already holds', () => {
@@ -875,7 +875,7 @@ describe('the chat column as it draws', () => {
   });
 
   it('leaves a seat with no session behind it to the band, like the wake', () => {
-    // **One place for every narrative state.** The worker's stop used to be
+    // **One place for every narrative state.** The thread's stop used to be
     // the column's; it is the band's now, so the column draws no copy of it.
     const server = stub();
     draw({ waking: true, slot: { ...ORCHESTRATOR, label: 'w1' } }, server);

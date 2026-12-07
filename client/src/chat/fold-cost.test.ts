@@ -578,7 +578,7 @@ describe('the carried fold draws what the whole fold draws', () => {
       counted({
         type: 'system',
         subtype: 'thinking_tokens',
-        uuid: 't-lead-sub',
+        uuid: 't-orchestrator-sub',
         parent_tool_use_id: 'c0',
         estimated_tokens_delta: 5,
         timestamp: '2026-10-01T06:00:40Z',

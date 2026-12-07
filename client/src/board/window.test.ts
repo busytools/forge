@@ -125,7 +125,7 @@ describe('the window', () => {
     expect(card?.age).toBe('2m');
   });
 
-  it("carries the lead's verification as the evidence line when the row has one", () => {
+  it("carries the orchestrator's verification as the evidence line when the row has one", () => {
     const ask = task('t1', 'waiting', {
       waiting_on: {
         kind: 'user',
@@ -150,7 +150,7 @@ describe('the window', () => {
       },
     });
     const card = viewOf([row(ask)]).needs[0];
-    expect(card?.vouched, "the lead's words are their own field").toBe(
+    expect(card?.vouched, "the orchestrator's words are their own field").toBe(
       'read the sibling repo; it passes',
     );
     expect(card?.evidence, 'the excerpt is its own text, never composed').toBe(
@@ -160,7 +160,7 @@ describe('the window', () => {
   });
 
   it('does not read a marker out of an excerpt', () => {
-    // The card's provenance is the `vouched` field; a worker can write
+    // The card's provenance is the `vouched` field; a thread can write
     // any excerpt it likes, and one that spells the marker proves nothing.
     const ask = task('t1', 'waiting', {
       waiting_on: {
@@ -190,7 +190,7 @@ describe('the window', () => {
     expect(card?.evidence).toBe('orchestrator-verified: I read the sibling repo; it passes');
   });
 
-  it('reads a blank lead verification as absent and draws the excerpt', () => {
+  it('reads a blank orchestrator verification as absent and draws the excerpt', () => {
     const ask = task('t1', 'waiting', {
       waiting_on: {
         kind: 'user',
@@ -336,7 +336,7 @@ describe('the window', () => {
     expect(lines[2]).toBe(`no change since ${clockOf(3_600)}`);
   });
 
-  it('times a stopped worker by its last activity, and omits the time when none is known', () => {
+  it('times a stopped thread by its last activity, and omits the time when none is known', () => {
     const seat = { org: ORG, project: PROJECT, label: 'w-2' };
     const miss = [
       {
@@ -367,7 +367,7 @@ describe('the window', () => {
     expect(quiet.exceptions[0]?.line).toBe('holds no row - feed it or despawn it');
   });
 
-  it('carries a stopped worker from the fleet as an exception', () => {
+  it('carries a stopped thread from the fleet as an exception', () => {
     // The fleet's misses arrive narrowed by `missFrom` (wire/home.ts): the
     // window reads the client's own union, never a raw server shape.
     const asked = viewOf(
@@ -425,12 +425,12 @@ describe('the window', () => {
     expect(builder?.artifact).toBe('PR #9');
     expect(builder?.next).toBe('2h');
     expect(builder?.held, 'one line per seat, counting the rest').toBe(2);
-    // A seat holding nothing is the fleet count's and the stopped-worker
+    // A seat holding nothing is the fleet count's and the stopped-thread
     // exception's business, not the live list's.
     expect(asked.live.find((line) => line.label === 'watcher')).toBeUndefined();
   });
 
-  it("lists the ready queue in the lead's dispatch order", () => {
+  it("lists the ready queue in the orchestrator's dispatch order", () => {
     const queued = (id: string, rank: number, kind: Task['kind']) =>
       row(
         task(id, 'pending', {

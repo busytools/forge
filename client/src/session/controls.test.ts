@@ -161,7 +161,7 @@ describe('the copy control', () => {
   });
 });
 
-/** A row for the fixture's lead, in the state named. */
+/** A row for the fixture's orchestrator, in the state named. */
 function row(label: string, lifecycle: AgentRow['lifecycle']): AgentRow {
   const first = homeWire.agents[0];
   if (first === undefined) throw new Error('the fixture holds no agent');
@@ -253,10 +253,10 @@ function recording(commands: unknown[]): Connection {
 }
 
 describe("a rail row's close chip", () => {
-  const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
+  const THREAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
   const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
-  /** The fixture's home with the worker mounted under its lead. */
+  /** The fixture's home with the thread mounted under its orchestrator. */
   const withWorker: HomeWire = {
     ...homeWire,
     agents: [row('orchestrator', 'Running'), row('w1', 'Running')],
@@ -270,18 +270,18 @@ describe("a rail row's close chip", () => {
   }
 
   /**
-   * The two commands, and why they are not interchangeable: the lead's
-   * command on a worker's slot only releases the session, so the row would
+   * The two commands, and why they are not interchangeable: the orchestrator's
+   * command on a thread's slot only releases the session, so the row would
    * keep reading Running with nothing behind it.
    */
-  it('closes a worker through close_thread and lands the reader on its lead', () => {
+  it('closes a thread through close_thread and lands the reader on its orchestrator', () => {
     history.replaceState(null, '', '/session/TestOrg/proj/w1');
     const commands: unknown[] = [];
     app = mount(Rail, {
       target: document.body,
       props: {
         home: withWorker,
-        current: WORKER,
+        current: THREAD,
         now: NOW,
         connection: recording(commands),
         onclose: () => undefined,
@@ -293,12 +293,12 @@ describe("a rail row's close chip", () => {
     const workerChip = chip('.wk');
     expect(
       workerChip.getAttribute('aria-label'),
-      "the worker's chip names its project rather than the worker",
+      "the thread's chip names its project rather than the thread",
     ).toBe('close w1');
     workerChip.click();
     flushSync();
 
-    expect(commands, 'a worker row must close through close_thread').toEqual([
+    expect(commands, 'a thread row must close through close_thread').toEqual([
       { close_thread: { project_key: '<fixture>-proj', label: 'w1' } },
     ]);
     expect(location.pathname, 'the reader was left on the seat that closed').toBe(
@@ -313,7 +313,7 @@ describe("a rail row's close chip", () => {
     ).toContain('1 asleep');
   });
 
-  it("closes a project's row through close_session, on the lead's own slot", () => {
+  it("closes a project's row through close_session, on the orchestrator's own slot", () => {
     history.replaceState(null, '', '/session/TestOrg/proj/orchestrator');
     const commands: unknown[] = [];
     app = mount(Rail, {

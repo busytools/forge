@@ -1608,8 +1608,16 @@ export function inbound(text: string, self: Self | null): Envelope | null {
     };
   }
 
-  if (header.startsWith("Worker '")) {
-    const opened = after(header.slice("Worker '".length), '');
+  // `Thread` is what the server emits now. `Worker` is the same notice as it
+  // reads in transcripts stored before the seat rename: reading old stored
+  // data, not a compatibility shim (rule 25), so both prefixes open the row.
+  const spawnFail = header.startsWith("Thread '")
+    ? "Thread '"
+    : header.startsWith("Worker '")
+      ? "Worker '"
+      : null;
+  if (spawnFail !== null) {
+    const opened = after(header.slice(spawnFail.length), '');
     const label = opened === null ? null : between(opened, '', "' spawn failed id=");
     if (label === null) return null;
     const reason = after(label[1], ': ') ?? '';

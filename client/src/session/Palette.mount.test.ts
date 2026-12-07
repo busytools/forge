@@ -80,12 +80,12 @@ function press(key: string): void {
 
 describe('the command palette', () => {
   /**
-   * **The cursor starts on the current project's lead**, so Cmd+K then Enter
-   * lands there - and Enter on it goes to that seat's URL.
+   * **The cursor starts on the current project's orchestrator**, so Cmd+K
+   * then Enter lands there - and Enter on it goes to that seat's URL.
    */
-  it('starts on the lead and Enter opens it', () => {
+  it('starts on the orchestrator and Enter opens it', () => {
     const { closed } = draw();
-    expect(selected(), 'the walk did not start on the lead').toContain('orchestrator');
+    expect(selected(), 'the walk did not start on the orchestrator').toContain('orchestrator');
     expect(selected(), 'the row says it is the one being shown').toContain('current');
 
     press('Enter');

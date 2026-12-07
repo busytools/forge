@@ -429,10 +429,10 @@ describe('the browser surface', () => {
   });
 
   it("carries the shell's own sentence when it could not open", async () => {
-    show.mockResolvedValue('the profile is held by Busytools/forge/lead');
-    expect(await openSurface(null)).toBe('the profile is held by Busytools/forge/lead');
+    show.mockResolvedValue('the profile is held by Busytools/forge/orchestrator');
+    expect(await openSurface(null)).toBe('the profile is held by Busytools/forge/orchestrator');
     expect(surface.phase).toBe('failed');
-    expect(surface.reason).toBe('the profile is held by Busytools/forge/lead');
+    expect(surface.reason).toBe('the profile is held by Busytools/forge/orchestrator');
   });
 
   it('closes without closing the browser: the shell is asked to hide only', async () => {
@@ -799,14 +799,16 @@ describe('the browser surface', () => {
   });
 
   it('a hand-off with no profile lowers the profile the shell actually raised', async () => {
-    show.mockResolvedValue({ profile: 'busyblocks-lead', tab: 1 });
+    show.mockResolvedValue({ profile: 'busyblocks-orchestrator', tab: 1 });
     const seat = { org: 'Busytools', project: 'busyblocks', label: 'orchestrator' };
     expect(await openSurface(null, seat)).toBeNull();
-    expect(surface.profile, "the shell's answer is the raised profile").toBe('busyblocks-lead');
+    expect(surface.profile, "the shell's answer is the raised profile").toBe(
+      'busyblocks-orchestrator',
+    );
     hide.mockResolvedValue(true);
     await closeSurface();
     expect(hide, 'Done lowers that browser, not the shared one').toHaveBeenCalledWith(
-      'busyblocks-lead',
+      'busyblocks-orchestrator',
       null,
     );
   });

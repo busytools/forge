@@ -897,10 +897,10 @@ button.b-epic-pill { cursor: pointer; }
 }
 .w-ev-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .w-ev.open .w-ev-text { white-space: normal; }
-/* The lead's marker is chrome, drawn only from the row's own field - an
-   excerpt can never spell it into being. */
+/* The orchestrator's marker is chrome, drawn only from the row's own field -
+   an excerpt can never spell it into being. */
 .w-ev-marker { color: var(--blue); }
-/* The excerpt a lead's quote folded away takes its own line once the
+/* The excerpt an orchestrator's quote folded away takes its own line once the
    reader expands the block; it wraps rather than ellipsising. */
 .w-ev-excerpt { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
 .w-more {
@@ -1117,7 +1117,7 @@ button.b-epic-pill { cursor: pointer; }
 
 /* One row per project, nothing mixed: the mark, the name, the tree, the
    seats, the counts and the misses - and the row is the way into the
-   lead's chat, with the board behind its own control. The columns read
+   orchestrator's chat, with the board behind its own control. The columns read
    left to right in that order, and the counts take the surplus so the name
    and the tree keep their shape. */
 .fleet { list-style: none; margin: 8px 0 0; padding: 0; }
@@ -1155,7 +1155,7 @@ button.b-epic-pill { cursor: pointer; }
    seat is working, this says what it is doing. */
 .fleet-why { flex-basis: 100%; font-family: var(--mono); font-size: var(--fs-data);
   color: var(--muted); }
-/* The row is the way into the lead's chat: this link's box stretches over
+/* The row is the way into the orchestrator's chat: this link's box stretches over
    the whole row, and the controls with targets of their own (a seat chip,
    the board) ride above it. */
 .fleet-go { color: inherit; text-decoration: none; }
@@ -1330,7 +1330,7 @@ section.org > h2 .counts {
 .list .node { border-top: 1px solid rgba(34,42,60,.55); }
 .list > .node:first-child { border-top: 0; }
 
-/* ---------- the row: one line, same for a lead and for a worker ---------- */
+/* ---------- the row: one line, same for an orchestrator and for a thread ---------- */
 
 .row {
   display: grid; grid-template-columns: var(--cols);
@@ -1858,7 +1858,7 @@ details.gfold[open] > summary .arw { color: var(--accent); }
 .pr .org { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim);
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The engine a seat runs, marked only when it is NOT the default: a small tag
-   after the name on the project's row and on the worker's. Its text is the
+   after the name on the project's row and on the thread's. Its text is the
    engine's own word and its title names the engine, so the state never rests
    on colour alone; a default row, and a seat holding no launch record, draw
    nothing at all. */
@@ -1905,7 +1905,7 @@ details.gfold[open] > summary .arw { color: var(--accent); }
 .rail-go:focus-visible::after { outline: 2px solid var(--blue); outline-offset: -2px; }
 .wk .nm { font-family: var(--mono); font-size: var(--fs-data); color: var(--muted);
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A worker's mark is a step down from its project's: the size is what makes
+/* A thread's mark is a step down from its project's: the size is what makes
    the indent read as nesting rather than as another project. */
 .wk .dot { width: 8px; height: 8px; flex: 0 0 8px; }
 /* The reason a row is in this group, on every row that has one. Scoped to the
@@ -1918,8 +1918,8 @@ details.gfold[open] > summary .arw { color: var(--accent); }
   padding: 0 10px 6px 34px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .pj .why.bad { color: var(--bad); }
-/* The tree a worker runs in, which is a row of the worker's own rather than a
-   note about it: it hangs directly under the worker's name (34px of row inset
+/* The tree a thread runs in, which is a row of the thread's own rather than a
+   note about it: it hangs directly under the thread's name (34px of row inset
    + the dot + the gap), a little under the sub-row's size, and it is the path
    alone. **A path is longer than the rail, so the line slides left on hover
    to show what it cut**: the container is the query container, and the span
@@ -1933,15 +1933,15 @@ details.gfold[open] > summary .arw { color: var(--accent); }
   transform: translateX(min(0px, calc(100cqw - 100%))); }
 .rail .nm a { color: inherit; text-decoration: none; }
 .rail .nm a:hover { text-decoration: underline; }
-/* A project's sleeping workers, behind one row that carries the count. The
-   summary is drawn as a worker row, so the fold stands where they were. */
+/* A project's sleeping threads, behind one row that carries the count. The
+   summary is drawn as a thread row, so the fold stands where they were. */
 details.sfold > summary { list-style: none; cursor: pointer; }
 details.sfold > summary::-webkit-details-marker { display: none; }
 details.sfold > summary .nm { color: var(--dim); }
 details.sfold > summary .arw { margin-left: auto; color: var(--dim); font-size: var(--fs-data); }
 details.sfold[open] > summary .arw { color: var(--accent); }
 /* The fold's own rows are labels, not ways in: a sleeping seat has no page to
-   open. Scoped to div.wk so the summary - drawn as a worker row, and still
+   open. Scoped to div.wk so the summary - drawn as a thread row, and still
    the fold's control - keeps its pointer and its hover ground. */
 details.sfold div.wk { cursor: default; }
 details.sfold div.wk:hover { background: none; }

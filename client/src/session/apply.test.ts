@@ -1723,18 +1723,18 @@ describe('applyUpdate', () => {
 
     it("clears a dead CLI's rows, where no per-row frame ever will", () => {
       // The refuting sequence, on the seat kind it strands: a NON-ORCHESTRATOR seat,
-      // a queue the read carried, and the death event - the lead seats
-      // self-heal through the auto-respawn's REPLACES, workers do not, and
+      // a queue the read carried, and the death event - the orchestrator seats
+      // self-heal through the auto-respawn's REPLACES, threads do not, and
       // the handler is label-blind. The queue died with the process and the
       // core clears its own pile on the same event; without the client doing
       // the same the cards stand until something reads the seat again, which
-      // for a dead worker is its next spawn - and a row that vanishes with
+      // for a dead thread is its next spawn - and a row that vanishes with
       // no word reads as one that was delivered.
-      const worker = sessionFrom({
+      const thread = sessionFrom({
         slot: { org: 'Busytools', project: 'forge', label: 'w1' },
         state: { scan_cwd: '/tmp' },
       });
-      const held = applyUpdate(worker, { prompt_queued: queued });
+      const held = applyUpdate(thread, { prompt_queued: queued });
       const next = applyUpdate(held, {
         connection_failed: {
           key: { org: 'Busytools', project: 'forge', label: 'w1' },

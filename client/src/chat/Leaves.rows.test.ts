@@ -179,7 +179,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
     expect(drawn, "and a project that is not the reader's says that").toContain('another project');
   });
 
-  it('draws an agent row as two facts and a worker row as three', () => {
+  it('draws an agent row as two facts and a thread row as three', () => {
     // A project's own agent has no activity to report, so its row carries the
     // seat and what it is for - and a row that printed the third clause
     // unconditionally ended in a dangling separator.
@@ -214,7 +214,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
       'forge \u{b7} this session',
     );
     expect(values[0], 'with nothing dangling after it').not.toContain('this session \u{b7}');
-    expect(values[1], "and the worker's keeps its activity").toContain(
+    expect(values[1], "and the thread's keeps its activity").toContain(
       'forge \u{b7} review the diff \u{b7} idle',
     );
   });

@@ -375,7 +375,7 @@ function shownMarkRules(): { selector: string; declares: string }[] {
   return rules;
 }
 
-/** A row for the fixture's lead, in the state named. */
+/** A row for the fixture's orchestrator, in the state named. */
 function row(label: string, lifecycle: AgentRow['lifecycle']): AgentRow {
   const first = homeWire.agents[0];
   if (first === undefined) throw new Error('the fixture holds no agent');
@@ -395,10 +395,10 @@ describe('the rail folds', () => {
   });
 
   /**
-   * A live project keeps its awake workers on the rows and folds the sleeping
+   * A live project keeps its awake threads on the rows and folds the sleeping
    * ones behind one of their own, which counts them.
    */
-  it("folds a project's sleeping workers behind one counted row", () => {
+  it("folds a project's sleeping threads behind one counted row", () => {
     const body = draw({
       wire: {
         ...homeWire,
@@ -412,10 +412,10 @@ describe('the rail folds', () => {
     });
     expect(body).toContain('class="sfold"');
     expect(body, 'the row hiding the sleeping seats does not count them').toContain('2 asleep');
-    expect(body, 'an awake worker was folded away').toContain('href="/session/TestOrg/proj/awake"');
+    expect(body, 'an awake thread was folded away').toContain('href="/session/TestOrg/proj/awake"');
   });
 
-  it('draws no fold for a project whose workers are all awake', () => {
+  it('draws no fold for a project whose threads are all awake', () => {
     const body = draw({
       wire: { ...homeWire, agents: [row('orchestrator', 'Running'), row('awake', 'Running')] },
     });
@@ -423,24 +423,25 @@ describe('the rail folds', () => {
   });
 
   /**
-   * The rail row says where a worker runs when a lead pointed it at a tree of
-   * its own: without the name, a worker whose branch comes from another repo
-   * reads as a fault rather than as the shape the lead asked for.
+   * The rail row says where a thread runs when an orchestrator pointed it at a
+   * tree of its own: without the name, a thread whose branch comes from
+   * another repo reads as a fault rather than as the shape the orchestrator
+   * asked for.
    */
-  it('names the tree a worker runs in under its rail row', () => {
+  it('names the tree a thread runs in under its rail row', () => {
     const moved = { ...row('moved', 'Running'), tree: '~/Projects/nazar' };
     const body = draw({ wire: { ...homeWire, agents: [row('orchestrator', 'Running'), moved] } });
 
-    expect(body, "the worker's own tree is named, and it is the path alone").toContain(
+    expect(body, "the thread's own tree is named, and it is the path alone").toContain(
       '~/Projects/nazar',
     );
-    const workerRow = body.slice(body.indexOf('class="wk'));
-    expect(workerRow, "the worker's name is whole on its line").toContain('>moved</a>');
+    const threadRow = body.slice(body.indexOf('class="wk'));
+    expect(threadRow, "the thread's name is whole on its line").toContain('>moved</a>');
     expect(
-      workerRow.indexOf('</div>') < workerRow.indexOf('~/Projects/nazar'),
+      threadRow.indexOf('</div>') < threadRow.indexOf('~/Projects/nazar'),
       'the tree draws under the row, not inside it - a name sharing the line would be cut off',
     ).toBe(true);
-    expect(workerRow, 'and it draws as the footnote it is').toContain('class="why where"');
+    expect(threadRow, 'and it draws as the footnote it is').toContain('class="why where"');
   });
 });
 
@@ -505,7 +506,7 @@ describe('the active row', () => {
     expect(draw(), 'the seat the page is showing is not marked').toContain('class="pr on"');
   });
 
-  it('marks a worker row when the page is showing a worker', () => {
+  it('marks a thread row when the page is showing a thread', () => {
     const body = draw({
       slot: { ...ORCHESTRATOR, label: 'w1' },
       wire: { ...homeWire, agents: [...homeWire.agents, row('w1', 'Running')] },
@@ -617,7 +618,7 @@ describe('the bar fills', () => {
 
 describe('the rail footer as the sheet lays it out', () => {
   /**
-   * The box and the tint wrapped a project AND its workers, so four rows
+   * The box and the tint wrapped a project AND its threads, so four rows
    * looked selected and none of them said which one was open. The mark is on
    * the active row itself instead.
    */

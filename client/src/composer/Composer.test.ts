@@ -1494,8 +1494,8 @@ describe('the box', () => {
         null,
       ],
       [
-        // A worker's seat with nothing behind it has no spawn coming - only
-        // its lead can start it - so its line keeps saying so.
+        // A thread's seat with nothing behind it has no spawn coming - only
+        // its orchestrator can start it - so its line keeps saying so.
         {
           slot: { org: 'Busytools', project: 'forge', label: 'w1' },
           seat: seatRead({
@@ -1524,7 +1524,7 @@ describe('the box', () => {
    * **Every narrative hold draws the same way: one band, the sweep, only the
    * text changing.** The selector is the pin - a pin on the line alone would
    * survive the animation being dropped, which is how it goes missing. The
-   * error state shares the band in its own tone, and the worker's stop draws
+   * error state shares the band in its own tone, and the thread's stop draws
    * no motion at all, because neither is progress.
    */
   it('draws every narrative hold with the one sweep, and no motion on a stop', () => {
@@ -1567,7 +1567,7 @@ describe('the box', () => {
     expect(document.querySelector('.blocked.err'), 'the error lost its tone').not.toBeNull();
     expect(document.querySelector('.blocked .shimmer'), 'the error is not progress').toBeNull();
 
-    // The worker's stop: a dead seat, said plainly.
+    // The thread's stop: a dead seat, said plainly.
     void unmount(app as Record<string, unknown>);
     app = null;
     document.body.innerHTML = '';
@@ -1700,14 +1700,17 @@ describe('the box', () => {
       'the waking line draws a ring beside its own motion',
     ).toBeNull();
 
-    // The lead's own wake arm carries the same pair: an edit that left the
+    // The orchestrator's own wake arm carries the same pair: an edit that left the
     // sweep on the spawn arm alone would keep everything above green.
     void unmount(app as Record<string, unknown>);
     app = null;
     document.body.innerHTML = '';
     open({ seat: seatRead({ lifecycle: null, waking: true, reason: null }) });
-    expect(document.querySelector('.b1 .shimmer'), "the lead's wake lost its sweep").not.toBeNull();
-    expect(document.querySelector('.b1 .ring'), 'a ring joined the lead wake').toBeNull();
+    expect(
+      document.querySelector('.b1 .shimmer'),
+      "the orchestrator's wake lost its sweep",
+    ).not.toBeNull();
+    expect(document.querySelector('.b1 .ring'), 'a ring joined the orchestrator wake').toBeNull();
   });
 
   /**
@@ -4644,7 +4647,7 @@ describe('the strip lane', () => {
   });
 
   it('draws no terminal door on a seat that holds no session', () => {
-    open({ refused: 'forge holds no session for Busytools/forge/lead' });
+    open({ refused: 'forge holds no session for Busytools/forge/orchestrator' });
 
     const lane = document.querySelector('.live-row')?.textContent ?? '';
     expect(lane).toContain('the seat has no session yet - start it first');
@@ -8685,7 +8688,7 @@ describe('the dock', () => {
    *  the seat the page asked for the shared browser, the seat's surface
    *  stayed up, and Done left the takeover covering the chat. */
   it('lowers the seat-own browser of a hand-off with no readable tab', async () => {
-    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'forge-lead', tab: 1 });
+    vi.mocked(showBrowser).mockResolvedValueOnce({ profile: 'forge-orchestrator', tab: 1 });
     open({ record: record({ pending_asks: [browserHandOffAsk({ tab: null, target: null })] }) });
 
     action('Open browser').click();

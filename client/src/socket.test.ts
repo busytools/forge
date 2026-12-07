@@ -179,7 +179,7 @@ const POLL_MS = 3_000;
 
 /**
  * The worst a socket open has measured on a saturated machine: about 19 s,
- * under five concurrent workers (#2273). `MAX_RETRY_MS` bounds the backoff
+ * under five concurrent threads (#2273). `MAX_RETRY_MS` bounds the backoff
  * BETWEEN attempts, not how long one open takes on a machine like that.
  */
 const OBSERVED_OPEN_MS = 19_000;
@@ -1010,9 +1010,9 @@ describe('the connection', () => {
 
     // A refusal is the server's own words in the body, which for this answer
     // is a bare string rather than an object.
-    server.send({ kind: 'reply', reply_to: sent.reply_to, body: 'no such worker' });
+    server.send({ kind: 'reply', reply_to: sent.reply_to, body: 'no such thread' });
 
-    await expect(answer).resolves.toBe('no such worker');
+    await expect(answer).resolves.toBe('no such thread');
   });
 
   /**
@@ -1449,9 +1449,9 @@ describe('the connection', () => {
    */
   it('gives a refusal to the oldest subscribe still waiting', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: ORCHESTRATOR };
+    const orchestrator: Subject = { session: ORCHESTRATOR };
     const w1: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
-    const first = conn.subscribe(lead);
+    const first = conn.subscribe(orchestrator);
     const second = conn.subscribe(w1);
     await until(() => server.received.length === 2, 'both subscribes');
 
@@ -1714,17 +1714,17 @@ describe('the connection', () => {
   /** A seat is addressed by its slot, so two seats are two stores. */
   it('keeps one store per seat, keyed by the slot', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: ORCHESTRATOR };
+    const orchestrator: Subject = { session: ORCHESTRATOR };
     const w1: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
 
-    conn.subscribe(lead);
+    conn.subscribe(orchestrator);
     conn.subscribe(w1);
     await until(() => server.received.length === 2, 'both subscribes');
-    server.send({ kind: 'snapshot', subject: lead, data: { who: 'orchestrator' } });
+    server.send({ kind: 'snapshot', subject: orchestrator, data: { who: 'orchestrator' } });
     server.send({ kind: 'snapshot', subject: w1, data: { who: 'w1' } });
 
     await until(() => conn.store(w1)?.snapshot() !== null, 'the second snapshot');
-    expect(conn.store(lead)?.snapshot()).toEqual({ who: 'orchestrator' });
+    expect(conn.store(orchestrator)?.snapshot()).toEqual({ who: 'orchestrator' });
     expect(conn.store(w1)?.snapshot()).toEqual({ who: 'w1' });
   });
 
@@ -1740,13 +1740,13 @@ describe('the connection', () => {
    */
   it('routes an update to its seat, and to the home only when the fleet cares', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: ORCHESTRATOR };
-    conn.subscribe(lead);
+    const orchestrator: Subject = { session: ORCHESTRATOR };
+    conn.subscribe(orchestrator);
     conn.subscribe(HOME);
     await until(() => server.received.length === 2, 'both subscribes');
 
     server.send({ kind: 'update', update: { turn_cancelled: { key: ORCHESTRATOR } } });
-    const seat = conn.store(lead);
+    const seat = conn.store(orchestrator);
     await until(() => (seat?.updates().length ?? 0) === 1, 'the seat to hear it');
     expect(conn.store(HOME)?.updates()).toEqual([{ turn_cancelled: { key: ORCHESTRATOR } }]);
 

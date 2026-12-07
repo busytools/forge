@@ -3027,7 +3027,7 @@ describe('the conversation the chat draws', () => {
    * a running turn is written to the transcript as an attachment row carrying
    * the prompt id in its `attachment.source_uuid` - not a user row under that
    * id - so no page can answer for a turn keyed by it.
-   * The 2026-12-06 lead seat walked its whole history for one - 96
+   * The 2026-12-06 orchestrator seat walked its whole history for one - 96
    * budget-capped pages in 4.3 s, which the column's trim cut off and the
    * foot followed, the reported oscillation. Its page lands here with no ask
    * in flight - the shape the seat-open had.
@@ -3056,7 +3056,7 @@ describe('the conversation the chat draws', () => {
                     {
                       type: 'queued_command',
                       commandMode: 'prompt',
-                      prompt: 'task board: worker w-1 holds no row',
+                      prompt: 'task board: thread w-1 holds no row',
                       source_uuid: 'forge_nudge_12_ab12cd34',
                     },
                   ],
@@ -4228,7 +4228,7 @@ describe('the conversation the chat draws', () => {
 
   /**
    * The review activity notice is the same line one origin over (#1776): a
-   * worker's review turn ended, the core batched the tally into the
+   * thread's review turn ended, the core batched the tally into the
    * reviewer's session, and no transcript row holds it - the view this client
    * replaced drew it as an info line and this store is the page's only place
    * to draw one.
@@ -4831,7 +4831,11 @@ describe('the conversation the chat draws', () => {
     expect(server.more(), 'the switch asked nothing').toEqual([]);
     // The snapshot the load waits on never comes, so the old page ask is what
     // draws the refusal (or finds the seat's history once it exists).
-    server.refuse('subscribe', 'forge holds no session for TestOrg/proj/lead', ORCHESTRATOR);
+    server.refuse(
+      'subscribe',
+      'forge holds no session for TestOrg/proj/orchestrator',
+      ORCHESTRATOR,
+    );
 
     expect(server.more(), 'the load falls back to its seat page').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: 20 },
@@ -4845,7 +4849,7 @@ describe('the conversation the chat draws', () => {
     // The wire sends `seat: null`, not an absent field: a null-seat subscribe
     // refusal is read the old way - this seat's - and its fallback runs rather
     // than the listener throwing on a null slot.
-    server.refuse('subscribe', 'forge holds no session for TestOrg/proj/lead', null);
+    server.refuse('subscribe', 'forge holds no session for TestOrg/proj/orchestrator', null);
     expect(server.more(), 'the load falls back to its seat page').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: 20 },
     ]);
@@ -4882,11 +4886,15 @@ describe('the conversation the chat draws', () => {
 
       // A reconnect's subscribe is refused: no snapshot follows, so the seat's
       // page is asked - and its own seated refusal draws and retries.
-      server.refuse('subscribe', 'forge holds no session for TestOrg/proj/lead', ORCHESTRATOR);
+      server.refuse(
+        'subscribe',
+        'forge holds no session for TestOrg/proj/orchestrator',
+        ORCHESTRATOR,
+      );
       expect(server.more(), 'the refusal asks the seat page').toHaveLength(1);
-      server.refuse('more', 'forge holds no session for TestOrg/proj/lead', ORCHESTRATOR);
+      server.refuse('more', 'forge holds no session for TestOrg/proj/orchestrator', ORCHESTRATOR);
       expect(get(chat.value).refused, 'and its refusal reaches the column').toBe(
-        'forge holds no session for TestOrg/proj/lead',
+        'forge holds no session for TestOrg/proj/orchestrator',
       );
 
       vi.advanceTimersByTime(2_100);
@@ -7922,7 +7930,7 @@ describe('the conversation the chat draws', () => {
 
     // The seat's below-floor read answers EMPTY - no rows, no cursor - when it
     // cannot resolve the anchor the walk holds (`transcript_page_unavailable`,
-    // `page_boundary_unresolved`; measured on the playground lead seat). That
+    // `page_boundary_unresolved`; measured on the playground orchestrator seat). That
     // is a read that failed, not the history's end: a cursor taken from it as
     // null ends the walk for the life of the conversation, because `older()`
     // refuses forever after - the reader's own next pull is never asked and
@@ -8855,7 +8863,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     chat.start();
     server.send(page([turn('t1', 'first')], null));
 
-    const chase = 'task board: worker mic-default-name holds no row - feed it or despawn it.';
+    const chase = 'task board: thread mic-default-name holds no row - feed it or despawn it.';
     const id = 'forge_prompt_98_46bd5f17';
     server.update({ prompt_queued: { key: ORCHESTRATOR, uuid: id, source: 'forge', text: chase } });
     server.update({ prompt_lifecycle: { key: ORCHESTRATOR, uuid: id, state: 'queued' } });
@@ -8888,7 +8896,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     chat.start();
     server.send(page([turn('t1', 'first')], null));
 
-    const chase = 'task board: worker mic-default-name holds no row - feed it or despawn it.';
+    const chase = 'task board: thread mic-default-name holds no row - feed it or despawn it.';
     const id = 'forge_prompt_98_46bd5f17';
     server.update({ prompt_queued: { key: ORCHESTRATOR, uuid: id, source: 'forge', text: chase } });
     server.update({

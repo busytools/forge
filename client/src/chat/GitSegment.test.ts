@@ -89,13 +89,13 @@ describe('the tree segment', () => {
   });
 
   it('drops a live note when the strip moves to another seat', () => {
-    const lead = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
-    const worker = { ...lead, label: 'w1' };
-    git.show(lead);
-    git.note(lead, 'committed on main');
+    const orchestrator = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
+    const thread = { ...orchestrator, label: 'w1' };
+    git.show(orchestrator);
+    git.note(orchestrator, 'committed on main');
     expect(git.noteNow()?.line).toBe('committed on main');
 
-    git.show(worker);
+    git.show(thread);
     expect(git.noteNow(), "the next seat does not inherit the last one's event").toBeNull();
   });
 

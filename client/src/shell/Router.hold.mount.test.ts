@@ -327,11 +327,11 @@ describe('the microphone hold at the router', () => {
   });
 
   it('follows the seat the page is on', () => {
-    const worker: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
-    rememberDevice(boxKey(worker), 'coreaudio:two');
+    const thread: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
+    rememberDevice(boxKey(thread), 'coreaudio:two');
     shell.holds.length = 0;
 
-    draw({ name: 'review', slot: worker });
+    draw({ name: 'review', slot: thread });
 
     expect(shell.holds, "the review page takes typing too, on its own seat's pick").toEqual([
       'coreaudio:two',

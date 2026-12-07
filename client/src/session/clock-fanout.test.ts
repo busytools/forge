@@ -68,12 +68,12 @@ const STAMP = Math.floor(START / 1000) - 59;
 
 function asleepHome(): HomeWire {
   const home = structuredClone(homeWire);
-  const lead = home.agents[0];
-  if (lead === undefined) throw new Error('the fixture holds no lead');
-  lead.lifecycle = 'Sleeping';
-  lead.pending = null;
-  lead.pending_depth = 0;
-  lead.last_activity = { secs_since_epoch: STAMP, nanos_since_epoch: 0 };
+  const orchestrator = home.agents[0];
+  if (orchestrator === undefined) throw new Error('the fixture holds no orchestrator');
+  orchestrator.lifecycle = 'Sleeping';
+  orchestrator.pending = null;
+  orchestrator.pending_depth = 0;
+  orchestrator.last_activity = { secs_since_epoch: STAMP, nanos_since_epoch: 0 };
   const project = home.projects[0];
   if (project === undefined) throw new Error('the fixture holds no project');
   project.project.sessions = [];
