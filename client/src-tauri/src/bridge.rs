@@ -6869,12 +6869,27 @@ mod tests {
         );
         let key = records::subject_key(&seat());
         assert!(bridge.lock().held.contains_key(&key), "precondition: the seat is held");
+        // The record the old page folded, which the spend must take with the
+        // watch: a stale copy could otherwise be handed to the new page as
+        // its catch-up.
+        server.say.send(snapshot(json!({ "header": {} }))).expect("the stub feeds");
+        for _ in 0..100 {
+            if bridge.lock().records.read(&key).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(bridge.lock().records.read(&key).is_some(), "precondition: the record is held");
 
         let _second = bridge.connect(server.url.clone());
         connected(&bridge).await;
         assert!(
             !bridge.lock().held.contains_key(&key),
-            "the replaced page's seat watch survived the connect",
+            "the replaced page's seat watch was not spent",
+        );
+        assert!(
+            bridge.lock().records.read(&key).is_none(),
+            "the replaced page's seat record survived the connect",
         );
 
         bridge.subscribe(seat(), true, false);
