@@ -889,6 +889,16 @@ impl SessionTask {
                         }
                         _ => "the handoff failed before this prompt could run",
                     };
+                    // **A prompt the window re-held is the window's.** Its
+                    // carry may also have left a queue entry under the same
+                    // id; the held copy's ending below is the one row it
+                    // gets, so the queue's copy leaves first, as it does on
+                    // a replacement's Connected (#3225, I2, R4).
+                    if !held.is_empty() {
+                        let held_ids: std::collections::HashSet<&str> =
+                            held.iter().map(|prompt| prompt.uuid.as_str()).collect();
+                        lost_prompts.retain(|prompt| !held_ids.contains(prompt.uuid.as_str()));
+                    }
                     for prompt in held {
                         // Nothing held here will run: a Slack delivery it
                         // carried - or one routed before the hold, whose
@@ -3735,6 +3745,12 @@ impl Drop for SessionTask {
             // the command channel; the queue is what still holds it, so the
             // teardown settles those too - its press gets an ending rather
             // than vanishing with the task (#3190).
+            //
+            // **A prompt the window re-held is the window's**, so the queue
+            // copy under the same id leaves before the settle below: the
+            // held copy's ending above is its only one (#3225, R4).
+            let held_ids: std::collections::HashSet<&str> =
+                held.iter().map(|prompt| prompt.uuid.as_str()).collect();
             let (queued, claims) = { self.domain.lock().drop_background_tasks() };
             // **A dying task's unsettled claims go back now.** Nothing will
             // settle them after this drop; each prompt's ending rides the
@@ -3742,7 +3758,12 @@ impl Drop for SessionTask {
             for (_, claim) in claims {
                 claim.release(&workspace);
             }
-            self.settle_lost_queued(queued);
+            self.settle_lost_queued(
+                queued
+                    .into_iter()
+                    .filter(|prompt| !held_ids.contains(prompt.uuid.as_str()))
+                    .collect(),
+            );
             // **Every exit releases the pool, not only `run`'s tail.** A
             // task that ends by panic, a dropped runtime or an early return
             // never reaches that tail, and its pooled handle outlived it:
@@ -6702,6 +6723,99 @@ mod tests {
                 && matches!(state, crate::protocol::PromptState::NotSent { .. })),
             "and the press ends rather than vanishing: {settled:?}",
         );
+    }
+
+    /// **One ending for a prompt the window re-held.** Its carry can leave a
+    /// queue entry under the same id; the connection failure ends the held
+    /// copy, and the queue's copy must not be announced and ended a second
+    /// time (#3225, R4).
+    #[tokio::test]
+    async fn a_connection_failure_ends_a_re_held_queue_copy_exactly_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r4-conn");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.connected_once = true;
+        let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        // The carry's queue entry and the window's held copy share one id.
+        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                None,
+            )
+            .expect("the window holds the copy");
+        while update_rx.try_recv().is_ok() {}
+
+        task.translate_event(AgentEvent::ConnectionFailed {
+            message: "the child exited".to_owned(),
+            kind: forge_agent::client::SpawnFailureKind::Unclassified,
+        });
+
+        let (mut not_sent, mut queued) = (0, 0);
+        while let Ok(frame) = update_rx.try_recv() {
+            match std::sync::Arc::unwrap_or_clone(frame.update) {
+                SessionUpdate::PromptLifecycle { uuid, state, .. }
+                    if uuid == "slack-1"
+                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
+                {
+                    not_sent += 1;
+                }
+                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(not_sent, 1, "the prompt ends once, from the held copy");
+        assert_eq!(queued, 0, "and the queue's copy is not announced beside it");
+    }
+
+    /// **A teardown ends a re-held queue copy exactly once too.** Drop closes
+    /// the window and settles what it held; the queue's copy under the same
+    /// id leaves first rather than being announced and ended again (#3225,
+    /// R4).
+    #[tokio::test]
+    async fn a_teardown_ends_a_re_held_queue_copy_exactly_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r4-drop");
+        let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                None,
+            )
+            .expect("the window holds the copy");
+        while update_rx.try_recv().is_ok() {}
+
+        drop(task);
+
+        let (mut not_sent, mut queued) = (0, 0);
+        while let Ok(frame) = update_rx.try_recv() {
+            match std::sync::Arc::unwrap_or_clone(frame.update) {
+                SessionUpdate::PromptLifecycle { uuid, state, .. }
+                    if uuid == "slack-1"
+                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
+                {
+                    not_sent += 1;
+                }
+                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(not_sent, 1, "the prompt ends once, from the held copy");
+        assert_eq!(queued, 0, "and the queue's copy is not announced beside it");
     }
 
     /// **A second `/new` while a respawn is in flight is refused.** The first
