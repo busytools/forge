@@ -10342,6 +10342,10 @@ provider = "anthropic"
             Some("call-bash"),
             "Check workspace after config change",
         )));
+        // A progress tick names the call it keeps running, and an update
+        // names only the task; both resolve through the same link.
+        task.translate_event(sdk_message(child_task_progress("bash-task", Some("call-bash"))));
+        task.translate_event(sdk_message(task_updated("bash-task", "completed")));
 
         let drawn = drawn_tasks(&mut updates);
         let command: Vec<&serde_json::Value> = drawn
@@ -10350,7 +10354,7 @@ provider = "anthropic"
                 frame.get("tool_use_id").and_then(serde_json::Value::as_str) == Some("call-bash")
             })
             .collect();
-        assert_eq!(command.len(), 2, "the command's two lifecycle frames are drawn: {drawn:?}");
+        assert_eq!(command.len(), 3, "the command's call-named frames are drawn: {drawn:?}");
         for frame in &command {
             assert_eq!(
                 frame.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
@@ -10358,6 +10362,20 @@ provider = "anthropic"
                 "the command's task names the card that owns its call: {frame:?}",
             );
         }
+        // The update names only the task, so the roster's own link is the
+        // path that places it.
+        let update = drawn
+            .iter()
+            .find(|frame| {
+                frame.get("task_id").and_then(serde_json::Value::as_str) == Some("bash-task")
+                    && frame.get("tool_use_id").is_none()
+            })
+            .expect("the command's task_updated is drawn");
+        assert_eq!(
+            update.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+            Some("call-dispatch"),
+            "a task-only update resolves through the roster's link: {update:?}",
+        );
 
         // **The dispatch's own task frames stay the session's rows.** The
         // dispatch's row reads them, so an instance stamp there would take
@@ -10431,6 +10449,22 @@ provider = "anthropic"
             "session_id": "s",
         }))
         .expect("parse a task_notification")
+    }
+
+    /// A `task_progress` frame as the CLI sends it: the call and the task it
+    /// keeps running.
+    fn child_task_progress(task_id: &str, tool_use_id: Option<&str>) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": task_id,
+            "tool_use_id": tool_use_id,
+            "description": "Check workspace after config change",
+            "usage": {"total_tokens": 12, "tool_uses": 1, "duration_ms": 900},
+            "uuid": "u-progress",
+            "session_id": "s",
+        }))
+        .expect("parse a task_progress")
     }
 
     /// The task-lifecycle frames the task drew, as the wire spells them.
