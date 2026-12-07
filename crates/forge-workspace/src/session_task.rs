@@ -2046,32 +2046,23 @@ impl SessionTask {
             }
             other => {
                 let sid = self.session_id_string();
-                // `/new` starts under an id minted here, so the row this
-                // session belongs to names the new session from the moment
-                // it starts rather than the one it replaces.
-                // A handoff supplies the id it wrote into its row; `/new`
-                // mints one here.
-                let fresh = match &other {
-                    Command::NewSession { session_id, .. } => {
-                        session_id.clone().or_else(|| self.fresh_session_id())
-                    }
-                    _ => None,
-                };
-                // The id the respawned child runs under: the one minted
-                // above for `/new`, the transcript's own for `/resume`.
-                // Its gateway segment is stamped from it below, so the
-                // binding names the occupant the CLI actually runs as.
-                let respawn_id = match &other {
-                    Command::NewSession { .. } => fresh.clone(),
+                // **The successor's id, and only once the command is
+                // admitted.** `/new` mints and durably records the id it
+                // starts under; minting before the in-flight check wrote
+                // that id, and the seat's Idle row with it, for a command
+                // the check then refused (#3225, M4).
+                let given_id = match &other {
+                    Command::NewSession { session_id, .. } => session_id.clone(),
                     Command::ResumeSession { session_id, .. } => Some(session_id.clone()),
                     _ => None,
                 };
+                let replacement =
+                    matches!(&other, Command::NewSession { .. } | Command::ResumeSession { .. });
+                let mut minted: Option<String> = None;
                 // **An occupant swap leaves the seat open with no turn in
                 // flight.** The successor starts parked; whichever prompt
                 // it is sent next is the turn that flips the row.
-                if let Some(successor) = respawn_id.as_deref()
-                    && let Some(workspace) = self.workspace.upgrade()
-                {
+                if replacement && let Some(workspace) = self.workspace.upgrade() {
                     // **A respawn opens the swap window too.** `/new` and
                     // `/resume` replace the process under the seat with no
                     // handoff to open its gate, and a delivery arriving
@@ -2097,7 +2088,36 @@ impl SessionTask {
                     // seat (#3225, I1).
                     let adopted = self.domain.lock().adopted_attempt;
                     if self.connected_once || adopted.is_some() {
-                        match workspace.begin_respawn(&self.key, successor) {
+                        let successor = if let Some(successor) = given_id.clone() {
+                            successor
+                        } else {
+                            // **Refuse before minting.** An open window
+                            // means this command will not start; a mint
+                            // here would record an id on a row another
+                            // successor already owns the seat against
+                            // (#3225, M4).
+                            if workspace.window_in_progress(&self.key) {
+                                self.notice_to(
+                                    &self.key,
+                                    NoticeSeverity::Error,
+                                    "a replacement is already in flight on this seat; this \
+                                         /new or /resume was not started",
+                                );
+                                return;
+                            }
+                            let Some(fresh) = self.fresh_session_id() else {
+                                self.notice_to(
+                                    &self.key,
+                                    NoticeSeverity::Error,
+                                    "a /new on this seat could not mint a session id; it \
+                                         was not started",
+                                );
+                                return;
+                            };
+                            minted = Some(fresh.clone());
+                            fresh
+                        };
+                        match workspace.begin_respawn(&self.key, &successor) {
                             Ok(attempt) => {
                                 self.domain.lock().adopted_attempt = Some(attempt);
                             }
@@ -2107,7 +2127,7 @@ impl SessionTask {
                             // rather than a second one.
                             Err(_)
                                 if adopted.is_some_and(|attempt| {
-                                    workspace.successor_is(&self.key, attempt, successor)
+                                    workspace.successor_is(&self.key, attempt, &successor)
                                 }) => {}
                             Err(_) => {
                                 self.notice_to(
@@ -2119,9 +2139,28 @@ impl SessionTask {
                                 return;
                             }
                         }
+                    } else if given_id.is_none() {
+                        // **No window to own, but the CLI still needs the
+                        // id it starts under.** Nothing can refuse this
+                        // command now, so the mint is safe here (#3225,
+                        // M4).
+                        minted = self.fresh_session_id();
                     }
                     workspace.record_seat_state(&self.key, crate::store::sessions::SeatState::Idle);
                 }
+                // The id the respawned child runs under: the one a handoff
+                // supplied or `/new` minted above, the transcript's own for
+                // `/resume`. Its gateway segment is stamped from it below, so
+                // the binding names the occupant the CLI actually runs as.
+                let fresh = match &other {
+                    Command::NewSession { session_id, .. } => session_id.clone().or(minted.clone()),
+                    _ => None,
+                };
+                let respawn_id = match &other {
+                    Command::NewSession { .. } => fresh.clone(),
+                    Command::ResumeSession { session_id, .. } => Some(session_id.clone()),
+                    _ => None,
+                };
                 // A worker's mission lives in its conversation, so a
                 // `/new` that emptied it would leave the worker running
                 // with no idea what it is for. The launch settings for a
@@ -6723,6 +6762,54 @@ mod tests {
         assert!(
             notices.iter().any(|text| text.contains("already in flight on this seat")),
             "the refusal is named to the seat: {notices:?}",
+        );
+    }
+
+    /// **A refused `/new` mints nothing.** The id is recorded on the seat's
+    /// row as it is minted; a command the in-flight check refuses must not
+    /// leave a fresh id behind for a successor that never started (#3225,
+    /// M4).
+    #[tokio::test]
+    async fn a_refused_new_mints_no_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::worker("TestOrg", "forge", "refused-mint");
+        workspace.record_session_id(slot.org(), slot.project(), slot.label(), "stored-id");
+        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("first-id".to_owned()),
+        });
+        assert!(agent_rx.try_recv().is_ok(), "premise: the first replacement starts");
+
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: None,
+        });
+        assert!(agent_rx.try_recv().is_err(), "the refused /new starts nothing");
+
+        let stored = {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("a db");
+            crate::store::sessions::get(db, slot.org(), slot.project(), slot.label())
+                .expect("read")
+                .and_then(|row| row.session_id)
+        };
+        assert_eq!(
+            stored.as_deref(),
+            Some("stored-id"),
+            "the refused /new minted and recorded no fresh id",
         );
     }
 
