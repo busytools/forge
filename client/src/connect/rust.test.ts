@@ -88,6 +88,37 @@ async function opened(state: State = OPEN, expected = 9): Promise<Connection> {
   return connection;
 }
 
+/**
+ * A connection whose dial the test answers itself, for the window between a
+ * greeting and `client_connect`'s answer.
+ */
+function dialed(state: State = OPEN): {
+  connection: Connection;
+  answer: (id: number) => void;
+  fail: (why: Error) => void;
+} {
+  let answer: (id: number) => void = () => {};
+  let fail: (why: Error) => void = () => {};
+  const dial = new Promise<unknown>((resolve, reject) => {
+    answer = (id: number) => resolve(id);
+    fail = (why: Error) => reject(why);
+  });
+  invoke.mockImplementation((command: string) => {
+    if (command === 'client_state') return Promise.resolve(state);
+    if (command === 'client_connect') return dial;
+    return Promise.resolve(undefined);
+  });
+  return { connection: connectRust('ws://127.0.0.1:7777/socket'), answer, fail };
+}
+
+/** Every listener in place and the dial asked, its answer still pending. */
+async function listening(): Promise<void> {
+  await vi.waitFor(() => expect(handlers.size).toBe(9));
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
+  );
+}
+
 afterEach(() => {
   invoke.mockReset();
   handlers.clear();
@@ -113,11 +144,16 @@ describe('what the shell is told', () => {
   it('takes the dictate subscription at open, and never asks again on a reconnect', async () => {
     const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
     const connection = await opened(shell);
-    expect(invoke).toHaveBeenCalledWith('client_subscribe', {
-      what: 'dictate',
-      answering: false,
-      review: false,
-    });
+    // The ask follows the dial: the shell stamps it with the id the connect
+    // answered, so it crosses a microtask after `client_connect`.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
     expect(connection.holds('dictate'), 'the shell carries it').toBe(true);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
 
@@ -138,6 +174,345 @@ describe('what the shell is told', () => {
     expect(connection.holds('dictate'), 'a reconnect keeps it held').toBe(true);
   });
 
+  /**
+   * **A greeting can open the page before the dial's answer is processed.**
+   * The shell emits `client://connection` the moment its socket is up, and
+   * the drawing effects subscribe the home and the board on it - often
+   * before the `client_connect` invoke response has crossed back. An ask
+   * stamped with a placeholder id in that window is dropped by the shell
+   * (`accepts` refuses any id but the live one), so the stores would sit on
+   * Reading for the bound with their whole reads never asked. The asks wait
+   * for the dial instead and go out with its id.
+   */
+  it('holds the asks made before the dial answered until its id lands', async () => {
+    let answer: (id: number) => void = () => {};
+    const dial = new Promise<unknown>((resolve) => {
+      answer = (id: number) => resolve(id);
+    });
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return dial;
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket');
+    await vi.waitFor(() => expect(handlers.size).toBe(9));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
+    );
+
+    // The greeting lands first: the page believes itself open while the
+    // dial's answer is still in flight, and the drawing effects ask.
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const home = connection.subscribe('home');
+    const board = connection.subscribe('board');
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'an ask crossed before the dial answered',
+    ).toEqual([]);
+
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+      what: 'board',
+      answering: false,
+      review: false,
+      instance: SOCKET,
+    });
+    // **No ask ever names a placeholder.** The dial's id is the only one the
+    // shell counts, and anything else is the silent drop this test exists to
+    // prevent.
+    expect(
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          (command === 'client_subscribe' || command === 'client_unsubscribe') &&
+          (args as { instance?: unknown }).instance !== SOCKET,
+      ),
+    ).toEqual([]);
+    expect(connection.holds('home'), 'the held want landed').toBe(true);
+    expect(home, 'the store the effects draw is live').toBe(connection.store('home'));
+    expect(board).toBeDefined();
+  });
+
+  /**
+   * **One leaving reader cancels one queued subscribe**, never every ask for
+   * the subject. Two readers of one subject before the dial is the
+   * counted-subscription pattern a role escalation holds; cancelling both
+   * would leave the remaining reader's ask never sent while `holds` still
+   * answered true, and on a loading seat that is a wait nothing ends until a
+   * reconnect.
+   */
+  it('cancels one queued subscribe per leaving reader before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    connection.subscribe(subject);
+    connection.unsubscribe(subject);
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_subscribe' && (args as { what?: unknown }).what === subject,
+        ),
+      ).toEqual([
+        ['client_subscribe', { what: subject, answering: false, review: false, instance: SOCKET }],
+      ]),
+    );
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_unsubscribe'),
+      'the leaving reader owed no ask: its subscribe never crossed',
+    ).toEqual([]);
+    expect(connection.holds(subject), 'the remaining reader still holds it').toBe(true);
+  });
+
+  /** The other side of the same edge: the only reader's ask never crosses. */
+  it('queues nothing for a subscribe and unsubscribe of its only reader before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    // The connection's own subscribe is the marker that the flush has run.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          (command === 'client_subscribe' && (args as { what?: unknown }).what === 'home') ||
+          command === 'client_unsubscribe',
+      ),
+      'a cancelled ask still crossed',
+    ).toEqual([]);
+    expect(connection.holds('home'), 'a cancelled ask is not held').toBe(false);
+  });
+
+  /**
+   * **A queued relist goes with the last departing subscribe.** The relist
+   * adds no reader, and flushing it alone would leave the shell a watch with
+   * no page-side holder and its record kept for the connection's life.
+   */
+  it('drops a queued relist with the last departing subscribe before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.relist('home');
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    // The connection's own subscribe is the marker that the flush has run.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(
+      invoke.mock.calls.filter(([command, args]) => {
+        const what = (args as { what?: unknown } | undefined)?.what;
+        return (
+          what === 'home' &&
+          (command === 'client_subscribe' ||
+            command === 'client_relist' ||
+            command === 'client_unsubscribe')
+        );
+      }),
+      'an ask for the departed reader crossed',
+    ).toEqual([]);
+    expect(connection.holds('home'), 'the relist kept the subject held').toBe(false);
+  });
+
+  /**
+   * **A surviving reader keeps its queued relist.** With two queued
+   * subscribes, one reader leaving cancels only its own ask; the subject is
+   * still held, so its queued relist must cross with the dial's id.
+   */
+  it('keeps a queued relist while a subscribed reader remains', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.subscribe('home');
+    connection.relist('home', { answering: true });
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    // The survivor's relist crossed too, stamped with the dial's id.
+    expect(invoke).toHaveBeenCalledWith('client_relist', {
+      what: 'home',
+      answering: true,
+      review: false,
+      instance: SOCKET,
+    });
+    expect(connection.holds('home'), 'the surviving reader still holds it').toBe(true);
+  });
+
+  /**
+   * **A closed connection declares nothing.** Its socket id is nulled with
+   * it, so a destroyed page's late clear would otherwise cross as the
+   * no-instance ask and land on whatever connection is live.
+   */
+  it('sends no declaration from a closed connection', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') {
+        return Promise.resolve({ status: 'closed', generation: 1, greeting: null });
+      }
+      return Promise.resolve(undefined);
+    });
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('closed'));
+    invoke.mockClear();
+    connection.declare(subject, { review: false });
+    expect(invoke, 'a closed connection declared anyway').not.toHaveBeenCalledWith(
+      'client_declare',
+      expect.anything(),
+    );
+  });
+
+  /**
+   * **After the flush the live id is the one that counts.** A subscribe made
+   * before the dial crosses with the id the flush brought; the reader
+   * leaving afterwards crosses its unsubscribe with the same id, so the
+   * shell decrements the reader it just raised.
+   */
+  it('an unsubscribe after the flush carries the live instance', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    connection.unsubscribe('home');
+    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: 'home', instance: SOCKET });
+  });
+
+  /**
+   * **A dial that never answered carries nothing it held.** The shell has no
+   * connection, so every queued ask is a store whose read is never coming:
+   * each is told the way a rejected invoke tells its subject, and the
+   * connection ends closed rather than waiting on an id that will never
+   * exist.
+   */
+  it('tells the asks a rejected dial would have carried, and strands nothing', async () => {
+    const { connection, fail } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
+    connection.subscribe('home');
+    connection.relist(subject);
+    fail(new Error('the shell refused the dial'));
+    await vi.waitFor(() => expect(connection.status()).toBe('closed'));
+    // **Each queued ask is told, in the frame its subject's reader acts
+    // on**: a subscribe and a relist both lose their read with the dial.
+    const told = seen
+      .filter((message) => message.kind === 'error' && message.what === 'subscribe')
+      .map((message) => (message as { subject?: unknown }).subject);
+    expect(told, 'the failed asks were not told').toEqual(['home', subject]);
+    // **The bookkeeping itself, not `holds`**: `holds` answers false for a
+    // closed connection whatever its maps say, so asserting through it could
+    // not fail. The queue is empty and nothing is claimed held.
+    const internals = connection as unknown as {
+      held: Map<string, unknown>;
+      beforeDial: unknown[];
+    };
+    expect(internals.beforeDial, 'the failed dial stranded an ask').toEqual([]);
+    expect(internals.held.size, 'a failed dial left an ask claimed').toBe(0);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'a queued ask crossed after the dial failed',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A release takes every queued ask for its subject and still goes.** The
+   * shell may hold the subject from the page this one replaced, and only the
+   * release takes that watch and its record away; the subject's queued
+   * subscribe beside it never crosses.
+   */
+  it('a release before the dial drops the queued asks and still goes', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    connection.subscribe('home');
+    connection.release(subject);
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_release', {
+        what: subject,
+        instance: SOCKET,
+      }),
+    );
+    const crossed = invoke.mock.calls.map(([command, args]) => [
+      command,
+      (args as { what?: unknown } | undefined)?.what,
+    ]);
+    expect(crossed, 'the released subject asked anyway').not.toContainEqual([
+      'client_subscribe',
+      subject,
+    ]);
+    expect(crossed, 'the other subject still asks').toContainEqual(['client_subscribe', 'home']);
+  });
+
+  /** A connection given up before its dial answers never flushes the queue. */
+  it('a close before the dial never flushes its queued asks', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.close();
+    answer(SOCKET);
+    // The dial's continuation runs on the microtask queue; a macrotask lands
+    // after it, so anything the flush tried to send is visible by here.
+    await new Promise((settle) => setTimeout(settle, 0));
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'a closed connection flushed an ask',
+    ).toEqual([]);
+  });
+
   it('a subscribe, an unsubscribe and a refresh each cross as their own command', async () => {
     const connection = await opened();
     connection.subscribe(subject, { answering: true, review: true });
@@ -145,16 +520,27 @@ describe('what the shell is told', () => {
       what: subject,
       answering: true,
       review: true,
+      instance: SOCKET,
     });
     connection.unsubscribe(subject);
-    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject });
+    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject, instance: SOCKET });
     connection.refresh(subject, { review: true });
-    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, review: true });
+    expect(invoke).toHaveBeenCalledWith('client_refresh', {
+      what: subject,
+      review: true,
+      instance: SOCKET,
+    });
     // **A re-ask that says nothing keeps the shell's held scope.** The bound's
     // retry for a store still loading has no page to ask, and the shell is
     // what remembers which kind of read that store was.
     connection.refresh(subject);
-    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject });
+    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET });
+    connection.declare(subject, { review: true });
+    expect(invoke).toHaveBeenCalledWith('client_declare', {
+      what: subject,
+      review: true,
+      instance: SOCKET,
+    });
   });
 
   /**
@@ -369,12 +755,14 @@ describe('what the shell is told', () => {
       what: subject,
       answering: true,
       review: true,
+      instance: SOCKET,
     });
 
     connection.subscribe(subject);
     connection.release(subject);
     expect(invoke, 'the release crossed').toHaveBeenCalledWith('client_release', {
       what: subject,
+      instance: SOCKET,
     });
     expect(connection.store(subject), 'the release left a store open on the page').toBeUndefined();
   });
@@ -904,7 +1292,7 @@ describe('frames from the bridge', () => {
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
       'one whole read per gap',
-    ).toEqual([['client_refresh', { what: 'extensions' }]]);
+    ).toEqual([['client_refresh', { what: 'extensions', instance: SOCKET }]]);
   });
 
   /**
@@ -984,6 +1372,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
@@ -993,11 +1382,12 @@ describe('frames from the bridge', () => {
       what: subject,
       answering: false,
       review: false,
+      instance: SOCKET,
     });
 
     vi.advanceTimersByTime(1_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
 
@@ -1008,6 +1398,7 @@ describe('frames from the bridge', () => {
     vi.advanceTimersByTime(5_000);
     expect(invoke, 'an answered read is not re-asked').not.toHaveBeenCalledWith('client_refresh', {
       what: subject,
+      instance: SOCKET,
     });
   });
 
@@ -1021,6 +1412,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
@@ -1053,7 +1445,7 @@ describe('frames from the bridge', () => {
     connection.relist(subject);
     vi.advanceTimersByTime(1_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
   });
 
@@ -1068,6 +1460,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
@@ -1079,7 +1472,7 @@ describe('frames from the bridge', () => {
     await vi.waitFor(() =>
       expect(invoke, 'a review read is presumed lost at the pass').toHaveBeenCalledWith(
         'client_refresh',
-        { what: subject },
+        { what: subject, instance: SOCKET },
       ),
     );
   });
@@ -1099,12 +1492,16 @@ describe('frames from the bridge', () => {
       what: subject,
       answering: false,
       review: false,
+      instance: SOCKET,
     });
 
     // The bound fires while connecting: the refresh cannot go, so the timer dies.
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).not.toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        instance: SOCKET,
+      }),
     );
 
     // The connection opens: the bound must be re-armed for the still-loading subject.
@@ -1120,7 +1517,7 @@ describe('frames from the bridge', () => {
     // The re-armed bound asks again now that the socket is open.
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
   });
@@ -1145,7 +1542,10 @@ describe('frames from the bridge', () => {
 
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).not.toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        instance: SOCKET,
+      }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
   });
